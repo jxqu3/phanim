@@ -196,6 +196,14 @@ class VMobject(Mobject):
         """
         return super().get_grid(*args, **kwargs).draw_fills_together_if_disjoint()
 
+    def _snapshot_finish_shell(self, shell, mapping):
+        super()._snapshot_finish_shell(shell, mapping)
+        if hasattr(self, "fill_group"):
+            if self.fill_group is None:
+                shell.fill_group = None
+            else:
+                shell.fill_group = mapping.get(id(self.fill_group))
+
     def copy(self, deep: bool = False) -> Self:
         """
         A copy is a group of its own. Left pointing at what it was copied from, its fills
@@ -824,7 +832,10 @@ class VMobject(Mobject):
 
     def set_points_as_corners(self, points: Iterable[Vect3]) -> Self:
         anchors = np.array(points)
-        handles = 0.5 * (anchors[:-1] + anchors[1:])
+        from phanimlib._engine import geometry
+        handles = geometry.corner_handles(anchors)
+        if handles is None:
+            handles = 0.5 * (anchors[:-1] + anchors[1:])
         self.set_anchors_and_handles(anchors, handles)
         return self
 
@@ -1380,6 +1391,18 @@ class VMobject(Mobject):
         **kwargs
     ) -> Self:
         rot_matrix_T = rotation_matrix_transpose(angle, axis)
+        from phanimlib._engine import geometry
+        if geometry.enabled() and kwargs.keys() <= {"about_edge", "works_on_bounding_box"}:
+            if self._apply_affine_points(
+                np.asarray(rot_matrix_T, dtype=np.float64).T,
+                np.zeros(self.dim),
+                about_point=about_point,
+                about_edge=kwargs.get("about_edge", ORIGIN),
+                works_on_bounding_box=kwargs.get("works_on_bounding_box", False),
+            ) is not None:
+                for mob in self.get_family():
+                    mob.get_unit_normal(refresh=True)
+                return self
         self.apply_points_function(
             lambda points: np.dot(points, rot_matrix_T),
             about_point,

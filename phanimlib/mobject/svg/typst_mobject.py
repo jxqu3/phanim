@@ -214,6 +214,11 @@ def _document(content: str, preamble: str = "") -> str:
 @lru_cache(maxsize=256)
 def _typst_layout(content: str, preamble: str = "") -> str:
     """Return the simplified SVG for a Typst document."""
+    from phanimlib._engine import import_engine
+
+    rust_svg = import_engine.typst_document(content, preamble)
+    if rust_svg is not None:
+        return rust_svg
     return typst_to_svg(_document(content, preamble))
 
 
@@ -270,6 +275,12 @@ class Typst(SVGMobject):
             self.font_size = font_size
 
     def mobjects_from_svg_string(self, svg_string: str) -> list[VMobject]:
+        from phanimlib._engine import import_engine
+
+        if import_engine.enabled():
+            return SVGMobject.mobjects_from_svg_string(
+                self, svg_string, vmobject_f32_points=False
+            )
         mobs = _typst_mobjects_from_svg(svg_string)
         if mobs is not None:
             return mobs

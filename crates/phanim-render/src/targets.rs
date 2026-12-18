@@ -1,0 +1,142 @@
+//! Render target and attachment management.
+
+use wgpu::{
+    Device, Extent3d, Texture, TextureDescriptor, TextureDimension, TextureFormat, TextureUsages,
+    TextureView, TextureViewDescriptor,
+};
+
+use crate::pipeline::{COLOR_FORMAT, DEPTH_STENCIL_FORMAT};
+
+pub struct RenderTargets {
+    pub width: u32,
+    pub height: u32,
+    pub samples: u32,
+    pub effect_count: usize,
+    pub color_texture: Texture,
+    pub color_view: TextureView,
+    pub resolve_view: Option<TextureView>,
+    pub output_texture: Texture,
+    pub output_view: TextureView,
+    pub multisample_texture: Option<Texture>,
+    pub post_textures: Vec<Texture>,
+    pub post_views: Vec<TextureView>,
+    pub depth_texture: Texture,
+    pub depth_view: TextureView,
+}
+
+fn make_target_texture(device: &Device, width: u32, height: u32, samples: u32) -> Texture {
+    device.create_texture(&TextureDescriptor {
+        label: Some("phanim target"),
+        size: Extent3d {
+            width: width.max(1),
+            height: height.max(1),
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: samples,
+        dimension: TextureDimension::D2,
+        format: COLOR_FORMAT,
+        usage: TextureUsages::RENDER_ATTACHMENT
+            | TextureUsages::COPY_SRC
+            | TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    })
+}
+
+fn view(device: &Device, texture: &Texture) -> TextureView {
+    let _ = device;
+    texture.create_view(&TextureViewDescriptor::default())
+}
+
+impl RenderTargets {
+    pub fn empty(device: &Device) -> Self {
+        Self::new(device, 1, 1, 1, 0)
+    }
+
+    pub fn new(
+        device: &Device,
+        width: u32,
+        height: u32,
+        samples: u32,
+        effect_count: usize,
+    ) -> Self {
+        let width = width.max(1);
+        let height = height.max(1);
+        let samples = samples.max(1);
+        let color_texture = make_target_texture(device, width, height, 1);
+        let (multisample_texture, color_view, resolve_view) = if samples > 1 {
+            let msaa = make_target_texture(device, width, height, samples);
+            let msaa_view = view(device, &msaa);
+            let resolve = view(device, &color_texture);
+            (Some(msaa), msaa_view, Some(resolve))
+        } else {
+            let single = view(device, &color_texture);
+            (None, single, None)
+        };
+        let (output_texture, output_view) = if effect_count > 0 {
+            let texture = make_target_texture(device, width, height, 1);
+            let view = view(device, &texture);
+            (texture, view)
+        } else {
+            (color_texture.clone(), view(device, &color_texture))
+        };
+        let mut post_textures = Vec::new();
+        let mut post_views = Vec::new();
+        for _ in 0..effect_count.saturating_sub(1) {
+            let texture = make_target_texture(device, width, height, 1);
+            let view = view(device, &texture);
+            post_textures.push(texture);
+            post_views.push(view);
+        }
+        let depth_texture = device.create_texture(&TextureDescriptor {
+            label: Some("phanim depth stencil"),
+            size: Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: samples,
+            dimension: TextureDimension::D2,
+            format: DEPTH_STENCIL_FORMAT,
+            usage: TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let depth_view = view(device, &depth_texture);
+        Self {
+            width,
+            height,
+            samples,
+            effect_count,
+            color_texture,
+            color_view,
+            resolve_view,
+            output_texture,
+            output_view,
+            multisample_texture,
+            post_textures,
+            post_views,
+            depth_texture,
+            depth_view,
+        }
+    }
+
+    pub fn drawn_view(&self) -> &TextureView {
+        &self.color_view
+    }
+
+    pub fn post_output_view(&self, index: usize, effect_count: usize) -> &TextureView {
+        if index + 1 == effect_count {
+            &self.output_view
+        } else {
+            &self.post_views[index]
+        }
+    }
+}
+
+#[allow(dead_code)]
+pub fn _formats_are_plain() -> (TextureFormat, TextureFormat) {
+    (COLOR_FORMAT, DEPTH_STENCIL_FORMAT)
+}

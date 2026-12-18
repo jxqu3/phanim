@@ -73,6 +73,13 @@ class Matrix(VMobject):
         # Draw fills together
         self.draw_fills_together_if_disjoint()
 
+    def _snapshot_finish_shell(self, shell, mapping):
+        super()._snapshot_finish_shell(shell, mapping)
+        for attr in ["elements", "ellipses"]:
+            setattr(shell, attr, [
+                mapping.get(id(mob), mob) for mob in getattr(self, attr)
+            ])
+
     def copy(self, deep: bool = False):
         result = super().copy(deep)
         self_family = self.get_family()

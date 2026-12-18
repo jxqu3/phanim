@@ -65,8 +65,9 @@ cargo fmt --check
   It is 1405 lines, so find the method before you edit.
 - `phanimlib/__init__.py` re-exports the public API for `from phanimlib import
   *`. Export a new public class here.
-- `phanimlib/shaders/*.wgsl` are loaded at run time. The Python side lives in
-  `phanimlib/renderer/`. Change both together.
+- `phanimlib/shaders/*.wgsl` and `phanimlib/shaders/postprocess/*.wgsl` are
+  loaded at run time. The Python side lives in `phanimlib/renderer/` and the
+  Rust side in `crates/phanim-render/`. Change them together.
 - Package data is configured under `[tool.maturin] include` in `pyproject.toml`;
   it keeps `*.wgsl`, `*.yml` and the inserts inside the wheel and sdist.
 - `phanimlib/_engine/` holds backend selection and capability flags.
@@ -74,19 +75,30 @@ cargo fmt --check
   `color`, `shader_source` and `uniform_block`; they call Rust when the
   extension is present unless `PHANIM_ENGINE=python`. `_engine/layout.py`
   builds structured-dtype descriptors and shares WGSL layout code generation.
-  `field_lines` and `implicit_surface` resolve to Rust by default when the
-  extension is present; `PHANIM_ENGINE=python` forces the reference path.
-  `_engine/expr.py` lowers simple field functions to Rust IR and falls back
-  to callback evaluation for unsupported Python constructs. See `PLAN.md`
+  `_engine/geometry.py` wraps the phase 2D Rust geometry kernels (transforms,
+  bounds, f32 blending, interpolation, corners and path containment) and falls
+  back to Python when disabled. `_engine/import_engine.py` wraps the phase 2E
+  `phanim-import` Typst/LaTeX/SVG pipeline, structured shape records and caches.
+  `_engine/snapshot.py` wraps the phase 4 Rust snapshot store and compact
+  metadata shells. `field_lines`, `implicit_surface`, `import`, `renderer` and
+  `timeline` resolve to Rust by default when the extension is present;
+  `PHANIM_ENGINE=python` forces the reference path, including the Python wgpu
+  renderer, Python Typst/LaTeX/SVG import and Python timeline snapshots. `_engine/expr.py` lowers simple field functions to Rust IR and falls
+  back to callback evaluation for unsupported Python constructs. See `PLAN.md`
   for what is finished in each phase.
 - `crates/phanim-core/` is pure Rust with no Python or GPU dependency. It
-  holds shared math, bezier, color and layout modules (`math`, `bezier`,
-  `color`, `layout`, `error`), field-line tracing (`field_lines`), marching
-  cubes (`implicit`), and other shared numerics. `crates/phanim-expr/`
-  evaluates the expression IR; `crates/phanim-python/` holds the PyO3 bindings
-  for `phanimlib._phanim`, including shared NumPy array, error-mapping and
-  panic-guard helpers in `bridge.rs`. Its `extension-module` feature is
-  enabled by maturin, so plain `cargo test --workspace` needs no Python link.
+  holds shared math, bezier, color, geometry, layout and snapshot modules (`math`,
+  `bezier`, `color`, `geometry`, `layout`, `snapshot`, `error`), field-line tracing
+  (`field_lines`), marching cubes (`implicit`), and other shared numerics.
+  `crates/phanim-expr/` evaluates the expression IR; `crates/phanim-import/`
+  embeds the Typst compiler and SVG exporter, parses SVG paths/shapes/styles,
+  and runs the LaTeX/dvisvgm toolchain; `crates/phanim-render/` owns the wgpu
+  device, shader/pipeline caches, shared buffers, generic materials,
+  vector/surface passes, render targets, post-processing and readback;
+  `crates/phanim-python/` holds the PyO3 bindings for `phanimlib._phanim`,
+  including shared NumPy array, error-mapping and panic-guard helpers in
+  `bridge.rs`. Its `extension-module` feature is enabled by maturin, so plain
+  `cargo test --workspace` needs no Python link.
 - Shader or Python constant pairs must agree by hand. See `BUGS.md`, S-10.
 
 `STRUCTURE.md` has the full file map and a table of "where to make common
@@ -102,9 +114,9 @@ suite on three OSes, and the wheel matrix.
 uv run python -m unittest discover -s tests
 ```
 
-139 tests, about a minute on a development machine; golden render tests run
-only when a GPU adapter, recorded PNGs, and optional tools (Typst, LaTeX) are
-present. Sources:
+172 tests, about one to two minutes on a development machine; golden render and
+Rust renderer feature tests run only when a GPU adapter, recorded PNGs, and
+optional tools (Typst, LaTeX) are present. Sources:
 
 - `tests/test_timeline.py`
 - `tests/test_sounds.py`
@@ -116,7 +128,11 @@ present. Sources:
 - `tests/test_implicit_surface.py`
 - `tests/test_planet.py`, `tests/test_star.py`
 - `tests/test_typst.py`
+- `tests/test_geometry_rust.py`
+- `tests/test_import_rust.py`
+- `tests/test_timeline_rust.py`
 - `tests/test_style_postprocess_animation.py`
+- `tests/test_renderer_rust.py`
 - `tests/test_public_api.py` (fixture in `tests/fixtures/public_api.json`,
   regenerate with `tests/tools/record_public_api.py` only for deliberate API
   changes)
@@ -217,6 +233,33 @@ When new behaviour that is important to keep in mind for future changes is intro
 
 # Behavioural notes and side effects
 
+- Phase 4 timeline snapshots: `phanim-core::snapshot::SnapshotStore` interns
+  `data`/`uniforms` byte buffers by content, keeps an `Arc` canonical copy and
+  reference-counts it per snapshot; releasing a `SceneState` releases its
+  snapshot. `_engine/snapshot.py` builds metadata shells with `copy.copy` and
+  read-only `SnapshotArray` proxies; unchanged subtrees and buffers are reused
+  at subobject level, so a moving parent does not copy its static children's
+  arrays. `Mobject.become` detects snapshot proxies and copies bytes directly
+  into the live array (falling back to `set_data`/`set_uniforms` when the
+  layout differs). `Mobject.looks_identical` compares proxies with the Rust
+  store. Types declare snapshot behavior through `_snapshot_native_shell`,
+  `_snapshot_extra_equal` and `_snapshot_finish_shell`; custom subclasses that
+  override `copy` or `looks_identical` fall back to the generic Python copy
+  hook. `Mobject.become` also restores extra ndarray/scalar attributes and
+  `looks_identical` compares them, so custom subclass fields survive timeline
+  seeks. Internal updater/animation flags (`_has_updaters_in_family`,
+  `_has_time_based_updaters_in_family`, `updating_suspended`, `_is_animating`,
+  `skip_box_interpolation`) are excluded from that comparison to match the
+  reference dedup rules. Scene internals are split into controllers in
+  `phanimlib/scene/controllers.py`; `Scene` methods stay as public delegates.
+- Phase 2D geometry fast paths live in `Mobject._apply_affine_points`,
+  `VMobject.rotate`/`set_points_as_corners`, `StructuredArray.interpolate`,
+  `iterables.resize_with_interpolation` and `ColoredPencilStyle._make_hatches`.
+  They call `_engine/geometry.py` only when `core_enabled()` is true and return
+  `None` to keep the Python reference path otherwise. `looks_identical` uses
+  the Rust f32 array equality helper; bounds and transforms keep input dtype
+  behavior (float32 mobject data is converted through float64 for transforms
+  and cast back).
 - `ImplicitSurface` is a `Surface` whose shader resolution stays `(0, 0)`. That is
   the triangle-list mode of `surface_mesh.wgsl`: each record is one triangle
   corner and `verts_per_record = 1`. Its own sampling grid lives in
@@ -254,6 +297,18 @@ When new behaviour that is important to keep in mind for future changes is intro
   `timeline.finish_recording()`, so an animation still active when `construct`
   ends jumps to its final state. Timeline seeking relies on per-frame mobject
   snapshots, not on animation timers.
+- Rust import (`PHANIM_ENGINE` import subsystem) compiles Typst documents in
+  `phanim-import` with a 256-entry LRU cache, runs LaTeX/dvisvgm through
+  `std::process`, and parses SVG into structured records. The Rust SVG raw
+  path cache is keyed by the path string and approximation mode; the default
+  full cubic approximation matches `_svg_path_to_points`, while
+  `use_simple_quadratic_approx` (used by Pango `Text`) uses the single-quad
+  approximation per cubic. Generic SVG/Tex/Text paths round the previous cubic
+  point through float32 because VMobject data is stored in float32; Typst's fast
+  importer passes `vmobject_f32_points=False` and keeps float64 coordinates to
+  match its Python fast path. `_from_points` bypasses the subclass `path_obj`
+  path during initialization. `_engine/import_engine.py` returns `None` when
+  disabled, so Python fallbacks remain selectable.
 - Typst layout is cached in `_typst_layout(text, preamble)` as simplified SVG.
   `Typst` defaults `color` to `None`, so `#text(fill: ...)` in the Typst source
   is kept; an explicit `color` or `fill_color` overrides every fill. The SVG

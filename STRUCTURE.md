@@ -58,7 +58,7 @@ surfaces inside `construct()` can briefly delay preview generation.
 | `Cargo.toml` | Rust workspace manifest with shared package settings and lints. |
 | `Cargo.lock` | Exact Rust dependency versions. Commit it. |
 | `rust-toolchain.toml` | Pinned Rust toolchain (1.97.1) with rustfmt and clippy. |
-| `crates/` | Rust crates: `phanim-core` (`math`, `bezier`, `color`, `layout`, `error` plus field-line solvers and marching cubes), `phanim-expr` (expression IR evaluator), and `phanim-python` (PyO3 bindings for `phanimlib._phanim`, with shared error/panic/NumPy bridge helpers in `bridge.rs`). |
+| `crates/` | Rust crates: `phanim-core` (`math`, `bezier`, `color`, `geometry`, `layout`, `snapshot`, `error` plus field-line solvers and marching cubes), `phanim-expr` (expression IR evaluator), `phanim-import` (Typst/LaTeX compilation and SVG parsing), `phanim-render` (wgpu renderer, materials, shared buffers, surfaces, targets, post-processing and readback), and `phanim-python` (PyO3 bindings for `phanimlib._phanim`, with shared error/panic/NumPy bridge helpers in `bridge.rs`). |
 | `benchmarks/` | Benchmark scripts and `baseline_python.json` used to measure the Rust port. |
 | `LICENSE.md` | Project license. |
 | `logo/` | Logo-generation script and logo images used by project materials. |
@@ -81,16 +81,20 @@ surfaces inside `construct()` can briefly delay preview generation.
 | `phanimlib/extract_scene.py` | Finds scene classes in a loaded module, handles scene selection, and starts each selected scene. |
 | `phanimlib/event_keys.py` | Key names and modifier constants used by window event handling. |
 | `phanimlib/typing.py` | Shared type aliases for arrays, colors, selectors, and other engine types. |
-| `phanimlib/_engine/__init__.py` | Backend selection (`PHANIM_ENGINE`), capability flags, `core_enabled()`, `engine_info()`, and extension version lookup. `field_lines` and `implicit_surface` are enabled for Rust; phase 1 core helpers also use Rust unless `PHANIM_ENGINE=python`. |
+| `phanimlib/_engine/__init__.py` | Backend selection (`PHANIM_ENGINE`), capability flags, `core_enabled()`, `engine_info()`, and extension version lookup. `field_lines`, `implicit_surface`, `import`, `renderer` and `timeline` are enabled for Rust; phase 1 core helpers and phase 2D geometry kernels also use Rust unless `PHANIM_ENGINE=python`. |
 | `phanimlib/_engine/expr.py` | Lowers supported Python field functions into the Rust expression IR, with dynamic binding thunks and callback fallback. |
 | `phanimlib/_engine/field_lines.py` | Configures `FieldLinesState` and converts Rust trace arrays back to NumPy paths and magnitudes. |
+| `phanimlib/_engine/geometry.py` | Wrappers for the Rust vectorized geometry kernels (affine transforms, bounds, f32 blending, interpolation, corner handles and path containment), with `None` fallback to Python. |
+| `phanimlib/_engine/import_engine.py` | Wrappers for the Rust Typst/LaTeX/SVG import pipeline: compiled documents/SVGs, structured shape records, raw path cache, SVG simplification and TeX template parsing. |
 | `phanimlib/_engine/layout.py` | Builds structured-array layout descriptors from NumPy dtypes and generates WGSL data-layout constants and uniform-block members through `LayoutSpec` when Rust is enabled. |
+| `phanimlib/_engine/snapshot.py` | Phase 4 timeline snapshots: captures `data`/`uniforms` buffers into the Rust snapshot store, builds compact metadata shells with read-only `SnapshotArray` views, and restores blobs directly into live mobject arrays. Returns the Python reference path when disabled. |
 
 #### `phanimlib/scene/`: scene lifecycle and timeline
 
 | File | Purpose |
 | --- | --- |
-| `scene/scene.py` | Core `Scene` class: construct/play/wait/play_bg, add/remove mobjects, camera helpers, zones, slides, reload handling, sound placement, themes, and per-frame updates. Start here for changes to scene behavior. |
+| `scene/scene.py` | Core `Scene` class and public thin delegates: construct/play/wait/play_bg, add/remove mobjects, camera helpers, zones, slides, reload handling, sound placement, themes, and per-frame updates. Internals live in `scene/controllers.py`; start here for public behavior or in the controller for its details. |
+| `scene/controllers.py` | Small Scene controllers: `SceneRuntime` (background animations and play/wait/play_bg), `TimelineController` (transport and slides), `CameraController` (moves, follow handles, keyframes), `ZoneManager` (zones/subzones) and `SoundTrack`. |
 | `scene/interactive_scene.py` | Interactive scene subclass and controls for camera and user interaction. |
 | `scene/timeline.py` | Timeline frames, segments and slide markers, state snapshots, seeking, playback transport, live preview catch-up, and synchronization with preview audio. |
 | `scene/zone.py` | Zone and Subzone groups, their `play()` shorthand, nested subzone creation and placement, and camera-facing direction behavior. |
@@ -126,7 +130,7 @@ that animations and updaters can change.
 | `mobject/style.py` | Reusable style modifiers, including Drawn, Cartoon, Colored Pencil, and fragment-shader styles, plus ordered `Theme` composition and live parameter updates for animation. |
 | `mobject/frame.py` | Screen-sized rectangles and fade overlays. |
 | `mobject/interactive.py` | Mobjects designed for interactive scene use. |
-| `mobject/svg/svg_mobject.py` | Imports SVG files or strings into vector mobjects; this is also the SVG bridge used by Typst and LaTeX. |
+| `mobject/svg/svg_mobject.py` | Imports SVG files or strings into vector mobjects; this is also the SVG bridge used by Typst, LaTeX and Pango `Text`, using Rust structured records when the import engine is enabled. |
 | `mobject/svg/string_mobject.py` | Base class for text-like objects that retain source strings and support selecting pieces. |
 | `mobject/svg/tex_mobject.py` | `Tex` and `TexText` construction, LaTeX formatting, and selection/color helpers. |
 | `mobject/svg/typst_mobject.py` | `Typst` and `MathTypst`, which compile Typst markup/math into SVG-backed mobjects. |
@@ -181,8 +185,9 @@ implement those hooks or compose existing animations.
 
 | File | Purpose |
 | --- | --- |
-| `renderer/renderer.py` | High-level renderer coordinating drawing passes and GPU resources. |
-| `renderer/gpu.py` | GPU device, render passes, textures, and command submission. |
+| `renderer/renderer.py` | Python reference renderer coordinating drawing passes and GPU resources (selected by `PHANIM_ENGINE=python`). |
+| `renderer/rust_backend.py` | Facade from `Camera` to the Rust `phanim-render` engine: material registration, display-list packets, textures, effects and readback wrappers. |
+| `renderer/gpu.py` | Python reference GPU device, render passes, textures, and command submission. |
 | `renderer/drawing.py` | Converts mobject families into draw calls and geometry buffers. |
 | `renderer/pipeline.py` | GPU render-pipeline and shader-state setup. |
 | `renderer/material.py` | Material properties passed to shaders. |
@@ -278,7 +283,10 @@ with the Python-side bind groups.
 | `tests/test_camera_follow.py` | `Scene.camera_follow`: approach animation, distance, following, stopping, and timeline restore. |
 | `tests/test_implicit_surface.py` | `ImplicitSurface` extraction, winding, watertightness, level changes, empty fields, and mesh cache. |
 | `tests/test_planet.py`, `tests/test_star.py` | Planet and Star uniform animation and shader-state checks. |
-| `tests/test_typst.py` | Typst import, color, cache, and height checks. |
+| `tests/test_typst.py` | Typst import, color, cache, height, and Rust/Python differential checks. |
+| `tests/test_geometry_rust.py` | Differential checks for Rust transforms, bounds, corner paths, interpolation and colored-pencil hatching. |
+| `tests/test_import_rust.py` | Differential checks for Rust Typst, LaTeX, Text and SVG import: points, styles, transforms, cache and errors. |
+| `tests/test_timeline_rust.py` | Phase 4 timeline differential and snapshot tests: record/seek parity, branch recording, slides, effect state, custom subclasses, snapshot dedupe and memory payload. |
 | `tests/test_style_postprocess_animation.py` | Live style parameter updates, effect setters, and timeline restoration of style and effect parameters. |
 | `tests/test_public_api.py` | Compares the public API snapshot against `tests/fixtures/public_api.json`. Regenerate with `tests/tools/record_public_api.py` only for deliberate changes. |
 | `tests/test_engine_info.py` | Extension binding and `phanimlib._engine` backend selection checks. |

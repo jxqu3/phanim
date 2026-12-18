@@ -73,6 +73,32 @@ class TypstTests(unittest.TestCase):
                 self.assertEqual(a.get_stroke_color(), b.get_stroke_color())
                 self.assertEqual(a.get_stroke_width(), b.get_stroke_width())
 
+    def test_rust_engine_matches_python_import(self):
+        import os
+        from unittest.mock import patch
+
+        from phanimlib.mobject.svg import svg_mobject, typst_mobject
+        from phanimlib.mobject.svg.typst_mobject import MathTypst
+        from phanimlib.utils.typst_file_writing import typst_to_svg
+
+        def build(engine):
+            svg_mobject.SVG_HASH_TO_MOB_MAP.clear()
+            svg_mobject.PATH_TO_POINTS.clear()
+            svg_mobject.RAW_PATH_TO_POINTS.clear()
+            typst_mobject._typst_layout.cache_clear()
+            typst_to_svg.cache_clear()
+            with patch.dict(os.environ, {"PHANIM_ENGINE": engine}):
+                return MathTypst("sum_(k=1)^n k = (n(n+1))/2", font_size=48)
+
+        rust = build("rust")
+        reference = build("python")
+        self.assertEqual(len(rust.submobjects), len(reference.submobjects))
+        self.assertAlmostEqual(rust.get_height(), reference.get_height(), places=4)
+        self.assertAlmostEqual(rust.get_width(), reference.get_width(), places=4)
+        for a, b in zip(rust.submobjects, reference.submobjects):
+            self.assertEqual(a.get_num_points(), b.get_num_points())
+            self.assertLess(float(abs((a.get_center() - b.get_center()).max())), 1e-4)
+
     def test_mathtypst_builds_glyphs_and_explicit_height_does_not_crash(self):
         from phanimlib.mobject.svg.typst_mobject import MathTypst, Typst
 

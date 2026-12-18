@@ -65,6 +65,19 @@ if TYPE_CHECKING:
     UpdateFunction = Union[TimeBasedUpdater, NonTimeUpdater]
 
 
+_SNAPSHOT_SKIP_ATTRS = frozenset({
+    "data", "uniforms", "submobjects", "family", "parents", "updaters",
+    "target", "saved_state", "bounding_box", "textures",
+    "pointlike_uniform_keys", "shader_file", "texture_filter",
+    "depth_test", "shader_code_replacements", "shader_code_target",
+    "_needs_new_bounding_box", "_applied_style_modifiers",
+    "_shader_style_slots", "_shader_style_owners",
+    "_is_style_decoration", "_style_modifier_ref",
+    "_has_updaters_in_family", "_has_time_based_updaters_in_family",
+    "updating_suspended", "_is_animating", "skip_box_interpolation",
+})
+
+
 class Mobject(object):
     """
     Mathematical Object
@@ -254,6 +267,57 @@ class Mobject(object):
             mob.data[:] = mob.data[::-1]
         return self
 
+    def _apply_affine_points(
+        self,
+        matrix: np.ndarray,
+        offset: np.ndarray,
+        about_point: Vect3 | None = None,
+        about_edge: Vect3 = ORIGIN,
+        works_on_bounding_box: bool = False,
+    ) -> Self | None:
+        """Apply an affine map through the Rust geometry kernel.
+
+        Returns None when the kernel is unavailable or an array is outside the
+        float64 fast path, so the caller keeps the Python reference path.
+        """
+        from phanimlib._engine import geometry
+
+        if not geometry.enabled():
+            return None
+        if about_point is None and about_edge is not None:
+            about_point = self.get_bounding_box_point(about_edge)
+        matrix = np.asarray(matrix, dtype=np.float64)
+        offset = np.asarray(offset, dtype=np.float64)
+        about = None if about_point is None else np.asarray(about_point, dtype=np.float64)
+
+        def moved(points: np.ndarray) -> np.ndarray:
+            transformed = geometry.transform_points(points, matrix, offset, about)
+            if transformed is not None:
+                return transformed
+            points = np.asarray(points, dtype=np.float64)
+            if about is not None:
+                points = points - about
+            return np.dot(points, matrix.T) + offset + (about if about is not None else 0.0)
+
+        for mob in self.get_family():
+            box = mob.get_bounding_box() if works_on_bounding_box else None
+            if mob.has_points():
+                for key in mob.pointlike_data_keys:
+                    mob.data[key] = moved(mob.data[key])
+            for key in mob.pointlike_uniform_keys:
+                mob.uniforms.apply(key, moved)
+            if box is not None:
+                corners = moved(box[::2].copy())
+                box[0], box[2] = corners.min(0), corners.max(0)
+                box[1] = (box[0] + box[2]) / 2
+
+        if not works_on_bounding_box:
+            self.refresh_bounding_box(recurse_down=True)
+        else:
+            for parent in self.parents:
+                parent.refresh_bounding_box()
+        return self
+
     def apply_points_function(
         self,
         func: Callable[[np.ndarray], np.ndarray],
@@ -335,12 +399,17 @@ class Mobject(object):
         ])
         if len(all_points) == 0:
             return np.zeros((3, self.dim))
-        else:
-            # Lower left and upper right corners
-            mins = all_points.min(0)
-            maxs = all_points.max(0)
+        from phanimlib._engine import geometry
+        result = geometry.bounds(all_points)
+        if result is not None:
+            mins, maxs = result
             mids = (mins + maxs) / 2
             return np.array([mins, mids, maxs])
+        # Lower left and upper right corners
+        mins = all_points.min(0)
+        maxs = all_points.max(0)
+        mids = (mins + maxs) / 2
+        return np.array([mins, mids, maxs])
 
     def refresh_bounding_box(
         self,
@@ -614,6 +683,48 @@ class Mobject(object):
 
     # Copying and serialization
 
+    # Snapshot protocol hooks. Types that keep extra state in Python or need
+    # special handling during a snapshot copy override these.
+    _snapshot_native_shell = True
+
+    def _snapshot_extra_equal(self, snapshot_mob: Mobject) -> bool:
+        """Whether Python-only state matches a previous snapshot shell."""
+        if not isinstance(snapshot_mob, Mobject):
+            return False
+
+        def extra_values(mob):
+            values = {}
+            for attr, value in mob.__dict__.items():
+                if attr in _SNAPSHOT_SKIP_ATTRS:
+                    continue
+                if isinstance(value, np.ndarray) or isinstance(
+                    value, (str, int, float, bool, type(None))
+                ):
+                    values[attr] = value
+            return values
+
+        left = extra_values(self)
+        right = extra_values(snapshot_mob)
+        if left.keys() != right.keys():
+            return False
+        for attr, left_value in left.items():
+            right_value = right[attr]
+            if isinstance(left_value, np.ndarray):
+                if not isinstance(right_value, np.ndarray):
+                    return False
+                if left_value.dtype != right_value.dtype:
+                    return False
+                if left_value.shape != right_value.shape:
+                    return False
+                if not np.array_equal(left_value, right_value):
+                    return False
+            elif left_value != right_value:
+                return False
+        return True
+
+    def _snapshot_finish_shell(self, shell: Mobject, mapping: dict[int, Mobject]) -> None:
+        """Finish type-specific snapshot shell fields after the tree is linked."""
+
     @staticmethod
     def stash_mobject_pointers(func: Callable[..., T]) -> Callable[..., T]:
         @wraps(func)
@@ -709,9 +820,19 @@ class Mobject(object):
         self.align_family(mobject)
         family1 = self.get_family()
         family2 = mobject.get_family()
+        from phanimlib._engine import snapshot as snapshot_engine
+
         for sm1, sm2 in zip(family1, family2):
-            sm1.set_data(sm2.data)
-            sm1.set_uniforms(sm2.uniforms)
+            if getattr(sm2.data, "_snapshot_blob_id", None) is not None:
+                if not snapshot_engine.restore_data(sm1, sm2.data):
+                    sm1.set_data(sm2.data)
+            else:
+                sm1.set_data(sm2.data)
+            if getattr(sm2.uniforms, "_snapshot_blob_id", None) is not None:
+                if not snapshot_engine.restore_uniforms(sm1, sm2.uniforms):
+                    sm1.set_uniforms(sm2.uniforms)
+            else:
+                sm1.set_uniforms(sm2.uniforms)
             sm1.bounding_box[:] = sm2.bounding_box
             sm1.pointlike_uniform_keys = sm2.pointlike_uniform_keys
             sm1.shader_file = sm2.shader_file
@@ -737,6 +858,24 @@ class Mobject(object):
                 del sm1._shader_style_owners
             if getattr(sm2, "_is_style_decoration", False):
                 sm1._is_style_decoration = True
+            # Restore extra Python state captured by copy(): ndarray attributes
+            # and simple immutable values (custom subclasses rely on these for
+            # timeline snapshots and restore).
+            for attr, value in sm2.__dict__.items():
+                if attr in _SNAPSHOT_SKIP_ATTRS:
+                    continue
+                if isinstance(value, np.ndarray):
+                    current = getattr(sm1, attr, None)
+                    if (
+                        isinstance(current, np.ndarray)
+                        and current.shape == value.shape
+                        and current.dtype == value.dtype
+                    ):
+                        current[...] = value
+                    else:
+                        setattr(sm1, attr, value.copy())
+                elif isinstance(value, (str, int, float, bool, type(None))):
+                    setattr(sm1, attr, value)
         # Make sure named family members carry over
         for attr, value in list(mobject.__dict__.items()):
             if isinstance(value, Mobject) and value in family2:
@@ -746,20 +885,39 @@ class Mobject(object):
         return self
 
     def looks_identical(self, mobject: Mobject) -> bool:
+        if not self._snapshot_extra_equal(mobject):
+            return False
         fam1 = self.family_members_with_points()
         fam2 = mobject.family_members_with_points()
         if len(fam1) != len(fam2):
             return False
+        from phanimlib._engine import geometry
         for m1, m2 in zip(fam1, fam2):
             if m1.get_num_points() != m2.get_num_points():
                 return False
             if not m1.data.dtype == m2.data.dtype:
                 return False
-            if not np.array_equal(m1.data.floats, m2.data.floats):
+            from phanimlib._engine import snapshot as snapshot_engine
+
+            data_blob = getattr(m2.data, "_snapshot_blob_id", None)
+            if data_blob is not None and snapshot_engine.enabled():
+                equal = snapshot_engine.blob_equals(data_blob, m1.data.bytes)
+            else:
+                equal = geometry.arrays_equal_f32(m1.data.floats, m2.data.floats)
+                if equal is None:
+                    equal = np.array_equal(m1.data.floats, m2.data.floats)
+            if not equal:
                 return False
             if not m1.uniforms.array.dtype == m2.uniforms.array.dtype:
                 return False
-            if not np.array_equal(m1.uniforms.floats, m2.uniforms.floats):
+            uniform_blob = getattr(m2.uniforms, "_snapshot_blob_id", None)
+            if uniform_blob is not None and snapshot_engine.enabled():
+                equal = snapshot_engine.blob_equals(uniform_blob, m1.uniforms.bytes)
+            else:
+                equal = geometry.arrays_equal_f32(m1.uniforms.floats, m2.uniforms.floats)
+                if equal is None:
+                    equal = np.array_equal(m1.uniforms.floats, m2.uniforms.floats)
+            if not equal:
                 return False
         return True
 
@@ -934,6 +1092,14 @@ class Mobject(object):
     # Transforming operations
 
     def shift(self, vector: Vect3) -> Self:
+        from phanimlib._engine import geometry
+        if geometry.enabled():
+            matrix = np.eye(self.dim)
+            offset = np.asarray(vector, dtype=np.float64)
+            if len(offset) == self.dim and self._apply_affine_points(
+                matrix, offset, about_edge=None, works_on_bounding_box=True,
+            ) is not None:
+                return self
         self.apply_points_function(
             lambda points: points + vector,
             about_edge=None,
@@ -961,6 +1127,26 @@ class Mobject(object):
             scale_factor = max(scale_factor, min_scale_factor)
         else:
             scale_factor = np.array(scale_factor).clip(min=min_scale_factor)
+        from phanimlib._engine import geometry
+        if geometry.enabled():
+            factor = np.ones(self.dim)
+            raw = np.asarray(scale_factor, dtype=np.float64)
+            if raw.ndim == 0:
+                factor *= float(raw)
+            elif raw.shape == (self.dim,):
+                factor = raw
+            else:
+                factor = None
+            if factor is not None and self._apply_affine_points(
+                np.diag(factor),
+                np.zeros(self.dim),
+                about_point=about_point,
+                about_edge=about_edge,
+                works_on_bounding_box=True,
+            ) is not None:
+                for mob in self.get_family():
+                    mob._handle_scale_side_effects(scale_factor)
+                return self
         self.apply_points_function(
             lambda points: scale_factor * points,
             about_point=about_point,
@@ -994,6 +1180,18 @@ class Mobject(object):
         **kwargs
     ) -> Self:
         rot_matrix_T = rotation_matrix_transpose(angle, axis)
+        from phanimlib._engine import geometry
+        if geometry.enabled() and kwargs.keys() <= {"about_edge", "works_on_bounding_box"}:
+            about_edge = kwargs.get("about_edge", ORIGIN)
+            works = kwargs.get("works_on_bounding_box", False)
+            if self._apply_affine_points(
+                np.asarray(rot_matrix_T, dtype=np.float64).T,
+                np.zeros(self.dim),
+                about_point=about_point,
+                about_edge=about_edge,
+                works_on_bounding_box=works,
+            ) is not None:
+                return self
         self.apply_points_function(
             lambda points: np.dot(points, rot_matrix_T),
             about_point,
@@ -1033,6 +1231,16 @@ class Mobject(object):
         full_matrix = np.identity(self.dim)
         matrix = np.array(matrix)
         full_matrix[:matrix.shape[0], :matrix.shape[1]] = matrix
+        from phanimlib._engine import geometry
+        if geometry.enabled() and kwargs.keys() <= {"about_point", "about_edge", "works_on_bounding_box"}:
+            if self._apply_affine_points(
+                full_matrix,
+                np.zeros(self.dim),
+                about_point=kwargs.get("about_point"),
+                about_edge=kwargs.get("about_edge", ORIGIN),
+                works_on_bounding_box=kwargs.get("works_on_bounding_box", False),
+            ) is not None:
+                return self
         self.apply_points_function(
             lambda points: np.dot(points, full_matrix.T),
             **kwargs

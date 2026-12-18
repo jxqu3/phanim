@@ -1,0 +1,412 @@
+"""Python facade over the Rust wgpu renderer.
+
+The public ``Camera`` keeps its state and frame uniforms in Python (for the
+timeline and for API compatibility), and sends a compact display list to the
+Rust engine each frame. The Rust engine owns the GPU device, pipelines, shared
+buffers, bind groups, render bundles, targets, post-processing and readback.
+"""
+
+from __future__ import annotations
+
+import json
+
+import numpy as np
+
+from phanimlib._engine.layout import describe_layout
+from phanimlib.renderer.drawing import SurfaceDrawing, VDrawing
+from phanimlib.renderer.texture import ImageFile, LayeredPixels
+from phanimlib.utils.directories import get_shader_dir
+
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from typing import Any, Iterable
+    from phanimlib.camera.camera import Camera
+    from phanimlib.mobject.mobject import Mobject
+
+
+class _DrawingInfo:
+    """Compatibility view for ``camera.renderer.drawings[mobj]``."""
+
+    def __init__(self, native: Any, uid: int):
+        self._native = native
+        self._uid = uid
+
+    def _info(self) -> tuple[bool, int]:
+        info = self._native.drawing_info(self._uid)
+        if info is None:
+            return (False, 0)
+        return (bool(info[0]), int(info[1]))
+
+    @property
+    def ordered(self) -> bool:
+        return self._info()[0]
+
+    @property
+    def order_count(self) -> int:
+        return self._info()[1]
+
+
+class RustEngineRenderer:
+    """Display-list and resource bridge between ``Camera`` and ``phanim-render``."""
+
+    def __init__(self, camera: Camera):
+        from phanimlib import _phanim
+
+        self.camera = camera
+        self.native = _phanim.RustRenderer(
+            get_shader_dir(), bool(getattr(camera, "bundle_draws", True))
+        )
+        self._next_id = 1
+        self._next_material = 1
+        self._ids: dict[Any, int] = {}
+        self._material_keys: dict[Any, str] = {}
+        self._material_by_uid: dict[int, tuple[str, type, Any, Any]] = {}
+        self._sent_states: dict[int, tuple[str, int, int]] = {}
+        self._infos: dict[int, _DrawingInfo] = {}
+        self._resolved_cache: list[tuple[Mobject, type, int, bool]] | None = None
+        self._resolved_tops: tuple[Any, ...] = ()
+        self._resolved_families: list[list[Any]] = []
+        self._textures_sent: dict[str, tuple[int, int, int, int]] = {}
+        self._image_cache: dict[str, tuple[int, int, np.ndarray]] = {}
+        self.drawings: dict[Any, _DrawingInfo] = {}
+        self._active_drawing_ids: dict[str, int] = {}
+
+    # -- lifecycle hooks -------------------------------------------------
+
+    def drop_images(self) -> None:
+        self.native.drop_images()
+        self._textures_sent.clear()
+        self._image_cache.clear()
+
+    def new_generation(self) -> None:
+        self.native.new_generation()
+        # Materials may be rebuilt from edited shader files; drop the Python
+        # key table so the next frame registers fresh descriptors. The Rust
+        # shader cache reuses unchanged modules and pipelines.
+        self._material_keys.clear()
+        self._material_by_uid.clear()
+        self._sent_states.clear()
+        self._resolved_cache = None
+
+    def clear_surface_cache(self) -> None:
+        self.native.clear_surface_cache()
+
+    # -- readback --------------------------------------------------------
+
+    def get_frame_bytes(self) -> bytes:
+        return bytes(self.native.get_frame_bytes())
+
+    def create_readback_ring(self, width: int, height: int, behind: int) -> int:
+        return int(self.native.create_readback_ring(width, height, behind))
+
+    def readback_send(self, ring_id: int) -> bytes | None:
+        return self.native.readback_send(ring_id)
+
+    def readback_drain(self, ring_id: int) -> list[bytes]:
+        return [bytes(frame) for frame in self.native.readback_drain(ring_id)]
+
+    def drop_readback_ring(self, ring_id: int) -> None:
+        self.native.drop_readback_ring(ring_id)
+
+    # -- materials -------------------------------------------------------
+
+    @staticmethod
+    def _drawing_kind(drawing_class: type) -> str:
+        if issubclass(drawing_class, VDrawing):
+            return "vector"
+        if issubclass(drawing_class, SurfaceDrawing):
+            return "surface"
+        return "generic"
+
+    def _material_for(self, mobject: Mobject, drawing_class: type, uid: int) -> str:
+        cached = self._material_by_uid.get(uid)
+        if (
+            cached is not None
+            and cached[1] is drawing_class
+            and cached[2] is mobject.shader_code_replacements
+            and cached[3] is mobject.shader_file
+        ):
+            return cached[0]
+        key = drawing_class.key(mobject)
+        existing = self._material_keys.get(key)
+        if existing is not None:
+            self._material_by_uid[uid] = (
+                existing,
+                drawing_class,
+                mobject.shader_code_replacements,
+                mobject.shader_file,
+            )
+            return existing
+        material_key = f"m{self._next_material}"
+        self._next_material += 1
+
+        data_descriptor = describe_layout(mobject.data.dtype)
+        uniform_descriptor = describe_layout(mobject.uniforms.dtype)
+        texture_names = tuple(str(name) for name in mobject.textures)
+        texture_kinds = tuple(src.kind() for src in mobject.textures.values())
+        modules = [
+            (
+                str(name),
+                str(filename),
+                [(str(old), str(new)) for old, new in replacements.items()],
+            )
+            for name, filename, replacements in drawing_class.module_specs(mobject)
+        ]
+        self.native.register_material(
+            material_key,
+            self._drawing_kind(drawing_class),
+            int(mobject.verts_per_record),
+            int(mobject.data.dtype.itemsize),
+            int(mobject.uniforms.dtype.itemsize),
+            json.dumps(data_descriptor, separators=(",", ":")),
+            json.dumps(uniform_descriptor, separators=(",", ":")),
+            list(texture_names),
+            list(texture_kinds),
+            bool(getattr(drawing_class, "merges", False)),
+            int(getattr(drawing_class, "records_between", 0)),
+            modules,
+        )
+        self._material_keys[key] = material_key
+        self._material_by_uid[uid] = (
+            material_key,
+            drawing_class,
+            mobject.shader_code_replacements,
+            mobject.shader_file,
+        )
+        return material_key
+
+    # -- textures --------------------------------------------------------
+
+    def _describe_texture(
+        self, source: Any, uid: int, name: str
+    ) -> tuple[str, str, int, int, int, int, np.ndarray | None]:
+        if isinstance(source, ImageFile):
+            cached = self._image_cache.get(source.path)
+            if cached is None:
+                from PIL import Image
+
+                image = Image.open(source.path).convert("RGBA")
+                pixels = np.asarray(image, dtype=np.uint8)
+                cached = (int(image.width), int(image.height), pixels)
+                self._image_cache[source.path] = cached
+            width, height, pixels = cached
+            return (
+                f"shared:image:{source.path}",
+                "2d",
+                1,
+                width,
+                height,
+                1,
+                pixels,
+            )
+        if isinstance(source, LayeredPixels):
+            layers = np.asarray(source.layers)
+            if layers.ndim == 3:
+                layers = layers[np.newaxis]
+            count, height, width = (int(v) for v in layers.shape[:3])
+            kind = source.kind()
+            version = int(getattr(source, "version", 0)) + 1
+            key = source.sharing_key()
+            if key is not None:
+                texture_key = f"shared:layers:{key!r}"
+            else:
+                texture_key = f"unique:{uid}:{name}"
+            pixels = np.ascontiguousarray(layers, dtype=np.uint8).reshape(-1)
+            return (texture_key, kind, version, width, height, count, pixels)
+        # A custom source that exposes its pixels directly.
+        if hasattr(source, "path"):
+            return self._describe_texture(ImageFile(source.path), uid, name)
+        raise TypeError(
+            f"Texture source {type(source).__name__} is not supported by the Rust renderer"
+        )
+
+    def _texture_inputs(
+        self,
+        mobject: Mobject,
+        uid: int,
+        pending_textures: dict[str, tuple[int, int, int, int]],
+    ) -> list[tuple]:
+        if not mobject.textures:
+            return []
+        entries = []
+        for name, source in mobject.textures.items():
+            key, kind, version, width, height, layers, pixels = self._describe_texture(
+                source, uid, str(name)
+            )
+            signature = (version, width, height, layers)
+            last = pending_textures.get(key, self._textures_sent.get(key))
+            payload = None
+            if pixels is not None and last != signature:
+                payload = np.ascontiguousarray(pixels).reshape(-1)
+                pending_textures[key] = signature
+            entries.append((key, kind, version, width, height, layers, payload))
+        return entries
+
+    # -- effects and frames ---------------------------------------------
+
+    def _effects(self) -> list[tuple]:
+        from phanimlib.renderer.postprocess import Bloom, ShaderPostProcessingEffect
+
+        effects: list[tuple] = []
+        for effect in self.camera.post_processing_effects:
+            if isinstance(effect, Bloom):
+                effects.append((
+                    "bloom",
+                    float(effect.intensity),
+                    float(effect.threshold),
+                    float(effect.radius),
+                    int(effect.resolution_scale),
+                ))
+            elif isinstance(effect, ShaderPostProcessingEffect) or hasattr(
+                effect, "wgsl_code"
+            ):
+                params = tuple(float(value) for value in np.asarray(effect.params).reshape(4))
+                effects.append((
+                    "shader",
+                    str(effect.wgsl_code),
+                    str(getattr(effect, "helper_functions", "")),
+                    params,
+                ))
+            else:
+                raise TypeError(
+                    f"Post-processing effect {type(effect).__name__} cannot be run by the Rust renderer"
+                )
+        return effects
+
+    def _resolve(self, mobjects: Iterable[Mobject]) -> list[tuple[Mobject, type, int, bool]]:
+        tops = mobjects if isinstance(mobjects, tuple) else tuple(mobjects)
+        cached = self._resolved_cache
+        if (
+            cached is not None
+            and len(tops) == len(self._resolved_tops)
+            and all(
+                top is self._resolved_tops[index]
+                and top.get_family() is self._resolved_families[index]
+                for index, top in enumerate(tops)
+            )
+        ):
+            return cached
+        held = self._ids
+        self._ids = {}
+        resolved: list[tuple[Mobject, type, int, bool]] = []
+        families: list[list[Any]] = []
+        for mobject in tops:
+            family = mobject.get_family()
+            families.append(family)
+            for mob in family:
+                drawing_class = mob.drawing_class
+                uid = held.get(mob)
+                if uid is None:
+                    uid = self._next_id
+                    self._next_id += 1
+                self._ids[mob] = uid
+                resolved.append((mob, drawing_class, uid, drawing_class.draws(mob)))
+        self._resolved_cache = resolved
+        self._resolved_tops = tops
+        self._resolved_families = families
+        return resolved
+
+    def draw(self, mobjects: Iterable[Mobject], attachments: Any = None) -> None:
+        camera = self.camera
+        resolved = self._resolve(mobjects)
+        active: list[tuple[Mobject, type, int, bool]] = []
+        ascending = True
+        previous_z = 0.0
+        for entry in resolved:
+            mob = entry[0]
+            if not entry[3] or len(mob.data) == 0:
+                continue
+            z = float(mob.z_index)
+            if z < previous_z:
+                ascending = False
+            previous_z = z
+            active.append(entry)
+        if not ascending:
+            active.sort(key=lambda entry: entry[0].z_index)
+
+        draws = []
+        pending_states: dict[int, tuple[str, int, int]] = {}
+        pending_textures: dict[str, tuple[int, int, int, int]] = {}
+        active_mobs: dict[Any, _DrawingInfo] = {}
+        sent_states = self._sent_states
+        materials_by_uid = self._material_by_uid
+        infos = self._infos
+        for mob, drawing_class, uid, _ in active:
+            cached = materials_by_uid.get(uid)
+            if (
+                cached is not None
+                and cached[1] is drawing_class
+                and cached[2] is mob.shader_code_replacements
+                and cached[3] is mob.shader_file
+            ):
+                material_key = cached[0]
+            else:
+                material_key = self._material_for(mob, drawing_class, uid)
+            data_version = mob.data.version
+            uniform_version = mob.uniforms.version
+            last = sent_states.get(uid)
+            force = last is None or last[0] != material_key
+            send_data = force or last[1] != data_version
+            send_uniforms = force or last[2] != uniform_version
+            data = mob.data.bytes if send_data else None
+            uniforms = mob.uniforms.bytes if send_uniforms else None
+            textures = self._texture_inputs(mob, uid, pending_textures) if mob.textures else ()
+            fill_group = getattr(mob, "fill_group", None)
+            draws.append((
+                uid,
+                material_key,
+                data,
+                data_version,
+                uniforms,
+                uniform_version,
+                bool(mob.depth_test),
+                bool(getattr(mob, "stroke_behind", False)),
+                None if fill_group is None else id(fill_group),
+                bool(getattr(mob, "sort_to_camera", False)),
+                float(mob.z_index),
+                mob.texture_filter,
+                textures,
+            ))
+            pending_states[uid] = (material_key, data_version, uniform_version)
+            info = infos.get(uid)
+            if info is None:
+                info = _DrawingInfo(self.native, uid)
+                infos[uid] = info
+            active_mobs[mob] = info
+
+        width, height = camera.pixel_shape
+        frame_uniforms = camera.gpu.frame_uniforms.bytes
+        self.native.render_frame(
+            int(width),
+            int(height),
+            int(camera.gpu.samples),
+            tuple(float(value) for value in camera.background_rgba),
+            frame_uniforms,
+            self._effects(),
+            draws,
+            bool(camera.bundle_draws),
+            bool(camera.draw_together),
+        )
+
+        # Commit only after the frame succeeded.
+        self._sent_states = pending_states
+        self._textures_sent.update(pending_textures)
+        if len(self._textures_sent) > 4096:
+            active_keys = {
+                key
+                for key in self._textures_sent
+                if not key.startswith("unique:") or key.split(":", 2)[1] in {
+                    str(uid) for uid in pending_states
+                }
+            }
+            self._textures_sent = {
+                key: value
+                for key, value in self._textures_sent.items()
+                if key in active_keys
+            }
+        self.drawings = active_mobs
+        if len(self._infos) > 4096:
+            self._infos = {
+                uid: info for uid, info in self._infos.items() if uid in pending_states
+            }

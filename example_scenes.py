@@ -803,7 +803,7 @@ class StylesExample(Scene):
         self.set_theme(Theme(cartoon))
         title2 = Text("Cartoon style", font_size=30, fill_color=WHITE, stroke_color=BLACK).next_to(shapes2, UP)
         self.add(title2)
-        
+
         self.set_theme(None)
 
         self.play(ShowCreation(shapes), ShowCreation(shapes2), run_time=2.5)
@@ -845,7 +845,7 @@ class SpaceShowcase(ThreeDScene):
         self.add_bloom(threshold=0.3, intensity=1.5, radius=8)
         self.camera_face([0, 0, 0], direction=OUT+UP)
         planet = Planet(radius=0.3, seed=0.0).shift(OUT * 2.5)
-        
+
         planet.rotate(20 * DEG, RIGHT)
 
         star = Star(
@@ -854,7 +854,7 @@ class SpaceShowcase(ThreeDScene):
                     seed=0.4,
                 )
 
-        
+
         title = Text("SpaceShowcase", font_size=48, color=WHITE).to_edge(UP)
         self.play(FadeIn(title), ShowCreation(planet), ShowCreation(star), run_time=1.5)
         self.play_bg(
@@ -897,7 +897,7 @@ class SpaceShowcase(ThreeDScene):
             .set_night_lights(0.35),
             run_time=2,
         )
-        
+
         self.camera_follow(star, distance=3.2, run_time=1.5, animate=True, direction=None)
         self.play(
             star.animate.set_temperature(12000.0).set_activity(0.45),
@@ -1059,10 +1059,10 @@ class FieldLinesExample(Scene):
         field_lines = FieldLines(
             dipole,
             axes,
-            density=0.6,
+            density=1,
             step_size=0.1,
             color_by_magnitude=True,
-            arrow_spacing=1.5,
+            arrow_spacing=2.5,
             stroke_width=2.0,
         )
         field_lines.add_updater(lambda mob: mob.refresh())
@@ -1271,7 +1271,7 @@ class ZonesAndSubzones(ThreeDScene):
         self.go_to_zone("zone1")
         self.wait(2)
 
-        
+
 
 class TypstStress(Scene):
     """Stress test for Typst rendering"""

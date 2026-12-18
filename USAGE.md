@@ -50,7 +50,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --check
 ```
 
-`PHANIM_ENGINE` selects the engine backend (`auto`, `python` or `rust`). With the extension built, phase 1 core math, bezier, color and layout helpers use Rust by default, and `field_lines` and `implicit_surface` use Rust by default; the remaining subsystems stay on Python until their phase gates. Set `PHANIM_ENGINE=python` to use the reference path for comparison. `phanimlib._engine.engine_info()` shows the active engines and available capabilities, and `phanimlib._engine.core_enabled()` reports whether the shared core wrappers use Rust.
+`PHANIM_ENGINE` selects the engine backend (`auto`, `python` or `rust`). With the extension built, phase 1 core math, bezier, color and layout helpers, the vectorized geometry kernels, `field_lines`, `implicit_surface`, the phase 2E Typst/LaTeX/SVG import pipeline, the phase 3 wgpu `renderer` and the phase 4 timeline snapshot backend use Rust by default; window still stays on Python until its phase gate. Set `PHANIM_ENGINE=python` to use the Python reference renderer and paths for comparison. `phanimlib._engine.engine_info()` shows the active engines and available capabilities, and `phanimlib._engine.core_enabled()` reports whether the shared core wrappers use Rust.
 
 You can replace `example_scenes.py OpeningManimExample` with the path to your scene file and the scene class name. To see all command-line options, add `--help`.
 

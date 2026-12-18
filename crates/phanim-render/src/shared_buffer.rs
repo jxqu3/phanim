@@ -1,0 +1,205 @@
+//! Shared GPU buffers packed per frame with dynamic offsets.
+
+use std::num::NonZeroU64;
+
+use wgpu::{
+    BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindingResource, Buffer,
+    BufferBinding, BufferUsages, Device, Queue,
+};
+
+pub struct SharedBuffer {
+    pub layout: BindGroupLayout,
+    pub usage: BufferUsages,
+    pub alignment: u64,
+    pub window: u64,
+    pub widest: u64,
+    pub first_capacity: u64,
+    pub used: u64,
+    pub capacity: u64,
+    pub blocks: Vec<u8>,
+    pub buffer: Option<Buffer>,
+    pub bind_group: Option<BindGroup>,
+    pub dirty_start: Option<usize>,
+    pub dirty_end: usize,
+    window_changed_since_last_bind: bool,
+}
+
+impl SharedBuffer {
+    pub fn new(
+        layout: BindGroupLayout,
+        usage: BufferUsages,
+        alignment: u64,
+        first_capacity: u64,
+    ) -> Self {
+        Self {
+            layout,
+            usage: usage | BufferUsages::COPY_DST,
+            alignment,
+            window: alignment.max(1),
+            widest: 0,
+            first_capacity: first_capacity.max(1),
+            used: 0,
+            capacity: 0,
+            blocks: Vec::new(),
+            buffer: None,
+            bind_group: None,
+            dirty_start: None,
+            dirty_end: 0,
+            window_changed_since_last_bind: false,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.used = 0;
+        self.widest = 0;
+    }
+
+    fn make_bindings(&mut self, device: &Device) -> bool {
+        let Some(buffer) = self.buffer.as_ref() else {
+            return false;
+        };
+        let size = NonZeroU64::new(self.window.max(1));
+        let bind_group = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("phanim shared buffer"),
+            layout: &self.layout,
+            entries: &[BindGroupEntry {
+                binding: 0,
+                resource: BindingResource::Buffer(BufferBinding {
+                    buffer,
+                    offset: 0,
+                    size,
+                }),
+            }],
+        });
+        let changed = self.bind_group.is_none() || self.window_changed_since_last_bind;
+        self.bind_group = Some(bind_group);
+        self.window_changed_since_last_bind = false;
+        changed
+    }
+
+    /// Claim a stretch of this frame. Returns the offset and whether bind groups changed.
+    pub fn claim(&mut self, device: &Device, nbytes: u64) -> (u64, bool) {
+        let alignment = self.alignment.max(1);
+        let remainder = nbytes % alignment;
+        let stretch = nbytes
+            + if remainder == 0 {
+                0
+            } else {
+                alignment - remainder
+            };
+        let offset = self.used;
+        self.used += stretch;
+        if stretch > self.widest {
+            self.widest = stretch;
+        }
+        let mut wider = false;
+        if stretch > self.window {
+            self.window = stretch;
+            wider = true;
+            self.window_changed_since_last_bind = true;
+        }
+        let needed = self.used + self.window;
+        let grew = self.grow_to(device, needed);
+        if grew {
+            self.window_changed_since_last_bind = true;
+        }
+        let rebind = grew || wider;
+        (offset, rebind)
+    }
+
+    fn grow_to(&mut self, device: &Device, needed: u64) -> bool {
+        let mut capacity = self.capacity.max(self.first_capacity);
+        while capacity < needed {
+            capacity = capacity.saturating_mul(2);
+        }
+        if capacity == self.capacity {
+            return false;
+        }
+        let mut blocks = vec![0u8; capacity as usize];
+        let copy_len = self.blocks.len().min(blocks.len());
+        blocks[..copy_len].copy_from_slice(&self.blocks[..copy_len]);
+        self.capacity = capacity;
+        self.blocks = blocks;
+        self.buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("phanim shared buffer"),
+            size: capacity,
+            usage: self.usage,
+            mapped_at_creation: false,
+        }));
+        self.dirty_start = Some(0);
+        self.dirty_end = (self.used as usize)
+            .max(self.dirty_end)
+            .min(capacity as usize);
+        true
+    }
+
+    pub fn put(&mut self, offset: u64, source: &[u8], record_size: usize, repeats: usize) {
+        let start = offset as usize;
+        let end = start + source.len();
+        if end > self.blocks.len() {
+            return;
+        }
+        self.blocks[start..end].copy_from_slice(source);
+        let mut written_end = end;
+        if repeats > 0 && record_size > 0 && source.len() >= record_size {
+            let last = &source[source.len() - record_size..];
+            let mut at = end;
+            for _ in 0..repeats {
+                if at + record_size > self.blocks.len() {
+                    break;
+                }
+                self.blocks[at..at + record_size].copy_from_slice(last);
+                at += record_size;
+            }
+            written_end = at;
+        }
+        self.dirty_start = Some(match self.dirty_start {
+            Some(existing) => existing.min(start),
+            None => start,
+        });
+        if written_end > self.dirty_end {
+            self.dirty_end = written_end;
+        }
+    }
+
+    pub fn upload(&mut self, queue: &Queue, device: &Device) -> bool {
+        let mut rebind = false;
+        if let (Some(start), Some(buffer)) = (self.dirty_start, self.buffer.as_ref()) {
+            let end = self.dirty_end.min(self.blocks.len());
+            if start < end {
+                queue.write_buffer(buffer, start as u64, &self.blocks[start..end]);
+            }
+            self.dirty_start = None;
+            self.dirty_end = 0;
+        }
+        if self.widest != 0 {
+            let window = self.widest.max(self.alignment.max(1));
+            if window < self.window {
+                self.window = window;
+                self.window_changed_since_last_bind = true;
+                rebind = true;
+            }
+        }
+        if self.window_changed_since_last_bind || self.bind_group.is_none() {
+            self.make_bindings(device);
+            rebind = true;
+        }
+        rebind
+    }
+
+    pub fn matching_claims(&self) -> Vec<bool> {
+        let window = self.window as usize;
+        if window == 0 {
+            return Vec::new();
+        }
+        let used = self.used as usize;
+        let count = used / window;
+        let mut same = vec![false; count];
+        for (index, slot) in same.iter_mut().enumerate().skip(1) {
+            let a = &self.blocks[(index - 1) * window..index * window];
+            let b = &self.blocks[index * window..(index + 1) * window];
+            *slot = a == b;
+        }
+        same
+    }
+}

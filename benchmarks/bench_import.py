@@ -14,23 +14,38 @@ if str(ROOT) not in sys.path:
 
 def clear_typst_caches():
     try:
-        from phanimlib.mobject.svg.svg_mobject import RAW_PATH_TO_POINTS
-        from phanimlib.mobject.svg.typst_mobject import _typst_layout
+        from phanimlib import _phanim
+        from phanimlib.mobject.svg.svg_mobject import (
+            RAW_PATH_TO_POINTS,
+            SVG_HASH_TO_MOB_MAP,
+        )
+        from phanimlib.mobject.svg.typst_mobject import _typst_layout, _typst_scale_factor
         from phanimlib.utils.typst_file_writing import typst_to_svg
 
         typst_to_svg.cache_clear()
         _typst_layout.cache_clear()
+        _typst_scale_factor.cache_clear()
         RAW_PATH_TO_POINTS.clear()
+        SVG_HASH_TO_MOB_MAP.clear()
+        _phanim.import_typst_clear_cache()
+        _phanim.import_clear_raw_path_cache()
     except Exception:
         pass
 
 
 def clear_svg_caches():
     try:
-        from phanimlib.mobject.svg.svg_mobject import PATH_TO_POINTS, RAW_PATH_TO_POINTS
+        from phanimlib import _phanim
+        from phanimlib.mobject.svg.svg_mobject import (
+            PATH_TO_POINTS,
+            RAW_PATH_TO_POINTS,
+            SVG_HASH_TO_MOB_MAP,
+        )
 
         PATH_TO_POINTS.clear()
         RAW_PATH_TO_POINTS.clear()
+        SVG_HASH_TO_MOB_MAP.clear()
+        _phanim.import_clear_raw_path_cache()
     except Exception:
         pass
 
@@ -65,6 +80,23 @@ def run() -> dict:
                 lambda: (clear_typst_caches(), MathTypst("sum_(k=1)^n k")),
                 repeats=2,
                 warmup=0,
+            )
+            clear_typst_caches()
+            results["typst_glyph_heavy_cold_ms"] = measure(
+                lambda: (
+                    clear_typst_caches(),
+                    MathTypst("integral_0^infinity e^(-x^2) dif x = sqrt(pi)/2", font_size=48),
+                ),
+                repeats=2,
+                warmup=0,
+            )
+            MathTypst("integral_0^infinity e^(-x^2) dif x = sqrt(pi)/2", font_size=48)
+            results["typst_glyph_heavy_cached_ms"] = measure(
+                lambda: MathTypst(
+                    "integral_0^infinity e^(-x^2) dif x = sqrt(pi)/2", font_size=48
+                ),
+                repeats=3,
+                warmup=1,
             )
         except Exception as error:
             results["typst_error"] = str(error)
@@ -102,6 +134,19 @@ def run() -> dict:
             Tex(r"x^2 + y^2 = r^2")
             results["latex_cached_ms"] = measure(
                 lambda: Tex(r"x^2 + y^2 = r^2"), repeats=3, warmup=1
+            )
+            from phanimlib.mobject.svg.svg_mobject import SVG_HASH_TO_MOB_MAP
+
+            clear_typst_caches()
+            SVG_HASH_TO_MOB_MAP.clear()
+            results["latex_glyph_heavy_cold_ms"] = measure(
+                lambda: (
+                    latex_to_svg.cache_clear(),
+                    SVG_HASH_TO_MOB_MAP.clear(),
+                    Tex(r"e^{i\pi} + \int_0^\infty e^{-x^2} dx = \frac{\sqrt{\pi}}{2}"),
+                ),
+                repeats=1,
+                warmup=0,
             )
         except Exception as error:
             results["latex_error"] = str(error)

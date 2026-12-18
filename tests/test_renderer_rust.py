@@ -1,0 +1,361 @@
+"""Feature tests for the Rust wgpu renderer.
+
+These tests need a GPU adapter and are skipped when none is available. The
+renderer must resolve to the Rust backend (the default after phase 3, or with
+``PHANIM_ENGINE=rust``).
+"""
+
+from __future__ import annotations
+
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+TESTS = Path(__file__).parent
+for entry in (TESTS, TESTS / "tools"):
+    if str(entry) not in sys.path:
+        sys.path.insert(0, str(entry))
+
+import parity  # noqa: E402
+from phanimlib import (  # noqa: E402
+    BLUE,
+    RED,
+    TEAL,
+    WHITE,
+    YELLOW,
+    Camera,
+    Circle,
+    ImageMobject,
+    Mobject,
+    Planet,
+    ShaderStyle,
+    SpaceSkybox,
+    Square,
+    Star,
+    Surface,
+    Torus,
+    VideoMobject,
+)
+from phanimlib._engine import subsystem_engine  # noqa: E402
+from phanimlib.camera.camera import FrameStream  # noqa: E402
+from phanimlib.renderer.postprocess import (  # noqa: E402
+    Bloom,
+    ShaderPostProcessingEffect,
+)
+
+HAS_GPU = parity.gpu_available()
+
+CUSTOM_SHADER = """
+#INSERT mobject_uniforms.wgsl
+#INSERT frame_uniforms.wgsl
+#INSERT read_data.wgsl
+#INSERT project_point.wgsl
+#INSERT quad_corners.wgsl
+#INSERT clip_test.wgsl
+
+struct VertexOutput {
+    @builtin(position) position: vec4f,
+    @location(0) clip_distances: vec4f,
+    @location(1) color: vec4f,
+}
+
+@vertex
+fn vs_main(@builtin(vertex_index) index: u32) -> VertexOutput {
+    var out: VertexOutput;
+    if (index >= VERTS_PER_QUAD) {
+        out.position = vec4f(0.0, 0.0, 0.0, 1.0);
+        out.clip_distances = vec4f(0.0);
+        out.color = vec4f(0.0);
+        return out;
+    }
+    let corner = quad_corner(index);
+    let projection = project_point(read_vec3(corner, DATA_OFFSET_point));
+    out.position = projection.position;
+    out.clip_distances = projection.clip_distances;
+    out.color = read_vec4(corner, DATA_OFFSET_rgba);
+    return out;
+}
+
+@fragment
+fn fs_main(in: VertexOutput) -> @location(0) vec4f {
+    clip_test(in.clip_distances);
+    return in.color;
+}
+"""
+
+
+class CustomQuad(Mobject):
+    shader_file = ""
+    verts_per_record = 6
+    data_dtype = np.dtype([
+        ("point", np.float32, (3,)),
+        ("rgba", np.float32, (4,)),
+    ])
+
+    def init_data(self) -> None:
+        super().init_data(length=4)
+        self.data["point"] = [
+            [-1.0, 1.0, 0.0],
+            [-1.0, -1.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [1.0, -1.0, 0.0],
+        ]
+        self.data["rgba"] = (1.0, 0.2, 0.1, 1.0)
+
+    def init_points(self) -> None:
+        pass
+
+    def init_colors(self) -> None:
+        pass
+
+
+def frame(camera: Camera, *mobjects: Mobject) -> np.ndarray:
+    camera.capture(*mobjects)
+    return np.asarray(camera.get_image().convert("RGB"), dtype=np.int16).copy()
+
+
+class Sink:
+    def __init__(self):
+        self.frames: list[bytes] = []
+
+    def write(self, data) -> None:
+        self.frames.append(bytes(data))
+
+
+@unittest.skipUnless(HAS_GPU, "no GPU adapter available")
+class RustRendererTests(unittest.TestCase):
+    def setUp(self):
+        if subsystem_engine("renderer") != "rust":
+            self.skipTest("Rust renderer is not the active renderer")
+
+    def test_bundling_and_merging_match_plain_drawing(self):
+        def render_scene(bundle: bool, together: bool) -> np.ndarray:
+            camera = Camera(
+                resolution=(64, 48),
+                bundle_draws=bundle,
+                draw_together=together,
+            )
+            square = Square(side_length=1.5, fill_color=RED, fill_opacity=1)
+            square.set_stroke(WHITE, 3)
+            image = None
+            # More than the bundle settling frames, moving each frame so the
+            # cached bundle is invalidated and rebuilt.
+            for _ in range(5):
+                square.shift(0.08 * np.array([1.0, 0.0, 0.0]))
+                image = frame(camera, square)
+            return image
+
+        bundled = render_scene(True, True)
+        plain = render_scene(True, False)
+        unbundled = render_scene(False, True)
+        for name, image in (("no-merging", plain), ("no-bundling", unbundled)):
+            ok, report = parity.frames_close(bundled, image, max_tolerance=4 / 255.0)
+            self.assertTrue(ok, f"{name} differs: {report}")
+
+    def test_msaa_samples(self):
+        shape = Circle(radius=1.4, fill_color=BLUE, fill_opacity=1, stroke_width=0)
+        single = frame(Camera(resolution=(64, 64), samples=1), shape)
+        multi = frame(Camera(resolution=(64, 64), samples=4), shape)
+        self.assertGreater(int(single.max()), 0)
+        self.assertGreater(int(multi.max()), 0)
+        # The interior agrees; an MSAA edge may differ from a single sample.
+        self.assertEqual(single[32, 32].tolist(), multi[32, 32].tolist())
+        self.assertFalse(np.array_equal(single, multi))
+
+    def test_resize_and_at_output_resolution(self):
+        camera = Camera(resolution=(48, 32))
+        first = frame(camera, Square(fill_color=RED, fill_opacity=1))
+        self.assertEqual(first.shape, (32, 48, 3))
+        camera.default_pixel_shape = (80, 50)
+        camera.resize_target()
+        second = frame(camera, Square(fill_color=RED, fill_opacity=1))
+        self.assertEqual(camera.get_pixel_shape(), (80, 50))
+        self.assertEqual(second.shape, (50, 80, 3))
+        self.assertEqual(len(camera.get_frame_bytes()), 80 * 50 * 4)
+        with camera.at_output_resolution():
+            inside = frame(camera, Square(fill_color=RED, fill_opacity=1))
+            self.assertEqual(inside.shape, (50, 80, 3))
+
+    def test_custom_mobject_dtype_and_shader(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            shader_path = Path(temporary) / "custom_quad.wgsl"
+            shader_path.write_text(CUSTOM_SHADER, encoding="utf-8")
+            custom = CustomQuad()
+            custom.shader_file = str(shader_path)
+            camera = Camera(resolution=(64, 64))
+            image = frame(camera, custom)
+        center = image[32, 32]
+        self.assertGreater(int(center[0]), 200)
+        self.assertLess(int(center[1]), 100)
+        self.assertLess(int(center[2]), 100)
+        self.assertEqual(image[0, 0].tolist(), [0, 0, 0])
+
+    def test_style_snippet_applies_and_can_change(self):
+        circle = Circle(radius=1.6, fill_color=BLUE, fill_opacity=1, stroke_width=0)
+        camera = Camera(resolution=(64, 64))
+        before = frame(camera, circle)
+        self.assertGreater(int(before[32, 32, 2]), int(before[32, 32, 0]))
+        style = ShaderStyle(
+            "color = vec4f(1.0, 0.0, 0.0, color.a);",
+            stage="fragment",
+            target="fill",
+        )
+        style.apply(circle)
+        after = frame(camera, circle)
+        self.assertGreater(int(after[32, 32, 0]), 200)
+        self.assertLess(int(after[32, 32, 2]), 80)
+
+    def test_planet_star_and_skybox(self):
+        camera = Camera(resolution=(80, 60))
+        camera.frame.reorient(15, 70)
+        scene = []
+        planet = Planet(radius=0.8, seed=0.0).shift(np.array([-1.3, 0.0, 0.0]))
+        star = Star(radius=0.6, temperature=5200.0, seed=0.4).shift(
+            np.array([1.3, 0.0, 0.0])
+        )
+        scene = frame(camera, planet, star)
+        self.assertGreater(float(scene.std()), 1.0)
+        self.assertGreater(int(scene.max()), 30)
+
+        sky_camera = Camera(resolution=(80, 60))
+        sky_camera.frame.reorient(20, 70)
+        skybox = SpaceSkybox(star_density=0.7, nebula_strength=0.5, twinkle=0.1)
+        dome = Circle(radius=1.0, fill_color=TEAL, fill_opacity=1, stroke_width=0)
+        sky = frame(sky_camera, skybox, dome)
+        self.assertGreater(float(sky.mean()), 1.0)
+
+    def test_image_and_video_textures(self):
+        try:
+            import av
+        except ImportError:
+            self.skipTest("PyAV is not installed")
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temporary:
+            directory = Path(temporary)
+            image_path = directory / "checker.png"
+            pixels = np.zeros((16, 16, 3), dtype=np.uint8)
+            rows, cols = np.indices((16, 16))
+            pixels[..., 0] = 255 * ((rows // 4 + cols // 4) % 2)
+            pixels[..., 1] = 255 * (rows / 15)
+            pixels[..., 2] = 255 * (cols / 15)
+            Image.fromarray(pixels).save(image_path)
+            image_camera = Camera(resolution=(64, 64))
+            picture_mob = ImageMobject(str(image_path), height=2.5)
+            picture = frame(image_camera, picture_mob)
+            picture_mob.image.close()
+            self.assertGreater(int(picture.max()), 100)
+
+            video_path = directory / "clip.mov"
+            with av.open(str(video_path), mode="w") as container:
+                stream = container.add_stream("qtrle", rate=12)
+                stream.width = 16
+                stream.height = 16
+                stream.pix_fmt = "rgb24"
+                for color in ((255, 0, 0), (0, 255, 0)):
+                    frame_pixels = np.empty((16, 16, 3), dtype=np.uint8)
+                    frame_pixels[..., 0] = color[0]
+                    frame_pixels[..., 1] = color[1]
+                    frame_pixels[..., 2] = color[2]
+                    video_frame = av.VideoFrame.from_ndarray(frame_pixels, format="rgb24")
+                    container.mux(stream.encode(video_frame))
+                container.mux(stream.encode())
+            from phanimlib.mobject.types.video_mobject import VideoSource
+
+            try:
+                video = VideoMobject(str(video_path), height=2.5, preload=True)
+                video_camera = Camera(resolution=(64, 64))
+                video.set_frame(0)
+                first = frame(video_camera, video)
+                video.set_frame(1)
+                second = frame(video_camera, video)
+                self.assertGreater(int(first[..., 0].mean()), int(first[..., 1].mean()))
+                self.assertGreater(int(second[..., 1].mean()), int(second[..., 0].mean()))
+            finally:
+                VideoSource.clear()
+
+    def test_bloom_and_shader_postprocessing(self):
+        circle = Circle(radius=1.5, fill_color=WHITE, fill_opacity=1, stroke_width=0)
+        camera = Camera(resolution=(80, 64))
+        plain = frame(camera, circle)
+        bloom = Bloom(intensity=1.0, threshold=0.1, radius=2)
+        camera.add_post_processing_effect(bloom)
+        bloomed = frame(camera, circle)
+        self.assertGreater(int(np.abs(bloomed - plain).max()), 0)
+        invert = ShaderPostProcessingEffect(
+            "color = vec4f(vec3f(1.0) - color.rgb, color.a);",
+        )
+        camera.add_post_processing_effect(invert)
+        inverted = frame(camera, circle)
+        self.assertGreater(int(np.abs(inverted - bloomed).max()), 20)
+        camera.remove_post_processing_effect(invert)
+        camera.remove_post_processing_effect(bloom)
+        restored = frame(camera, circle)
+        ok, report = parity.frames_close(plain, restored, max_tolerance=4 / 255.0)
+        self.assertTrue(ok, f"removing effects did not restore frame: {report}")
+
+    def test_readback_ring_preserves_frames_and_row_padding(self):
+        camera = Camera(resolution=(65, 40))
+        dot = Square(side_length=1.2, fill_color=RED, fill_opacity=1).set_stroke(WHITE, 2)
+        sink = Sink()
+        stream = FrameStream(camera, sink, behind=1)
+        expected = []
+        for step in range(3):
+            dot.shift(0.2 * np.array([1.0, 0.0, 0.0]))
+            camera.capture(dot)
+            expected.append(bytes(camera.get_frame_bytes()))
+            stream.send()
+        stream.drain()
+        self.assertEqual(len(sink.frames), 3)
+        for index, (actual, wanted) in enumerate(zip(sink.frames, expected)):
+            self.assertEqual(actual, wanted, f"frame {index} changed in readback")
+        self.assertEqual(len(sink.frames[0]), 65 * 40 * 4)
+
+    def test_transparency_sorting_and_drawing_info(self):
+        torus = Torus(
+            u_range=(0.0, 2 * np.pi),
+            v_range=(0.0, 2 * np.pi),
+            r1=2.0,
+            r2=0.8,
+            resolution=(17, 17),
+        )
+        torus.set_color(BLUE, opacity=0.4)
+        other = Torus(
+            u_range=(np.pi, np.pi + 2 * np.pi),
+            v_range=(np.pi, np.pi + 2 * np.pi),
+            r1=2.0,
+            r2=0.8,
+            resolution=(17, 17),
+        )
+        other.set_color(BLUE, opacity=0.4)
+        camera = Camera(resolution=(72, 60))
+        camera.frame.reorient(30, 70)
+        first = frame(camera, torus)
+        second = frame(camera, other)
+        self.assertGreater(int(first.max()), 0)
+        ok, report = parity.frames_close(first, second, max_tolerance=12 / 255.0, bad_fraction=0.03)
+        self.assertTrue(ok, f"see-through torus depends on winding: {report}")
+
+        mesh = Surface()
+        mesh.set_resolution((0, 0))
+        corners = []
+        for index in range(12):
+            angle = 2 * np.pi * index / 12
+            step = 2 * np.pi / 12
+            corners += [
+                np.array([2 * np.cos(angle), 2 * np.sin(angle), -1.0]),
+                np.array([2 * np.cos(angle + step), 2 * np.sin(angle + step), 1.0]),
+                np.array([0.4 * np.cos(angle), 0.4 * np.sin(angle), 1.0]),
+            ]
+        mesh.set_points(np.array(corners))
+        mesh.set_color(TEAL, opacity=0.45)
+        frame(camera, mesh)
+        drawing = camera.renderer.drawings[mesh]
+        self.assertTrue(drawing.ordered)
+        self.assertEqual(drawing.order_count, len(mesh.data))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,16 +1,33 @@
 # Plan: Rewrite the Phanim engine in Rust
 
-Status: **approved; phase 0 complete; phase 1 complete; phase 2 in
-progress.** Phase 1 (shared Rust math, bezier, color and layout modules;
+Status: **approved; phase 0 complete; phase 1 complete; phase 2
+complete; phase 3 complete; phase 4 complete.** Phase 1 (shared Rust math, bezier, color and layout modules;
 NumPy/PyO3 bridge with error mapping and panic guards; Python wrappers with
 Python fallback and shared layout descriptors) is implemented and tested
 against the Python/SciPy/colour references within 1e-9. Phase 2A
 (expression compiler), 2B (FieldLines tracing via persistent Rust state and
 Python facade; line/arrow writes are still Python) and 2C (ImplicitSurface
 sampling, marching cubes and mesh-key parity) are implemented and checked
-locally against the Python reference. The phase 2 bindings now share the
-phase 1 core error/panic bridge and math/bezier/color wrappers. Phase 2D and
-2E are not started, so the phase 2 gate is not passed yet. Phase 0 local gate checks
+locally against the Python reference. Phase 2D (vectorized geometry kernels,
+transforms, bounds, interpolation and colored-pencil hatching) and 2E
+(Typst, LaTeX and SVG import in `phanim-import`) are implemented and pass
+differential tests against the Python path; the local phase 2 gate passed and
+import resolves to Rust by default. The phase 2 bindings share the phase 1 core
+error/panic bridge and math/bezier/color wrappers. Phase 3 (Rust wgpu
+renderer in `phanim-render`, PyO3 bindings, Python `RustEngineRenderer` facade,
+camera capture/preview/readback, postprocess WGSL files, Rust feature tests)
+is implemented; its local gate passed with all golden scenes, the 139 existing
+tests plus 10 new Rust renderer tests, `tests/readback.py`,
+`tests/surface_order.py`, `tests/preview_window.py`, and renderer benchmarks
+improving over the Python baseline. The default renderer is now Rust;
+`PHANIM_ENGINE=python` keeps the Python reference renderer selectable. Phase 4
+(Rust snapshot store in `phanim-core::snapshot`, PyO3 bindings, compact snapshot
+shells in `_engine/snapshot.py`, per-type state hooks, and `Scene` controllers
+for runtime, timeline, camera, zones and sound) is implemented; the local gate
+passed with 172 tests under both engines, timeline differential tests, and
+benchmark gains (seek restore 1.14 ms vs 3.85 ms baseline, static snapshot
+payload 27.5 KB vs 443.6 KB for 11 frames). The timeline subsystem now
+resolves to Rust by default. Phase 0 local gate checks
 passed earlier (full test suite, extension import, `cargo test`,
 `cargo fmt --check`, `cargo clippy`, local wheel and sdist build, recorded
 golden PNGs, baseline benchmarks). CI workflows were added but have not run on
@@ -842,6 +859,13 @@ existing scenes; preview and `-w` movie render work; `PHANIM_ENGINE=rust`
 renderer passes tests; perf improves on text-heavy/moving scenes; old Python
 renderer stays selectable until gate passes, then default flips.
 
+Gate 3 status: **passed locally.** Golden scenes match, `-w` readback and
+preview window checks pass, `PHANIM_ENGINE=rust` passes the test suite, the
+renderer capability is enabled for `auto`, and benchmarks beat
+`benchmarks/baseline_python.json` (text-heavy 1.09 ms vs 1.30 ms baseline,
+moving 0.39 ms vs 0.65 ms baseline). The Python renderer remains available via
+`PHANIM_ENGINE=python`.
+
 ---
 
 ### Phase 4 — Timeline, snapshot and state backend
@@ -911,6 +935,20 @@ Steps:
 Gate 4: timeline tests and differential tests pass; seek output matches
 freshly built frames; memory/CPU benchmark improvements recorded; default
 flips to Rust snapshot backend.
+
+Gate 4 status: **passed locally.** The Rust snapshot store owns canonical
+`data` and `uniforms` byte buffers with content dedupe and reference-counted
+release. `SceneState` keeps its `time`, `num_plays`, `mobjects_to_copies` and
+`effect_states` interface, and snapshot shells are read-only `SnapshotArray`
+views whose blobs `Mobject.become` restores directly. Custom subclasses keep
+their extra ndarray/scalar attributes and fall back to the generic Python copy
+hook when they override `copy` or `looks_identical`. Seek output matches the
+Python reference in differential tests, and timeline resolves to Rust by
+default; `PHANIM_ENGINE=python` keeps the reference path. Benchmarks on the
+local machine: `seek_restore_ms` 1.14 ms vs 3.85 ms, `seek_end_ms` 1.18 ms vs
+3.78 ms, static-heavy snapshot payload 27.5 KB (2501 bytes/frame) vs 443.6 KB
+(40326 bytes/frame). Record-state stayed close (2.08 ms vs 2.26 ms) because
+metadata shells still run through Python.
 
 ---
 

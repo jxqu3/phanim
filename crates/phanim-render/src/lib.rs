@@ -1,0 +1,22 @@
+//! Rust renderer for phanim, built on wgpu.
+
+pub mod material;
+pub mod pipeline;
+pub mod postprocess;
+pub mod readback;
+pub mod renderer;
+pub mod resources;
+pub mod shader;
+pub mod shared_buffer;
+pub mod surface;
+pub mod targets;
+
+pub use material::*;
+pub use pipeline::*;
+pub use postprocess::*;
+pub use readback::*;
+pub use renderer::*;
+pub use resources::*;
+pub use shader::*;
+pub use shared_buffer::*;
+pub use targets::*;

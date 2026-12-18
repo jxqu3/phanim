@@ -73,6 +73,7 @@ features = ["extension-module"]
 include = [
     "phanimlib/*.yml",
     "phanimlib/shaders/*.wgsl",
+    "phanimlib/shaders/postprocess/*.wgsl",
     "phanimlib/shaders/inserts/*.wgsl",
     "phanimlib/shaders/inserts/NOTE.md",
 ]

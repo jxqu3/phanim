@@ -59,6 +59,11 @@ def suspend_preview_audio_during_typst_work():
 @lru_cache(maxsize=256)
 def typst_to_svg(source: str) -> str:
     """Compile an in-memory Typst document and return its SVG source."""
+    from phanimlib._engine import import_engine
+
+    rust_svg = import_engine.typst_svg(source)
+    if rust_svg is not None:
+        return rust_svg
     with _compiler_lock:
         result = _get_typst_compiler().compile(
             input=source.encode("utf-8"),
@@ -110,6 +115,11 @@ def simplify_typst_svg(svg: str) -> str:
     A definition the importer would read as ordinary geometry goes too, and
     nothing else does: a document's own paths are kept.
     """
+    from phanimlib._engine import import_engine
+
+    rust_simplified = import_engine.simplify_typst_svg(svg)
+    if rust_simplified is not None:
+        return rust_simplified
     root = ET.fromstring(svg)
 
     def tag_name(element):

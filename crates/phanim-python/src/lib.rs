@@ -23,11 +23,19 @@ mod expr;
 #[cfg(feature = "extension-module")]
 mod field_lines;
 #[cfg(feature = "extension-module")]
+mod geometry;
+#[cfg(feature = "extension-module")]
 mod implicit;
+#[cfg(feature = "extension-module")]
+mod import;
 #[cfg(feature = "extension-module")]
 mod layout;
 #[cfg(feature = "extension-module")]
 mod python;
+#[cfg(feature = "extension-module")]
+mod renderer;
+#[cfg(feature = "extension-module")]
+mod snapshot;
 
 #[cfg(test)]
 mod tests {

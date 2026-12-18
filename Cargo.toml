@@ -3,6 +3,8 @@ resolver = "3"
 members = [
     "crates/phanim-core",
     "crates/phanim-expr",
+    "crates/phanim-import",
+    "crates/phanim-render",
     "crates/phanim-python",
 ]
 

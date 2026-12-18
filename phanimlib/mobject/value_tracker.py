@@ -67,6 +67,13 @@ class ValueTracker(Mobject):
         self.value = mobject.value.copy()
         return self
 
+    def _snapshot_extra_equal(self, snapshot_mob: Mobject) -> bool:
+        return (
+            isinstance(snapshot_mob, ValueTracker)
+            and np.array_equal(self.value, snapshot_mob.value)
+            and super()._snapshot_extra_equal(snapshot_mob)
+        )
+
     def looks_identical(self, mobject: Mobject) -> bool:
         return (
             isinstance(mobject, ValueTracker)

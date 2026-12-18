@@ -33,6 +33,15 @@ def get_tex_config(template: str = "") -> tuple[str, str]:
     Returns a compiler and preamble to use for rendering LaTeX
     """
     template = template or manim_config.tex.template
+    from phanimlib._engine import import_engine
+
+    if import_engine.enabled():
+        template_path = os.path.join(get_manim_dir(), "phanimlib", "tex_templates.yml")
+        with open(template_path, encoding="utf-8") as tex_templates_file:
+            yaml_text = tex_templates_file.read()
+        config = import_engine.tex_template(yaml_text, template)
+        if config is not None:
+            return config[0], config[1]
     config = get_tex_template_config(template)
     return config["compiler"], config["preamble"]
 
@@ -101,6 +110,17 @@ def full_tex_to_svg(full_tex: str, compiler: str = "latex", message: str = ""):
     # Use the custom LaTeX cache directory from the config
     temp_dir = Path(manim_config.directories.latex_cache)
     temp_dir.mkdir(exist_ok=True)  # Create the directory if it does not already exist
+
+    from phanimlib._engine import import_engine
+
+    if import_engine.enabled():
+        try:
+            result = import_engine.latex_to_svg(full_tex, compiler, str(temp_dir))
+        except Exception as error:
+            raise LatexError(str(error)) from error
+        if message:
+            print(" " * len(message), end="\r")
+        return result
 
     # Define paths for the intermediate TeX and DVI files
     tex_path = temp_dir / "working.tex"

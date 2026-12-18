@@ -35,6 +35,11 @@ from phanimlib.mobject.svg.text_mobject import Text
 from phanimlib.mobject.style import Theme
 from phanimlib.mobject.types.vectorized_mobject import VGroup
 from phanimlib.mobject.types.vectorized_mobject import VMobject
+from phanimlib.scene.controllers import CameraController as _CameraController
+from phanimlib.scene.controllers import SceneRuntime as _SceneRuntime
+from phanimlib.scene.controllers import SoundTrack as _SoundTrack
+from phanimlib.scene.controllers import TimelineController as _TimelineController
+from phanimlib.scene.controllers import ZoneManager as _ZoneManager
 from phanimlib.scene.scene_file_writer import SceneFileWriter
 from phanimlib.scene.timeline import SceneTimeline
 from phanimlib.scene.zone import Subzone, Zone, _normalize_direction
@@ -163,7 +168,6 @@ class Scene(object):
         self._themed_members: set[Mobject] = set()
         self.num_plays: int = 0
         self.time: float = 0
-        self._background_animations = []
         self.skip_time: float = 0
         self.original_skipping_status: bool = self.skip_animations
         self.undo_stack = []
@@ -176,6 +180,11 @@ class Scene(object):
             show_overlay=show_timeline,
         )
         self.zones: dict[str, Zone] = {}
+        self.runtime = _SceneRuntime(self)
+        self.timeline_controller = _TimelineController(self)
+        self.camera_controller = _CameraController(self)
+        self.zone_manager = _ZoneManager(self)
+        self.sound_track = _SoundTrack(self)
         self._watched_file: str | None = None
         self._watched_file_signature: tuple[int, int] | None = None
         self._pending_file_signature: tuple[int, int] | None = None
@@ -208,6 +217,10 @@ class Scene(object):
 
     def __str__(self) -> str:
         return self.__class__.__name__
+
+    @property
+    def _background_animations(self):
+        return self.runtime.background_animations
 
     def get_window(self) -> Window | None:
         return self.window
@@ -428,9 +441,13 @@ class Scene(object):
         # The device outlives the scene, so an image or a video is read from its file again
         # rather than drawn as it was first loaded, see Gpu.drop_images
         self.camera.gpu.drop_images()
+        if hasattr(self.camera, "_engine_drop_images"):
+            self.camera._engine_drop_images()
         # The shaders are built afresh too, the source they come from having been edited,
         # see Gpu.new_generation
         self.camera.gpu.new_generation()
+        if hasattr(self.camera, "_engine_new_generation"):
+            self.camera._engine_new_generation()
         # If another save lands while a previous version is rebuilding, retain
         # the user's original playhead and transport state. The reconstruction
         # timeline itself temporarily reports playing while it catches up.
@@ -889,32 +906,9 @@ class Scene(object):
         self.update_mobjects(0)
 
     def _progress_background_animations(self, dt: float) -> None:
-        if not self._background_animations:
-            return
-        active = []
-        finished = []
-        for animation, elapsed in self._background_animations:
-            elapsed += dt
-            animation.update_reference_mobjects(dt, frame_rate=self.camera.fps)
-            run_time = animation.run_time
-            alpha = 1.0 if run_time <= 0 else min(elapsed / run_time, 1.0)
-            animation.interpolate(alpha)
-            if run_time <= 0 or elapsed >= run_time - 1e-9:
-                finished.append(animation)
-            else:
-                active.append((animation, elapsed))
-        self._background_animations = active
-        for animation in finished:
-            animation.finish()
-            animation.clean_up_from_scene(self)
-
+        self.runtime.progress_background_animations(dt)
     def _finish_background_animations(self) -> None:
-        if not self._background_animations:
-            return
-        animations = [animation for animation, _ in self._background_animations]
-        self._background_animations = []
-        self.finish_animations(animations)
-
+        self.runtime.finish_background_animations()
     @affects_mobject_list
     def play(
         self,
@@ -923,25 +917,12 @@ class Scene(object):
         rate_func: Callable[[float], float] | None = None,
         lag_ratio: float | None = None,
     ) -> None:
-        if len(proto_animations) == 0:
-            log.warning("Called Scene.play with no animations")
-            return
-        animations = list(map(prepare_animation, proto_animations))
-        for anim in animations:
-            anim.update_rate_info(run_time, rate_func, lag_ratio)
-        description = ", ".join(type(a).__name__ for a in animations[:2])
-        if len(animations) > 2:
-            description += ", ..."
-        self.pre_play(description, record_segment=False)
-        self.begin_animations(animations)
-        # Animation.begin() establishes each mobject's true starting appearance
-        # (for example, an empty path for ShowCreation). Capture that state after
-        # it runs so timeline playback never flashes the untouched full object.
-        self.timeline.begin_segment(description)
-        self.progress_through_animations(animations)
-        self.finish_animations(animations)
-        self.post_play()
-
+        self.runtime.play(
+            *proto_animations,
+            run_time=run_time,
+            rate_func=rate_func,
+            lag_ratio=lag_ratio,
+        )
     def play_bg(
         self,
         *proto_animations: Animation | _AnimationBuilder,
@@ -949,21 +930,13 @@ class Scene(object):
         rate_func: Callable[[float], float] | None = None,
         lag_ratio: float | None = None,
     ) -> None:
-        """Start animations now and continue without waiting for them to end.
-
-        Background animations advance during later ``play`` and ``wait`` calls.
-        Any still running when ``construct`` ends jump to their final state.
-        """
-        if len(proto_animations) == 0:
-            log.warning("Called Scene.play_bg with no animations")
-            return
-        animations = list(map(prepare_animation, proto_animations))
-        for anim in animations:
-            anim.update_rate_info(run_time, rate_func, lag_ratio)
-        self.begin_animations(animations)
-        for animation in animations:
-            self._background_animations.append((animation, 0.0))
-
+        """Start animations now and continue without waiting for their end."""
+        self.runtime.play_bg(
+            *proto_animations,
+            run_time=run_time,
+            rate_func=rate_func,
+            lag_ratio=lag_ratio,
+        )
     def wait(
         self,
         duration: Optional[float] = None,
@@ -971,32 +944,12 @@ class Scene(object):
         note: str = None,
         ignore_presenter_mode: bool = False
     ):
-        if duration is None:
-            duration = self.default_wait_time
-        self.pre_play("Wait")
-        self.update_mobjects(dt=0)  # Any problems with this?
-        if self.presenter_mode and not self.skip_animations and not ignore_presenter_mode:
-            if note:
-                log.info(note)
-            self.hold_loop()
-        else:
-            time_progression = self.get_wait_time_progression(duration, stop_condition)
-            last_t = 0
-            for t in time_progression:
-                self.check_for_source_reload()
-                dt = t - last_t
-                last_t = t
-                self.increment_time(dt)
-                self._progress_background_animations(dt)
-                self.update_mobjects(dt)
-                self.timeline.record_frame()
-                self.draw_frame(dt)
-                self.emit_frame()
-                self.timeline.handle_live_playback()
-                if stop_condition is not None and stop_condition():
-                    break
-        self.post_play()
-
+        self.runtime.wait(
+            duration=duration,
+            stop_condition=stop_condition,
+            note=note,
+            ignore_presenter_mode=ignore_presenter_mode,
+        )
     def hold_loop(self):
         while self.hold_on_wait:
             self.update_frame(dt=1 / self.camera.fps)
@@ -1026,14 +979,7 @@ class Scene(object):
         gain: float | None = None,
         gain_to_background: float | None = None
     ):
-        if self.skip_animations:
-            return
-        time = self.get_time() + time_offset
-        self.file_writer.add_sound(sound_file, time, gain, gain_to_background)
-        self.timeline.audio_changed()
-
-    # Timeline playback helpers
-
+        self.sound_track.add(sound_file, time_offset, gain, gain_to_background)
     def add_post_processing_effect(
         self,
         effect: PostProcessingEffect,
@@ -1066,28 +1012,18 @@ class Scene(object):
         return []
 
     def pause(self) -> None:
-        self.timeline.pause()
-
+        self.timeline_controller.pause()
     def resume(self) -> None:
-        self.timeline.play()
-
+        self.timeline_controller.resume()
     def toggle_playback(self) -> None:
-        self.timeline.toggle_play()
-
+        self.timeline_controller.toggle_playback()
     def rewind(self, duration: float | None = None) -> None:
-        self.timeline.rewind(duration)
-
+        self.timeline_controller.rewind(duration)
     def seek(self, target_time: float) -> None:
-        self.timeline.seek(target_time)
-
+        self.timeline_controller.seek(target_time)
     @staticmethod
     def _orientation_for_view_direction(direction: np.ndarray):
-        from scipy.spatial.transform import Rotation
-
-        view_direction = _normalize_direction(direction)
-        orientation, _ = Rotation.align_vectors([view_direction], [OUT])
-        return orientation
-
+        return _CameraController.orientation_for_view_direction(direction)
     def _move_camera_to(
         self,
         point: np.ndarray,
@@ -1096,21 +1032,13 @@ class Scene(object):
         run_time: float = 1.0,
         animate: bool = True,
     ) -> None:
-        point = np.asarray(point, dtype=float)
-        if animate:
-            frame_animation = self.frame.animate.move_to(point)
-            if orientation is not None:
-                frame_animation.set_orientation(orientation)
-            if height is not None:
-                frame_animation.set_height(height)
-            self.play(frame_animation, run_time=run_time)
-        else:
-            self.frame.move_to(point)
-            if orientation is not None:
-                self.frame.set_orientation(orientation)
-            if height is not None:
-                self.frame.set_height(height)
-
+        self.camera_controller.move_camera_to(
+            point,
+            orientation=orientation,
+            height=height,
+            run_time=run_time,
+            animate=animate,
+        )
     def camera_face(
         self,
         target: Mobject | np.ndarray,
@@ -1118,22 +1046,10 @@ class Scene(object):
         animate: bool = True,
         direction: np.ndarray | None = None,
     ) -> None:
-        """Center the camera on a mobject or point, optionally viewing from a direction.
-
-        ``direction`` points from the target toward the camera. For example,
-        ``UP`` views the target from above and ``OUT`` is the default front view.
-        """
-        point = target.get_center() if isinstance(target, Mobject) else np.array(target, dtype=float)
-        orientation = None
-        if direction is not None:
-            orientation = self._orientation_for_view_direction(direction)
-        self._move_camera_to(
-            point,
-            orientation=orientation,
-            run_time=run_time,
-            animate=animate,
+        """Center the camera on a mobject or point, optionally viewing from a direction."""
+        self.camera_controller.camera_face(
+            target, run_time=run_time, animate=animate, direction=direction
         )
-
     def camera_follow(
         self,
         target: Mobject,
@@ -1142,77 +1058,17 @@ class Scene(object):
         animate: bool = True,
         direction: np.ndarray | None = None,
     ) -> CameraFollow:
-        """Move the camera to a mobject and keep it centered on that mobject.
-
-        The camera first moves to the target (over ``run_time`` seconds when
-        ``animate`` is true), then follows it on every frame. The approach also
-        tracks the target if it moves, so the camera never snaps onto it. Call
-        ``stop()`` on the returned handle, or ``stop_camera_follow()``, to stop.
-
-        ``distance`` is the distance from the target to the camera. When given,
-        the zoom is set so the camera sits that far from the target. When None,
-        the current zoom is kept. ``direction`` points from the target toward
-        the camera, as in ``camera_face``; None keeps the current orientation.
-        """
-        if not isinstance(target, Mobject):
-            raise TypeError("camera_follow target must be a Mobject")
-        if run_time < 0 or not math.isfinite(run_time):
-            raise ValueError("camera_follow run_time must be a non-negative finite number")
-        height = None
-        if distance is not None:
-            distance = float(distance)
-            if not math.isfinite(distance) or distance <= 0:
-                raise ValueError("camera_follow distance must be a positive finite number")
-            fovy = float(self.frame.get_field_of_view())
-            height = 2.0 * distance * math.tan(0.5 * fovy)
-        self.stop_camera_follow()
-        orientation = None
-        if direction is not None:
-            orientation = self._orientation_for_view_direction(direction)
-        start_frame = self.frame.copy()
-        end_frame = self.frame.copy()
-        if orientation is not None:
-            end_frame.set_orientation(orientation)
-        if height is not None:
-            end_frame.set_height(height)
-        start_center = start_frame.get_center()
-        moving = bool(animate) and run_time > 0
-        start_time = self.time if moving else -math.inf
-        pose_finished = [False]
-
-        # The updater is stateless with respect to timeline seeks: the approach
-        # progress comes from the scene time, and the center follows the live
-        # target, so it runs after background animations and never lags or snaps.
-        def follow(frame):
-            if moving:
-                alpha = min(max((self.time - start_time) / run_time, 0.0), 1.0)
-            else:
-                alpha = 1.0
-            alpha = smooth(alpha)
-            if alpha < 1.0 or not pose_finished[0]:
-                frame.interpolate(start_frame, end_frame, alpha)
-                pose_finished[0] = alpha >= 1.0
-            target_center = target.get_center()
-            frame.move_to(start_center + (target_center - start_center) * alpha)
-
-        handle = CameraFollow(self, target)
-        handle._updater = follow
-        self.frame.add_updater(follow)
-        self._camera_follow_handle = handle
-        if moving:
-            # Advance the scene clock and record the segment like other camera moves.
-            self.play(
-                Animation(self.frame, run_time=run_time, name="CameraFollow"),
-                run_time=run_time,
-            )
-        return handle
-
+        """Move the camera to a mobject and keep it centered on that mobject."""
+        return self.camera_controller.camera_follow(
+            target,
+            distance=distance,
+            run_time=run_time,
+            animate=animate,
+            direction=direction,
+        )
     def stop_camera_follow(self) -> Scene:
         """Stop the active camera follow, if there is one."""
-        if self._camera_follow_handle is not None:
-            self._camera_follow_handle.stop()
-        return self
-
+        return self.camera_controller.stop_camera_follow()
     def camera_keyframe(
         self,
         time: float | None = None,
@@ -1222,35 +1078,18 @@ class Scene(object):
         center: np.ndarray | tuple[float, float, float] | None = None,
         height: float | None = None,
     ) -> Scene:
-        """Set a camera pose at a scene time. The camera moves there smoothly.
-
-        ``time`` is in seconds on the scene clock, and None means the current
-        time. Angles are in degrees, as in ``frame.reorient``. Give only the
-        parts you want this keyframe to hold: a part that is not given keeps
-        the value of the keyframes around it.
-
-        The pose is a function of the scene time, so a seek in the timeline
-        shows the same camera as a render. The track also moves the camera
-        while an animation plays. Do not move the frame by hand in the same
-        stretch of time.
-        """
-        if time is None:
-            time = self.time
-        self.camera_keyframes.add(CameraKeyframe(
-            time=float(time),
-            theta=None if theta is None else float(theta),
-            phi=None if phi is None else float(phi),
-            gamma=None if gamma is None else float(gamma),
-            center=None if center is None else np.array(center, dtype=float),
-            height=None if height is None else float(height),
-        ))
-        return self
-
+        """Set a camera pose at a scene time. The camera moves there smoothly."""
+        return self.camera_controller.camera_keyframe(
+            time=time,
+            theta=theta,
+            phi=phi,
+            gamma=gamma,
+            center=center,
+            height=height,
+        )
     def clear_camera_keyframes(self) -> Scene:
         """Drop the camera keyframe track and leave the camera where it is."""
-        self.camera_keyframes.clear()
-        return self
-
+        return self.camera_controller.clear_camera_keyframes()
     def add_zone(
         self,
         name: str,
@@ -1260,31 +1099,15 @@ class Scene(object):
         run_time: float = 1.0,
         camera_direction: np.ndarray = OUT,
     ) -> Zone:
-        """Create a named region beside the previous zone and return its group.
-
-        Add objects with ``zone.add(...)`` to place them relative to this zone.
-        ``zone.offset`` is also available for APIs that take an explicit offset.
-        The camera views the zone from ``OUT`` by default.
-        """
-        if name in self.zones:
-            raise ValueError(f"A zone named {name!r} already exists")
-        direction = _normalize_direction(direction)
-        if spacing is None:
-            spacing = 0.8 * self.frame.get_width()
-        previous = next(reversed(self.zones.values()), None)
-        offset = (
-            previous.offset + direction * float(spacing)
-            if previous is not None else ORIGIN.copy()
+        """Create a named region beside the previous zone and return its group."""
+        return self.zone_manager.add_zone(
+            name,
+            direction=direction,
+            spacing=spacing,
+            move_camera=move_camera,
+            run_time=run_time,
+            camera_direction=camera_direction,
         )
-        zone = Zone(name, offset)
-        zone._scene = self
-        zone.view_height = self.frame.get_height()
-        self.zones[name] = zone
-        self.add(zone)
-        if move_camera:
-            self.go_to_zone(name, run_time=run_time, direction=camera_direction)
-        return zone
-
     def go_to_zone(
         self,
         name: str,
@@ -1293,90 +1116,20 @@ class Scene(object):
         animate: bool = True,
     ) -> None:
         """Move the camera to a zone from a viewing direction (``OUT`` by default)."""
-        try:
-            zone = self.zones[name]
-        except KeyError:
-            known = ", ".join(self.zones) or "none"
-            raise KeyError(f"Unknown zone {name!r}. Known zones: {known}") from None
-        if direction is None:
-            direction = OUT
-        orientation = self._orientation_for_view_direction(direction)
-        self._move_camera_to(
-            zone.get_zone_center(),
-            orientation=orientation,
-            height=zone.view_height,
-            run_time=run_time,
-            animate=animate,
+        self.zone_manager.go_to_zone(
+            name, direction=direction, run_time=run_time, animate=animate
         )
-
     def _find_subzone_by_name(self, name: str) -> Subzone:
-        matches = []
-        all_names = []
-
-        def collect(zone: Zone) -> None:
-            for subzone in zone.subzones.values():
-                all_names.append(subzone.name)
-                if subzone.name == name:
-                    matches.append(subzone)
-                collect(subzone)
-
-        for zone in self.zones.values():
-            collect(zone)
-        if not matches:
-            known = ", ".join(all_names) or "none"
-            raise KeyError(f"Unknown subzone {name!r}. Known subzones: {known}")
-        if len(matches) > 1:
-            raise KeyError(
-                f"Subzone name {name!r} is ambiguous. Pass the zone and subzone names."
-            )
-        return matches[0]
-
+        return self.zone_manager.find_subzone_by_name(name)
     def _resolve_subzone_target(
         self,
         *targets,
         zone: str | Zone | None = None,
         subzone: str | Subzone | None = None,
     ) -> Subzone:
-        items = list(targets)
-        if subzone is not None:
-            if items:
-                raise TypeError("Pass the subzone once")
-            items.append(subzone)
-        if zone is not None:
-            if not items:
-                raise TypeError("go_to_subzone() needs a subzone")
-            items.insert(0, zone)
-        if len(items) == 1:
-            target = items[0]
-            if isinstance(target, Subzone):
-                return target
-            if isinstance(target, str):
-                return self._find_subzone_by_name(target)
-            raise TypeError(f"Unsupported subzone target: {target!r}")
-        if len(items) == 2:
-            parent_ref, sub_ref = items
-            if isinstance(parent_ref, Zone):
-                parent = parent_ref
-            elif isinstance(parent_ref, str):
-                parent = self.zones.get(parent_ref)
-                if parent is None:
-                    parent = self._find_subzone_by_name(parent_ref)
-            else:
-                raise TypeError(f"Unsupported zone target: {parent_ref!r}")
-            if isinstance(sub_ref, Subzone):
-                return sub_ref
-            if isinstance(sub_ref, str):
-                try:
-                    return parent.subzones[sub_ref]
-                except KeyError:
-                    known = ", ".join(parent.subzones) or "none"
-                    raise KeyError(
-                        f"Unknown subzone {sub_ref!r} in zone {parent.name!r}. "
-                        f"Known subzones: {known}"
-                    ) from None
-            raise TypeError(f"Unsupported subzone target: {sub_ref!r}")
-        raise TypeError("go_to_subzone() takes a subzone, or a zone and a subzone")
-
+        return self.zone_manager.resolve_subzone_target(
+            *targets, zone=zone, subzone=subzone
+        )
     def go_to_subzone(
         self,
         *targets,
@@ -1387,35 +1140,16 @@ class Scene(object):
         run_time: float = 1.0,
         animate: bool = True,
     ) -> Subzone:
-        """Move the camera closer to a subzone.
-
-        Pass a subzone object or name, or a zone and a subzone. The camera views
-        the subzone from ``OUT`` by default.
-        """
-        target = self._resolve_subzone_target(
+        """Move the camera closer to a subzone."""
+        return self.zone_manager.go_to_subzone(
             *targets,
             zone=zone,
             subzone=subzone,
-        )
-        view_direction = camera_direction if camera_direction is not None else direction
-        if view_direction is None:
-            view_direction = OUT
-        orientation = self._orientation_for_view_direction(view_direction)
-        height = target.view_height
-        if height is None:
-            if target.parent is not None and target.parent.view_height is not None:
-                height = target.parent.view_height / target.scale
-            else:
-                height = self.frame.get_height() / target.scale
-        self._move_camera_to(
-            target.get_zone_center(),
-            orientation=orientation,
-            height=height,
+            camera_direction=camera_direction,
+            direction=direction,
             run_time=run_time,
             animate=animate,
         )
-        return target
-
     def add_slide(
         self,
         zone: str | None = None,
@@ -1425,34 +1159,19 @@ class Scene(object):
         label: str | None = None,
         direction: np.ndarray | None = None,
     ):
-        """Mark a new slide, then move the camera to ``zone`` when given.
-
-        ``camera_direction`` points from the zone toward the camera, as in
-        ``add_zone`` and ``camera_face``, and defaults to ``OUT``.
-        ``direction`` is an alias for it.
-        """
-        view_direction = camera_direction if camera_direction is not None else direction
-        slide = self.timeline.mark_slide(
-            label=label if label is not None else (zone or ""),
+        """Mark a new slide, then move the camera to ``zone`` when given."""
+        return self.timeline_controller.add_slide(
             zone=zone,
+            camera_direction=camera_direction,
+            run_time=run_time,
+            animate=animate,
+            label=label,
+            direction=direction,
         )
-        if zone is not None:
-            self.go_to_zone(
-                zone,
-                direction=view_direction,
-                run_time=run_time,
-                animate=animate,
-            )
-        return slide
-
     def next_slide(self, play: bool = True) -> bool:
-        return self.timeline.next_slide(play=play)
-
+        return self.timeline_controller.next_slide(play=play)
     def previous_slide(self, play: bool = False) -> bool:
-        return self.timeline.previous_slide(play=play)
-
-    # Helpers for interactive development
-
+        return self.timeline_controller.previous_slide(play=play)
     def get_state(self) -> SceneState:
         return SceneState(self)
 
@@ -1762,6 +1481,12 @@ class SceneState():
         ignore: list[Mobject] | None = None,
         reference_state: SceneState | None = None,
     ):
+        from phanimlib._engine import snapshot as snapshot_engine
+
+        if snapshot_engine.enabled():
+            snapshot_engine.init_state(self, scene, ignore, reference_state)
+            return
+        self._snapshot_backend = "python"
         self.time = scene.time
         self.num_plays = scene.num_plays
         self.mobjects_to_copies = OrderedDict.fromkeys(scene.mobjects)
@@ -1792,6 +1517,11 @@ class SceneState():
                 self.mobjects_to_copies[mob] = last_m2c[mob]
             else:
                 self.mobjects_to_copies[mob] = mob.copy()
+
+    def __del__(self):
+        release = getattr(self, "release", None)
+        if release is not None:
+            release()
 
     def __eq__(self, state: SceneState):
         return all((

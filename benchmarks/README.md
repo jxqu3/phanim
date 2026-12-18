@@ -25,11 +25,12 @@ uv run python benchmarks/bench_import.py
 - `bench_implicit_surface.py`: gyroid 32 rebuild, gyroid 96^3 sampling and
   marching-cubes kernel, trefoil resolution 44 rebuild.
 - `bench_timeline.py`: `SceneState` recording and timeline seek restore on a
-  busy scene with 60 shapes.
+  busy scene with 60 shapes, plus static-heavy snapshot payload bytes per frame.
 - `bench_renderer.py`: frame capture CPU time for a text-heavy scene and a
   moving object. It records a `skipped` entry when no GPU adapter is available.
-- `bench_import.py`: Typst, LaTeX and SVG import, cold and cached. Missing
-  optional tools are recorded as skipped.
+- `bench_import.py`: Typst, LaTeX and SVG import, cold and cached,
+  including glyph-heavy Typst and LaTeX inputs. Cold runs clear both the
+  Python and Rust import caches. Missing optional tools are recorded as skipped.
 
 The JSON file includes the machine description that was recorded for the
 baseline. The machine block in this file is updated by `run_benchmarks.py`.

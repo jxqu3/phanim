@@ -3,10 +3,25 @@ use pyo3::prelude::*;
 use crate::core::*;
 use crate::expr::ExprProgram;
 use crate::field_lines::FieldLinesState;
+use crate::geometry::{
+    geometry_arrays_equal_f32, geometry_blend_f32, geometry_bounds, geometry_corner_handles,
+    geometry_path_contains, geometry_resize_with_interpolation, geometry_transform_points,
+};
 use crate::implicit::{
     implicit_mesh_field, implicit_mesh_key, implicit_mesh_only, implicit_sample_compiled,
 };
+use crate::import::{
+    import_clear_raw_path_cache, import_latex_to_svg, import_raw_path_cache_size,
+    import_raw_path_points, import_simplify_typst_svg, import_svg_content_height,
+    import_svg_records, import_tex_template, import_typst_clear_cache, import_typst_document,
+    import_typst_records, import_typst_svg,
+};
 use crate::layout::{layout_codes, layout_validate};
+use crate::renderer::RustRenderer;
+use crate::snapshot::{
+    snapshot_blob_bytes, snapshot_blob_equals, snapshot_blob_len, snapshot_clear, snapshot_create,
+    snapshot_release, snapshot_restore_blob, snapshot_stats,
+};
 
 /// Version reported by the bridge crate.
 #[pyfunction]
@@ -46,10 +61,38 @@ fn _phanim(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(ping, m)?)?;
     m.add_class::<ExprProgram>()?;
     m.add_class::<FieldLinesState>()?;
+    m.add_class::<RustRenderer>()?;
     m.add_function(wrap_pyfunction!(implicit_sample_compiled, m)?)?;
     m.add_function(wrap_pyfunction!(implicit_mesh_only, m)?)?;
     m.add_function(wrap_pyfunction!(implicit_mesh_field, m)?)?;
     m.add_function(wrap_pyfunction!(implicit_mesh_key, m)?)?;
+    m.add_function(wrap_pyfunction!(geometry_transform_points, m)?)?;
+    m.add_function(wrap_pyfunction!(geometry_bounds, m)?)?;
+    m.add_function(wrap_pyfunction!(geometry_arrays_equal_f32, m)?)?;
+    m.add_function(wrap_pyfunction!(geometry_blend_f32, m)?)?;
+    m.add_function(wrap_pyfunction!(geometry_resize_with_interpolation, m)?)?;
+    m.add_function(wrap_pyfunction!(geometry_corner_handles, m)?)?;
+    m.add_function(wrap_pyfunction!(geometry_path_contains, m)?)?;
+    m.add_function(wrap_pyfunction!(import_typst_svg, m)?)?;
+    m.add_function(wrap_pyfunction!(import_typst_document, m)?)?;
+    m.add_function(wrap_pyfunction!(import_typst_clear_cache, m)?)?;
+    m.add_function(wrap_pyfunction!(import_typst_records, m)?)?;
+    m.add_function(wrap_pyfunction!(import_svg_records, m)?)?;
+    m.add_function(wrap_pyfunction!(import_svg_content_height, m)?)?;
+    m.add_function(wrap_pyfunction!(import_raw_path_points, m)?)?;
+    m.add_function(wrap_pyfunction!(import_raw_path_cache_size, m)?)?;
+    m.add_function(wrap_pyfunction!(import_clear_raw_path_cache, m)?)?;
+    m.add_function(wrap_pyfunction!(import_simplify_typst_svg, m)?)?;
+    m.add_function(wrap_pyfunction!(import_tex_template, m)?)?;
+    m.add_function(wrap_pyfunction!(import_latex_to_svg, m)?)?;
+    m.add_function(wrap_pyfunction!(snapshot_create, m)?)?;
+    m.add_function(wrap_pyfunction!(snapshot_release, m)?)?;
+    m.add_function(wrap_pyfunction!(snapshot_blob_equals, m)?)?;
+    m.add_function(wrap_pyfunction!(snapshot_restore_blob, m)?)?;
+    m.add_function(wrap_pyfunction!(snapshot_blob_bytes, m)?)?;
+    m.add_function(wrap_pyfunction!(snapshot_blob_len, m)?)?;
+    m.add_function(wrap_pyfunction!(snapshot_stats, m)?)?;
+    m.add_function(wrap_pyfunction!(snapshot_clear, m)?)?;
     m.add_function(wrap_pyfunction!(layout_validate, m)?)?;
     m.add_function(wrap_pyfunction!(layout_codes, m)?)?;
     m.add_function(wrap_pyfunction!(space_norm, m)?)?;

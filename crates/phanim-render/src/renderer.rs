@@ -1,0 +1,1356 @@
+//! The engine renderer: display list, shared buffers, render bundles,
+//! targets, post-processing and readback.
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+
+use wgpu::{
+    BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
+    BindGroupLayoutEntry, BindingResource, BindingType, Buffer, BufferBinding, BufferBindingType,
+    BufferDescriptor, BufferUsages, Color, CommandEncoderDescriptor, DynamicOffset, IndexFormat,
+    LoadOp, Operations, RenderBundle, RenderBundleDepthStencil, RenderBundleDescriptor,
+    RenderBundleEncoder, RenderBundleEncoderDescriptor, RenderPass, RenderPassColorAttachment,
+    RenderPassDepthStencilAttachment, RenderPassDescriptor, RenderPipeline, ShaderStages, StoreOp,
+};
+
+use crate::material::{DrawingKind, Material, MaterialDesc, ShaderCaches};
+use crate::pipeline::{COLOR_FORMAT, DEPTH_STENCIL_FORMAT, FRAME_UNIFORM_SIZE, PipelineState};
+use crate::postprocess::{EffectDesc, PostProcessCache};
+use crate::readback::{ReadbackRing, read_output_rgba};
+use crate::resources::{ResourceStore, TextureKind, TextureUpload};
+use crate::shared_buffer::SharedBuffer;
+use crate::surface::{SurfaceOrder, order_surface};
+use crate::targets::RenderTargets;
+
+const FRAMES_BEFORE_BUNDLING: u32 = 2;
+const DEFAULT_UNIFORM_BLOCKS: u64 = 256;
+const DEFAULT_RECORDS: u64 = 4096;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum BufferKey {
+    Uniform(u32),
+    Data(u32),
+}
+
+pub struct TextureInput<'a> {
+    pub key: &'a str,
+    pub kind: TextureKind,
+    pub version: u64,
+    pub width: u32,
+    pub height: u32,
+    pub layers: u32,
+    pub pixels: Option<&'a [u8]>,
+}
+
+pub struct DrawInput<'a> {
+    pub id: u64,
+    pub material_key: &'a str,
+    pub data: Option<&'a [u8]>,
+    pub data_version: u64,
+    pub uniforms: Option<&'a [u8]>,
+    pub uniform_version: u64,
+    pub depth_test: bool,
+    pub stroke_behind: bool,
+    pub fill_group: Option<u64>,
+    pub sort_to_camera: bool,
+    pub z_index: f64,
+    pub texture_filter: &'a str,
+    pub textures: Vec<TextureInput<'a>>,
+}
+
+pub struct FrameInput<'a> {
+    pub width: u32,
+    pub height: u32,
+    pub samples: u32,
+    pub background: [f32; 4],
+    pub frame_uniforms: &'a [u8],
+    pub effects: Vec<EffectDesc>,
+    pub draws: Vec<DrawInput<'a>>,
+    pub bundle: bool,
+    pub together: bool,
+}
+
+struct DrawState {
+    material_key: String,
+    data: Vec<u8>,
+    data_version: u64,
+    data_version_seen: u64,
+    uniforms: Vec<u8>,
+    uniform_version: u64,
+    uniform_version_seen: u64,
+    uniform_offset: u64,
+    data_offset: u64,
+    data_repeats: usize,
+    records: usize,
+    depth_test: bool,
+    stroke_behind: bool,
+    fill_group: Option<u64>,
+    has_fill: bool,
+    sort_to_camera: bool,
+    repeats_uniforms: bool,
+    invalidated: bool,
+    surface_order: SurfaceOrder,
+    ordered: bool,
+    order_count: u32,
+    texture_keys: Vec<String>,
+    texture_versions: Vec<u64>,
+    texture_signature: String,
+    own_bind_group: Option<BindGroup>,
+}
+
+impl DrawState {
+    fn new(input: &DrawInput) -> Self {
+        Self {
+            material_key: input.material_key.to_string(),
+            data: Vec::new(),
+            data_version: input.data_version,
+            data_version_seen: 0,
+            uniforms: Vec::new(),
+            uniform_version: input.uniform_version,
+            uniform_version_seen: 0,
+            uniform_offset: u64::MAX,
+            data_offset: u64::MAX,
+            data_repeats: 0,
+            records: 0,
+            depth_test: false,
+            stroke_behind: false,
+            fill_group: None,
+            has_fill: false,
+            sort_to_camera: false,
+            repeats_uniforms: false,
+            invalidated: true,
+            surface_order: SurfaceOrder::new(),
+            ordered: false,
+            order_count: 0,
+            texture_keys: Vec::new(),
+            texture_versions: Vec::new(),
+            texture_signature: String::new(),
+            own_bind_group: None,
+        }
+    }
+}
+
+struct BundlingState {
+    allowed: bool,
+    bundle: Option<RenderBundle>,
+    settled: u32,
+    stale: bool,
+}
+
+impl BundlingState {
+    fn new(allowed: bool) -> Self {
+        Self {
+            allowed,
+            bundle: None,
+            settled: 0,
+            stale: true,
+        }
+    }
+
+    fn invalidate(&mut self) {
+        self.stale = true;
+    }
+}
+
+struct DrawBatch {
+    uniform_bg: BindGroup,
+    uniform_offset: DynamicOffset,
+    resource_bg: BindGroup,
+    data_offset: DynamicOffset,
+    passes: Vec<PassDraw>,
+}
+
+struct PassDraw {
+    pipeline: RenderPipeline,
+    vertices: u32,
+    indexed: Option<(Buffer, u32)>,
+}
+
+trait Recorder {
+    fn set_pipeline(&mut self, pipeline: &RenderPipeline);
+    fn set_bind_group(&mut self, index: u32, bind_group: &BindGroup, offsets: &[DynamicOffset]);
+    fn set_index_buffer(&mut self, buffer: &Buffer, format: IndexFormat);
+    fn draw(&mut self, vertices: u32);
+    fn draw_indexed(&mut self, indices: u32);
+}
+
+impl Recorder for RenderPass<'_> {
+    fn set_pipeline(&mut self, pipeline: &RenderPipeline) {
+        RenderPass::set_pipeline(self, pipeline);
+    }
+    fn set_bind_group(&mut self, index: u32, bind_group: &BindGroup, offsets: &[DynamicOffset]) {
+        RenderPass::set_bind_group(self, index, bind_group, offsets);
+    }
+    fn set_index_buffer(&mut self, buffer: &Buffer, format: IndexFormat) {
+        RenderPass::set_index_buffer(self, buffer.slice(..), format);
+    }
+    fn draw(&mut self, vertices: u32) {
+        RenderPass::draw(self, 0..vertices, 0..1);
+    }
+    fn draw_indexed(&mut self, indices: u32) {
+        RenderPass::draw_indexed(self, 0..indices, 0, 0..1);
+    }
+}
+
+impl Recorder for RenderBundleEncoder<'_> {
+    fn set_pipeline(&mut self, pipeline: &RenderPipeline) {
+        RenderBundleEncoder::set_pipeline(self, pipeline);
+    }
+    fn set_bind_group(&mut self, index: u32, bind_group: &BindGroup, offsets: &[DynamicOffset]) {
+        RenderBundleEncoder::set_bind_group(self, index, bind_group, offsets);
+    }
+    fn set_index_buffer(&mut self, buffer: &Buffer, format: IndexFormat) {
+        RenderBundleEncoder::set_index_buffer(self, buffer.slice(..), format);
+    }
+    fn draw(&mut self, vertices: u32) {
+        RenderBundleEncoder::draw(self, 0..vertices, 0..1);
+    }
+    fn draw_indexed(&mut self, indices: u32) {
+        RenderBundleEncoder::draw_indexed(self, 0..indices, 0, 0..1);
+    }
+}
+
+pub struct Renderer {
+    _instance: wgpu::Instance,
+    _adapter: wgpu::Adapter,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    shader_dir: PathBuf,
+    frame_layout: BindGroupLayout,
+    frame_buffer: Buffer,
+    frame_bind_group: BindGroup,
+    frame_uniforms: Vec<u8>,
+    mobject_layout: BindGroupLayout,
+    shared_resource_layout: BindGroupLayout,
+    caches: ShaderCaches,
+    materials: HashMap<String, Material>,
+    shared_buffers: HashMap<BufferKey, SharedBuffer>,
+    resources: ResourceStore,
+    targets: RenderTargets,
+    post: PostProcessCache,
+    draws: HashMap<u64, DrawState>,
+    ordered_ids: Vec<u64>,
+    previous_order: Vec<u64>,
+    runs: Vec<Vec<usize>>,
+    run_lengths: Vec<usize>,
+    bundling: BundlingState,
+    samples: u32,
+    rebinds: u64,
+    readback_rings: HashMap<u64, ReadbackRing>,
+    next_ring: u64,
+}
+
+impl Renderer {
+    pub fn new(shader_dir: PathBuf, bundle: bool) -> Result<Self, String> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            ..Default::default()
+        }))
+        .map_err(|e| format!("failed to request GPU adapter: {e}"))?;
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("phanim"),
+            ..Default::default()
+        }))
+        .map_err(|e| format!("failed to request GPU device: {e}"))?;
+
+        let frame_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("phanim frame layout"),
+            entries: &[BindGroupLayoutEntry {
+                binding: 0,
+                visibility: ShaderStages::VERTEX_FRAGMENT,
+                ty: BindingType::Buffer {
+                    ty: BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let frame_buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("phanim frame uniforms"),
+            size: FRAME_UNIFORM_SIZE as u64,
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let frame_bind_group = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("phanim frame bind group"),
+            layout: &frame_layout,
+            entries: &[BindGroupEntry {
+                binding: 0,
+                resource: BindingResource::Buffer(BufferBinding {
+                    buffer: &frame_buffer,
+                    offset: 0,
+                    size: None,
+                }),
+            }],
+        });
+        let mobject_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("phanim mobject layout"),
+            entries: &[BindGroupLayoutEntry {
+                binding: 0,
+                visibility: ShaderStages::VERTEX_FRAGMENT,
+                ty: BindingType::Buffer {
+                    ty: BufferBindingType::Uniform,
+                    has_dynamic_offset: true,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let shared_resource_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("phanim shared resource layout"),
+            entries: &[BindGroupLayoutEntry {
+                binding: 0,
+                visibility: ShaderStages::VERTEX_FRAGMENT,
+                ty: BindingType::Buffer {
+                    ty: BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: true,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let targets = RenderTargets::new(&device, 1, 1, 1, 0);
+        let post = PostProcessCache::new(&device, &shader_dir)?;
+        Ok(Self {
+            _instance: instance,
+            _adapter: adapter,
+            device,
+            queue,
+            shader_dir,
+            frame_layout,
+            frame_buffer,
+            frame_bind_group,
+            frame_uniforms: vec![0u8; FRAME_UNIFORM_SIZE],
+            mobject_layout,
+            shared_resource_layout,
+            caches: ShaderCaches::new(),
+            materials: HashMap::new(),
+            shared_buffers: HashMap::new(),
+            resources: ResourceStore::new(),
+            targets,
+            post,
+            draws: HashMap::new(),
+            ordered_ids: Vec::new(),
+            previous_order: Vec::new(),
+            runs: Vec::new(),
+            run_lengths: Vec::new(),
+            bundling: BundlingState::new(bundle),
+            samples: 1,
+            rebinds: 0,
+            readback_rings: HashMap::new(),
+            next_ring: 1,
+        })
+    }
+
+    pub fn new_generation(&mut self) {
+        self.caches.new_generation();
+        self.bundling.invalidate();
+    }
+
+    pub fn drop_images(&mut self) {
+        self.resources.clear();
+        self.bundling.invalidate();
+        for state in self.draws.values_mut() {
+            state.texture_signature.clear();
+            state.texture_keys.clear();
+            state.texture_versions.clear();
+            state.own_bind_group = None;
+            state.invalidated = true;
+        }
+    }
+
+    pub fn register_material(&mut self, desc: MaterialDesc) -> Result<(), String> {
+        let key = desc.key.clone();
+        let material = Material::build(
+            &self.device,
+            desc,
+            &self.shader_dir,
+            &mut self.caches,
+            &self.frame_layout,
+            &self.mobject_layout,
+        )?;
+        self.materials.insert(key, material);
+        self.bundling.invalidate();
+        for state in self.draws.values_mut() {
+            state.invalidated = true;
+            state.texture_signature.clear();
+        }
+        Ok(())
+    }
+
+    fn ensure_buffer(&mut self, key: BufferKey) -> Result<(), String> {
+        if self.shared_buffers.contains_key(&key) {
+            return Ok(());
+        }
+        let (layout, usage, alignment, capacity) = match key {
+            BufferKey::Uniform(size) => (
+                self.mobject_layout.clone(),
+                BufferUsages::UNIFORM,
+                self.device.limits().min_uniform_buffer_offset_alignment as u64,
+                DEFAULT_UNIFORM_BLOCKS * size as u64,
+            ),
+            BufferKey::Data(size) => (
+                self.shared_resource_layout.clone(),
+                BufferUsages::STORAGE,
+                self.device.limits().min_storage_buffer_offset_alignment as u64,
+                DEFAULT_RECORDS * size as u64,
+            ),
+        };
+        self.shared_buffers.insert(
+            key,
+            SharedBuffer::new(layout, usage, alignment.max(1), capacity.max(1)),
+        );
+        Ok(())
+    }
+
+    pub fn render_frame(&mut self, frame: &FrameInput) -> Result<(), String> {
+        if frame.frame_uniforms.len() != FRAME_UNIFORM_SIZE {
+            return Err(format!(
+                "frame uniforms have {} bytes, expected {FRAME_UNIFORM_SIZE}",
+                frame.frame_uniforms.len()
+            ));
+        }
+        let width = frame.width.max(1);
+        let height = frame.height.max(1);
+        let samples = frame.samples.max(1);
+        let effect_count = frame.effects.len();
+        if self.targets.width != width
+            || self.targets.height != height
+            || self.targets.samples != samples
+            || self.targets.effect_count != effect_count
+        {
+            self.targets = RenderTargets::new(&self.device, width, height, samples, effect_count);
+        }
+        if self.samples != samples {
+            self.bundling.invalidate();
+        }
+        self.samples = samples;
+        self.bundling.allowed = frame.bundle;
+
+        if self.frame_uniforms.as_slice() != frame.frame_uniforms {
+            self.frame_uniforms.clear();
+            self.frame_uniforms.extend_from_slice(frame.frame_uniforms);
+            self.queue
+                .write_buffer(&self.frame_buffer, 0, &self.frame_uniforms);
+        }
+
+        // Update cached arrays for active drawings.
+        for input in &frame.draws {
+            let state = self
+                .draws
+                .entry(input.id)
+                .or_insert_with(|| DrawState::new(input));
+            if state.material_key != input.material_key {
+                state.material_key.clear();
+                state.material_key.push_str(input.material_key);
+            }
+            state.sort_to_camera = input.sort_to_camera;
+            if let Some(bytes) = input.uniforms
+                && (state.uniform_version != input.uniform_version
+                    || state.uniforms.len() != bytes.len())
+            {
+                state.uniform_version = input.uniform_version;
+                state.uniforms.clear();
+                state.uniforms.extend_from_slice(bytes);
+            }
+            if let Some(bytes) = input.data
+                && (state.data_version != input.data_version || state.data.len() != bytes.len())
+            {
+                state.data_version = input.data_version;
+                state.data.clear();
+                state.data.extend_from_slice(bytes);
+            }
+        }
+
+        // Stable order by z_index (only sorting when the input is not ascending).
+        let mut order: Vec<usize> = (0..frame.draws.len()).collect();
+        let mut ascending = true;
+        let mut prev_z = 0.0f64;
+        for input in &frame.draws {
+            if input.z_index < prev_z {
+                ascending = false;
+            }
+            prev_z = input.z_index;
+        }
+        if !ascending {
+            order.sort_by(|&a, &b| {
+                frame.draws[a]
+                    .z_index
+                    .partial_cmp(&frame.draws[b].z_index)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+        }
+        let ordered_ids: Vec<u64> = order.iter().map(|&i| frame.draws[i].id).collect();
+        if ordered_ids != self.previous_order {
+            self.bundling.invalidate();
+            self.previous_order.clear();
+            self.previous_order.extend_from_slice(&ordered_ids);
+        }
+        self.ordered_ids = ordered_ids;
+
+        for buffer in self.shared_buffers.values_mut() {
+            buffer.reset();
+        }
+
+        let rebinds_before = self.rebinds;
+        let mut regroup = false;
+        let mut any_invalidated = false;
+
+        // First walk: claims, uniform writes and per-drawing settling.
+        for &index in &order {
+            let input = &frame.draws[index];
+            let material_key = input.material_key;
+            let Some(material_desc) = self.materials.get(material_key).map(|m| m.desc.clone())
+            else {
+                return Err(format!("material '{material_key}' is not registered"));
+            };
+            let uniform_size = material_desc.uniform_size as usize;
+            if self
+                .draws
+                .get(&input.id)
+                .map(|s| s.uniforms.len())
+                .unwrap_or(0)
+                != uniform_size
+            {
+                return Err(format!(
+                    "drawing {} uniforms are {} bytes, material expects {uniform_size}",
+                    input.id,
+                    self.draws
+                        .get(&input.id)
+                        .map(|s| s.uniforms.len())
+                        .unwrap_or(0)
+                ));
+            }
+            self.ensure_buffer(BufferKey::Uniform(uniform_size as u32))?;
+
+            let data_for_surface;
+            {
+                let state = self.draws.get_mut(&input.id).unwrap();
+                state.invalidated = input.depth_test != state.depth_test;
+                state.depth_test = input.depth_test;
+                let version_changed = state.uniform_version != state.uniform_version_seen;
+                state.uniform_version_seen = state.uniform_version;
+                let buffer = self
+                    .shared_buffers
+                    .get_mut(&BufferKey::Uniform(uniform_size as u32))
+                    .unwrap();
+                let (offset, rebind) = buffer.claim(&self.device, uniform_size as u64);
+                if rebind {
+                    self.rebinds += 1;
+                }
+                let moved = offset != state.uniform_offset;
+                if version_changed || moved {
+                    buffer.put(offset, &state.uniforms, 0, 0);
+                }
+                state.invalidated |= moved;
+                state.uniform_offset = offset;
+                if version_changed {
+                    regroup = true;
+                }
+                data_for_surface = match material_desc.kind {
+                    DrawingKind::Surface => Some((state.uniforms.clone(), state.data.clone())),
+                    _ => None,
+                };
+                if let Some((uniforms, data)) = data_for_surface.as_ref() {
+                    let camera = camera_position(&self.frame_uniforms);
+                    let material = self.materials.get(material_key).unwrap();
+                    let (ordered, count) = order_surface(
+                        &self.device,
+                        &self.queue,
+                        material,
+                        data,
+                        state.data_version,
+                        uniforms,
+                        state.sort_to_camera,
+                        camera,
+                        &mut state.surface_order,
+                    );
+                    let changed = ordered != state.ordered || count != state.order_count;
+                    state.invalidated |= changed;
+                    state.ordered = ordered;
+                    state.order_count = count;
+                }
+            }
+            if material_desc.kind == DrawingKind::Vector {
+                let state = self.draws.get_mut(&input.id).unwrap();
+                let changed = input.stroke_behind != state.stroke_behind
+                    || input.fill_group != state.fill_group;
+                state.invalidated |= changed;
+                state.stroke_behind = input.stroke_behind;
+                state.fill_group = input.fill_group;
+                let material = self.materials.get(material_key).unwrap();
+                let has_fill = material.has_fill(&state.uniforms);
+                if has_fill != state.has_fill {
+                    state.invalidated = true;
+                    state.has_fill = has_fill;
+                }
+            }
+            if self
+                .draws
+                .get(&input.id)
+                .map(|s| s.invalidated)
+                .unwrap_or(false)
+            {
+                any_invalidated = true;
+            }
+        }
+
+        // Realize textures.
+        let mut active_texture_keys = HashSet::new();
+        for &index in &order {
+            let input = &frame.draws[index];
+            let mut keys = Vec::new();
+            let mut versions = Vec::new();
+            for texture in &input.textures {
+                let upload = TextureUpload {
+                    key: texture.key.to_string(),
+                    kind: texture.kind,
+                    version: texture.version,
+                    width: texture.width,
+                    height: texture.height,
+                    layers: texture.layers,
+                };
+                let entry = self.resources.upload_texture(
+                    &self.device,
+                    &self.queue,
+                    &upload,
+                    texture.pixels,
+                )?;
+                keys.push(texture.key.to_string());
+                versions.push(entry.version);
+                active_texture_keys.insert(texture.key.to_string());
+            }
+            self.resources.sampler(&self.device, input.texture_filter)?;
+            let state = self.draws.get_mut(&input.id).unwrap();
+            state.texture_keys = keys;
+            state.texture_versions = versions;
+        }
+        self.resources.remove_unused(&active_texture_keys);
+
+        // Compare uniforms across adjacent claims.
+        let mut matching: HashMap<u32, Vec<bool>> = HashMap::new();
+        let mut repeats_updates: Vec<(u64, bool)> = Vec::with_capacity(order.len());
+        for &index in &order {
+            let input = &frame.draws[index];
+            let uniform_size = self
+                .materials
+                .get(input.material_key)
+                .map(|m| m.desc.uniform_size)
+                .ok_or_else(|| format!("material '{}' is not registered", input.material_key))?;
+            let claims = matching.entry(uniform_size).or_insert_with(|| {
+                self.shared_buffers
+                    .get(&BufferKey::Uniform(uniform_size))
+                    .map(SharedBuffer::matching_claims)
+                    .unwrap_or_default()
+            });
+            let state = self.draws.get(&input.id).unwrap();
+            let buffer = self
+                .shared_buffers
+                .get(&BufferKey::Uniform(uniform_size))
+                .unwrap();
+            let window = buffer.window.max(1);
+            let claim_index = (state.uniform_offset / window) as usize;
+            let repeats = claims.get(claim_index).copied().unwrap_or(false);
+            repeats_updates.push((input.id, repeats));
+        }
+        for (id, repeats) in repeats_updates {
+            if let Some(state) = self.draws.get_mut(&id) {
+                state.repeats_uniforms = repeats;
+            }
+        }
+
+        // Group runs when needed.
+        if self.bundling.stale || regroup {
+            self.group_draws(frame)?;
+            let lengths: Vec<usize> = self.runs.iter().map(Vec::len).collect();
+            if lengths != self.run_lengths {
+                self.bundling.invalidate();
+            }
+            self.run_lengths = lengths;
+        }
+
+        // Write records for each run's leader (and members of a run).
+        let runs = self.runs.clone();
+        let ordered = self.ordered_ids.clone();
+        for run in runs {
+            let leader_id = ordered[run[0]];
+            let Some(leader_input) = frame.draws.iter().find(|input| input.id == leader_id) else {
+                return Err("leader input missing".to_string());
+            };
+            let Some(material_desc) = self
+                .materials
+                .get(leader_input.material_key)
+                .map(|m| m.desc.clone())
+            else {
+                return Err("leader material missing".to_string());
+            };
+            let record_size = material_desc.record_size as usize;
+            if record_size == 0 {
+                continue;
+            }
+            self.ensure_buffer(BufferKey::Data(record_size as u32))?;
+            let records_between = material_desc.records_between as usize;
+            let sizes: Vec<usize> = run
+                .iter()
+                .map(|&member_index| {
+                    let id = ordered[member_index];
+                    self.draws
+                        .get(&id)
+                        .map(|s| s.data.len() / record_size)
+                        .unwrap_or(0)
+                })
+                .collect();
+            let records = if run.len() == 1 {
+                sizes[0]
+            } else {
+                sizes.iter().sum::<usize>() + records_between * (run.len() - 1)
+            };
+            let bytes_len = records * record_size;
+            let (offset, rebind) = {
+                let buffer = self
+                    .shared_buffers
+                    .get_mut(&BufferKey::Data(record_size as u32))
+                    .ok_or_else(|| "data buffer missing".to_string())?;
+                let (offset, rebind) = buffer.claim(&self.device, bytes_len as u64);
+                (offset, rebind)
+            };
+            if rebind {
+                self.rebinds += 1;
+            }
+            if run.len() == 1 {
+                let state = self.draws.get_mut(&leader_id).unwrap();
+                let moved = offset != state.data_offset || records != state.records;
+                if state.data_version != state.data_version_seen || moved {
+                    let data = state.data.clone();
+                    let buffer = self
+                        .shared_buffers
+                        .get_mut(&BufferKey::Data(record_size as u32))
+                        .unwrap();
+                    buffer.put(offset, &data, 0, 0);
+                }
+                state.data_version_seen = state.data_version;
+                state.data_offset = offset;
+                state.data_repeats = 0;
+                state.records = records;
+                if moved {
+                    state.invalidated = true;
+                    any_invalidated = true;
+                }
+            } else {
+                let mut at = offset;
+                let last = run.len() - 1;
+                for (position, &member_index) in run.iter().enumerate() {
+                    let member_id = ordered[member_index];
+                    let repeats = if position == last { 0 } else { records_between };
+                    let state = self.draws.get_mut(&member_id).unwrap();
+                    if state.data_version != state.data_version_seen
+                        || at != state.data_offset
+                        || repeats != state.data_repeats
+                    {
+                        let data = state.data.clone();
+                        let buffer = self
+                            .shared_buffers
+                            .get_mut(&BufferKey::Data(record_size as u32))
+                            .unwrap();
+                        buffer.put(at, &data, record_size, repeats);
+                    }
+                    state.data_version_seen = state.data_version;
+                    state.data_offset = at;
+                    state.data_repeats = repeats;
+                    at += ((sizes[position] + records_between) * record_size) as u64;
+                }
+                let leader = self.draws.get_mut(&leader_id).unwrap();
+                let moved = offset != leader.data_offset || records != leader.records;
+                leader.data_offset = offset;
+                leader.records = records;
+                if moved {
+                    leader.invalidated = true;
+                    any_invalidated = true;
+                }
+            }
+        }
+
+        // Upload shared buffers.
+        let buffer_keys: Vec<BufferKey> = self.shared_buffers.keys().copied().collect();
+        for key in buffer_keys {
+            let buffer = self.shared_buffers.get_mut(&key).unwrap();
+            if buffer.upload(&self.queue, &self.device) {
+                self.rebinds += 1;
+                any_invalidated = true;
+            }
+        }
+        if self.rebinds != rebinds_before {
+            any_invalidated = true;
+        }
+
+        // Build per-mobject texture bind groups after the shared data windows settle.
+        for &index in &order {
+            let input = &frame.draws[index];
+            let (keys, versions, signature_old) = {
+                let state = self.draws.get(&input.id).unwrap();
+                (
+                    state.texture_keys.clone(),
+                    state.texture_versions.clone(),
+                    state.texture_signature.clone(),
+                )
+            };
+            if keys.is_empty() {
+                continue;
+            }
+            let signature = format!(
+                "{}|{}|{}|{}",
+                input.texture_filter,
+                keys.join(","),
+                versions
+                    .iter()
+                    .map(u64::to_string)
+                    .collect::<Vec<_>>()
+                    .join(","),
+                self.rebinds
+            );
+            let needs_new = signature != signature_old
+                || self
+                    .draws
+                    .get(&input.id)
+                    .map(|s| s.own_bind_group.is_none())
+                    .unwrap_or(true);
+            if !needs_new {
+                continue;
+            }
+            let data_size = self
+                .materials
+                .get(input.material_key)
+                .map(|m| m.desc.record_size)
+                .ok_or_else(|| "material missing for textured drawing".to_string())?;
+            let shared = self
+                .shared_buffers
+                .get(&BufferKey::Data(data_size))
+                .ok_or_else(|| "data buffer missing for textured material".to_string())?;
+            let data_buffer = shared
+                .buffer
+                .as_ref()
+                .ok_or_else(|| "data buffer not allocated".to_string())?;
+            let sampler = self
+                .resources
+                .samplers
+                .get(input.texture_filter)
+                .ok_or_else(|| "sampler missing".to_string())?;
+            let mut entries = vec![BindGroupEntry {
+                binding: 0,
+                resource: BindingResource::Buffer(BufferBinding {
+                    buffer: data_buffer,
+                    offset: 0,
+                    size: std::num::NonZeroU64::new(shared.window.max(1)),
+                }),
+            }];
+            entries.push(BindGroupEntry {
+                binding: 1,
+                resource: BindingResource::Sampler(sampler),
+            });
+            let mut views = Vec::new();
+            for key in &keys {
+                let texture = self
+                    .resources
+                    .textures
+                    .get(key)
+                    .ok_or_else(|| format!("texture '{key}' missing"))?;
+                views.push(texture.view.clone());
+            }
+            for (offset, view) in views.iter().enumerate() {
+                entries.push(BindGroupEntry {
+                    binding: 2 + offset as u32,
+                    resource: BindingResource::TextureView(view),
+                });
+            }
+            let material = self.materials.get(input.material_key).unwrap();
+            let bind_group = self.device.create_bind_group(&BindGroupDescriptor {
+                label: Some("phanim resource bind group"),
+                layout: &material.resource_layout,
+                entries: &entries,
+            });
+            let state = self.draws.get_mut(&input.id).unwrap();
+            state.own_bind_group = Some(bind_group);
+            state.texture_signature = signature;
+            state.invalidated = true;
+            any_invalidated = true;
+        }
+
+        if any_invalidated {
+            self.bundling.invalidate();
+        }
+
+        // Bundle decision, mirroring Renderer.Bundling.take.
+        let mut batches = None;
+        if self.bundling.stale {
+            self.bundling.stale = false;
+            self.bundling.settled = 0;
+            self.bundling.bundle = None;
+        } else {
+            self.bundling.settled += 1;
+            if self.bundling.bundle.is_none() {
+                batches = Some(self.build_draw_batches()?);
+                if self.bundling.allowed && self.bundling.settled >= FRAMES_BEFORE_BUNDLING {
+                    self.bundling.bundle = Some(self.record_bundle(batches.as_ref().unwrap()));
+                }
+            }
+        }
+        if batches.is_none() && self.bundling.bundle.is_none() {
+            batches = Some(self.build_draw_batches()?);
+        }
+
+        let background = frame.background;
+        let mut encoder = self
+            .device
+            .create_command_encoder(&CommandEncoderDescriptor {
+                label: Some("phanim frame"),
+            });
+        {
+            let attachments = [Some(RenderPassColorAttachment {
+                view: self.targets.drawn_view(),
+                depth_slice: None,
+                resolve_target: self.targets.resolve_view.as_ref(),
+                ops: Operations {
+                    load: LoadOp::Clear(Color {
+                        r: background[0] as f64,
+                        g: background[1] as f64,
+                        b: background[2] as f64,
+                        a: background[3] as f64,
+                    }),
+                    store: StoreOp::Store,
+                },
+            })];
+            let depth = RenderPassDepthStencilAttachment {
+                view: &self.targets.depth_view,
+                depth_ops: Some(Operations {
+                    load: LoadOp::Clear(1.0),
+                    store: StoreOp::Store,
+                }),
+                stencil_ops: Some(Operations {
+                    load: LoadOp::Clear(0),
+                    store: StoreOp::Store,
+                }),
+            };
+            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                label: Some("phanim scene"),
+                color_attachments: &attachments,
+                depth_stencil_attachment: Some(depth),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_bind_group(0, &self.frame_bind_group, &[]);
+            if let Some(bundle) = &self.bundling.bundle {
+                pass.execute_bundles([bundle]);
+            } else if let Some(batches) = batches.as_deref() {
+                record_batches(&mut pass, batches);
+            }
+        }
+        if !frame.effects.is_empty() {
+            self.post.record(
+                &self.device,
+                &self.queue,
+                &mut encoder,
+                &self.targets,
+                &frame.effects,
+                &self.shader_dir,
+            )?;
+        }
+        self.queue.submit([encoder.finish()]);
+
+        // Drop state for drawings no longer present.
+        let active_inputs: HashSet<u64> = frame.draws.iter().map(|i| i.id).collect();
+        self.draws.retain(|id, _| active_inputs.contains(id));
+        Ok(())
+    }
+
+    fn group_draws(&mut self, frame: &FrameInput) -> Result<(), String> {
+        let count = self.ordered_ids.len();
+        if !frame.together {
+            self.runs = (0..count).map(|index| vec![index]).collect();
+            return Ok(());
+        }
+        let mut runs: Vec<Vec<usize>> = Vec::new();
+        let mut current: Vec<usize> = Vec::new();
+        for index in 0..count {
+            if current.is_empty() {
+                current.push(index);
+                continue;
+            }
+            let prev_index = *current.last().unwrap();
+            if self.can_follow(prev_index, index, frame)? {
+                current.push(index);
+            } else {
+                runs.push(std::mem::take(&mut current));
+                current.push(index);
+            }
+        }
+        if !current.is_empty() {
+            runs.push(current);
+        }
+        self.runs = runs;
+        Ok(())
+    }
+
+    fn can_follow(
+        &self,
+        previous_index: usize,
+        current_index: usize,
+        frame: &FrameInput,
+    ) -> Result<bool, String> {
+        let prev_id = self.ordered_ids[previous_index];
+        let curr_id = self.ordered_ids[current_index];
+        let prev = self
+            .draws
+            .get(&prev_id)
+            .ok_or_else(|| "previous draw state missing".to_string())?;
+        let curr = self
+            .draws
+            .get(&curr_id)
+            .ok_or_else(|| "current draw state missing".to_string())?;
+        let prev_input = frame
+            .draws
+            .iter()
+            .find(|input| input.id == prev_id)
+            .ok_or_else(|| "previous input missing".to_string())?;
+        let curr_input = frame
+            .draws
+            .iter()
+            .find(|input| input.id == curr_id)
+            .ok_or_else(|| "current input missing".to_string())?;
+        let curr_material = self
+            .materials
+            .get(curr_input.material_key)
+            .ok_or_else(|| "current material missing".to_string())?;
+        if !curr_material.desc.merges
+            || prev_input.material_key != curr_input.material_key
+            || !curr.repeats_uniforms
+            || curr.depth_test != prev.depth_test
+        {
+            return Ok(false);
+        }
+        if curr_material.desc.kind == DrawingKind::Vector {
+            if curr.stroke_behind != prev.stroke_behind {
+                return Ok(false);
+            }
+            if curr.has_fill || prev.has_fill {
+                return Ok(curr.fill_group.is_some() && curr.fill_group == prev.fill_group);
+            }
+        }
+        Ok(true)
+    }
+
+    fn build_draw_batches(&mut self) -> Result<Vec<DrawBatch>, String> {
+        let runs = self.runs.clone();
+        let ordered = self.ordered_ids.clone();
+        let samples = self.samples;
+        let mut batches = Vec::with_capacity(runs.len());
+        for run in runs {
+            let leader_id = ordered[run[0]];
+            let needs = {
+                let state = self
+                    .draws
+                    .get(&leader_id)
+                    .ok_or_else(|| "leader state missing".to_string())?;
+                let material = self
+                    .materials
+                    .get(&state.material_key)
+                    .ok_or_else(|| "leader material missing".to_string())?;
+                let uniform_bg = self
+                    .shared_buffers
+                    .get(&BufferKey::Uniform(material.desc.uniform_size))
+                    .and_then(|b| b.bind_group.clone())
+                    .ok_or_else(|| "uniform bind group missing".to_string())?;
+                let resource_bg = if let Some(own) = &state.own_bind_group {
+                    own.clone()
+                } else {
+                    self.shared_buffers
+                        .get(&BufferKey::Data(material.desc.record_size))
+                        .and_then(|b| b.bind_group.clone())
+                        .ok_or_else(|| "resource bind group missing".to_string())?
+                };
+                (
+                    state.uniform_offset,
+                    state.data_offset,
+                    state.records,
+                    state.depth_test,
+                    state.stroke_behind,
+                    state.has_fill,
+                    state.ordered,
+                    state.order_count,
+                    state.surface_order.buffer.clone(),
+                    state.material_key.clone(),
+                    uniform_bg,
+                    resource_bg,
+                )
+            };
+            let (
+                uniform_offset,
+                data_offset,
+                records,
+                depth_test,
+                stroke_behind,
+                has_fill,
+                ordered_surface,
+                order_count,
+                order_buffer,
+                material_key,
+                uniform_bg,
+                resource_bg,
+            ) = needs;
+            let mut passes: Vec<PassDraw> = Vec::new();
+            let material = self
+                .materials
+                .get(&material_key)
+                .ok_or_else(|| "leader material missing".to_string())?;
+            match material.desc.kind {
+                DrawingKind::Generic => {
+                    let vertices = material.desc.verts_per_record * records as u32;
+                    add_pass(
+                        &mut self.caches,
+                        &self.device,
+                        material,
+                        &mut passes,
+                        "main",
+                        PipelineState::DEFAULT.resolved(depth_test),
+                        vertices,
+                        samples,
+                    )?;
+                }
+                DrawingKind::Surface => {
+                    if ordered_surface {
+                        if let Some(buffer) = order_buffer {
+                            add_pass(
+                                &mut self.caches,
+                                &self.device,
+                                material,
+                                &mut passes,
+                                "main",
+                                PipelineState::DEFAULT.resolved(depth_test),
+                                order_count,
+                                samples,
+                            )?;
+                            if let Some(last) = passes.last_mut() {
+                                last.indexed = Some((buffer, order_count));
+                            }
+                        }
+                    } else {
+                        let vertices = material.desc.verts_per_record * records as u32;
+                        add_pass(
+                            &mut self.caches,
+                            &self.device,
+                            material,
+                            &mut passes,
+                            "main",
+                            PipelineState::DEFAULT.resolved(depth_test),
+                            vertices,
+                            samples,
+                        )?;
+                    }
+                }
+                DrawingKind::Vector => {
+                    let curves = records as u32 / 2;
+                    let fill_vertices = 6 * curves;
+                    let stroke_verts_per_curve = 6 * (32 - 1);
+                    let stroke_vertices = stroke_verts_per_curve * curves;
+                    let border_vertices = stroke_verts_per_curve * (curves + 1);
+                    if stroke_behind {
+                        add_pass(
+                            &mut self.caches,
+                            &self.device,
+                            material,
+                            &mut passes,
+                            "stroke",
+                            PipelineState::DEFAULT.resolved(depth_test),
+                            stroke_vertices,
+                            samples,
+                        )?;
+                    }
+                    if has_fill {
+                        add_pass(
+                            &mut self.caches,
+                            &self.device,
+                            material,
+                            &mut passes,
+                            "fill",
+                            PipelineState::WINDING_COUNT,
+                            fill_vertices,
+                            samples,
+                        )?;
+                        add_pass(
+                            &mut self.caches,
+                            &self.device,
+                            material,
+                            &mut passes,
+                            "border",
+                            PipelineState::FILL_BORDER.resolved(depth_test),
+                            border_vertices,
+                            samples,
+                        )?;
+                        add_pass(
+                            &mut self.caches,
+                            &self.device,
+                            material,
+                            &mut passes,
+                            "fill",
+                            PipelineState::WINDING_COVER.resolved(depth_test),
+                            fill_vertices,
+                            samples,
+                        )?;
+                    }
+                    if !stroke_behind {
+                        add_pass(
+                            &mut self.caches,
+                            &self.device,
+                            material,
+                            &mut passes,
+                            "stroke",
+                            PipelineState::DEFAULT.resolved(depth_test),
+                            stroke_vertices,
+                            samples,
+                        )?;
+                    }
+                }
+            }
+            if passes.is_empty() {
+                continue;
+            }
+            batches.push(DrawBatch {
+                uniform_bg,
+                uniform_offset: uniform_offset as DynamicOffset,
+                resource_bg,
+                data_offset: data_offset as DynamicOffset,
+                passes,
+            });
+        }
+        Ok(batches)
+    }
+
+    fn record_bundle(&self, batches: &[DrawBatch]) -> RenderBundle {
+        let mut encoder =
+            self.device
+                .create_render_bundle_encoder(&RenderBundleEncoderDescriptor {
+                    label: Some("phanim bundle"),
+                    color_formats: &[Some(COLOR_FORMAT)],
+                    depth_stencil: Some(RenderBundleDepthStencil {
+                        format: DEPTH_STENCIL_FORMAT,
+                        depth_read_only: false,
+                        stencil_read_only: false,
+                    }),
+                    sample_count: self.samples,
+                    multiview: None,
+                });
+        encoder.set_bind_group(0, &self.frame_bind_group, &[]);
+        record_batches(&mut encoder, batches);
+        encoder.finish(&RenderBundleDescriptor {
+            label: Some("phanim bundle"),
+        })
+    }
+
+    pub fn get_frame_bytes(&self) -> Result<Vec<u8>, String> {
+        read_output_rgba(&self.device, &self.queue, &self.targets)
+    }
+
+    pub fn create_readback_ring(&mut self, width: u32, height: u32, behind: usize) -> u64 {
+        let id = self.next_ring;
+        self.next_ring += 1;
+        let ring = ReadbackRing::new(&self.device, width, height, behind);
+        self.readback_rings.insert(id, ring);
+        id
+    }
+
+    pub fn readback_send(&mut self, id: u64) -> Result<Option<Vec<u8>>, String> {
+        let ring = self
+            .readback_rings
+            .get_mut(&id)
+            .ok_or_else(|| format!("readback ring {id} not found"))?;
+        if ring.width != self.targets.output_texture.width()
+            || ring.height != self.targets.output_texture.height()
+        {
+            return Err(format!(
+                "readback ring is {}x{} but output is {}x{}",
+                ring.width,
+                ring.height,
+                self.targets.output_texture.width(),
+                self.targets.output_texture.height()
+            ));
+        }
+        let texture = &self.targets.output_texture;
+        ring.send(&self.device, &self.queue, texture)
+    }
+
+    pub fn readback_drain(&mut self, id: u64) -> Result<Vec<Vec<u8>>, String> {
+        let ring = self
+            .readback_rings
+            .get_mut(&id)
+            .ok_or_else(|| format!("readback ring {id} not found"))?;
+        ring.drain(&self.device)
+    }
+
+    pub fn drop_readback_ring(&mut self, id: u64) {
+        self.readback_rings.remove(&id);
+    }
+
+    pub fn drawing_info(&self, id: u64) -> Option<(bool, u32)> {
+        self.draws
+            .get(&id)
+            .map(|state| (state.ordered, state.order_count))
+    }
+
+    /// Drop cached surface orders (used by tests that force re-sorting).
+    pub fn clear_surface_cache(&mut self) {
+        for state in self.draws.values_mut() {
+            state.surface_order.clear_cache();
+        }
+        self.bundling.invalidate();
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn add_pass(
+    caches: &mut ShaderCaches,
+    device: &wgpu::Device,
+    material: &Material,
+    passes: &mut Vec<PassDraw>,
+    module: &str,
+    state: PipelineState,
+    vertices: u32,
+    samples: u32,
+) -> Result<(), String> {
+    if vertices == 0 {
+        return Ok(());
+    }
+    let pipeline = caches.pipeline(device, material, module, state, samples)?;
+    passes.push(PassDraw {
+        pipeline,
+        vertices,
+        indexed: None,
+    });
+    Ok(())
+}
+
+fn record_batches<R: Recorder>(recorder: &mut R, batches: &[DrawBatch]) {
+    for batch in batches {
+        recorder.set_bind_group(1, &batch.uniform_bg, &[batch.uniform_offset]);
+        recorder.set_bind_group(2, &batch.resource_bg, &[batch.data_offset]);
+        for pass in &batch.passes {
+            recorder.set_pipeline(&pass.pipeline);
+            if let Some((buffer, indices)) = &pass.indexed {
+                recorder.set_index_buffer(buffer, IndexFormat::Uint32);
+                recorder.draw_indexed(*indices);
+            } else {
+                recorder.draw(pass.vertices);
+            }
+        }
+    }
+}
+
+fn camera_position(frame_uniforms: &[u8]) -> [f32; 3] {
+    if frame_uniforms.len() < 92 {
+        return [0.0; 3];
+    }
+    let read =
+        |offset: usize| f32::from_le_bytes(frame_uniforms[offset..offset + 4].try_into().unwrap());
+    [read(80), read(84), read(88)]
+}

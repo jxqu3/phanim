@@ -1,0 +1,1805 @@
+//! SVG DOM, style/transform inheritance, path parsing and Typst simplification.
+
+use std::collections::HashMap;
+use std::f64::consts::TAU;
+use std::sync::{LazyLock, Mutex};
+
+use phanim_core::bezier;
+use phanim_core::error::CoreError;
+
+const POINT_TOLERANCE: f64 = 1e-8;
+
+#[derive(Clone, Debug, Default)]
+pub struct Node {
+    pub tag: String,
+    pub attrs: Vec<(String, String)>,
+    pub children: Vec<Node>,
+}
+
+impl Node {
+    fn get(&self, key: &str) -> Option<&str> {
+        self.attrs
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
+    }
+
+    fn set(&mut self, key: &str, value: String) {
+        if let Some((_, existing)) = self.attrs.iter_mut().find(|(k, _)| k == key) {
+            *existing = value;
+        } else {
+            self.attrs.push((key.to_string(), value));
+        }
+    }
+
+    fn set_default(&mut self, key: &str, value: String) {
+        if self.get(key).is_none() {
+            self.attrs.push((key.to_string(), value));
+        }
+    }
+}
+
+fn push_attrs(node: &roxmltree::Node<'_, '_>, out: &mut Vec<(String, String)>) {
+    for attr in node.attributes() {
+        out.push((attr.name().to_string(), attr.value().to_string()));
+    }
+}
+
+fn convert_node(node: roxmltree::Node<'_, '_>) -> Node {
+    let tag = node.tag_name().name().to_string();
+    let mut attrs = Vec::new();
+    push_attrs(&node, &mut attrs);
+    let children = node
+        .children()
+        .filter(|c| c.is_element())
+        .map(convert_node)
+        .collect();
+    Node {
+        tag,
+        attrs,
+        children,
+    }
+}
+
+pub fn parse_xml(svg: &str) -> Result<Node, CoreError> {
+    let doc = roxmltree::Document::parse(svg)
+        .map_err(|e| CoreError::value_error(format!("invalid SVG XML: {e}")))?;
+    let root = doc.root_element();
+    let mut node = convert_node(root);
+    if node.tag == "svg" && node.get("xmlns").is_none() {
+        node.set("xmlns", "http://www.w3.org/2000/svg".to_string());
+    }
+    Ok(node)
+}
+
+fn escape_xml(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn serialize_node(node: &Node, out: &mut String) {
+    out.push('<');
+    out.push_str(&node.tag);
+    for (key, value) in &node.attrs {
+        out.push(' ');
+        out.push_str(key);
+        out.push_str("=\"");
+        out.push_str(&escape_xml(value));
+        out.push('"');
+    }
+    if node.children.is_empty() {
+        out.push_str(" />");
+        return;
+    }
+    out.push('>');
+    for child in &node.children {
+        serialize_node(child, out);
+    }
+    out.push_str("</");
+    out.push_str(&node.tag);
+    out.push('>');
+}
+
+pub fn serialize_xml(node: &Node) -> String {
+    let mut out = String::new();
+    serialize_node(node, &mut out);
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Transforms
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Matrix {
+    pub a: f64,
+    pub b: f64,
+    pub c: f64,
+    pub d: f64,
+    pub e: f64,
+    pub f: f64,
+}
+
+impl Matrix {
+    pub fn identity() -> Self {
+        Self {
+            a: 1.0,
+            b: 0.0,
+            c: 0.0,
+            d: 1.0,
+            e: 0.0,
+            f: 0.0,
+        }
+    }
+
+    pub fn multiply(left: Self, right: Self) -> Self {
+        Self {
+            a: left.a * right.a + left.c * right.b,
+            b: left.b * right.a + left.d * right.b,
+            c: left.a * right.c + left.c * right.d,
+            d: left.b * right.c + left.d * right.d,
+            e: left.a * right.e + left.c * right.f + left.e,
+            f: left.b * right.e + left.d * right.f + left.f,
+        }
+    }
+
+    pub fn apply(&self, x: f64, y: f64) -> (f64, f64) {
+        (
+            self.a * x + self.c * y + self.e,
+            self.b * x + self.d * y + self.f,
+        )
+    }
+
+    pub fn is_identity(&self) -> bool {
+        *self == Self::identity()
+    }
+
+    pub fn tuple(&self) -> [f64; 6] {
+        [self.a, self.b, self.c, self.d, self.e, self.f]
+    }
+}
+
+fn parse_number_list(value: &str) -> Vec<f64> {
+    let mut out = Vec::new();
+    let bytes = value.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        while i < bytes.len()
+            && !(bytes[i].is_ascii_digit()
+                || bytes[i] == b'+'
+                || bytes[i] == b'-'
+                || bytes[i] == b'.')
+        {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let start = i;
+        if bytes[i] == b'+' || bytes[i] == b'-' {
+            i += 1;
+        }
+        let mut saw_digit = false;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+            saw_digit = true;
+        }
+        if i < bytes.len() && bytes[i] == b'.' {
+            i += 1;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+                saw_digit = true;
+            }
+        }
+        if !saw_digit {
+            i = start + 1;
+            continue;
+        }
+        if i < bytes.len() && (bytes[i] == b'e' || bytes[i] == b'E') {
+            let save = i;
+            i += 1;
+            if i < bytes.len() && (bytes[i] == b'+' || bytes[i] == b'-') {
+                i += 1;
+            }
+            let exp_start = i;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            if i == exp_start {
+                i = save;
+            }
+        }
+        if let Ok(number) = value[start..i].parse::<f64>() {
+            out.push(number);
+        }
+    }
+    out
+}
+
+fn parse_transform(value: &str) -> Matrix {
+    let mut result = Matrix::identity();
+    let mut rest = value.trim();
+    loop {
+        rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == ',');
+        if rest.is_empty() {
+            break;
+        }
+        let Some(open) = rest.find('(') else { break };
+        let name = rest[..open].trim().to_ascii_lowercase();
+        let Some(close_rel) = rest[open + 1..].find(')') else {
+            break;
+        };
+        let args_text = &rest[open + 1..open + 1 + close_rel];
+        rest = &rest[open + 1 + close_rel + 1..];
+        let args = parse_number_list(args_text);
+        let transform = match name.as_str() {
+            "matrix" if args.len() == 6 => Matrix {
+                a: args[0],
+                b: args[1],
+                c: args[2],
+                d: args[3],
+                e: args[4],
+                f: args[5],
+            },
+            "translate" if !args.is_empty() => Matrix {
+                a: 1.0,
+                b: 0.0,
+                c: 0.0,
+                d: 1.0,
+                e: args[0],
+                f: args.get(1).copied().unwrap_or(0.0),
+            },
+            "scale" if !args.is_empty() => {
+                let sx = args[0];
+                let sy = args.get(1).copied().unwrap_or(sx);
+                Matrix {
+                    a: sx,
+                    b: 0.0,
+                    c: 0.0,
+                    d: sy,
+                    e: 0.0,
+                    f: 0.0,
+                }
+            }
+            "rotate" if !args.is_empty() => {
+                let angle = args[0].to_radians();
+                let (sin, cos) = angle.sin_cos();
+                if args.len() >= 3 {
+                    let cx = args[1];
+                    let cy = args[2];
+                    let translate = Matrix {
+                        a: 1.0,
+                        b: 0.0,
+                        c: 0.0,
+                        d: 1.0,
+                        e: cx,
+                        f: cy,
+                    };
+                    let rotate = Matrix {
+                        a: cos,
+                        b: sin,
+                        c: -sin,
+                        d: cos,
+                        e: 0.0,
+                        f: 0.0,
+                    };
+                    let back = Matrix {
+                        a: 1.0,
+                        b: 0.0,
+                        c: 0.0,
+                        d: 1.0,
+                        e: -cx,
+                        f: -cy,
+                    };
+                    Matrix::multiply(Matrix::multiply(translate, rotate), back)
+                } else {
+                    Matrix {
+                        a: cos,
+                        b: sin,
+                        c: -sin,
+                        d: cos,
+                        e: 0.0,
+                        f: 0.0,
+                    }
+                }
+            }
+            "skewx" if !args.is_empty() => Matrix {
+                a: 1.0,
+                b: 0.0,
+                c: args[0].to_radians().tan(),
+                d: 1.0,
+                e: 0.0,
+                f: 0.0,
+            },
+            "skewy" if !args.is_empty() => Matrix {
+                a: 1.0,
+                b: args[0].to_radians().tan(),
+                c: 0.0,
+                d: 1.0,
+                e: 0.0,
+                f: 0.0,
+            },
+            _ => Matrix::identity(),
+        };
+        result = Matrix::multiply(result, transform);
+    }
+    result
+}
+
+// ---------------------------------------------------------------------------
+// Styles and colors
+
+#[derive(Clone, Debug)]
+pub struct Style {
+    pub fill: Option<String>,
+    pub fill_opacity: f64,
+    pub stroke: Option<String>,
+    pub stroke_opacity: f64,
+    pub stroke_width: f64,
+}
+
+impl Default for Style {
+    fn default() -> Self {
+        Self {
+            fill: Some("#000000".to_string()),
+            fill_opacity: 1.0,
+            stroke: None,
+            stroke_opacity: 1.0,
+            stroke_width: 0.0,
+        }
+    }
+}
+
+#[derive(Default)]
+struct StyleUpdate {
+    fill: Option<String>,
+    fill_opacity: Option<f64>,
+    stroke: Option<String>,
+    stroke_opacity: Option<f64>,
+    stroke_width: Option<f64>,
+    has_fill: bool,
+    has_stroke: bool,
+}
+
+fn named_color(name: &str) -> Option<&'static str> {
+    let lower = name.to_ascii_lowercase();
+    Some(match lower.as_str() {
+        "black" => "#000000",
+        "white" => "#ffffff",
+        "red" => "#ff0000",
+        "green" => "#008000",
+        "lime" => "#00ff00",
+        "blue" => "#0000ff",
+        "yellow" => "#ffff00",
+        "cyan" | "aqua" => "#00ffff",
+        "magenta" | "fuchsia" => "#ff00ff",
+        "gray" | "grey" => "#808080",
+        "silver" => "#c0c0c0",
+        "maroon" => "#800000",
+        "olive" => "#808000",
+        "purple" => "#800080",
+        "teal" => "#008080",
+        "navy" => "#000080",
+        "orange" => "#ffa500",
+        "pink" => "#ffc0cb",
+        "brown" => "#a52a2a",
+        "gold" => "#ffd700",
+        "violet" => "#ee82ee",
+        "indigo" => "#4b0082",
+        "transparent" => "none",
+        "currentcolor" => "#000000",
+        _ => return None,
+    })
+}
+
+fn normalize_hex(hex: &str) -> Option<String> {
+    let digits = hex.trim();
+    let chars: Vec<char> = digits.chars().collect();
+    let hex_only: String = if chars.len() == 3 {
+        chars.iter().flat_map(|c| [*c, *c]).collect()
+    } else if chars.len() == 6 {
+        digits.to_string()
+    } else if chars.len() == 8 {
+        digits[..6].to_string()
+    } else {
+        return None;
+    };
+    if !hex_only.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(format!("#{}", hex_only.to_ascii_lowercase()))
+}
+
+fn parse_color(value: &str) -> Option<String> {
+    let value = value.trim();
+    if value.eq_ignore_ascii_case("none") || value.is_empty() {
+        return None;
+    }
+    if let Some(hex) = value.strip_prefix('#') {
+        return normalize_hex(hex);
+    }
+    if let Some(inner) = value
+        .strip_prefix("rgb(")
+        .or_else(|| value.strip_prefix("RGBA("))
+        .or_else(|| value.strip_prefix("rgba("))
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        let parts: Vec<&str> = inner.split(',').map(|p| p.trim()).collect();
+        if parts.len() >= 3 {
+            let parse = |part: &str| -> Option<u8> {
+                if let Some(pct) = part.strip_suffix('%') {
+                    pct.parse::<f64>()
+                        .ok()
+                        .map(|v| (v * 2.55).round().clamp(0.0, 255.0) as u8)
+                } else {
+                    part.parse::<f64>()
+                        .ok()
+                        .map(|v| v.round().clamp(0.0, 255.0) as u8)
+                }
+            };
+            if let (Some(r), Some(g), Some(b)) = (parse(parts[0]), parse(parts[1]), parse(parts[2]))
+            {
+                return Some(format!("#{r:02x}{g:02x}{b:02x}"));
+            }
+        }
+    }
+    named_color(value).map(|s| s.to_string())
+}
+
+fn parse_float_prefix(value: &str) -> Option<f64> {
+    let mut end = 0;
+    let bytes = value.trim().as_bytes();
+    let mut saw = false;
+    while end < bytes.len() {
+        let c = bytes[end] as char;
+        if c.is_ascii_digit()
+            || c == '+'
+            || c == '-'
+            || c == '.'
+            || (!saw && (c == 'e' || c == 'E'))
+        {
+            if c == 'e' || c == 'E' {
+                end += 1;
+                if end < bytes.len() && (bytes[end] == b'+' || bytes[end] == b'-') {
+                    end += 1;
+                }
+                continue;
+            }
+            saw = true;
+            end += 1;
+        } else {
+            break;
+        }
+    }
+    value.trim()[..end].parse::<f64>().ok()
+}
+
+fn parse_opacity(value: &str) -> Option<f64> {
+    parse_float_prefix(value).map(|opacity| {
+        let clamped = opacity.clamp(0.0, 1.0);
+        (clamped * 255.0).round() / 255.0
+    })
+}
+
+fn parse_inline_style(value: &str) -> Vec<(String, String)> {
+    value
+        .split(';')
+        .filter_map(|item| {
+            let (key, value) = item.split_once(':')?;
+            Some((key.trim().to_ascii_lowercase(), value.trim().to_string()))
+        })
+        .collect()
+}
+
+fn apply_local_style(node: &Node, style: &mut Style) {
+    let mut update = StyleUpdate::default();
+    let mut apply = |key: &str, value: &str| match key {
+        "fill" => {
+            update.has_fill = true;
+            update.fill = parse_color(value);
+        }
+        "stroke" => {
+            update.has_stroke = true;
+            update.stroke = parse_color(value);
+        }
+        "fill-opacity" => {
+            update.fill_opacity = parse_opacity(value);
+        }
+        "stroke-opacity" => {
+            update.stroke_opacity = parse_opacity(value);
+        }
+        "stroke-width" => {
+            update.stroke_width = parse_float_prefix(value).map(f64::abs);
+        }
+        _ => {}
+    };
+    for (key, value) in &node.attrs {
+        apply(key, value);
+    }
+    if let Some(inline) = node.get("style") {
+        for (key, value) in parse_inline_style(inline) {
+            apply(&key, &value);
+        }
+    }
+    if update.has_fill {
+        style.fill = update.fill;
+        if style.fill.is_none() {
+            style.fill_opacity = 0.0;
+        } else if update.fill_opacity.is_none() {
+            style.fill_opacity = 1.0;
+        }
+    }
+    if update.has_stroke {
+        style.stroke = update.stroke;
+        if style.stroke.is_none() {
+            style.stroke_opacity = 0.0;
+        } else {
+            if update.stroke_opacity.is_none() {
+                style.stroke_opacity = 1.0;
+            }
+            if update.stroke_width.is_none() && style.stroke_width == 0.0 {
+                style.stroke_width = 1.0;
+            }
+        }
+    }
+    if let Some(opacity) = update.fill_opacity
+        && style.fill.is_some()
+    {
+        style.fill_opacity = opacity;
+    }
+    if let Some(opacity) = update.stroke_opacity
+        && style.stroke.is_some()
+    {
+        style.stroke_opacity = opacity;
+    }
+    if let Some(width) = update.stroke_width {
+        style.stroke_width = width;
+    }
+    if style.stroke.is_some() && style.stroke_width == 0.0 {
+        style.stroke_width = 1.0;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Path parsing
+
+fn cross2d(a: [f64; 2], b: [f64; 2]) -> f64 {
+    a[0] * b[1] - a[1] * b[0]
+}
+
+fn find_intersection_2d(p0: [f64; 2], v0: [f64; 2], p1: [f64; 2], v1: [f64; 2]) -> [f64; 2] {
+    let numer = cross2d(v1, [p1[0] - p0[0], p1[1] - p0[1]]);
+    let denom = cross2d(v1, v0);
+    let denom = if denom.abs() < 1e-5 {
+        f64::INFINITY
+    } else {
+        denom
+    };
+    let ratio = numer / denom;
+    [p0[0] + v0[0] * ratio, p0[1] + v0[1] * ratio]
+}
+
+fn cubic_quad_approx(a0: [f64; 2], h0: [f64; 2], h1: [f64; 2], a1: [f64; 2]) -> [[f64; 2]; 5] {
+    let p = [h0[0] - a0[0], h0[1] - a0[1]];
+    let q = [h1[0] - 2.0 * h0[0] + a0[0], h1[1] - 2.0 * h0[1] + a0[1]];
+    let r = [
+        a1[0] - 3.0 * h1[0] + 3.0 * h0[0] - a0[0],
+        a1[1] - 3.0 * h1[1] + 3.0 * h0[1] - a0[1],
+    ];
+    let a = cross2d(q, r);
+    let b = cross2d(p, r);
+    let c = cross2d(p, q);
+    let disc = b * b - 4.0 * a * c;
+    let has_infl = disc > 0.0;
+    let sqrt_disc = disc.abs().sqrt();
+    let mut t_min = 0.5;
+    let mut t_max = 0.5;
+    if has_infl {
+        let calc = |sign: f64| -> f64 {
+            if a == 0.0 {
+                if b == 0.0 { 0.0 } else { -c / b }
+            } else {
+                (-b + sign * sqrt_disc) / (2.0 * a)
+            }
+        };
+        let left = calc(-1.0);
+        let right = calc(1.0);
+        if left > 0.0 && left < 1.0 {
+            t_min = left;
+        }
+        if right > 0.0 && right < 1.0 {
+            t_max = right;
+        }
+    }
+    let t_mid = if t_min != 0.5 { t_min } else { 0.5 };
+    let t_mid = if t_max != 0.5 { t_max } else { t_mid };
+
+    let eval = |points: [[f64; 2]; 4], t: f64| -> [f64; 2] {
+        let mt = 1.0 - t;
+        let w0 = mt * mt * mt;
+        let w1 = 3.0 * mt * mt * t;
+        let w2 = 3.0 * mt * t * t;
+        let w3 = t * t * t;
+        [
+            w0 * points[0][0] + w1 * points[1][0] + w2 * points[2][0] + w3 * points[3][0],
+            w0 * points[0][1] + w1 * points[1][1] + w2 * points[2][1] + w3 * points[3][1],
+        ]
+    };
+    let mid = eval([a0, h0, h1, a1], t_mid);
+    let tm = eval(
+        [
+            [h0[0] - a0[0], h0[1] - a0[1]],
+            [h1[0] - h0[0], h1[1] - h0[1]],
+            [a1[0] - h1[0], a1[1] - h1[1]],
+            [a1[0] - h1[0], a1[1] - h1[1]],
+        ],
+        t_mid,
+    );
+    // The tangent cubic is quadratic: re-evaluate with its three control points.
+    let tangent = {
+        let p0 = [h0[0] - a0[0], h0[1] - a0[1]];
+        let p1 = [h1[0] - h0[0], h1[1] - h0[1]];
+        let p2 = [a1[0] - h1[0], a1[1] - h1[1]];
+        let mt = 1.0 - t_mid;
+        [
+            mt * mt * p0[0] + 2.0 * mt * t_mid * p1[0] + t_mid * t_mid * p2[0],
+            mt * mt * p0[1] + 2.0 * mt * t_mid * p1[1] + t_mid * t_mid * p2[1],
+        ]
+    };
+    let _ = tm;
+    let t0 = [h0[0] - a0[0], h0[1] - a0[1]];
+    let t1 = [a1[0] - h1[0], a1[1] - h1[1]];
+    let i0 = find_intersection_2d(a0, t0, mid, tangent);
+    let i1 = find_intersection_2d(a1, t1, mid, tangent);
+    [a0, i0, mid, i1, a1]
+}
+
+#[derive(Clone, Copy)]
+struct Vec3 {
+    x: f64,
+    y: f64,
+    z: f64,
+}
+
+fn v3(x: f64, y: f64, z: f64) -> Vec3 {
+    Vec3 { x, y, z }
+}
+
+fn xy_equal(a: Vec3, b: Vec3) -> bool {
+    (a.x - b.x).abs() < POINT_TOLERANCE && (a.y - b.y).abs() < POINT_TOLERANCE
+}
+
+fn angle_between_vectors(a: Vec3, b: Vec3) -> f64 {
+    let na = (a.x * a.x + a.y * a.y + a.z * a.z).sqrt();
+    let nb = (b.x * b.x + b.y * b.y + b.z * b.z).sqrt();
+    if na == 0.0 || nb == 0.0 {
+        return 0.0;
+    }
+    let cosine = (a.x * b.x + a.y * b.y + a.z * b.z) / (na * nb);
+    cosine.clamp(-1.0, 1.0).acos()
+}
+
+fn points_equal(a: Vec3, b: Vec3) -> bool {
+    xy_equal(a, b) && (a.z - b.z).abs() < POINT_TOLERANCE
+}
+
+enum PathToken {
+    Cmd(char),
+    Num(f64),
+}
+
+fn tokenize_path(d: &str) -> Option<Vec<PathToken>> {
+    let mut tokens = Vec::new();
+    let bytes = d.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let c = bytes[i] as char;
+        if c.is_whitespace() || c == ',' {
+            i += 1;
+            continue;
+        }
+        if c.is_ascii_alphabetic() {
+            if !"MmZzLlHhVvCcSsQqTtAa".contains(c) {
+                return None;
+            }
+            tokens.push(PathToken::Cmd(c));
+            i += 1;
+            continue;
+        }
+        let start = i;
+        if bytes[i] == b'+' || bytes[i] == b'-' {
+            i += 1;
+        }
+        let mut saw_digit = false;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+            saw_digit = true;
+        }
+        if i < bytes.len() && bytes[i] == b'.' {
+            i += 1;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+                saw_digit = true;
+            }
+        }
+        if !saw_digit {
+            return None;
+        }
+        if i < bytes.len() && (bytes[i] == b'e' || bytes[i] == b'E') {
+            let save = i;
+            i += 1;
+            if i < bytes.len() && (bytes[i] == b'+' || bytes[i] == b'-') {
+                i += 1;
+            }
+            let exp_start = i;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            if i == exp_start {
+                i = save;
+            }
+        }
+        let number = d[start..i].parse::<f64>().ok()?;
+        tokens.push(PathToken::Num(number));
+    }
+    Some(tokens)
+}
+
+struct PathBuilder {
+    chunks: Vec<Vec<Vec3>>,
+    cubics: Vec<(usize, Vec3, Vec3, Vec3, Vec3)>,
+    current: Option<Vec3>,
+    subpath_start: Option<Vec3>,
+}
+
+impl PathBuilder {
+    fn new() -> Self {
+        Self {
+            chunks: Vec::new(),
+            cubics: Vec::new(),
+            current: None,
+            subpath_start: None,
+        }
+    }
+
+    fn line_to(&mut self, end: Vec3) {
+        if let Some(current) = self.current
+            && !xy_equal(current, end)
+        {
+            let mid = v3(
+                (current.x + end.x) / 2.0,
+                (current.y + end.y) / 2.0,
+                (current.z + end.z) / 2.0,
+            );
+            self.chunks.push(vec![mid, end]);
+        }
+        self.current = Some(end);
+    }
+
+    fn move_to(&mut self, point: Vec3) {
+        if !self.chunks.is_empty() {
+            if let Some(current) = self.current {
+                self.chunks.push(vec![current, point]);
+            }
+        } else {
+            self.chunks.push(vec![point]);
+        }
+        self.current = Some(point);
+        self.subpath_start = Some(point);
+    }
+}
+
+fn arc_points(
+    current: Vec3,
+    rx_in: f64,
+    ry_in: f64,
+    x_axis_rotation_deg: f64,
+    large_arc: bool,
+    sweep: bool,
+    end: Vec3,
+) -> Vec<Vec3> {
+    let mut rx = rx_in.abs();
+    let mut ry = ry_in.abs();
+    if rx == 0.0 || ry == 0.0 || (current.x == end.x && current.y == end.y) {
+        return vec![end];
+    }
+    let phi = x_axis_rotation_deg.to_radians();
+    let (sin_phi, cos_phi) = phi.sin_cos();
+    let dx = (current.x - end.x) / 2.0;
+    let dy = (current.y - end.y) / 2.0;
+    let x1p = cos_phi * dx + sin_phi * dy;
+    let y1p = -sin_phi * dx + cos_phi * dy;
+    let lambda = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry);
+    if lambda > 1.0 {
+        let scale = lambda.sqrt();
+        rx *= scale;
+        ry *= scale;
+    }
+    let rx2 = rx * rx;
+    let ry2 = ry * ry;
+    let num = (rx2 * ry2 - rx2 * y1p * y1p - ry2 * x1p * x1p).max(0.0);
+    let den = rx2 * y1p * y1p + ry2 * x1p * x1p;
+    let mut factor = if den == 0.0 { 0.0 } else { (num / den).sqrt() };
+    if large_arc == sweep {
+        factor = -factor;
+    }
+    let cxp = factor * (rx * y1p / ry);
+    let cyp = factor * (-ry * x1p / rx);
+    let cx = cos_phi * cxp - sin_phi * cyp + (current.x + end.x) / 2.0;
+    let cy = sin_phi * cxp + cos_phi * cyp + (current.y + end.y) / 2.0;
+    let angle = |ux: f64, uy: f64, vx: f64, vy: f64| -> f64 {
+        let dot = ux * vx + uy * vy;
+        let det = ux * vy - uy * vx;
+        det.atan2(dot)
+    };
+    let ux = (x1p - cxp) / rx;
+    let uy = (y1p - cyp) / ry;
+    let vx = (-x1p - cxp) / rx;
+    let vy = (-y1p - cyp) / ry;
+    let mut sweep_angle = angle(ux, uy, vx, vy);
+    if !sweep && sweep_angle > 0.0 {
+        sweep_angle -= TAU;
+    } else if sweep && sweep_angle < 0.0 {
+        sweep_angle += TAU;
+    }
+    let n_components = ((8.0 * sweep_angle.abs() / TAU).ceil() as usize).max(1);
+    let flat = bezier::quadratic_bezier_points_for_arc(sweep_angle, n_components);
+    let rows = flat.len() / 3;
+    let start_angle = uy.atan2(ux);
+    let mut out = Vec::new();
+    let (sin_rot, cos_rot) = (phi.sin(), phi.cos());
+    for i in 1..rows {
+        let x = flat[i * 3];
+        let y = flat[i * 3 + 1];
+        // Rotate to the ellipse's start angle, scale by radii, rotate by phi, translate.
+        let (s, c) = start_angle.sin_cos();
+        let xr = x * c - y * s;
+        let yr = x * s + y * c;
+        let ex = xr * rx;
+        let ey = yr * ry;
+        let px = ex * cos_rot - ey * sin_rot + cx;
+        let py = ex * sin_rot + ey * cos_rot + cy;
+        out.push(v3(px, py, 0.0));
+    }
+    if let Some(last) = out.last_mut() {
+        *last = end;
+    }
+    out
+}
+
+pub fn svg_path_to_points(path_d: &str) -> Option<Vec<f64>> {
+    svg_path_to_points_with_options(path_d, false, false)
+}
+
+pub fn svg_path_to_points_with_options(
+    path_d: &str,
+    simple_cubic_approx: bool,
+    f32_start: bool,
+) -> Option<Vec<f64>> {
+    let tokens = tokenize_path(path_d)?;
+    if tokens.is_empty() {
+        return None;
+    }
+    let mut index = 0usize;
+    let mut command: Option<char> = None;
+    let mut builder = PathBuilder::new();
+    let mut previous_quadratic_control: Option<Vec3> = None;
+    let mut previous_cubic_control: Option<Vec3> = None;
+    let mut first_moveto = false;
+
+    let coords = |index: &mut usize, amount: usize| -> Option<Vec<f64>> {
+        if *index + amount > tokens.len() {
+            return None;
+        }
+        let mut values = Vec::with_capacity(amount);
+        for token in &tokens[*index..*index + amount] {
+            match token {
+                PathToken::Num(value) => values.push(*value),
+                PathToken::Cmd(_) => return None,
+            }
+        }
+        *index += amount;
+        Some(values)
+    };
+
+    while index < tokens.len() {
+        let token_cmd = match &tokens[index] {
+            PathToken::Cmd(c) => Some(*c),
+            PathToken::Num(_) => None,
+        };
+        if let Some(c) = token_cmd {
+            command = Some(c);
+            index += 1;
+            if c == 'Z' || c == 'z' {
+                let current = builder.current?;
+                let start = builder.subpath_start?;
+                builder.line_to(start);
+                builder.current = Some(start);
+                let _ = current;
+                previous_quadratic_control = None;
+                previous_cubic_control = None;
+                command = None;
+                continue;
+            }
+            first_moveto = c == 'M' || c == 'm';
+        } else if command.is_none() {
+            return None;
+        }
+        let cmd = command?;
+        if cmd == 'Z' || cmd == 'z' {
+            continue;
+        }
+        if (cmd == 'M' || cmd == 'm') && first_moveto {
+            let values = coords(&mut index, 2)?;
+            let current = builder.current;
+            let mut x = values[0];
+            let mut y = values[1];
+            if cmd == 'm'
+                && let Some(current) = current
+            {
+                x += current.x;
+                y += current.y;
+            }
+            builder.move_to(v3(x, y, 0.0));
+            first_moveto = false;
+            command = Some(if cmd == 'm' { 'l' } else { 'L' });
+            previous_quadratic_control = None;
+            previous_cubic_control = None;
+            continue;
+        }
+        match cmd {
+            'L' | 'l' | 'M' | 'm' => {
+                let values = coords(&mut index, 2)?;
+                let current = builder.current?;
+                let mut x = values[0];
+                let mut y = values[1];
+                if cmd == 'l' || cmd == 'm' {
+                    x += current.x;
+                    y += current.y;
+                }
+                builder.line_to(v3(x, y, 0.0));
+                previous_quadratic_control = None;
+                previous_cubic_control = None;
+            }
+            'H' | 'h' | 'V' | 'v' => {
+                let values = coords(&mut index, 1)?;
+                let current = builder.current?;
+                let mut value = values[0];
+                if cmd == 'h' {
+                    value += current.x;
+                } else if cmd == 'v' {
+                    value += current.y;
+                }
+                let end = if cmd == 'H' || cmd == 'h' {
+                    v3(value, current.y, 0.0)
+                } else {
+                    v3(current.x, value, 0.0)
+                };
+                builder.line_to(end);
+                previous_quadratic_control = None;
+                previous_cubic_control = None;
+            }
+            'Q' | 'q' | 'T' | 't' => {
+                let current = builder.current?;
+                let (control, end) = if cmd == 'Q' || cmd == 'q' {
+                    let values = coords(&mut index, 4)?;
+                    let mut cx = values[0];
+                    let mut cy = values[1];
+                    let mut x = values[2];
+                    let mut y = values[3];
+                    if cmd == 'q' {
+                        cx += current.x;
+                        cy += current.y;
+                        x += current.x;
+                        y += current.y;
+                    }
+                    (v3(cx, cy, 0.0), v3(x, y, 0.0))
+                } else {
+                    let values = coords(&mut index, 2)?;
+                    let mut x = values[0];
+                    let mut y = values[1];
+                    if cmd == 't' {
+                        x += current.x;
+                        y += current.y;
+                    }
+                    let control = match previous_quadratic_control {
+                        Some(prev) => v3(2.0 * current.x - prev.x, 2.0 * current.y - prev.y, 0.0),
+                        None => current,
+                    };
+                    (control, v3(x, y, 0.0))
+                };
+                let mut control = control;
+                if !xy_equal(current, end) {
+                    if xy_equal(control, current) {
+                        control = v3((control.x + end.x) / 2.0, (control.y + end.y) / 2.0, 0.0);
+                    }
+                    builder.chunks.push(vec![control, end]);
+                }
+                builder.current = Some(end);
+                previous_quadratic_control = Some(control);
+                previous_cubic_control = None;
+            }
+            'C' | 'c' | 'S' | 's' => {
+                let current = builder.current?;
+                let (control1, control2, end) = if cmd == 'C' || cmd == 'c' {
+                    let values = coords(&mut index, 6)?;
+                    let mut c1x = values[0];
+                    let mut c1y = values[1];
+                    let mut c2x = values[2];
+                    let mut c2y = values[3];
+                    let mut x = values[4];
+                    let mut y = values[5];
+                    if cmd == 'c' {
+                        c1x += current.x;
+                        c1y += current.y;
+                        c2x += current.x;
+                        c2y += current.y;
+                        x += current.x;
+                        y += current.y;
+                    }
+                    (v3(c1x, c1y, 0.0), v3(c2x, c2y, 0.0), v3(x, y, 0.0))
+                } else {
+                    let values = coords(&mut index, 4)?;
+                    let mut c2x = values[0];
+                    let mut c2y = values[1];
+                    let mut x = values[2];
+                    let mut y = values[3];
+                    if cmd == 's' {
+                        c2x += current.x;
+                        c2y += current.y;
+                        x += current.x;
+                        y += current.y;
+                    }
+                    let control1 = match previous_cubic_control {
+                        Some(prev) => v3(2.0 * current.x - prev.x, 2.0 * current.y - prev.y, 0.0),
+                        None => current,
+                    };
+                    (control1, v3(c2x, c2y, 0.0), v3(x, y, 0.0))
+                };
+                let chunk_index = builder.chunks.len();
+                builder.chunks.push(Vec::new());
+                builder
+                    .cubics
+                    .push((chunk_index, current, control1, control2, end));
+                builder.current = Some(end);
+                previous_cubic_control = Some(control2);
+                previous_quadratic_control = None;
+            }
+            'A' | 'a' => {
+                let current = builder.current?;
+                let values = coords(&mut index, 7)?;
+                let mut x = values[5];
+                let mut y = values[6];
+                if cmd == 'a' {
+                    x += current.x;
+                    y += current.y;
+                }
+                let end = v3(x, y, 0.0);
+                let arc = arc_points(
+                    current,
+                    values[0],
+                    values[1],
+                    values[2],
+                    values[3] != 0.0,
+                    values[4] != 0.0,
+                    end,
+                );
+                if !arc.is_empty() {
+                    builder.chunks.push(arc);
+                } else if !xy_equal(current, end) {
+                    builder.line_to(end);
+                }
+                builder.current = Some(end);
+                previous_quadratic_control = None;
+                previous_cubic_control = None;
+            }
+            _ => return None,
+        }
+    }
+
+    for (chunk_index, start, control1, control2, end) in builder.cubics.clone() {
+        // VMobject point data is float32, so the generic SVG path reads the
+        // previous point of each cubic back as float32 before approximating it.
+        // The Typst fast path keeps float64 coordinates and must match that
+        // reference instead.
+        let start = if f32_start {
+            v3(
+                (start.x as f32) as f64,
+                (start.y as f32) as f64,
+                (start.z as f32) as f64,
+            )
+        } else {
+            start
+        };
+        let v1 = v3(control1.x - start.x, control1.y - start.y, 0.0);
+        let v2 = v3(end.x - control2.x, end.y - control2.y, 0.0);
+        let angle = angle_between_vectors(v1, v2);
+        if simple_cubic_approx && angle < std::f64::consts::FRAC_PI_4 {
+            let intersection = find_intersection_2d(
+                [start.x, start.y],
+                [v1.x, v1.y],
+                [end.x, end.y],
+                [-v2.x, -v2.y],
+            );
+            let mut handle1 = v3(intersection[0], intersection[1], 0.0);
+            if points_equal(handle1, start) {
+                handle1 = v3(
+                    (handle1.x + end.x) / 2.0,
+                    (handle1.y + end.y) / 2.0,
+                    handle1.z,
+                );
+            }
+            builder.chunks[chunk_index] = vec![handle1, end];
+            continue;
+        }
+        let approximation = cubic_quad_approx(
+            [start.x, start.y],
+            [control1.x, control1.y],
+            [control2.x, control2.y],
+            [end.x, end.y],
+        );
+        let start_point = v3(approximation[0][0], approximation[0][1], 0.0);
+        let mut handle1 = v3(approximation[1][0], approximation[1][1], 0.0);
+        let middle = v3(approximation[2][0], approximation[2][1], 0.0);
+        let mut handle2 = v3(approximation[3][0], approximation[3][1], 0.0);
+        let end_point = v3(approximation[4][0], approximation[4][1], 0.0);
+        if xy_equal(handle2, end_point) {
+            handle2 = v3(
+                (middle.x + end_point.x) / 2.0,
+                (middle.y + end_point.y) / 2.0,
+                0.0,
+            );
+        }
+        if xy_equal(handle1, start_point) {
+            handle1 = v3(
+                (start_point.x + middle.x) / 2.0,
+                (start_point.y + middle.y) / 2.0,
+                0.0,
+            );
+        }
+        builder.chunks[chunk_index] = vec![handle1, middle, handle2, end_point];
+    }
+
+    let mut points: Vec<Vec3> = builder.chunks.into_iter().flatten().collect();
+    if points.len() >= 3 && points_equal(points[points.len() - 3], points[points.len() - 2]) {
+        points.truncate(points.len() - 2);
+    }
+    if points.is_empty() {
+        return None;
+    }
+    let mut flat = Vec::with_capacity(points.len() * 3);
+    for p in points {
+        flat.extend_from_slice(&[p.x, p.y, p.z]);
+    }
+    Some(flat)
+}
+
+static RAW_PATH_CACHE: LazyLock<Mutex<HashMap<String, Vec<f64>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+pub fn raw_path_points(path_d: &str) -> Option<Vec<f64>> {
+    raw_path_points_with_options(path_d, false, false)
+}
+
+pub fn raw_path_points_with_options(
+    path_d: &str,
+    simple_cubic_approx: bool,
+    f32_start: bool,
+) -> Option<Vec<f64>> {
+    let key = match (simple_cubic_approx, f32_start) {
+        (false, false) => path_d.to_string(),
+        (false, true) => format!("vm\u{0}{path_d}"),
+        (true, false) => format!("simple\u{0}{path_d}"),
+        (true, true) => format!("vm-simple\u{0}{path_d}"),
+    };
+    if let Some(found) = RAW_PATH_CACHE.lock().ok()?.get(&key) {
+        return Some(found.clone());
+    }
+    let points = svg_path_to_points_with_options(path_d, simple_cubic_approx, f32_start)?;
+    if let Ok(mut cache) = RAW_PATH_CACHE.lock() {
+        if cache.len() >= 4096 {
+            cache.clear();
+        }
+        cache.insert(key, points.clone());
+    }
+    Some(points)
+}
+
+pub fn clear_raw_path_cache() {
+    if let Ok(mut cache) = RAW_PATH_CACHE.lock() {
+        cache.clear();
+    }
+}
+
+pub fn raw_path_cache_size() -> usize {
+    RAW_PATH_CACHE.lock().map(|cache| cache.len()).unwrap_or(0)
+}
+
+// ---------------------------------------------------------------------------
+// Records
+
+#[derive(Clone, Debug)]
+pub struct Record {
+    pub kind: String,
+    pub points: Vec<f64>,
+    pub params: Vec<f64>,
+    pub transform: [f64; 6],
+    pub fill: Option<String>,
+    pub fill_opacity: f64,
+    pub stroke: Option<String>,
+    pub stroke_opacity: f64,
+    pub stroke_width: f64,
+}
+
+fn parse_points_attr(value: &str) -> Vec<f64> {
+    parse_number_list(value)
+}
+
+fn collect_ids(node: &Node, ids: &mut HashMap<String, Node>) {
+    if let Some(id) = node.get("id") {
+        ids.insert(id.to_string(), node.clone());
+    }
+    for child in &node.children {
+        collect_ids(child, ids);
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PathOptions {
+    simple_cubic_approx: bool,
+    f32_start: bool,
+}
+
+fn record_for_shape(
+    node: &Node,
+    style: &Style,
+    transform: Matrix,
+    records: &mut Vec<Record>,
+    options: PathOptions,
+) {
+    let style_apply = |rec: &mut Record| {
+        rec.fill = style.fill.clone();
+        rec.fill_opacity = style.fill_opacity;
+        rec.stroke = style.stroke.clone();
+        rec.stroke_opacity = style.stroke_opacity;
+        rec.stroke_width = style.stroke_width;
+        rec.transform = transform.tuple();
+    };
+    match node.tag.as_str() {
+        "path" => {
+            let Some(d) = node.get("d") else { return };
+            let Some(points) =
+                raw_path_points_with_options(d, options.simple_cubic_approx, options.f32_start)
+            else {
+                return;
+            };
+            let mut rec = Record {
+                kind: "path".to_string(),
+                points,
+                params: Vec::new(),
+                transform: transform.tuple(),
+                fill: None,
+                fill_opacity: 1.0,
+                stroke: None,
+                stroke_opacity: 0.0,
+                stroke_width: 0.0,
+            };
+            style_apply(&mut rec);
+            records.push(rec);
+        }
+        "line" => {
+            let num = |key: &str, default: f64| {
+                node.get(key)
+                    .and_then(parse_float_prefix)
+                    .unwrap_or(default)
+            };
+            let mut rec = Record {
+                kind: "line".to_string(),
+                points: Vec::new(),
+                params: vec![
+                    num("x1", 0.0),
+                    num("y1", 0.0),
+                    num("x2", 0.0),
+                    num("y2", 0.0),
+                ],
+                transform: transform.tuple(),
+                fill: None,
+                fill_opacity: 1.0,
+                stroke: None,
+                stroke_opacity: 0.0,
+                stroke_width: 0.0,
+            };
+            style_apply(&mut rec);
+            records.push(rec);
+        }
+        "rect" => {
+            let num = |key: &str, default: f64| {
+                node.get(key)
+                    .and_then(parse_float_prefix)
+                    .unwrap_or(default)
+            };
+            let mut rx = num("rx", 0.0);
+            let mut ry = num("ry", 0.0);
+            if rx > 0.0 && ry == 0.0 {
+                ry = rx;
+            } else if ry > 0.0 && rx == 0.0 {
+                rx = ry;
+            }
+            let mut rec = Record {
+                kind: "rect".to_string(),
+                points: Vec::new(),
+                params: vec![
+                    num("x", 0.0),
+                    num("y", 0.0),
+                    num("width", 0.0),
+                    num("height", 0.0),
+                    rx,
+                    ry,
+                ],
+                transform: transform.tuple(),
+                fill: None,
+                fill_opacity: 1.0,
+                stroke: None,
+                stroke_opacity: 0.0,
+                stroke_width: 0.0,
+            };
+            style_apply(&mut rec);
+            records.push(rec);
+        }
+        "circle" | "ellipse" => {
+            let num = |key: &str, default: f64| {
+                node.get(key)
+                    .and_then(parse_float_prefix)
+                    .unwrap_or(default)
+            };
+            let (cx, cy) = (num("cx", 0.0), num("cy", 0.0));
+            let rx = num("r", 0.0).max(num("rx", 0.0));
+            let ry = num("r", 0.0).max(num("ry", 0.0));
+            if rx <= 0.0 || ry <= 0.0 {
+                return;
+            }
+            let mut rec = Record {
+                kind: "ellipse".to_string(),
+                points: Vec::new(),
+                params: vec![cx, cy, rx, ry],
+                transform: transform.tuple(),
+                fill: None,
+                fill_opacity: 1.0,
+                stroke: None,
+                stroke_opacity: 0.0,
+                stroke_width: 0.0,
+            };
+            style_apply(&mut rec);
+            records.push(rec);
+        }
+        "polygon" | "polyline" => {
+            let Some(points) = node.get("points") else {
+                return;
+            };
+            let params = parse_points_attr(points);
+            if params.len() < 4 {
+                return;
+            }
+            let mut rec = Record {
+                kind: node.tag.clone(),
+                points: Vec::new(),
+                params,
+                transform: transform.tuple(),
+                fill: None,
+                fill_opacity: 1.0,
+                stroke: None,
+                stroke_opacity: 0.0,
+                stroke_width: 0.0,
+            };
+            style_apply(&mut rec);
+            records.push(rec);
+        }
+        _ => {}
+    }
+}
+
+fn walk_node(
+    node: &Node,
+    parent_transform: Matrix,
+    parent_style: &Style,
+    ids: &HashMap<String, Node>,
+    records: &mut Vec<Record>,
+    depth: usize,
+    options: PathOptions,
+) {
+    if depth > 32 {
+        return;
+    }
+    match node.tag.as_str() {
+        "defs" | "symbol" | "clipPath" | "mask" | "metadata" | "title" | "desc" | "style" => {
+            return;
+        }
+        _ => {}
+    }
+    let mut style = parent_style.clone();
+    apply_local_style(node, &mut style);
+    let local = node
+        .get("transform")
+        .map(parse_transform)
+        .unwrap_or_else(Matrix::identity);
+    let transform = Matrix::multiply(parent_transform, local);
+
+    if node.tag == "use" {
+        let x = node.get("x").and_then(parse_float_prefix).unwrap_or(0.0);
+        let y = node.get("y").and_then(parse_float_prefix).unwrap_or(0.0);
+        let transform = Matrix::multiply(
+            transform,
+            Matrix {
+                a: 1.0,
+                b: 0.0,
+                c: 0.0,
+                d: 1.0,
+                e: x,
+                f: y,
+            },
+        );
+        let href = node.get("href").or_else(|| node.get("xlink:href"));
+        if let Some(href) = href
+            && let Some(id) = href.strip_prefix('#')
+            && let Some(target) = ids.get(id)
+        {
+            if target.tag == "defs" || target.tag == "symbol" {
+                for child in &target.children {
+                    walk_node(child, transform, &style, ids, records, depth + 1, options);
+                }
+            } else {
+                // The referenced node's own transform is applied along with the use.
+                walk_node(target, transform, &style, ids, records, depth + 1, options);
+            }
+        }
+        return;
+    }
+
+    match node.tag.as_str() {
+        "svg" | "g" | "a" => {
+            for child in &node.children {
+                walk_node(child, transform, &style, ids, records, depth + 1, options);
+            }
+        }
+        "path" | "line" | "rect" | "circle" | "ellipse" | "polygon" | "polyline" => {
+            record_for_shape(node, &style, transform, records, options);
+        }
+        _ => {}
+    }
+}
+
+pub fn parse_svg_records(svg: &str) -> Result<Vec<Record>, CoreError> {
+    parse_svg_records_with_options(svg, false, true)
+}
+
+pub fn parse_svg_records_with_options(
+    svg: &str,
+    simple_cubic_approx: bool,
+    f32_start: bool,
+) -> Result<Vec<Record>, CoreError> {
+    let root = parse_xml(svg)?;
+    let mut ids = HashMap::new();
+    collect_ids(&root, &mut ids);
+    let mut records = Vec::new();
+    let options = PathOptions {
+        simple_cubic_approx,
+        f32_start,
+    };
+    let style = Style::default();
+    // A root transform is rare, but treat it like a group attribute.
+    let root_local = root
+        .get("transform")
+        .map(parse_transform)
+        .unwrap_or_else(Matrix::identity);
+    if root.tag == "svg" {
+        let mut root_style = style.clone();
+        apply_local_style(&root, &mut root_style);
+        for child in &root.children {
+            walk_node(
+                child,
+                root_local,
+                &root_style,
+                &ids,
+                &mut records,
+                0,
+                options,
+            );
+        }
+    } else {
+        walk_node(&root, root_local, &style, &ids, &mut records, 0, options);
+    }
+    Ok(records)
+}
+
+fn record_bounds(record: &Record) -> Option<(f64, f64, f64, f64)> {
+    let mut points: Vec<(f64, f64)> = Vec::new();
+    match record.kind.as_str() {
+        "path" => {
+            for p in record.points.chunks_exact(3) {
+                points.push((p[0], p[1]));
+            }
+        }
+        "line" | "polyline" | "polygon" => {
+            for p in record.params.chunks_exact(2) {
+                points.push((p[0], p[1]));
+            }
+            if record.kind == "polygon" && record.params.len() >= 4 {
+                points.push((record.params[0], record.params[1]));
+            }
+        }
+        "rect" => {
+            if record.params.len() >= 6 {
+                let (x, y, w, h, rx, ry) = (
+                    record.params[0],
+                    record.params[1],
+                    record.params[2],
+                    record.params[3],
+                    record.params[4],
+                    record.params[5],
+                );
+                if rx <= 0.0 || ry <= 0.0 {
+                    points.extend([(x, y), (x + w, y), (x, y + h), (x + w, y + h)]);
+                } else {
+                    let rx = rx.min(w / 2.0);
+                    let ry = ry.min(h / 2.0);
+                    let corners = [
+                        (x + w - rx, y + ry, -std::f64::consts::FRAC_PI_2),
+                        (x + w - rx, y + h - ry, 0.0),
+                        (x + rx, y + h - ry, std::f64::consts::FRAC_PI_2),
+                        (x + rx, y + ry, std::f64::consts::PI),
+                    ];
+                    for (cx, cy, base) in corners {
+                        for i in 0..=64 {
+                            let angle = base + i as f64 * std::f64::consts::FRAC_PI_2 / 64.0;
+                            points.push((cx + rx * angle.cos(), cy + ry * angle.sin()));
+                        }
+                    }
+                }
+            }
+        }
+        "ellipse" if record.params.len() >= 4 => {
+            let (cx, cy, rx, ry) = (
+                record.params[0],
+                record.params[1],
+                record.params[2],
+                record.params[3],
+            );
+            for i in 0..1024 {
+                let angle = i as f64 * TAU / 1024.0;
+                points.push((cx + rx * angle.cos(), cy + ry * angle.sin()));
+            }
+        }
+        _ => {}
+    }
+    if points.is_empty() {
+        return None;
+    }
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    let matrix = Matrix {
+        a: record.transform[0],
+        b: record.transform[1],
+        c: record.transform[2],
+        d: record.transform[3],
+        e: record.transform[4],
+        f: record.transform[5],
+    };
+    for (x, y) in points {
+        let (tx, ty) = matrix.apply(x, y);
+        min_x = min_x.min(tx);
+        min_y = min_y.min(ty);
+        max_x = max_x.max(tx);
+        max_y = max_y.max(ty);
+    }
+    Some((min_x, min_y, max_x, max_y))
+}
+
+fn viewbox_height(root: &Node) -> Option<f64> {
+    let view_box = root.get("viewBox").or_else(|| root.get("viewbox"))?;
+    let values = parse_number_list(view_box);
+    if values.len() == 4 && values[3].is_finite() && values[3] > 0.0 {
+        Some(values[3])
+    } else {
+        None
+    }
+}
+
+pub fn svg_content_height(svg: &str) -> Result<f64, CoreError> {
+    let root = parse_xml(svg)?;
+    let view_box_height = viewbox_height(&root);
+    let records = parse_svg_records(svg)?;
+    let mut min_y = f64::INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for record in &records {
+        if let Some((_, y0, _, y1)) = record_bounds(record) {
+            min_y = min_y.min(y0);
+            max_y = max_y.max(y1);
+        }
+    }
+    let height = max_y - min_y;
+    if height.is_finite() && height > 0.0 {
+        return Ok(height);
+    }
+    view_box_height
+        .ok_or_else(|| CoreError::value_error("SVG has no measurable content or usable viewBox"))
+}
+
+// ---------------------------------------------------------------------------
+// Typst SVG simplification
+
+fn tag_name(node: &Node) -> &str {
+    node.tag.as_str()
+}
+
+fn expand_uses(node: &mut Node, symbols: &HashMap<String, Node>, depth: usize) {
+    if depth > 32 {
+        return;
+    }
+    let mut index = 0;
+    while index < node.children.len() {
+        if tag_name(&node.children[index]) == "use" {
+            let use_node = node.children[index].clone();
+            let href = use_node
+                .get("href")
+                .or_else(|| use_node.get("xlink:href"))
+                .and_then(|h| h.strip_prefix('#'))
+                .map(|s| s.to_string());
+            let mut replacement = Vec::new();
+            if let Some(id) = href
+                && let Some(symbol) = symbols.get(&id)
+            {
+                let x = use_node
+                    .get("x")
+                    .and_then(parse_float_prefix)
+                    .unwrap_or(0.0);
+                let y = use_node
+                    .get("y")
+                    .and_then(parse_float_prefix)
+                    .unwrap_or(0.0);
+                for child in &symbol.children {
+                    let mut clone = child.clone();
+                    if x != 0.0 || y != 0.0 {
+                        let existing = clone.get("transform").unwrap_or("").to_string();
+                        clone.set("transform", format!("translate({x} {y}) {existing}"));
+                    }
+                    for (key, value) in &use_node.attrs {
+                        if key == "href"
+                            || key == "xlink:href"
+                            || key == "x"
+                            || key == "y"
+                            || key == "transform"
+                        {
+                            continue;
+                        }
+                        clone.set_default(key, value.clone());
+                    }
+                    expand_uses(&mut clone, symbols, depth + 1);
+                    replacement.push(clone);
+                }
+            }
+            if replacement.is_empty() {
+                node.children.remove(index);
+            } else {
+                let count = replacement.len();
+                node.children.splice(index..index + 1, replacement);
+                index += count;
+            }
+        } else {
+            expand_uses(&mut node.children[index], symbols, depth + 1);
+            index += 1;
+        }
+    }
+}
+
+fn remove_tags(node: &mut Node, tags: &[&str]) {
+    node.children
+        .retain(|child| !tags.contains(&tag_name(child)));
+    for child in &mut node.children {
+        remove_tags(child, tags);
+    }
+}
+
+fn page_size(root: &Node) -> Option<(f64, f64)> {
+    let view_box = root.get("viewBox").or_else(|| root.get("viewbox"))?;
+    let values = parse_number_list(view_box);
+    if values.len() == 4 {
+        Some((values[2], values[3]))
+    } else {
+        None
+    }
+}
+
+fn path_bbox(path_d: &str) -> Option<(f64, f64, f64, f64)> {
+    let points = svg_path_to_points(path_d)?;
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for p in points.chunks_exact(3) {
+        min_x = min_x.min(p[0]);
+        min_y = min_y.min(p[1]);
+        max_x = max_x.max(p[0]);
+        max_y = max_y.max(p[1]);
+    }
+    Some((min_x, min_y, max_x, max_y))
+}
+
+fn fills_page(node: &Node, page: (f64, f64)) -> bool {
+    let Some(d) = node.get("d") else { return false };
+    let Some((min_x, min_y, max_x, max_y)) = path_bbox(d) else {
+        return false;
+    };
+    let tolerance = 1e-3;
+    min_x.abs() <= tolerance
+        && min_y.abs() <= tolerance
+        && (max_x - page.0).abs() <= tolerance
+        && (max_y - page.1).abs() <= tolerance
+}
+
+pub fn simplify_typst_svg(svg: &str) -> Result<String, CoreError> {
+    let mut root = parse_xml(svg)?;
+    let mut symbols = HashMap::new();
+    fn collect_symbols(node: &Node, symbols: &mut HashMap<String, Node>) {
+        if tag_name(node) == "symbol"
+            && let Some(id) = node.get("id")
+        {
+            symbols.insert(id.to_string(), node.clone());
+        }
+        for child in &node.children {
+            collect_symbols(child, symbols);
+        }
+    }
+    collect_symbols(&root, &mut symbols);
+    expand_uses(&mut root, &symbols, 0);
+    remove_tags(&mut root, &["symbol", "clipPath"]);
+    if let Some(page) = page_size(&root)
+        && let Some(index) = root
+            .children
+            .iter()
+            .position(|child| tag_name(child) == "path" && fills_page(child, page))
+    {
+        root.children.remove(index);
+    }
+    Ok(serialize_xml(&root))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_simple_path() {
+        let points = svg_path_to_points("M0 0 L10 0 L10 10 Z").unwrap();
+        assert_eq!(points.len(), 3 * 7);
+        assert_eq!(&points[points.len() - 3..], &[0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn parses_transform_matrix() {
+        let matrix = parse_transform("translate(5 6) scale(2)");
+        let (x, y) = matrix.apply(1.0, 1.0);
+        assert!((x - 7.0).abs() < 1e-12);
+        assert!((y - 8.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn parses_use_from_defs() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg"><defs><path id="g0" d="M0 0 L1 0 L1 1 Z"/></defs><use x="2" y="3" href="#g0"/></svg>"##;
+        let records = parse_svg_records(svg).unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].transform, [1.0, 0.0, 0.0, 1.0, 2.0, 3.0]);
+    }
+
+    #[test]
+    fn simplifies_symbol_and_background() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><symbol id="s"><path d="M0 0 L1 1"/></symbol><path d="M0 0 L10 0 L10 10 L0 10 Z"/><use href="#s" x="1" y="2"/></svg>"##;
+        let simplified = simplify_typst_svg(svg).unwrap();
+        assert!(!simplified.contains("symbol"));
+        assert!(simplified.contains("translate(1"));
+        assert_eq!(simplified.matches("<path").count(), 1);
+    }
+}

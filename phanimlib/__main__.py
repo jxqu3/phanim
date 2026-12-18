@@ -122,7 +122,16 @@ def main():
     """
     Main entry point for Phanim.
     """
+    from phanimlib import _engine
+
     print(f"Phanim \033[32mv{__version__}\033[0m")
+    info = _engine.engine_info()
+    engines = ", ".join(
+        f"{name}={engine}" for name, engine in info["engines"].items()
+    )
+    extension = info["extension_version"] or "unavailable"
+    print(f"Engine: {info['requested']} (extension {extension}); {engines}")
+    print(f"Renderer: {info['engines']['renderer']}")
     print(f"Shoutout to ManimGL and its creator \033[31m@3b1b\033[0m")
 
     args = parse_cli()

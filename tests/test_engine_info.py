@@ -23,10 +23,15 @@ class EngineInfoTests(unittest.TestCase):
         self.assertEqual(set(info["engines"]), set(_engine.SUBSYSTEMS))
         self.assertTrue(info["capabilities"]["field_lines"])
         self.assertTrue(info["capabilities"]["implicit_surface"])
+        self.assertTrue(info["capabilities"]["import"])
+        self.assertTrue(info["capabilities"]["renderer"])
+        self.assertTrue(info["capabilities"]["timeline"])
         self.assertEqual(info["engines"]["field_lines"], "rust")
         self.assertEqual(info["engines"]["implicit_surface"], "rust")
-        for subsystem in ("import", "renderer", "timeline", "window"):
-            self.assertEqual(info["engines"][subsystem], "python")
+        self.assertEqual(info["engines"]["import"], "rust")
+        self.assertEqual(info["engines"]["renderer"], "rust")
+        self.assertEqual(info["engines"]["timeline"], "rust")
+        self.assertEqual(info["engines"]["window"], "python")
 
     def test_python_request_keeps_python_for_every_subsystem(self):
         with patch.dict(os.environ, {"PHANIM_ENGINE": "python"}, clear=False):
@@ -38,7 +43,9 @@ class EngineInfoTests(unittest.TestCase):
             engines = _engine.resolve_engines()
         self.assertEqual(engines["field_lines"], "rust")
         self.assertEqual(engines["implicit_surface"], "rust")
-        self.assertEqual(engines["renderer"], "python")
+        self.assertEqual(engines["import"], "rust")
+        self.assertEqual(engines["renderer"], "rust")
+        self.assertEqual(engines["timeline"], "rust")
 
     def test_subsystem_engine_helper(self):
         with patch.dict(os.environ, {"PHANIM_ENGINE": "python"}, clear=False):

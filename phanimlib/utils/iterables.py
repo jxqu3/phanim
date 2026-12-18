@@ -129,6 +129,10 @@ def resize_preserving_order(nparray: np.ndarray, length: int) -> np.ndarray:
 def resize_with_interpolation(nparray: np.ndarray, length: int) -> np.ndarray:
     if len(nparray) == length:
         return nparray
+    from phanimlib._engine import geometry
+    resized = geometry.resize_with_interpolation(nparray, length)
+    if resized is not None:
+        return resized
     if len(nparray) == 1 or array_is_constant(nparray):
         return nparray[:1].repeat(length, axis=0)
     if length == 0:

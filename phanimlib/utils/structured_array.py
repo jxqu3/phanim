@@ -224,8 +224,12 @@ class StructuredArray(object):
             return
 
         # Interpolate the arrays with as much in-place computation as we can
-        np.multiply(array1.floats, 1 - alpha, out=self.floats)
-        np.add(self.floats, alpha * array2.floats, out=self.floats)
+        from phanimlib._engine import geometry
+        if not geometry.blend_f32_into(
+            array1.floats.ravel(), array2.floats.ravel(), alpha, self.floats.ravel()
+        ):
+            np.multiply(array1.floats, 1 - alpha, out=self.floats)
+            np.add(self.floats, alpha * array2.floats, out=self.floats)
 
         # Sweep through any keys with special interpolation functions
         if keys_to_alt_func:

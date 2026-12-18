@@ -182,6 +182,8 @@ class InteractiveSceneEmbed:
         # The reloaded scene may build shaders from different source, and the device and its
         # caches outlive the scene, see Gpu.new_generation
         self.camera.gpu.new_generation()
+        if hasattr(self.camera, "_engine_new_generation"):
+            self.camera._engine_new_generation()
 
         print("Reloading...")
         self.shell.run_line_magic("exit_raise", "")

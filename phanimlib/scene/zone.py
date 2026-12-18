@@ -39,6 +39,10 @@ class Zone(Group):
             return self.get_center()
         return self.offset.copy()
 
+    def _snapshot_finish_shell(self, shell, mapping):
+        super()._snapshot_finish_shell(shell, mapping)
+        shell.subzones = dict(self.subzones)
+
     def copy(self, deep: bool = False) -> Zone:
         result = super().copy(deep=deep)
         if not deep:

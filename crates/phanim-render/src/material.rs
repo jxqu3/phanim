@@ -1,0 +1,331 @@
+//! Material descriptors, shader modules and pipeline caches.
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use wgpu::{
+    BindGroupLayout, BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingType,
+    BufferBindingType, Device, PipelineLayout, RenderPipeline, ShaderModule,
+    ShaderModuleDescriptor, ShaderSource, ShaderStages, TextureSampleType,
+};
+
+use crate::pipeline::{PipelineState, build_pipeline};
+use crate::resources::TextureKind;
+use crate::shader::{ShaderLayout, build_shader_source};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DrawingKind {
+    Generic,
+    Vector,
+    Surface,
+}
+
+impl DrawingKind {
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "generic" => Ok(Self::Generic),
+            "vector" => Ok(Self::Vector),
+            "surface" => Ok(Self::Surface),
+            other => Err(format!("unknown drawing kind '{other}'")),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ModuleSpec {
+    pub name: String,
+    pub filename: String,
+    pub replacements: Vec<(String, String)>,
+}
+
+#[derive(Clone, Debug)]
+pub struct MaterialDesc {
+    pub key: String,
+    pub verts_per_record: u32,
+    pub record_size: u32,
+    pub uniform_size: u32,
+    pub data_layout_json: String,
+    pub uniform_layout_json: String,
+    pub texture_names: Vec<String>,
+    pub texture_kinds: Vec<String>,
+    pub kind: DrawingKind,
+    pub merges: bool,
+    pub records_between: u32,
+    pub modules: Vec<ModuleSpec>,
+}
+
+pub struct Material {
+    pub desc: MaterialDesc,
+    pub data_layout: ShaderLayout,
+    pub uniform_layout: ShaderLayout,
+    pub texture_names: Vec<String>,
+    pub texture_kinds: Vec<TextureKind>,
+    pub resource_layout: BindGroupLayout,
+    pub pipeline_layout: PipelineLayout,
+    /// Module name -> full WGSL source.
+    pub module_sources: HashMap<String, String>,
+    /// Byte offsets of the fill alpha values in the uniform block.
+    pub fill_alpha_offsets: Vec<usize>,
+    pub point_offset: Option<usize>,
+    /// Alpha channel of the per-record color (Surface.rgba) or opacity field.
+    pub data_alpha_offset: Option<usize>,
+    pub resolution_offset: Option<usize>,
+}
+
+impl Material {
+    #[allow(clippy::too_many_arguments)]
+    pub fn build(
+        device: &Device,
+        desc: MaterialDesc,
+        shader_dir: &Path,
+        caches: &mut ShaderCaches,
+        frame_layout: &BindGroupLayout,
+        mobject_layout: &BindGroupLayout,
+    ) -> Result<Self, String> {
+        let data_layout =
+            ShaderLayout::from_json(&desc.data_layout_json, desc.record_size as usize)?;
+        let uniform_layout =
+            ShaderLayout::from_json(&desc.uniform_layout_json, desc.uniform_size as usize)?;
+
+        let mut texture_kinds = Vec::with_capacity(desc.texture_kinds.len());
+        for kind in &desc.texture_kinds {
+            texture_kinds.push(TextureKind::parse(kind)?);
+        }
+        let (resource_layout, pipeline_layout) =
+            make_layouts(device, frame_layout, mobject_layout, &texture_kinds);
+
+        let mut module_sources = HashMap::new();
+        for spec in &desc.modules {
+            let source = build_shader_source(
+                &spec.filename,
+                shader_dir,
+                &data_layout,
+                &uniform_layout,
+                &desc.texture_names,
+                &desc.texture_kinds,
+                &spec.replacements,
+            )?;
+            module_sources.insert(spec.name.clone(), source);
+        }
+        // Compile eagerly like the Python Material did.
+        for source in module_sources.values() {
+            let _ = caches.module(device, source)?;
+        }
+
+        let mut fill_alpha_offsets = Vec::new();
+        for name in ["fill_rgba", "fill_rgba_end"] {
+            if let Some(field) = uniform_layout.field(name) {
+                // vec4f alpha channel sits 12 bytes into the field.
+                fill_alpha_offsets.push(field.offset + 12);
+            }
+        }
+        let data_alpha_offset = if let Some(field) = data_layout.field("rgba") {
+            Some(field.offset + 12)
+        } else {
+            data_layout.field("opacity").map(|field| field.offset)
+        };
+        let point_offset = data_layout.field("point").map(|field| field.offset);
+        let resolution_offset = uniform_layout.field("resolution").map(|field| field.offset);
+        let texture_names = desc.texture_names.clone();
+
+        Ok(Self {
+            desc,
+            data_layout,
+            uniform_layout,
+            texture_names,
+            texture_kinds,
+            resource_layout,
+            pipeline_layout,
+            module_sources,
+            fill_alpha_offsets,
+            point_offset,
+            data_alpha_offset,
+            resolution_offset,
+        })
+    }
+
+    pub fn module_source(&self, name: &str) -> Result<&str, String> {
+        self.module_sources
+            .get(name)
+            .map(String::as_str)
+            .ok_or_else(|| format!("material '{}' has no module '{name}'", self.desc.key))
+    }
+
+    pub fn has_fill(&self, uniforms: &[u8]) -> bool {
+        self.fill_alpha_offsets.iter().any(|offset| {
+            let bytes = uniforms.get(*offset..*offset + 4);
+            bytes
+                .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]) != 0.0)
+                .unwrap_or(false)
+        })
+    }
+
+    pub fn is_opaque(&self, data: &[u8], record_size: usize) -> bool {
+        let Some(alpha_offset) = self.data_alpha_offset else {
+            return true;
+        };
+        if record_size == 0 {
+            return true;
+        }
+        let mut min_alpha = f32::INFINITY;
+        let mut at = 0usize;
+        while at + alpha_offset + 4 <= data.len() {
+            let b = &data[at + alpha_offset..at + alpha_offset + 4];
+            let alpha = f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+            if alpha < min_alpha {
+                min_alpha = alpha;
+            }
+            at += record_size;
+        }
+        min_alpha >= 1.0
+    }
+
+    pub fn resolution(&self, uniforms: &[u8]) -> (usize, usize) {
+        let Some(offset) = self.resolution_offset else {
+            return (0, 0);
+        };
+        if offset + 8 > uniforms.len() {
+            return (0, 0);
+        }
+        let u = f32::from_le_bytes(uniforms[offset..offset + 4].try_into().unwrap());
+        let v = f32::from_le_bytes(uniforms[offset + 4..offset + 8].try_into().unwrap());
+        (u as usize, v as usize)
+    }
+}
+
+pub fn texture_kinds_key(kinds: &[TextureKind]) -> String {
+    kinds
+        .iter()
+        .map(|kind| match kind {
+            TextureKind::D2 => "2d",
+            TextureKind::D2Array => "2d-array",
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+pub fn make_layouts(
+    device: &Device,
+    frame_layout: &BindGroupLayout,
+    mobject_layout: &BindGroupLayout,
+    texture_kinds: &[TextureKind],
+) -> (BindGroupLayout, PipelineLayout) {
+    let mut entries = vec![BindGroupLayoutEntry {
+        binding: 0,
+        visibility: ShaderStages::VERTEX_FRAGMENT,
+        ty: BindingType::Buffer {
+            ty: BufferBindingType::Storage { read_only: true },
+            has_dynamic_offset: true,
+            min_binding_size: None,
+        },
+        count: None,
+    }];
+    if !texture_kinds.is_empty() {
+        entries.push(BindGroupLayoutEntry {
+            binding: 1,
+            visibility: ShaderStages::FRAGMENT,
+            ty: BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        });
+        for (index, kind) in texture_kinds.iter().enumerate() {
+            entries.push(BindGroupLayoutEntry {
+                binding: 2 + index as u32,
+                visibility: ShaderStages::FRAGMENT,
+                ty: BindingType::Texture {
+                    sample_type: TextureSampleType::Float { filterable: true },
+                    view_dimension: kind.view_dimension(),
+                    multisampled: false,
+                },
+                count: None,
+            });
+        }
+    }
+    let resource_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+        label: Some("phanim resource layout"),
+        entries: &entries,
+    });
+    let pipeline_layout =
+        crate::pipeline::pipeline_layout(device, frame_layout, mobject_layout, &resource_layout);
+    (resource_layout, pipeline_layout)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct PipelineKey {
+    pub texture_kinds: String,
+    pub source: String,
+    pub state: PipelineState,
+    pub samples: u32,
+}
+
+pub struct ShaderCaches {
+    pub modules: HashMap<String, ShaderModule>,
+    pub previous_modules: HashMap<String, ShaderModule>,
+    pub pipelines: HashMap<PipelineKey, RenderPipeline>,
+    pub previous_pipelines: HashMap<PipelineKey, RenderPipeline>,
+}
+
+impl Default for ShaderCaches {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ShaderCaches {
+    pub fn new() -> Self {
+        Self {
+            modules: HashMap::new(),
+            previous_modules: HashMap::new(),
+            pipelines: HashMap::new(),
+            previous_pipelines: HashMap::new(),
+        }
+    }
+
+    pub fn new_generation(&mut self) {
+        self.previous_modules = std::mem::take(&mut self.modules);
+        self.previous_pipelines = std::mem::take(&mut self.pipelines);
+    }
+
+    pub fn module(&mut self, device: &Device, source: &str) -> Result<ShaderModule, String> {
+        if let Some(module) = self.modules.get(source) {
+            return Ok(module.clone());
+        }
+        let module = if let Some(module) = self.previous_modules.remove(source) {
+            module
+        } else {
+            device.create_shader_module(ShaderModuleDescriptor {
+                label: Some("phanim shader"),
+                source: ShaderSource::Wgsl(source.into()),
+            })
+        };
+        self.modules.insert(source.to_string(), module.clone());
+        Ok(module)
+    }
+
+    pub fn pipeline(
+        &mut self,
+        device: &Device,
+        material: &Material,
+        module_name: &str,
+        state: PipelineState,
+        samples: u32,
+    ) -> Result<RenderPipeline, String> {
+        let source = material.module_source(module_name)?;
+        let key = PipelineKey {
+            texture_kinds: texture_kinds_key(&material.texture_kinds),
+            source: source.to_string(),
+            state,
+            samples,
+        };
+        if let Some(pipeline) = self.pipelines.get(&key) {
+            return Ok(pipeline.clone());
+        }
+        let module = self.module(device, source)?;
+        let pipeline = if let Some(pipeline) = self.previous_pipelines.remove(&key) {
+            pipeline
+        } else {
+            build_pipeline(device, &material.pipeline_layout, &module, state, samples)
+        };
+        self.pipelines.insert(key, pipeline.clone());
+        Ok(pipeline)
+    }
+}

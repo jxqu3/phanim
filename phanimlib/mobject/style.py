@@ -673,15 +673,18 @@ class ColoredPencilStyle(StyleModifier):
             samples_count = max(2, int(np.ceil((t_max - t_min) / sample_step)) + 1)
             along_samples = np.linspace(t_min, t_max, samples_count)
             path_points: list[np.ndarray] = []
+            from phanimlib._engine import geometry
 
             for offset in offsets:
                 line_offset = offset + rng.uniform(-self.spacing * 0.12, self.spacing * 0.12)
                 samples = line_offset * normal + along_samples[:, None] * direction
-                inside = np.fromiter(
-                    (fill_path.contains((float(x), float(y))) for x, y in samples),
-                    dtype=bool,
-                    count=len(samples),
-                )
+                inside = geometry.path_contains(points, samples)
+                if inside is None:
+                    inside = np.fromiter(
+                        (fill_path.contains((float(x), float(y))) for x, y in samples),
+                        dtype=bool,
+                        count=len(samples),
+                    )
                 transitions = np.diff(np.pad(inside.astype(np.int8), (1, 1)))
                 starts = np.flatnonzero(transitions == 1)
                 ends = np.flatnonzero(transitions == -1)

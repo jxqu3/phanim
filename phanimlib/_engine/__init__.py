@@ -3,9 +3,9 @@
 Phase 0 added the backend selection skeleton. Phase 1 routes shared math,
 bezier, color and layout helpers through the Rust core when the extension is
 available (``core_enabled``), with ``PHANIM_ENGINE=python`` keeping the Python
-reference path. Phase 2 exposes Rust kernels for ``field_lines`` and
-``implicit_surface``; the other subsystems stay on the Python reference
-implementation until their phase gates.
+reference path. Phase 2 adds ``field_lines``, ``implicit_surface`` and
+``import``; phase 3 adds ``renderer`` and phase 4 adds ``timeline``. The window
+subsystem stays on the Python reference implementation until its phase gate.
 
 The environment variable ``PHANIM_ENGINE`` accepts ``auto`` (default),
 ``python`` or ``rust``. A subsystem resolves to ``rust`` only when its
@@ -34,7 +34,10 @@ VALID_ENGINES = ("auto", "python", "rust")
 RUST_CAPABILITIES: dict[str, bool] = {
     **{name: False for name in SUBSYSTEMS},
     "field_lines": True,
+    "import": True,
     "implicit_surface": True,
+    "renderer": True,
+    "timeline": True,
 }
 
 

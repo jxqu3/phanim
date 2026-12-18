@@ -1,0 +1,18 @@
+[package]
+name = "phanim-import"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Typst, LaTeX and SVG import for phanim"
+
+[lints]
+workspace = true
+
+[dependencies]
+phanim-core = { path = "../phanim-core" }
+roxmltree = "0.20"
+typst = "0.15.1"
+typst-kit = { version = "0.15.1", features = ["embedded-fonts", "scan-fonts"] }
+typst-layout = "0.15.1"
+typst-svg = "0.15.1"

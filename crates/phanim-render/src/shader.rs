@@ -1,0 +1,409 @@
+//! Shader source loading, layout insertion and naga validation.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use phanim_core::layout::LayoutSpec;
+
+/// A layout descriptor plus its validated generated WGSL fragments.
+#[derive(Clone, Debug)]
+pub struct ShaderLayout {
+    pub spec: LayoutSpec,
+    pub data_layout_code: String,
+    pub uniform_block_code: String,
+}
+
+impl ShaderLayout {
+    pub fn from_json(source: &str, expected_size: usize) -> Result<Self, String> {
+        let spec = LayoutSpec::from_json(source).map_err(|e| e.to_string())?;
+        if spec.record_size != expected_size {
+            return Err(format!(
+                "layout record_size {} does not match descriptor {}",
+                spec.record_size, expected_size
+            ));
+        }
+        let data_layout_code = spec.data_layout_code().map_err(|e| e.to_string())?;
+        let uniform_block_code = spec.uniform_block_code().map_err(|e| e.to_string())?;
+        Ok(Self {
+            spec,
+            data_layout_code,
+            uniform_block_code,
+        })
+    }
+
+    pub fn field(&self, name: &str) -> Option<&phanim_core::layout::FieldSpec> {
+        self.spec.fields.iter().find(|field| field.name == name)
+    }
+}
+
+/// Locate a shader source file the same way the Python shader reader does.
+pub fn resolve_shader_path(filename: &str, shader_dir: &Path) -> Option<PathBuf> {
+    let direct = Path::new(filename);
+    if direct.exists() {
+        return Some(direct.to_path_buf());
+    }
+    let in_dir = shader_dir.join(filename);
+    if in_dir.exists() {
+        return Some(in_dir);
+    }
+    // Mirror find_file's fallback search from the filesystem root.
+    let rooted = PathBuf::from("/").join(filename);
+    if rooted.exists() {
+        return Some(rooted);
+    }
+    None
+}
+
+/// Read a shader file and expand its `#INSERT` lines.
+pub fn read_shader_file(filename: &str, shader_dir: &Path) -> Result<String, String> {
+    if filename.is_empty() {
+        return Err("empty shader filename".to_string());
+    }
+    read_shader_file_inner(filename, shader_dir, 0)
+}
+
+fn read_shader_file_inner(
+    filename: &str,
+    shader_dir: &Path,
+    depth: usize,
+) -> Result<String, String> {
+    if depth > 32 {
+        return Err(format!("shader include cycle at '{filename}'"));
+    }
+    let path = resolve_shader_path(filename, shader_dir)
+        .ok_or_else(|| format!("shader file '{filename}' not found"))?;
+    let source = fs::read_to_string(&path)
+        .map_err(|e| format!("could not read shader '{}': {e}", path.display()))?;
+    let mut out = String::with_capacity(source.len());
+    for line in source.split_inclusive('\n') {
+        let stripped = line.trim_end_matches(['\r', '\n']);
+        if let Some(rest) = stripped.strip_prefix("#INSERT ")
+            && rest.trim_end().ends_with(".wgsl")
+        {
+            let include = format!("inserts/{}", rest.trim());
+            let included = read_shader_file_inner(&include, shader_dir, depth + 1)?;
+            out.push_str(&included);
+            if line.ends_with('\n') && !included.ends_with('\n') {
+                out.push('\n');
+            }
+            continue;
+        }
+        out.push_str(line);
+    }
+    Ok(out)
+}
+
+/// Compile a shader source with inserted layout descriptors and replacements.
+pub fn build_shader_source(
+    filename: &str,
+    shader_dir: &Path,
+    data_layout: &ShaderLayout,
+    uniform_layout: &ShaderLayout,
+    texture_names: &[String],
+    texture_kinds: &[String],
+    replacements: &[(String, String)],
+) -> Result<String, String> {
+    let mut code = read_shader_file(filename, shader_dir)?;
+    code = code.replace("// DATA_LAYOUT", &data_layout.data_layout_code);
+    code = code.replace("// MOBJECT_UNIFORMS", &uniform_layout.uniform_block_code);
+    code = code.replace(
+        "// TEXTURES",
+        &texture_binding_code(texture_names, texture_kinds),
+    );
+    for (old, new) in replacements {
+        code = code.replace(old, new);
+    }
+    validate_wgsl(&code)?;
+    Ok(code)
+}
+
+/// How a texture is declared and bound in a shader.
+pub fn texture_binding_code(names: &[String], kinds: &[String]) -> String {
+    if names.is_empty() {
+        return String::new();
+    }
+    let mut lines = vec!["@group(2) @binding(1) var image_sampler: sampler;".to_string()];
+    for (index, name) in names.iter().enumerate() {
+        let kind = kinds.get(index).map(String::as_str).unwrap_or("2d");
+        let ty = match kind {
+            "2d-array" => "texture_2d_array<f32>",
+            _ => "texture_2d<f32>",
+        };
+        lines.push(format!(
+            "@group(2) @binding({}) var {name}: {ty};",
+            index + 2
+        ));
+    }
+    lines.join("\n")
+}
+
+/// Parse and validate a WGSL module with naga.
+pub fn validate_wgsl(source: &str) -> Result<(), String> {
+    let module =
+        naga::front::wgsl::parse_str(source).map_err(|e| format!("WGSL parse error: {e}"))?;
+    let mut validator = naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::all(),
+    );
+    validator
+        .validate(&module)
+        .map_err(|e| format!("WGSL validation error: {e}"))?;
+    Ok(())
+}
+
+/// Validate every shipped built-in shader with its known descriptors.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shader_dir() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("phanimlib")
+            .join("shaders")
+    }
+
+    fn descriptor(fields: &[(&str, usize, usize, &[usize])]) -> String {
+        let mut parts = Vec::new();
+        for (name, offset, size, shape) in fields {
+            let shape: Vec<String> = shape.iter().map(|v| v.to_string()).collect();
+            parts.push(format!(
+                "{{\"name\":\"{name}\",\"offset\":{offset},\"size\":{size},\"shape\":[{}],\"kind\":\"f32\"}}",
+                shape.join(",")
+            ));
+        }
+        format!(
+            "{{\"record_size\":{}, \"fields\":[{}]}}",
+            0,
+            parts.join(",")
+        )
+    }
+
+    fn layout(record_size: usize, fields: &[(&str, usize, usize, &[usize])]) -> ShaderLayout {
+        let json = if fields.is_empty() {
+            format!("{{\"record_size\":{record_size},\"fields\":[]}}")
+        } else {
+            let mut parts = Vec::new();
+            for (name, offset, size, shape) in fields {
+                let shape: Vec<String> = shape.iter().map(|v| v.to_string()).collect();
+                parts.push(format!(
+                    "{{\"name\":\"{name}\",\"offset\":{offset},\"size\":{size},\"shape\":[{}],\"kind\":\"f32\"}}",
+                    shape.join(",")
+                ));
+            }
+            format!(
+                "{{\"record_size\":{record_size},\"fields\":[{}]}}",
+                parts.join(",")
+            )
+        };
+        ShaderLayout::from_json(&json, record_size).unwrap()
+    }
+
+    #[test]
+    fn loads_and_validates_all_shaders() {
+        let dir = shader_dir();
+        let common_uniforms = [
+            ("is_fixed_in_frame", 0usize, 4usize, &[1usize][..]),
+            ("shading", 16, 12, &[3][..]),
+            ("clip_plane0", 32, 16, &[4][..]),
+            ("clip_plane1", 48, 16, &[4][..]),
+            ("clip_plane2", 64, 16, &[4][..]),
+            ("clip_plane3", 80, 16, &[4][..]),
+            ("style_params", 96, 16, &[4][..]),
+            ("style_params_extra", 112, 48, &[3, 4][..]),
+        ];
+        let point_uniforms = {
+            let mut v = common_uniforms.to_vec();
+            v.push(("anti_alias_width", 160, 4, &[1][..]));
+            v.push(("joint_roundness", 164, 4, &[1][..]));
+            v.push(("flat_stroke", 168, 4, &[1][..]));
+            v.push(("stroke_width_in_scene_units", 172, 4, &[1][..]));
+            v.push(("unit_normal", 176, 12, &[3][..]));
+            v.push(("fill_rgba", 192, 16, &[4][..]));
+            v.push(("fill_rgba_end", 208, 16, &[4][..]));
+            v.push(("gradient_start", 224, 12, &[3][..]));
+            v.push(("gradient_end", 240, 12, &[3][..]));
+            v.push(("fill_border_width", 252, 4, &[1][..]));
+            v
+        };
+        let surface_uniforms = {
+            let mut v = common_uniforms.to_vec();
+            v.push(("resolution", 160, 8, &[2][..]));
+            v.push(("closed_axes", 168, 8, &[2][..]));
+            v
+        };
+        let textured_surface_uniforms = {
+            let mut v = surface_uniforms.clone();
+            v.push(("num_textures", 176, 4, &[1][..]));
+            v
+        };
+        let point_layout = layout(
+            40,
+            &[
+                ("point", 0, 12, &[3]),
+                ("stroke_rgba", 12, 16, &[4]),
+                ("stroke_width", 28, 4, &[1]),
+                ("subpath_range", 32, 8, &[2]),
+            ],
+        );
+        let surface_layout = layout(28, &[("point", 0, 12, &[3]), ("rgba", 12, 16, &[4])]);
+        let textured_surface_layout = layout(
+            24,
+            &[
+                ("point", 0, 12, &[3]),
+                ("im_coords", 12, 8, &[2]),
+                ("opacity", 20, 4, &[1]),
+            ],
+        );
+        let fractal_layout = layout(12, &[("point", 0, 12, &[3])]);
+        let image_layout = layout(
+            24,
+            &[
+                ("point", 0, 12, &[3]),
+                ("im_coords", 12, 8, &[2]),
+                ("opacity", 20, 4, &[1]),
+            ],
+        );
+        let dot_layout = layout(
+            32,
+            &[
+                ("point", 0, 12, &[3]),
+                ("radius", 12, 4, &[1]),
+                ("rgba", 16, 16, &[4]),
+            ],
+        );
+        let empty_data = layout(0, &[]);
+        let point_u = layout(256, &point_uniforms);
+        let surface_u = layout(176, &surface_uniforms);
+        let textured_u = layout(192, &textured_surface_uniforms);
+        let dot_uniforms = {
+            let mut v = common_uniforms.to_vec();
+            v.push(("anti_alias_width", 160, 4, &[1][..]));
+            v.push(("glow_factor", 164, 4, &[1][..]));
+            v
+        };
+        let dot_u = layout(176, &dot_uniforms);
+        let fractal_uniforms = {
+            let mut v = common_uniforms.to_vec();
+            v.push(("scale_factor", 160, 4, &[1][..]));
+            v.push(("offset", 176, 12, &[3][..]));
+            v.push(("parameter", 192, 8, &[2][..]));
+            v.push(("opacity", 200, 4, &[1][..]));
+            v.push(("n_steps", 204, 4, &[1][..]));
+            v.push(("mandelbrot", 208, 4, &[1][..]));
+            v.push(("colors", 224, 144, &[9, 4][..]));
+            v
+        };
+        let fractal_u = layout(368, &fractal_uniforms);
+        let newton_uniforms = {
+            let mut v = common_uniforms.to_vec();
+            v.push(("scale_factor", 160, 4, &[1][..]));
+            v.push(("offset", 176, 12, &[3][..]));
+            v.push(("n_roots", 188, 4, &[1][..]));
+            v.push(("n_steps", 192, 4, &[1][..]));
+            v.push(("julia_highlight", 196, 4, &[1][..]));
+            v.push(("saturation_factor", 200, 4, &[1][..]));
+            v.push(("black_for_cycles", 204, 4, &[1][..]));
+            v.push(("is_parameter_space", 208, 4, &[1][..]));
+            v.push(("coefs", 224, 96, &[6, 4][..]));
+            v.push(("roots", 320, 80, &[5, 4][..]));
+            v.push(("colors", 400, 80, &[5, 4][..]));
+            v
+        };
+        let newton_u = layout(480, &newton_uniforms);
+
+        let plain_uniforms = layout(160, &common_uniforms);
+        let video_uniforms = {
+            let mut v = common_uniforms.to_vec();
+            v.push(("frame", 160, 4, &[1][..]));
+            v
+        };
+        let video_u = layout(176, &video_uniforms);
+        type ShaderCase<'a> = (
+            &'a str,
+            &'a ShaderLayout,
+            &'a ShaderLayout,
+            &'a [&'a str],
+            &'a [&'a str],
+            &'a [(&'a str, &'a str)],
+        );
+        let shaders: &[ShaderCase] = &[
+            ("fill.wgsl", &point_layout, &point_u, &[], &[], &[]),
+            ("stroke.wgsl", &point_layout, &point_u, &[], &[], &[]),
+            ("surface.wgsl", &surface_layout, &surface_u, &[], &[], &[]),
+            (
+                "textured_surface.wgsl",
+                &textured_surface_layout,
+                &textured_u,
+                &["LightTexture", "DarkTexture"],
+                &["2d", "2d"],
+                &[],
+            ),
+            (
+                "image.wgsl",
+                &image_layout,
+                &plain_uniforms,
+                &["Texture"],
+                &["2d"],
+                &[],
+            ),
+            (
+                "video.wgsl",
+                &image_layout,
+                &video_u,
+                &["Texture"],
+                &["2d-array"],
+                &[],
+            ),
+            (
+                "skybox.wgsl",
+                &image_layout,
+                &plain_uniforms,
+                &["Texture"],
+                &["2d"],
+                &[],
+            ),
+            ("true_dot.wgsl", &dot_layout, &dot_u, &[], &[], &[]),
+            (
+                "mandelbrot_fractal.wgsl",
+                &fractal_layout,
+                &fractal_u,
+                &[],
+                &[],
+                &[],
+            ),
+            (
+                "newton_fractal.wgsl",
+                &fractal_layout,
+                &newton_u,
+                &[],
+                &[],
+                &[],
+            ),
+            ("present.wgsl", &empty_data, &plain_uniforms, &[], &[], &[]),
+        ];
+        for (file, data, uniforms, textures, kinds, replacements) in shaders {
+            let names: Vec<String> = textures.iter().map(|s| s.to_string()).collect();
+            let kinds: Vec<String> = kinds.iter().map(|s| s.to_string()).collect();
+            let reps: Vec<(String, String)> = replacements
+                .iter()
+                .map(|(a, b)| (a.to_string(), b.to_string()))
+                .collect();
+            if *file == "present.wgsl" {
+                // present.wgsl is a standalone texture shader, not a mobject shader.
+                validate_wgsl(&read_shader_file(file, &dir).unwrap()).unwrap();
+                continue;
+            }
+            let code = build_shader_source(file, &dir, data, uniforms, &names, &kinds, &reps)
+                .unwrap_or_else(|e| panic!("{file}: {e}"));
+            validate_wgsl(&code).unwrap_or_else(|e| panic!("{file}: {e}"));
+        }
+    }
+
+    #[test]
+    fn placeholder_descriptor_is_unused() {
+        // Keeps the helper referenced if fields change.
+        let _ = descriptor(&[]);
+    }
+}

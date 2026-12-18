@@ -1,0 +1,327 @@
+//! PyO3 bindings for the Rust wgpu renderer.
+
+use std::path::PathBuf;
+
+use numpy::PyReadonlyArray1;
+use phanim_render::material::{DrawingKind, MaterialDesc, ModuleSpec};
+use phanim_render::postprocess::EffectDesc;
+use phanim_render::renderer::{DrawInput, FrameInput, Renderer as InnerRenderer, TextureInput};
+use phanim_render::resources::TextureKind;
+use pyo3::exceptions::PyValueError;
+use pyo3::prelude::*;
+use pyo3::types::{PyAnyMethods, PyBytes};
+
+use crate::bridge::catch_string;
+
+struct ParsedTexture {
+    key: String,
+    kind: TextureKind,
+    version: u64,
+    width: u32,
+    height: u32,
+    layers: u32,
+    pixels: Option<Vec<u8>>,
+}
+
+struct ParsedDraw {
+    id: u64,
+    material_key: String,
+    data: Option<Vec<u8>>,
+    data_version: u64,
+    uniforms: Option<Vec<u8>>,
+    uniform_version: u64,
+    depth_test: bool,
+    stroke_behind: bool,
+    fill_group: Option<u64>,
+    sort_to_camera: bool,
+    z_index: f64,
+    texture_filter: String,
+    textures: Vec<ParsedTexture>,
+}
+
+fn optional_bytes(obj: &Bound<'_, PyAny>) -> PyResult<Option<Vec<u8>>> {
+    if obj.is_none() {
+        return Ok(None);
+    }
+    let array: PyReadonlyArray1<'_, u8> = obj.extract()?;
+    let slice = array
+        .as_slice()
+        .map_err(|e| PyValueError::new_err(format!("byte payload must be contiguous: {e}")))?;
+    Ok(Some(slice.to_vec()))
+}
+
+fn parse_textures(list: &Bound<'_, PyAny>) -> PyResult<Vec<ParsedTexture>> {
+    let mut textures = Vec::new();
+    for item in list.try_iter()? {
+        let item = item?;
+        let key: String = item.get_item(0)?.extract()?;
+        let kind_name: String = item.get_item(1)?.extract()?;
+        let kind = TextureKind::parse(&kind_name).map_err(PyValueError::new_err)?;
+        let version: u64 = item.get_item(2)?.extract()?;
+        let width: u32 = item.get_item(3)?.extract()?;
+        let height: u32 = item.get_item(4)?.extract()?;
+        let layers: u32 = item.get_item(5)?.extract()?;
+        let pixels = optional_bytes(&item.get_item(6)?)?;
+        textures.push(ParsedTexture {
+            key,
+            kind,
+            version,
+            width,
+            height,
+            layers,
+            pixels,
+        });
+    }
+    Ok(textures)
+}
+
+fn parse_draws(list: &Bound<'_, PyAny>) -> PyResult<Vec<ParsedDraw>> {
+    let mut draws = Vec::new();
+    for item in list.try_iter()? {
+        let item = item?;
+        let id: u64 = item.get_item(0)?.extract()?;
+        let material_key: String = item.get_item(1)?.extract()?;
+        let data = optional_bytes(&item.get_item(2)?)?;
+        let data_version: u64 = item.get_item(3)?.extract()?;
+        let uniforms = optional_bytes(&item.get_item(4)?)?;
+        let uniform_version: u64 = item.get_item(5)?.extract()?;
+        let depth_test: bool = item.get_item(6)?.extract()?;
+        let stroke_behind: bool = item.get_item(7)?.extract()?;
+        let fill_group: Option<u64> = item.get_item(8)?.extract()?;
+        let sort_to_camera: bool = item.get_item(9)?.extract()?;
+        let z_index: f64 = item.get_item(10)?.extract()?;
+        let texture_filter: String = item.get_item(11)?.extract()?;
+        let textures = parse_textures(&item.get_item(12)?)?;
+        draws.push(ParsedDraw {
+            id,
+            material_key,
+            data,
+            data_version,
+            uniforms,
+            uniform_version,
+            depth_test,
+            stroke_behind,
+            fill_group,
+            sort_to_camera,
+            z_index,
+            texture_filter,
+            textures,
+        });
+    }
+    Ok(draws)
+}
+
+fn parse_effects(list: &Bound<'_, PyAny>) -> PyResult<Vec<EffectDesc>> {
+    let mut effects = Vec::new();
+    for item in list.try_iter()? {
+        let item = item?;
+        let kind: String = item.get_item(0)?.extract()?;
+        match kind.as_str() {
+            "bloom" => {
+                let intensity: f32 = item.get_item(1)?.extract()?;
+                let threshold: f32 = item.get_item(2)?.extract()?;
+                let radius: f32 = item.get_item(3)?.extract()?;
+                let resolution_scale: u32 = item.get_item(4)?.extract()?;
+                effects.push(EffectDesc::Bloom {
+                    intensity,
+                    threshold,
+                    radius,
+                    resolution_scale,
+                });
+            }
+            "shader" => {
+                let wgsl_code: String = item.get_item(1)?.extract()?;
+                let helper_functions: String = item.get_item(2)?.extract()?;
+                let params: (f32, f32, f32, f32) = item.get_item(3)?.extract()?;
+                effects.push(EffectDesc::Shader {
+                    wgsl_code,
+                    helper_functions,
+                    params: [params.0, params.1, params.2, params.3],
+                });
+            }
+            other => {
+                return Err(PyValueError::new_err(format!(
+                    "unknown post-processing effect kind '{other}'"
+                )));
+            }
+        }
+    }
+    Ok(effects)
+}
+
+#[pyclass(module = "phanimlib._phanim", name = "RustRenderer")]
+pub struct RustRenderer {
+    inner: InnerRenderer,
+}
+
+#[pymethods]
+impl RustRenderer {
+    #[new]
+    #[pyo3(signature = (shader_dir, bundle=true))]
+    fn new(shader_dir: String, bundle: bool) -> PyResult<Self> {
+        let inner = catch_string(|| InnerRenderer::new(PathBuf::from(shader_dir), bundle))?;
+        Ok(Self { inner })
+    }
+
+    fn new_generation(&mut self) {
+        self.inner.new_generation();
+    }
+
+    fn drop_images(&mut self) {
+        self.inner.drop_images();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (
+        key, kind, verts_per_record, record_size, uniform_size,
+        data_layout_json, uniform_layout_json,
+        texture_names, texture_kinds, merges, records_between, modules
+    ))]
+    fn register_material(
+        &mut self,
+        key: String,
+        kind: String,
+        verts_per_record: u32,
+        record_size: u32,
+        uniform_size: u32,
+        data_layout_json: String,
+        uniform_layout_json: String,
+        texture_names: Vec<String>,
+        texture_kinds: Vec<String>,
+        merges: bool,
+        records_between: u32,
+        modules: Vec<(String, String, Vec<(String, String)>)>,
+    ) -> PyResult<()> {
+        let kind = DrawingKind::parse(&kind).map_err(PyValueError::new_err)?;
+        let modules = modules
+            .into_iter()
+            .map(|(name, filename, replacements)| ModuleSpec {
+                name,
+                filename,
+                replacements,
+            })
+            .collect();
+        let desc = MaterialDesc {
+            key,
+            verts_per_record,
+            record_size,
+            uniform_size,
+            data_layout_json,
+            uniform_layout_json,
+            texture_names,
+            texture_kinds,
+            kind,
+            merges,
+            records_between,
+            modules,
+        };
+        catch_string(|| self.inner.register_material(desc))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (
+        width, height, samples, background, frame_uniforms, effects, draws,
+        bundle=true, together=true
+    ))]
+    #[allow(clippy::type_complexity)]
+    fn render_frame(
+        &mut self,
+        width: u32,
+        height: u32,
+        samples: u32,
+        background: (f32, f32, f32, f32),
+        frame_uniforms: PyReadonlyArray1<'_, u8>,
+        effects: &Bound<'_, PyAny>,
+        draws: &Bound<'_, PyAny>,
+        bundle: bool,
+        together: bool,
+    ) -> PyResult<()> {
+        let frame_slice = frame_uniforms.as_slice().map_err(|e| {
+            PyValueError::new_err(format!("frame uniforms must be contiguous: {e}"))
+        })?;
+        let parsed_effects = parse_effects(effects)?;
+        let parsed_draws = parse_draws(draws)?;
+        let mut inputs = Vec::with_capacity(parsed_draws.len());
+        for draw in &parsed_draws {
+            let textures = draw
+                .textures
+                .iter()
+                .map(|texture| TextureInput {
+                    key: &texture.key,
+                    kind: texture.kind,
+                    version: texture.version,
+                    width: texture.width,
+                    height: texture.height,
+                    layers: texture.layers,
+                    pixels: texture.pixels.as_deref(),
+                })
+                .collect();
+            inputs.push(DrawInput {
+                id: draw.id,
+                material_key: &draw.material_key,
+                data: draw.data.as_deref(),
+                data_version: draw.data_version,
+                uniforms: draw.uniforms.as_deref(),
+                uniform_version: draw.uniform_version,
+                depth_test: draw.depth_test,
+                stroke_behind: draw.stroke_behind,
+                fill_group: draw.fill_group,
+                sort_to_camera: draw.sort_to_camera,
+                z_index: draw.z_index,
+                texture_filter: &draw.texture_filter,
+                textures,
+            });
+        }
+        let frame = FrameInput {
+            width,
+            height,
+            samples,
+            background: [background.0, background.1, background.2, background.3],
+            frame_uniforms: frame_slice,
+            effects: parsed_effects,
+            draws: inputs,
+            bundle,
+            together,
+        };
+        catch_string(|| self.inner.render_frame(&frame))
+    }
+
+    fn get_frame_bytes<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
+        let bytes = catch_string(|| self.inner.get_frame_bytes())?;
+        Ok(PyBytes::new(py, &bytes))
+    }
+
+    fn create_readback_ring(&mut self, width: u32, height: u32, behind: usize) -> u64 {
+        self.inner.create_readback_ring(width, height, behind)
+    }
+
+    fn readback_send<'py>(
+        &mut self,
+        py: Python<'py>,
+        id: u64,
+    ) -> PyResult<Option<Bound<'py, PyBytes>>> {
+        let frame = catch_string(|| self.inner.readback_send(id))?;
+        Ok(frame.map(|bytes| PyBytes::new(py, &bytes)))
+    }
+
+    fn readback_drain<'py>(
+        &mut self,
+        py: Python<'py>,
+        id: u64,
+    ) -> PyResult<Vec<Bound<'py, PyBytes>>> {
+        let frames = catch_string(|| self.inner.readback_drain(id))?;
+        Ok(frames.iter().map(|bytes| PyBytes::new(py, bytes)).collect())
+    }
+
+    fn drop_readback_ring(&mut self, id: u64) {
+        self.inner.drop_readback_ring(id);
+    }
+
+    fn drawing_info(&self, id: u64) -> Option<(bool, u32)> {
+        self.inner.drawing_info(id)
+    }
+
+    fn clear_surface_cache(&mut self) {
+        self.inner.clear_surface_cache();
+    }
+}

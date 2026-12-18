@@ -8,9 +8,11 @@ pub mod bezier;
 pub mod color;
 pub mod error;
 pub mod field_lines;
+pub mod geometry;
 pub mod implicit;
 pub mod layout;
 pub mod math;
+pub mod snapshot;
 
 /// Version of the Rust core crate.
 pub fn core_version() -> &'static str {
