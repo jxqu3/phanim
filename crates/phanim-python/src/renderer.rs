@@ -43,11 +43,24 @@ fn optional_bytes(obj: &Bound<'_, PyAny>) -> PyResult<Option<Vec<u8>>> {
     if obj.is_none() {
         return Ok(None);
     }
+    if let Ok(handle) = obj.extract::<u64>() {
+        return crate::storage::field_bytes_for_render(handle, 0);
+    }
     let array: PyReadonlyArray1<'_, u8> = obj.extract()?;
     let slice = array
         .as_slice()
         .map_err(|e| PyValueError::new_err(format!("byte payload must be contiguous: {e}")))?;
     Ok(Some(slice.to_vec()))
+}
+
+fn optional_uniform_bytes(obj: &Bound<'_, PyAny>) -> PyResult<Option<Vec<u8>>> {
+    if obj.is_none() {
+        return Ok(None);
+    }
+    if let Ok(handle) = obj.extract::<u64>() {
+        return crate::storage::field_bytes_for_render(handle, 1);
+    }
+    optional_bytes(obj)
 }
 
 fn parse_textures(list: &Bound<'_, PyAny>) -> PyResult<Vec<ParsedTexture>> {
@@ -83,7 +96,7 @@ fn parse_draws(list: &Bound<'_, PyAny>) -> PyResult<Vec<ParsedDraw>> {
         let material_key: String = item.get_item(1)?.extract()?;
         let data = optional_bytes(&item.get_item(2)?)?;
         let data_version: u64 = item.get_item(3)?.extract()?;
-        let uniforms = optional_bytes(&item.get_item(4)?)?;
+        let uniforms = optional_uniform_bytes(&item.get_item(4)?)?;
         let uniform_version: u64 = item.get_item(5)?.extract()?;
         let depth_test: bool = item.get_item(6)?.extract()?;
         let stroke_behind: bool = item.get_item(7)?.extract()?;
@@ -171,7 +184,7 @@ impl RustRenderer {
         self.inner.drop_images();
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
     #[pyo3(signature = (
         key, kind, verts_per_record, record_size, uniform_size,
         data_layout_json, uniform_layout_json,

@@ -67,6 +67,7 @@ class RustEngineRenderer:
         self._resolved_cache: list[tuple[Mobject, type, int, bool]] | None = None
         self._resolved_tops: tuple[Any, ...] = ()
         self._resolved_families: list[list[Any]] = []
+        self._resolved_revision: int | None = None
         self._textures_sent: dict[str, tuple[int, int, int, int]] = {}
         self._image_cache: dict[str, tuple[int, int, np.ndarray]] = {}
         self.drawings: dict[Any, _DrawingInfo] = {}
@@ -88,6 +89,7 @@ class RustEngineRenderer:
         self._material_by_uid.clear()
         self._sent_states.clear()
         self._resolved_cache = None
+        self._resolved_revision = None
 
     def clear_surface_cache(self) -> None:
         self.native.clear_surface_cache()
@@ -276,13 +278,16 @@ class RustEngineRenderer:
 
     def _resolve(self, mobjects: Iterable[Mobject]) -> list[tuple[Mobject, type, int, bool]]:
         tops = mobjects if isinstance(mobjects, tuple) else tuple(mobjects)
+        from phanimlib._engine import storage as engine_storage
+
+        revision = int(engine_storage.core().storage_tree_revision())
         cached = self._resolved_cache
         if (
             cached is not None
+            and revision == self._resolved_revision
             and len(tops) == len(self._resolved_tops)
             and all(
                 top is self._resolved_tops[index]
-                and top.get_family() is self._resolved_families[index]
                 for index, top in enumerate(tops)
             )
         ):
@@ -305,6 +310,7 @@ class RustEngineRenderer:
         self._resolved_cache = resolved
         self._resolved_tops = tops
         self._resolved_families = families
+        self._resolved_revision = revision
         return resolved
 
     def draw(self, mobjects: Iterable[Mobject], attachments: Any = None) -> None:
@@ -349,8 +355,13 @@ class RustEngineRenderer:
             force = last is None or last[0] != material_key
             send_data = force or last[1] != data_version
             send_uniforms = force or last[2] != uniform_version
-            data = mob.data.bytes if send_data else None
-            uniforms = mob.uniforms.bytes if send_uniforms else None
+            handle = getattr(mob, "_engine_handle", None)
+            data = handle if send_data and handle is not None else None
+            uniforms = handle if send_uniforms and handle is not None else None
+            if send_data and handle is None:
+                data = mob.data.bytes
+            if send_uniforms and handle is None:
+                uniforms = mob.uniforms.bytes
             textures = self._texture_inputs(mob, uid, pending_textures) if mob.textures else ()
             fill_group = getattr(mob, "fill_group", None)
             draws.append((

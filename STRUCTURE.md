@@ -58,7 +58,7 @@ surfaces inside `construct()` can briefly delay preview generation.
 | `Cargo.toml` | Rust workspace manifest with shared package settings and lints. |
 | `Cargo.lock` | Exact Rust dependency versions. Commit it. |
 | `rust-toolchain.toml` | Pinned Rust toolchain (1.97.1) with rustfmt and clippy. |
-| `crates/` | Rust crates: `phanim-core` (`math`, `bezier`, `color`, `geometry`, `layout`, `snapshot`, `error` plus field-line solvers and marching cubes), `phanim-expr` (expression IR evaluator), `phanim-import` (Typst/LaTeX compilation and SVG parsing), `phanim-render` (wgpu renderer, materials, shared buffers, surfaces, targets, post-processing and readback), `phanim-window` (winit window host, pure position/input/model logic and wgpu present pass), and `phanim-python` (PyO3 bindings for `phanimlib._phanim`, with shared error/panic/NumPy bridge helpers in `bridge.rs`). |
+| `crates/` | Rust crates: `phanim-core` (`math`, `bezier`, `color`, `geometry`, `layout`, `snapshot`, `storage`, `error` plus field-line solvers and marching cubes), `phanim-expr` (expression IR evaluator), `phanim-import` (Typst/LaTeX compilation and SVG parsing), `phanim-render` (wgpu renderer, materials, shared buffers, surfaces, targets, post-processing and readback), `phanim-window` (winit window host, pure position/input/model logic and wgpu present pass), and `phanim-python` (PyO3 bindings for `phanimlib._phanim`, including `storage.rs`, with shared error/panic/NumPy bridge helpers in `bridge.rs`). |
 | `benchmarks/` | Benchmark scripts, the pre-rewrite `baseline_python.json`, and `final_rust.json` results for the Rust engine. |
 | `LICENSE.md` | Project license. |
 | `logo/` | Logo-generation script and logo images used by project materials. |
@@ -88,6 +88,7 @@ surfaces inside `construct()` can briefly delay preview generation.
 | `phanimlib/_engine/import_engine.py` | Wrappers for the Rust Typst/LaTeX/SVG import pipeline: compiled documents/SVGs, structured shape records, raw path cache, SVG simplification and TeX template parsing. |
 | `phanimlib/_engine/layout.py` | Builds structured-array layout descriptors from NumPy dtypes and generates WGSL data-layout constants and uniform-block members through `LayoutSpec` when Rust is enabled. |
 | `phanimlib/_engine/snapshot.py` | Phase 4 timeline snapshots: captures `data`/`uniforms` buffers into the Rust snapshot store, builds compact metadata shells with read-only `SnapshotArray` views, and restores blobs directly into live mobject arrays. |
+| `phanimlib/_engine/storage.py` | Phase 6 bridge to `MobjectStore`: NumPy views over Rust-owned `data`/`uniforms` buffers with buffer owners, handle registry, list-compatible tree proxies and strong child/parent references for the Rust tree links. |
 
 #### `phanimlib/scene/`: scene lifecycle and timeline
 
@@ -185,7 +186,7 @@ implement those hooks or compose existing animations.
 
 | File | Purpose |
 | --- | --- |
-| `renderer/rust_backend.py` | Facade from `Camera` to the Rust `phanim-render` engine: material registration, display-list packets, textures, effects and readback wrappers. |
+| `renderer/rust_backend.py` | Facade from `Camera` to the Rust `phanim-render` engine: material registration, display-list packets (engine handles for changed data/uniforms, resolved from the Rust mobject store), textures, effects and readback wrappers. |
 | `renderer/drawing.py` | Drawing descriptor classes (`Drawing`, `SurfaceDrawing`, `VDrawing`) read by the Rust renderer; no Python GPU code. |
 | `renderer/texture.py` | Texture source descriptors (`ImageFile`, `LayeredPixels`) and filter validation. |
 | `renderer/uniform_block.py` | Uniform-buffer layouts and values sent to shaders. |

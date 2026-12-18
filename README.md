@@ -23,12 +23,12 @@ Some features over Manim:
 - Slides! Integrated with scenes for easy animation of slides!
 - Field Lines
 
+More technical info on all that in [USAGE.md](https://github.com/jxqu3/phanim/blob/master/USAGE.md)
+
 ## Rust
 The engine of this library has been rewritten in Rust. This has improved performance just a little bit for now (nothing big). The purpose of this rewrite is to allow for future features and easier implementation of the objectives in the roadmap. 
 Only the engine is rust, the API is still python.
 Rust handles the rendering, the window, the typst importing (to make it faster) and some math. Rust is also in charge of FieldLines (because I can't get them to be performant even in rust, in python it's worse).
-
-More technical info on all that in [USAGE.md](https://github.com/jxqu3/phanim/blob/master/USAGE.md)
 
 ## Zones
 What are zones? 
@@ -81,9 +81,12 @@ Typst objects are built in: the Rust extension compiles Typst itself, so no extr
 ## Engine
 
 The rendering and import engine is implemented in Rust inside the mandatory
-compiled extension. The old Python GPU renderer, snapshot reference path,
-field-line integrator, marching-cubes fallback and Python Typst/SVG fallbacks
-were removed. See `USAGE.md` for the phase 6 breaking-changes list.
+compiled extension. Mobject `data`/`uniforms` buffers, dtype descriptors,
+versions, z_index and tree links are owned by the Rust mobject store, with
+NumPy views and list-compatible proxies kept in Python. The old Python GPU
+renderer, snapshot reference path, field-line integrator, marching-cubes
+fallback and Python Typst/SVG fallbacks were removed. See `USAGE.md` for the
+phase 6 breaking-changes list.
 
 ## On AI
 Most modifications on this fork have been written by AI. My main input has been asking for features, making the example scenes, and having a mild understanding of how Manim and graphics works. I didn't write that much code. I'm generally against vibe coding because it produces bad code that you don't understand. However, unlike most of my projects that I do for fun and therefore code them myself, I made this project out of the necessity to achieve the kind of visuals I'd like for my videos without losing as much time, because I'm busy studying and I don't have much free time. The style I aim for is not possible or reasonable in stock Manim, and I instead use blender, which has a slow workflow for algebraic deductions animations and for animating objects appearing and disappearing. For that reason, spending much time developing this would defeat its whole purpose of saving me time, and so this is mostly vibecoded over the ManimGL repo, albeit with revisions on changes and testing the results on hand-made scenes.

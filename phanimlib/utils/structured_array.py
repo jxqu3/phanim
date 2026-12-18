@@ -5,7 +5,10 @@ from contextlib import contextmanager
 
 import numpy as np
 
+from phanimlib._engine import storage as _storage
 from phanimlib.utils.iterables import resize_array
+from phanimlib.utils.iterables import resize_preserving_order
+from phanimlib.utils.iterables import resize_with_interpolation
 from phanimlib.utils.bezier import interpolate
 
 from typing import TYPE_CHECKING
@@ -47,6 +50,12 @@ class StructuredArray(object):
     """
 
     def __init__(self, dtype: np.dtype, length: int = 0):
+        self._engine_handle: int | None = None
+        self._engine_field: int | None = None
+        self._engine_buffer_id: int | None = None
+        self._engine_descriptor: str | None = None
+        self._owner = None
+        self._version: int = 1
         self.set_array(np.zeros(length, dtype=dtype))
         # What to fill in with when growing from nothing, see resize
         self.defaults: np.ndarray = np.ones(1, dtype=dtype)
@@ -57,7 +66,26 @@ class StructuredArray(object):
         self.skip_interpolation = False
         self.blend_in_one_pass = False
         # Counted up by every write
-        self.version: int = 1
+        self.version = 1
+
+    @property
+    def version(self) -> int:
+        if self._engine_handle is not None:
+            version = _storage.field_version(self)
+            if version is not None:
+                return int(version)
+        return int(self._version)
+
+    @version.setter
+    def version(self, value: int) -> None:
+        self._version = int(value)
+        if self._engine_handle is not None:
+            _storage.set_field_version(self, self._version)
+
+    def _attach_to_engine(self, handle: int, field: int) -> None:
+        """Copy this array into the mobject handle's canonical Rust buffer."""
+        _storage.attach_array(self, handle, field)
+        self._version = self.version
 
     def __getitem__(self, key: str | int | slice | np.ndarray) -> np.ndarray:
         return self.array[key]
@@ -87,6 +115,9 @@ class StructuredArray(object):
         Made once here rather than where they are wanted, making a view costing more than the
         copy it is for, see SharedBuffer.put and StructuredArray.interpolate.
         """
+        if self._engine_handle is not None:
+            _storage.replace_array_bytes(self, np.asarray(array))
+            return
         self.array: np.ndarray = array
         self.floats: np.ndarray = array.view(np.float32)
         self.bytes: np.ndarray = array.view(np.uint8)
@@ -159,6 +190,17 @@ class StructuredArray(object):
                 self.defaults[:] = self.array[:1]
         elif len(self.array) == 0:
             self.set_array(self.defaults.copy())
+        if self._engine_handle is not None:
+            if resize_func is resize_array:
+                _storage.resize_array(self, length, 0)
+            elif resize_func is resize_preserving_order:
+                _storage.resize_array(self, length, 1)
+            elif resize_func is resize_with_interpolation:
+                _storage.resize_array(self, length, 2)
+            else:
+                self.set_array(resize_func(self.array, length))
+            self.version += 1
+            return
         self.set_array(resize_func(self.array, length))
         self.version += 1
 
@@ -240,9 +282,20 @@ class StructuredArray(object):
 
     def copy(self) -> Self:
         result = copy.copy(self)
+        result._engine_handle = None
+        result._engine_field = None
+        result._engine_buffer_id = None
+        result._engine_descriptor = None
+        result._owner = None
+        result._version = self.version
         result.set_array(self.array.copy())
         result.defaults = self.defaults.copy()
         # Counted on, so that a watcher carried over from what this was copied from finds it
         # different rather than taking its own array to be the one it has already seen
         result.version += 1
+        return result
+
+    def __deepcopy__(self, memo):
+        result = self.copy()
+        memo[id(self)] = result
         return result

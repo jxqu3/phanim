@@ -259,9 +259,30 @@ When new behaviour that is important to keep in mind for future changes is intro
   FieldLines (affine systems), ImplicitSurface marching cubes, and Typst/SVG
   import have only their Rust paths. `wgpu`, `rendercanvas`, `svgelements` and
   the Python `typst` package are removed from `pyproject.toml`/`uv.lock`.
-  `PHANIM_ENGINE` is ignored; `engine_info()` is diagnostic. Single-ownership
-  Rust mobject storage and tree-link ownership (phase 6 step 2) remain to be
-  implemented.
+  `PHANIM_ENGINE` is ignored; `engine_info()` is diagnostic. Phase 6 step 2
+  adds `phanim-core::storage::MobjectStore` (bound in
+  `crates/phanim-python/src/storage.rs`): each `Mobject` handle owns its
+  canonical `data`/`uniforms` byte buffers, dtype descriptors, versions,
+  z_index and tree links (`submobjects`, `parents`, family cache).
+  `phanimlib/_engine/storage.py` installs NumPy views over the Rust buffers; a
+  `_RustBufferOwner` keeps an old allocation alive while a field view escapes,
+  and resized buffers stay until their owner is released. `StructuredArray`
+  reads/writes the shared views, delegates version updates and resize modes to
+  Rust, and copies into a fresh buffer on `copy()`; `submobjects`/`parents`
+  are list-compatible `_TreeProxy` instances backed by Rust, and `Mobject.family`
+  is a read-only-style property computed from the Rust family cache. Snapshot
+  shells still use read-only `SnapshotArray` proxies; their handles own tree
+  links but no live field buffers. `Mobject.become`, renderer draw packets and
+  timeline restore all operate on the same storage. Renderer packets pass the
+  mobject handle for changed data/uniforms, and the Rust renderer reads bytes
+  from the store; the Python display-list cache is keyed on the Rust tree
+  revision (`storage_tree_revision`), bumped on tree changes and
+  `note_changed_family`. Trees hold strong Python child/parent references in
+  `_engine/storage.py` while Rust owns link order; breaking those links drops
+  the references. `family` changing from an instance attribute to a property
+  and tree proxies not being exact `list` instances are the only public-shape
+  adjustments and are listed in `USAGE.md`.
+
 - Phase 4 timeline snapshots: `phanim-core::snapshot::SnapshotStore` interns
   `data`/`uniforms` byte buffers by content, keeps an `Arc` canonical copy and
   reference-counts it per snapshot; releasing a `SceneState` releases its

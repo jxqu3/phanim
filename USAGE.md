@@ -73,6 +73,17 @@ example, `MathTypst("sum_(k=1)^n k = (n(n + 1)) / 2")`. Existing `Tex` and
 
 ## Phase 6 breaking changes
 
+- Mobject storage and tree links are engine-owned. `mob.data`/`mob.uniforms`
+  are still NumPy structured arrays (with the same fields, views, resize,
+  version and interpolation API), but their bytes live in Rust memory. Escaped
+  field views keep their allocation alive; `copy()`/`copy.deepcopy()` produce
+  independent arrays.
+- `mob.submobjects` and `mob.parents` are list-compatible proxies, not exact
+  `list` instances; use normal index/slice/list-style operations. `mob.family`
+  is a computed property reflecting the Rust-owned family order rather than a
+  mutable Python list cache; `get_family()` returns a normal list of mobjects.
+  Internal renderer/preview handles are not public API.
+
 - The compiled extension (`phanimlib._phanim`) is required; the pure-Python
   engine fallback is removed.
 - Removed internal Python engine modules: `renderer/gpu.py`,

@@ -61,10 +61,8 @@ pub fn snapshot_restore_blob(
             slice.copy_from_slice(blob);
             return Ok(true);
         }
-        let mut index = 0usize;
-        for slot in destination.as_array_mut().iter_mut() {
+        for (index, slot) in destination.as_array_mut().iter_mut().enumerate() {
             *slot = blob[index];
-            index += 1;
         }
         return Ok(true);
     }

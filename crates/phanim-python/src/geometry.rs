@@ -70,6 +70,11 @@ pub fn geometry_blend_f32(
     alpha: f32,
     mut out: PyReadwriteArray1<'_, f32>,
 ) -> PyResult<()> {
+    if let (Ok(left_slice), Ok(right_slice), Ok(out_slice)) =
+        (left.as_slice(), right.as_slice(), out.as_slice_mut())
+    {
+        return catch_core(|| geometry::blend_f32_into(left_slice, right_slice, alpha, out_slice));
+    }
     let left_values: Vec<f32> = left.as_array().iter().copied().collect();
     let right_values: Vec<f32> = right.as_array().iter().copied().collect();
     catch_core(|| {

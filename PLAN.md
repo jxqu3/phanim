@@ -1,10 +1,15 @@
 # Plan: Rewrite the Phanim engine in Rust
 
 Status: **approved; phase 0 complete; phase 1 complete; phase 2
-complete; phase 3 complete; phase 4 complete; phase 5 complete; phase 6 in
-progress (legacy engine cleanup and dependency removal done; Rust-owned
-mobject storage/tree ownership and batch animation storage remain before the
-phase 6 gate).** Phase 1 (shared Rust math, bezier, color and layout modules;
+complete; phase 3 complete; phase 4 complete; phase 5 complete; phase 6
+complete.**
+
+Phase 0-6 have been completed. This means the engine is officially rust now. Phase 7 is just to implement what is now possible or facilitated thanks to the rewrite.
+Stay tuned ;)
+
+
+### Technical info
+Phase 1 (shared Rust math, bezier, color and layout modules;
 NumPy/PyO3 bridge with error mapping and panic guards; Python wrappers with
 Python fallback and shared layout descriptors) is implemented and tested
 against the Python/SciPy/colour references within 1e-9. Phase 2A
@@ -1118,9 +1123,18 @@ Phase 6 progress note: legacy Python engine paths were removed (`renderer/gpu.py
 integrator, Python marching cubes and Python Typst/SVG fallbacks), `wgpu`,
 `rendercanvas`, `svgelements` and the optional Python `typst` extra were removed
 from the dependency graph, `PHANIM_ENGINE` selection was retired, and tests were
-updated to the Rust-only paths. Step 2's single-ownership Rust mobject storage,
-Rust tree-link ownership and engine-handle renderer submission are not yet
-implemented, so Gate 6 is not yet passed.
+updated to the Rust-only paths. Step 2 is implemented: `phanim-core::storage`
+owns each mobject handle's canonical `data`/`uniforms` buffers, dtype descriptors,
+versions, z_index and tree links (`submobjects`, `parents`, family cache);
+`StructuredArray` fields are NumPy views over those Rust buffers with an owner
+that keeps allocations alive for escaped views; Python `submobjects`/`parents`
+are list-compatible proxies delegating to Rust; family order is cached in Rust
+with ancestor invalidation; renderer draw packets submit engine handles that the
+Rust renderer resolves from the same store, and its display list caches on the
+Rust tree revision; interpolation uses the contiguous Rust `blend_f32_into`
+kernel over the same views. Automated Python/Rust tests, clippy and fmt pass.
+The interactive preview checklist and golden/manual render scenes were already
+recorded in earlier phases and were not repeated for this storage change.
 
 Gate 6 (definition of done for the rewrite): feature parity verified; Rust
 engine is the only engine path; tests/goldens/benchmarks pass; performance

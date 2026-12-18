@@ -13,6 +13,7 @@ pub mod implicit;
 pub mod layout;
 pub mod math;
 pub mod snapshot;
+pub mod storage;
 
 /// Version of the Rust core crate.
 pub fn core_version() -> &'static str {

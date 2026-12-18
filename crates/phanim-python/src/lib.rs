@@ -37,6 +37,8 @@ mod renderer;
 #[cfg(feature = "extension-module")]
 mod snapshot;
 #[cfg(feature = "extension-module")]
+mod storage;
+#[cfg(feature = "extension-module")]
 mod window;
 
 #[cfg(test)]

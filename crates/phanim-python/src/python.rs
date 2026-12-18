@@ -22,6 +22,16 @@ use crate::snapshot::{
     snapshot_blob_bytes, snapshot_blob_equals, snapshot_blob_len, snapshot_clear, snapshot_create,
     snapshot_release, snapshot_restore_blob, snapshot_stats,
 };
+use crate::storage::{
+    storage_append_child, storage_append_parent, storage_attach_buffer, storage_buffer_address,
+    storage_buffer_len, storage_bump_field_version, storage_children, storage_create_handle,
+    storage_detach_children, storage_family, storage_field_bytes, storage_field_info,
+    storage_field_version, storage_handle_exists, storage_insert_child, storage_parents,
+    storage_release_buffer, storage_release_handle, storage_remove_child_at, storage_remove_parent,
+    storage_replace_bytes, storage_replace_child, storage_resize_field, storage_set_children,
+    storage_set_field_version, storage_set_parents, storage_set_z_index, storage_touch_tree,
+    storage_tree_revision, storage_z_index,
+};
 use crate::window::{
     RustWindow, RustWindowModel, window_clamp_monitor_index, window_default_size,
     window_logical_area, window_position_from_string, window_select_surface_format,
@@ -106,6 +116,36 @@ fn _phanim(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(snapshot_blob_len, m)?)?;
     m.add_function(wrap_pyfunction!(snapshot_stats, m)?)?;
     m.add_function(wrap_pyfunction!(snapshot_clear, m)?)?;
+    m.add_function(wrap_pyfunction!(storage_create_handle, m)?)?;
+    m.add_function(wrap_pyfunction!(storage_release_handle, m)?)?;
+    m.add_function(wrap_pyfunction!(storage_handle_exists, m)?)?;
+    m.add_function(wrap_pyfunction!(storage_attach_buffer, m)?)?;
+    m.add_function(wrap_pyfunction!(storage_replace_bytes, m)?)?;
+    m.add_function(wrap_pyfunction!(storage_resize_field, m)?)?;
+    m.add_function(wrap_pyfunction!(storage_field_info, m)?)?;
+    m.add_function(wrap_pyfunction!(storage_buffer_address, m)?)?;
+    m.add_function(wrap_pyfunction!(storage_buffer_len, m)?)?;
+    m.add_function(wrap_pyfunction!(storage_release_buffer, m)?)?;
+    m.add_function(wrap_pyfunction!(storage_field_bytes, m)?)?;
+    m.add_function(wrap_pyfunction!(storage_field_version, m)?)?;
+    m.add_function(wrap_pyfunction!(storage_bump_field_version, m)?)?;
+    m.add_function(wrap_pyfunction!(storage_set_field_version, m)?)?;
+    m.add_function(wrap_pyfunction!(storage_children, m)?)?;
+    m.add_function(wrap_pyfunction!(storage_parents, m)?)?;
+    m.add_function(wrap_pyfunction!(storage_set_children, m)?)?;
+    m.add_function(wrap_pyfunction!(storage_append_child, m)?)?;
+    m.add_function(wrap_pyfunction!(storage_insert_child, m)?)?;
+    m.add_function(wrap_pyfunction!(storage_remove_child_at, m)?)?;
+    m.add_function(wrap_pyfunction!(storage_replace_child, m)?)?;
+    m.add_function(wrap_pyfunction!(storage_set_parents, m)?)?;
+    m.add_function(wrap_pyfunction!(storage_append_parent, m)?)?;
+    m.add_function(wrap_pyfunction!(storage_remove_parent, m)?)?;
+    m.add_function(wrap_pyfunction!(storage_family, m)?)?;
+    m.add_function(wrap_pyfunction!(storage_detach_children, m)?)?;
+    m.add_function(wrap_pyfunction!(storage_z_index, m)?)?;
+    m.add_function(wrap_pyfunction!(storage_set_z_index, m)?)?;
+    m.add_function(wrap_pyfunction!(storage_tree_revision, m)?)?;
+    m.add_function(wrap_pyfunction!(storage_touch_tree, m)?)?;
     m.add_function(wrap_pyfunction!(layout_validate, m)?)?;
     m.add_function(wrap_pyfunction!(layout_codes, m)?)?;
     m.add_function(wrap_pyfunction!(space_norm, m)?)?;

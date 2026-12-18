@@ -19,6 +19,7 @@ from phanimlib.constants import FRAME_X_RADIUS, FRAME_Y_RADIUS
 from phanimlib.constants import MED_SMALL_BUFF
 from phanimlib.constants import TAU
 from phanimlib.constants import DEFAULT_MOBJECT_COLOR
+from phanimlib._engine import storage as _engine_storage
 from phanimlib.event_handler import EVENT_DISPATCHER
 from phanimlib.event_handler.event_listner import EventListener
 from phanimlib.event_handler.event_type import EventType
@@ -75,6 +76,7 @@ _SNAPSHOT_SKIP_ATTRS = frozenset({
     "_is_style_decoration", "_style_modifier_ref",
     "_has_updaters_in_family", "_has_time_based_updaters_in_family",
     "updating_suspended", "_is_animating", "skip_box_interpolation",
+    "_engine_handle",
 })
 
 
@@ -120,6 +122,7 @@ class Mobject(object):
         depth_test: bool = False,
         z_index: int = 0,
     ):
+        object.__setattr__(self, "_engine_handle", _engine_storage.new_handle(self))
         self.color = color
         self.opacity = opacity
         self.shading = shading
@@ -132,7 +135,6 @@ class Mobject(object):
         # Internal state
         self.submobjects: list[Mobject] = []
         self.parents: list[Mobject] = []
-        self.family: list[Mobject] | None = [self]
         self.saved_state = None
         self.target = None
         self.bounding_box: Vect3Array = np.zeros((3, 3))
@@ -157,6 +159,78 @@ class Mobject(object):
 
     def __str__(self):
         return self.__class__.__name__
+
+    def __setattr__(self, name, value):
+        if name in ("data", "uniforms"):
+            handle = self.__dict__.get("_engine_handle")
+            if handle is not None and hasattr(value, "_attach_to_engine"):
+                value._attach_to_engine(handle, 0 if name == "data" else 1)
+            object.__setattr__(self, name, value)
+            return
+        if name == "z_index":
+            handle = self.__dict__.get("_engine_handle")
+            if handle is not None:
+                _engine_storage.core().storage_set_z_index(handle, float(value))
+            object.__setattr__(self, name, value)
+            return
+        if name in ("submobjects", "parents"):
+            handle = self.__dict__.get("_engine_handle")
+            if handle is not None:
+                child_links = name == "submobjects"
+                existing = self.__dict__.get(name)
+                if isinstance(existing, _engine_storage._TreeProxy):
+                    existing[:] = list(value)
+                else:
+                    proxy = _engine_storage._TreeProxy(handle, child_links)
+                    proxy[:] = list(value)
+                    object.__setattr__(self, name, proxy)
+                return
+        object.__setattr__(self, name, value)
+
+    def __copy__(self):
+        cls = type(self)
+        result = cls.__new__(cls)
+        handle = _engine_storage.new_handle(result)
+        new_dict = dict(self.__dict__)
+        new_dict.pop("submobjects", None)
+        new_dict.pop("parents", None)
+        new_dict["_engine_handle"] = handle
+        result.__dict__.update(new_dict)
+        if "z_index" in new_dict:
+            _engine_storage.core().storage_set_z_index(handle, float(new_dict["z_index"]))
+        object.__setattr__(result, "submobjects", _engine_storage._TreeProxy(handle, True))
+        object.__setattr__(result, "parents", _engine_storage._TreeProxy(handle, False))
+        return result
+
+    def __deepcopy__(self, memo):
+        cls = type(self)
+        result = cls.__new__(cls)
+        memo[id(self)] = result
+        handle = _engine_storage.new_handle(result)
+        result.__dict__["_engine_handle"] = handle
+        if "z_index" in self.__dict__:
+            _engine_storage.core().storage_set_z_index(handle, float(self.__dict__["z_index"]))
+        for attr, value in self.__dict__.items():
+            if attr in ("_engine_handle", "submobjects", "parents", "family"):
+                continue
+            if attr in ("data", "uniforms"):
+                setattr(result, attr, copy.deepcopy(value, memo))
+            else:
+                result.__dict__[attr] = copy.deepcopy(value, memo)
+        children = copy.deepcopy(list(self.submobjects), memo)
+        parents = copy.deepcopy(list(self.parents), memo)
+        setattr(result, "submobjects", children)
+        setattr(result, "parents", parents)
+        return result
+
+    @property
+    def family(self):
+        return self.get_family()
+
+    @family.setter
+    def family(self, value):
+        # Family order lives in the Rust store; assignments only mark intent.
+        pass
 
     def __add__(self, other: Mobject) -> Mobject:
         assert isinstance(other, Mobject)
@@ -466,7 +540,9 @@ class Mobject(object):
         return self.submobjects
 
     def note_changed_family(self, only_changed_order=False) -> Self:
-        self.family = None
+        handle = self.__dict__.get("_engine_handle")
+        if handle is not None:
+            _engine_storage.core().storage_touch_tree()
         if not only_changed_order:
             self.refresh_has_updater_status()
             self.refresh_bounding_box()
@@ -477,11 +553,19 @@ class Mobject(object):
     def get_family(self, recurse: bool = True) -> list[Mobject]:
         if not recurse:
             return [self]
-        if self.family is None:
-            # Reconstruct and save
-            sub_families = (sm.get_family() for sm in self.submobjects)
-            self.family = [self, *it.chain(*sub_families)]
-        return self.family
+        handle = self.__dict__.get("_engine_handle")
+        if handle is None:
+            return [self]
+        ids = _engine_storage.core().storage_family(handle, True) or [handle]
+        result = []
+        for member_handle in ids:
+            if member_handle == handle:
+                result.append(self)
+            else:
+                member = _engine_storage.resolve(member_handle)
+                if member is not None:
+                    result.append(member)
+        return result
 
     def family_members_with_points(self) -> list[Mobject]:
         return [m for m in self.get_family() if len(m.data) > 0]
