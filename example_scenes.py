@@ -28,7 +28,7 @@ class OpeningManimExample(Scene):
         grid = NumberPlane((-10, 10), (-5, 5))
         matrix = [[1, 1], [0, 1]]
         linear_transform_words = VGroup(
-            Text("This is what the matri"), IntegerMatrix(matrix), Text("looks like")
+            Text("This is what the matrix"), IntegerMatrix(matrix), Text("looks like")
         )
         linear_transform_words.arrange(RIGHT)
         linear_transform_words.to_edge(UP)
