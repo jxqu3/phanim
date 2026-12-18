@@ -5,11 +5,11 @@
 //! and constants must stay equal to the Python reference so both engines give
 //! the same paths within floating-point tolerance.
 
-const FAST_MAX_STEP: f64 = 0.5;
+const FAST_MAX_STEP: f64 = 0.3;
 const FAST_MIN_STEP: f64 = 0.01;
 const FAST_INITIAL_STEP: f64 = 0.1;
 const FAST_MAX_TURN: f64 = std::f64::consts::PI / 4.5; // 40 degrees
-const FAST_TARGET_TURN: f64 = std::f64::consts::PI / 18.0; // 10 degrees
+const FAST_TARGET_TURN: f64 = std::f64::consts::PI / 22.5; // 8 degrees
 
 /// Solver settings for one `FieldLines` instance.
 #[derive(Clone, Debug)]
@@ -297,63 +297,100 @@ fn trace_adaptive(
         let (new_points, sample) = rk4_body(&points, &k1, &signed_h, affine, evaluator)?;
 
         let mut keep = vec![false; active.len()];
-        let mut new_lengths = vec![0.0_f64; active.len()];
-        let mut turns = vec![0.0_f64; active.len()];
+        let mut accepted = vec![false; active.len()];
+        let mut new_lengths = lengths.clone();
+        let mut next_h = current_h.clone();
         for local in 0..active.len() {
-            new_lengths[local] = lengths[local] + current_h[local];
+            let proposed_len = lengths[local] + current_h[local];
             let dot = k1[local][0] * sample.units[local][0]
                 + k1[local][1] * sample.units[local][1]
                 + k1[local][2] * sample.units[local][2];
             let turn = dot.clamp(-1.0, 1.0).acos();
-            turns[local] = turn;
-            keep[local] = inside_ranges(&sample.coords, local, config)
+            let in_range = inside_ranges(&sample.coords, local, config)
                 && sample.speeds[local] > config.min_magnitude
-                && new_lengths[local] <= budget + 1e-12
-                && turn <= FAST_MAX_TURN + 1e-12
+                && proposed_len <= budget + 1e-12
                 && steps[local] < config.max_steps;
+            if !in_range {
+                continue;
+            }
+            if turn > FAST_MAX_TURN + 1e-12 {
+                // A sharp turn is a reason to take a smaller step, not to stop
+                // the curve. Only give up once the minimum step is reached.
+                if current_h[local] > FAST_MIN_STEP + 1e-12 {
+                    keep[local] = true;
+                    next_h[local] = (current_h[local] * 0.5).max(FAST_MIN_STEP);
+                }
+                continue;
+            }
+            accepted[local] = true;
+            new_lengths[local] = proposed_len;
+            let ratio = if turn > 1e-12 {
+                FAST_TARGET_TURN / turn
+            } else {
+                2.0
+            };
+            let ratio = ratio.clamp(0.5, 2.0);
+            let raw_next_h = current_h[local] * ratio;
+            let remaining = budget - new_lengths[local];
+            let mut candidate = raw_next_h.clamp(FAST_MIN_STEP, FAST_MAX_STEP);
+            candidate = candidate.min(remaining);
+            next_h[local] = candidate;
+            keep[local] = raw_next_h > FAST_MIN_STEP + 1e-12
+                && remaining >= FAST_MIN_STEP - 1e-12
+                && (steps[local] + 1) < config.max_steps;
         }
-        if !keep.iter().any(|&k| k) {
+        if !keep.iter().any(|&k| k) && !accepted.iter().any(|&a| a) {
             break;
         }
         for local in 0..active.len() {
-            if !keep[local] {
+            if !accepted[local] {
                 continue;
             }
             let index = active[local];
             paths[index].push(new_points[local]);
             magnitudes[index].push(sample.speeds[local]);
         }
-
-        let mut advance = vec![false; active.len()];
-        let mut next_h = vec![0.0_f64; active.len()];
-        for local in 0..active.len() {
-            let ratio = if turns[local] > 1e-12 {
-                FAST_TARGET_TURN / turns[local]
-            } else {
-                2.0
-            };
-            let ratio = ratio.clamp(0.5, 2.0);
-            let raw_next_h = current_h[local] * ratio;
-            let mut candidate = raw_next_h.clamp(FAST_MIN_STEP, FAST_MAX_STEP);
-            let remaining = budget - new_lengths[local];
-            candidate = candidate.min(remaining);
-            next_h[local] = candidate;
-            advance[local] = keep[local]
-                && raw_next_h > FAST_MIN_STEP + 1e-12
-                && remaining >= FAST_MIN_STEP - 1e-12
-                && (steps[local] + 1) < config.max_steps;
-        }
-        if !advance.iter().any(|&a| a) {
+        if !keep.iter().any(|&k| k) {
             break;
         }
-        let chosen: Vec<usize> = (0..active.len()).filter(|&local| advance[local]).collect();
+        let chosen: Vec<usize> = (0..active.len()).filter(|&local| keep[local]).collect();
         active = chosen.iter().map(|&local| active[local]).collect();
-        points = chosen.iter().map(|&local| new_points[local]).collect();
+        points = chosen
+            .iter()
+            .map(|&local| {
+                if accepted[local] {
+                    new_points[local]
+                } else {
+                    points[local]
+                }
+            })
+            .collect();
         active_signs = chosen.iter().map(|&local| active_signs[local]).collect();
-        k1 = chosen.iter().map(|&local| sample.units[local]).collect();
+        k1 = chosen
+            .iter()
+            .map(|&local| {
+                if accepted[local] {
+                    sample.units[local]
+                } else {
+                    k1[local]
+                }
+            })
+            .collect();
         active_h = chosen.iter().map(|&local| next_h[local]).collect();
-        lengths = chosen.iter().map(|&local| new_lengths[local]).collect();
-        steps = chosen.iter().map(|&local| steps[local] + 1).collect();
+        lengths = chosen
+            .iter()
+            .map(|&local| {
+                if accepted[local] {
+                    new_lengths[local]
+                } else {
+                    lengths[local]
+                }
+            })
+            .collect();
+        steps = chosen
+            .iter()
+            .map(|&local| steps[local] + usize::from(accepted[local]))
+            .collect();
     }
     Ok(TraceOutput { paths, magnitudes })
 }
@@ -383,6 +420,229 @@ pub fn trace_field_lines(
     } else {
         let step_abs = step_abs_override.unwrap_or(config.step_size.abs());
         trace_accurate(initial_points, signs, config, affine, evaluator, step_abs)
+    }
+}
+
+fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn norm3(a: [f64; 3]) -> f64 {
+    dot3(a, a).sqrt()
+}
+
+/// Build quadratic Bezier control points (anchor, handle, anchor, ...) with
+/// tangent-intersection handles clamped to each segment length.
+pub fn smooth_path_points(anchors: &[[f64; 3]]) -> Vec<[f64; 3]> {
+    let n = anchors.len();
+    if n <= 1 {
+        return anchors.to_vec();
+    }
+    let mut out = vec![[0.0; 3]; 2 * n - 1];
+    if n == 2 {
+        out[0] = anchors[0];
+        out[1] = [
+            0.5 * (anchors[0][0] + anchors[1][0]),
+            0.5 * (anchors[0][1] + anchors[1][1]),
+            0.5 * (anchors[0][2] + anchors[1][2]),
+        ];
+        out[2] = anchors[1];
+        return out;
+    }
+    let mut unit = Vec::with_capacity(n - 1);
+    let mut seg_len = Vec::with_capacity(n - 1);
+    for pair in anchors.windows(2) {
+        let d = [
+            pair[1][0] - pair[0][0],
+            pair[1][1] - pair[0][1],
+            pair[1][2] - pair[0][2],
+        ];
+        let len = norm3(d);
+        seg_len.push(len);
+        if len > 1e-12 {
+            unit.push([d[0] / len, d[1] / len, d[2] / len]);
+        } else {
+            unit.push([0.0; 3]);
+        }
+    }
+    let mut tangents = vec![[0.0; 3]; n];
+    tangents[0] = unit[0];
+    tangents[n - 1] = unit[n - 2];
+    for i in 1..n - 1 {
+        let sum = [
+            unit[i - 1][0] + unit[i][0],
+            unit[i - 1][1] + unit[i][1],
+            unit[i - 1][2] + unit[i][2],
+        ];
+        let len = norm3(sum);
+        tangents[i] = if len < 1e-12 {
+            unit[i - 1]
+        } else {
+            [sum[0] / len, sum[1] / len, sum[2] / len]
+        };
+    }
+    for i in 0..n - 1 {
+        let p0 = anchors[i];
+        let p1 = anchors[i + 1];
+        let t0 = tangents[i];
+        let t1 = tangents[i + 1];
+        let d = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
+        let a12 = dot3(t0, t1);
+        let b1 = dot3(t0, d);
+        let b2 = dot3(t1, d);
+        let det = 1.0 - a12 * a12;
+        let (a, b) = if det.abs() > 1e-8 {
+            ((b1 - b2 * a12) / det, (b2 - a12 * b1) / det)
+        } else {
+            (0.5 * seg_len[i], 0.5 * seg_len[i])
+        };
+        let a = a.clamp(0.0, seg_len[i]);
+        let b = b.clamp(0.0, seg_len[i]);
+        let handle = [
+            0.5 * ((p0[0] + a * t0[0]) + (p1[0] - b * t1[0])),
+            0.5 * ((p0[1] + a * t0[1]) + (p1[1] - b * t1[1])),
+            0.5 * ((p0[2] + a * t0[2]) + (p1[2] - b * t1[2])),
+        ];
+        out[2 * i] = p0;
+        out[2 * i + 1] = handle;
+    }
+    out[2 * n - 2] = anchors[n - 1];
+    out
+}
+
+/// Resample magnitudes onto the quadratic control-point rows by linear
+/// interpolation over normalized arc position.
+pub fn resample_control_values(kept: &[f64], count: usize) -> Vec<f64> {
+    if count == 0 {
+        return Vec::new();
+    }
+    if kept.len() <= 1 {
+        let value = kept.first().copied().unwrap_or(0.0);
+        return vec![value; count];
+    }
+    let last = (kept.len() - 1) as f64;
+    (0..count)
+        .map(|i| {
+            let t = if count <= 1 {
+                0.0
+            } else {
+                i as f64 / (count - 1) as f64
+            };
+            let position = t * last;
+            let low = (position.floor() as usize).min(kept.len() - 1);
+            let high = (low + 1).min(kept.len() - 1);
+            let frac = position - low as f64;
+            kept[low] + (kept[high] - kept[low]) * frac
+        })
+        .collect()
+}
+
+/// Sample a quadratic chain at 4 points per segment plus the final endpoint.
+pub fn sample_drawn_curve(
+    control: &[[f64; 3]],
+    values: &[f64],
+    with_values: bool,
+) -> (Vec<[f64; 3]>, Vec<f64>) {
+    if control.len() <= 1 {
+        let mut sampled_values = Vec::new();
+        if with_values && !values.is_empty() {
+            sampled_values.push(values[0]);
+        }
+        return (control.to_vec(), sampled_values);
+    }
+    let segments = (control.len() - 1) / 2;
+    let mut points = Vec::with_capacity(segments * 4 + 1);
+    let mut sampled_values = if with_values {
+        Vec::with_capacity(segments * 4 + 1)
+    } else {
+        Vec::new()
+    };
+    let ts = [0.0_f64, 0.25, 0.5, 0.75];
+    for s in 0..segments {
+        let p0 = control[2 * s];
+        let handle = control[2 * s + 1];
+        let p1 = control[2 * s + 2];
+        for &t in &ts {
+            let omt = 1.0 - t;
+            let w0 = omt * omt;
+            let w1 = 2.0 * omt * t;
+            let w2 = t * t;
+            points.push([
+                w0 * p0[0] + w1 * handle[0] + w2 * p1[0],
+                w0 * p0[1] + w1 * handle[1] + w2 * p1[1],
+                w0 * p0[2] + w1 * handle[2] + w2 * p1[2],
+            ]);
+            if with_values && values.len() == control.len() {
+                let v0 = values[2 * s];
+                let vh = values[2 * s + 1];
+                let v1 = values[2 * s + 2];
+                sampled_values.push(w0 * v0 + w1 * vh + w2 * v1);
+            }
+        }
+    }
+    let last = control[control.len() - 1];
+    points.push(last);
+    if with_values && values.len() == control.len() {
+        sampled_values.push(values[values.len() - 1]);
+    }
+    (points, sampled_values)
+}
+
+/// Collect arrow centers, unit directions and magnitudes along one drawn path.
+///
+/// `phase` shifts the spacing grid per line so arrows from lines that start at
+/// the same point do not pile up in rings or overlap near that point.
+pub fn collect_arrow_samples(
+    path: &[[f64; 3]],
+    values: &[f64],
+    spacing: f64,
+    phase: f64,
+    centers: &mut Vec<[f64; 3]>,
+    directions: &mut Vec<[f64; 3]>,
+    arrow_values: &mut Vec<f64>,
+) {
+    if path.len() < 2 || spacing <= 0.0 {
+        return;
+    }
+    let with_values = values.len() == path.len();
+    let mut arc = Vec::with_capacity(path.len());
+    arc.push(0.0);
+    for pair in path.windows(2) {
+        let d = [
+            pair[1][0] - pair[0][0],
+            pair[1][1] - pair[0][1],
+            pair[1][2] - pair[0][2],
+        ];
+        let last = *arc.last().unwrap_or(&0.0);
+        arc.push(last + norm3(d));
+    }
+    let total = *arc.last().unwrap_or(&0.0);
+    if total < 1e-9 {
+        return;
+    }
+    let start = 0.5 * spacing + phase.rem_euclid(0.5 * spacing);
+    let mut k = 0usize;
+    loop {
+        let distance = start + k as f64 * spacing;
+        if distance >= total {
+            break;
+        }
+        let mut idx = arc.partition_point(|&value| value < distance);
+        idx = idx.clamp(1, path.len() - 1);
+        let d = [
+            path[idx][0] - path[idx - 1][0],
+            path[idx][1] - path[idx - 1][1],
+            path[idx][2] - path[idx - 1][2],
+        ];
+        let len = norm3(d);
+        if len >= 1e-9 {
+            centers.push(path[idx]);
+            directions.push([d[0] / len, d[1] / len, d[2] / len]);
+            if with_values {
+                arrow_values.push(values.get(idx).copied().unwrap_or(0.0));
+            }
+        }
+        k += 1;
     }
 }
 

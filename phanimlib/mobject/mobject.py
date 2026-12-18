@@ -555,6 +555,9 @@ class Mobject(object):
             return [self]
         handle = self.__dict__.get("_engine_handle")
         if handle is None:
+            snapshot_family = self.__dict__.get("_snapshot_family")
+            if snapshot_family is not None:
+                return list(snapshot_family)
             return [self]
         ids = _engine_storage.core().storage_family(handle, True) or [handle]
         result = []
@@ -775,25 +778,42 @@ class Mobject(object):
         """Whether Python-only state matches a previous snapshot shell."""
         if not isinstance(snapshot_mob, Mobject):
             return False
-
-        def extra_values(mob):
-            values = {}
-            for attr, value in mob.__dict__.items():
-                if attr in _SNAPSHOT_SKIP_ATTRS:
-                    continue
-                if isinstance(value, np.ndarray) or isinstance(
-                    value, (str, int, float, bool, type(None))
-                ):
-                    values[attr] = value
-            return values
-
-        left = extra_values(self)
-        right = extra_values(snapshot_mob)
-        if left.keys() != right.keys():
-            return False
+        left = self.__dict__
+        right = snapshot_mob.__dict__
+        skip = _SNAPSHOT_SKIP_ATTRS
+        simple = (str, int, float, bool, type(None))
+        live_keys = right.get("_snapshot_live_keys")
+        plain_attrs = right.get("_snapshot_plain_attrs")
+        if live_keys is not None and plain_attrs is not None and left.keys() == live_keys:
+            for attr in plain_attrs:
+                left_value = left[attr]
+                right_value = right[attr]
+                if isinstance(left_value, np.ndarray):
+                    if not isinstance(right_value, np.ndarray):
+                        return False
+                    if left_value.dtype != right_value.dtype:
+                        return False
+                    if left_value.shape != right_value.shape:
+                        return False
+                    if not np.array_equal(left_value, right_value):
+                        return False
+                elif isinstance(left_value, simple):
+                    if isinstance(right_value, np.ndarray) or left_value != right_value:
+                        return False
+                else:
+                    return False
+            for attr in right.get("_snapshot_nonsimple_attrs", ()):
+                left_value = left[attr]
+                if isinstance(left_value, np.ndarray) or isinstance(left_value, simple):
+                    return False
+            return True
+        missing = object()
+        seen = set()
         for attr, left_value in left.items():
-            right_value = right[attr]
+            if attr in skip:
+                continue
             if isinstance(left_value, np.ndarray):
+                right_value = right.get(attr, missing)
                 if not isinstance(right_value, np.ndarray):
                     return False
                 if left_value.dtype != right_value.dtype:
@@ -802,7 +822,15 @@ class Mobject(object):
                     return False
                 if not np.array_equal(left_value, right_value):
                     return False
-            elif left_value != right_value:
+                seen.add(attr)
+            elif isinstance(left_value, simple):
+                if right.get(attr, missing) != left_value:
+                    return False
+                seen.add(attr)
+        for attr, right_value in right.items():
+            if attr in skip or attr in seen:
+                continue
+            if isinstance(right_value, np.ndarray) or isinstance(right_value, simple):
                 return False
         return True
 

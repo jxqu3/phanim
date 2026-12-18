@@ -42,35 +42,98 @@ def _resolve_quality(quality: str) -> str:
 
 
 def _smooth_path_points(points: np.ndarray) -> np.ndarray:
-    """Build a smooth quadratic path in one call, as set_points_smoothly does."""
+    """Build a smooth quadratic path through anchors without overshoot.
+
+    Handles sit at the intersection of the tangents at the two ends of each
+    segment, clamped to the segment length. This stays well behaved when the
+    solver takes very uneven steps near a strong source, unlike the generic
+    parabola handles which can shoot far past a short segment.
+    """
     anchors = np.asarray(points, dtype=float)
-    if len(anchors) <= 1:
+    n = len(anchors)
+    if n <= 1:
         return anchors
-    handles = 0.5 * (anchors[:-1] + anchors[1:])
-    if len(anchors) > 2:
-        tangent_out = handles - anchors[:-1]
-        tangent_in = anchors[1:] - handles
-        tangent_in_inner = tangent_in[:-1].copy()
-        tangent_in_inner[(tangent_out[:-1] == 0).all(1)] = 0.0
-        dots = (tangent_in_inner * tangent_out[1:]).sum(1)
-        norms = np.sqrt(
-            (tangent_in_inner ** 2).sum(1) * (tangent_out[1:] ** 2).sum(1)
-        )
-        is_smooth = bool((dots >= norms * math.cos(math.radians(1.0))).all())
-    else:
-        is_smooth = True
-    if not is_smooth:
-        handles = approx_smooth_quadratic_bezier_handles(anchors)
-        starts = anchors[:-1]
-        ends = anchors[1:]
-        false_ends = (starts == handles).all(1)
-        handles[false_ends] = 0.5 * (starts[false_ends] + ends[false_ends])
-        degenerate = (handles == ends).all(1)
-        handles[degenerate] = 0.5 * (starts[degenerate] + ends[degenerate])
-    points_array = np.empty((2 * len(anchors) - 1, 3), dtype=float)
+    if n == 2:
+        points_array = np.empty((3, 3), dtype=float)
+        points_array[0::2] = anchors
+        points_array[1::2] = 0.5 * (anchors[0] + anchors[1])
+        return points_array
+    seg = anchors[1:] - anchors[:-1]
+    seg_len = np.linalg.norm(seg, axis=1)
+    unit = np.zeros_like(seg)
+    good = seg_len > 1e-12
+    unit[good] = seg[good] / seg_len[good, np.newaxis]
+    tangents = np.empty_like(anchors)
+    tangents[0] = unit[0]
+    tangents[-1] = unit[-1]
+    inner = unit[:-1] + unit[1:]
+    inner_norms = np.linalg.norm(inner, axis=1)
+    bad = inner_norms < 1e-12
+    inner[~bad] /= inner_norms[~bad, np.newaxis]
+    inner[bad] = unit[:-1][bad]
+    tangents[1:-1] = inner
+    t0 = tangents[:-1]
+    t1 = tangents[1:]
+    a12 = (t0 * t1).sum(axis=1)
+    b1 = (t0 * seg).sum(axis=1)
+    b2 = (t1 * seg).sum(axis=1)
+    det = 1.0 - a12 * a12
+    ok = np.abs(det) > 1e-8
+    safe_det = np.where(ok, det, 1.0)
+    a = np.where(ok, (b1 - b2 * a12) / safe_det, 0.5 * seg_len)
+    b = np.where(ok, (b2 - a12 * b1) / safe_det, 0.5 * seg_len)
+    a = np.clip(a, 0.0, seg_len)
+    b = np.clip(b, 0.0, seg_len)
+    h0 = anchors[:-1] + a[:, np.newaxis] * t0
+    h1 = anchors[1:] - b[:, np.newaxis] * t1
+    handles = 0.5 * (h0 + h1)
+    points_array = np.empty((2 * n - 1, 3), dtype=float)
     points_array[0::2] = anchors
-    points_array[1::2] = np.asarray(handles).reshape(-1, 3)
+    points_array[1::2] = handles
     return points_array
+
+
+def _sample_drawn_curve(
+    points: np.ndarray,
+    values: Optional[np.ndarray] = None,
+    samples_per_segment: int = 4,
+) -> tuple[np.ndarray, Optional[np.ndarray]]:
+    """Sample the quadratic path built by `_smooth_path_points`."""
+    anchors = points[0::2]
+    if len(anchors) <= 1:
+        single_values = None if values is None else np.asarray(values[:1], dtype=float)
+        return points[:1].copy(), single_values
+    handles = points[1::2]
+    t = np.linspace(0.0, 1.0, samples_per_segment, endpoint=False)
+    one_minus = 1.0 - t
+    w0 = (one_minus * one_minus)[None, :, None]
+    w1 = (2.0 * one_minus * t)[None, :, None]
+    w2 = (t * t)[None, :, None]
+    samples = (
+        anchors[:-1, None, :] * w0
+        + handles[:, None, :] * w1
+        + anchors[1:, None, :] * w2
+    ).reshape(-1, 3)
+    samples = np.vstack([samples, anchors[-1][np.newaxis, :]])
+    if values is None:
+        return samples, None
+    values_array = np.asarray(values, dtype=float)
+    v0 = values_array[0:-2:2]
+    vh = values_array[1::2]
+    v1 = values_array[2::2]
+    v_samples = (
+        v0[:, None] * (one_minus * one_minus)[None, :]
+        + vh[:, None] * (2.0 * one_minus * t)[None, :]
+        + v1[:, None] * (t * t)[None, :]
+    ).reshape(-1)
+    v_samples = np.concatenate([v_samples, values_array[-1:]])
+    return samples, v_samples
+
+
+_ARROW_OPAQUE_FILL = np.array([1.0, 1.0, 1.0, 1.0])
+_ARROW_FILL_SHADER = {
+    "fill_color_at(point)": "read_vec4(record, DATA_OFFSET_stroke_rgba)",
+}
 
 from typing import TYPE_CHECKING
 
@@ -630,6 +693,8 @@ class FieldLines(VGroup):
         self._arrow_visible: list[bool] = []
         self._line_visible: list[bool] = []
         self._line_width_len: list[int] = []
+        self._line_slots: list = []
+        self._arrow_slots: list = []
         self._buffers: dict = {}
         self._max_line_points = 2 * max(2, int(max_points_per_line)) - 1
         self._drawing_signature_cache = None
@@ -894,6 +959,15 @@ class FieldLines(VGroup):
         self._color_key = key
         return values_to_rgbs
 
+    def _mark_boxes_dirty(self) -> None:
+        self._needs_new_bounding_box = True
+        self.lines._needs_new_bounding_box = True
+        self.arrows._needs_new_bounding_box = True
+        for slot in self._line_slots:
+            slot._needs_new_bounding_box = True
+        for arrow in self._arrow_slots:
+            arrow._needs_new_bounding_box = True
+
     def draw_lines(self) -> None:
         """Build the line slots, arrow pool and arrows from the current field."""
         self._update_field_scale()
@@ -911,6 +985,9 @@ class FieldLines(VGroup):
         n_points = self._max_line_points
         self._line_visible = [False] * n_seeds
         self._line_width_len = [-1] * n_seeds
+        line_slots = []
+        self._line_slots = line_slots
+        self._arrow_slots = []
 
         ranges_index = np.arange(n_points, dtype=np.float32)
         subpath_ranges = np.empty((n_points, 2), dtype=np.float32)
@@ -928,8 +1005,9 @@ class FieldLines(VGroup):
                 else:
                     data["stroke_width"][:, 0] = float(self.stroke_width)
                 data["subpath_range"][:] = subpath_ranges
-            line.refresh_bounding_box()
+            line._needs_new_bounding_box = True
             line.refresh_unit_normal()
+            line_slots.append(line)
             self.lines.add(line)
 
         self._fixed_line_rgba = None
@@ -951,6 +1029,10 @@ class FieldLines(VGroup):
                 fill_color=template_color,
                 thickness=self.arrow_thickness,
             )
+            # The fill color of each arrow travels in its per-point stroke
+            # color, so all arrows can share uniforms and draw in one run.
+            self._arrow_template.shader_code_replacements = dict(_ARROW_FILL_SHADER)
+            self._arrow_template.fill_group = self.arrows
             if not self.color_by_magnitude:
                 self._fixed_arrow_rgba = color_to_rgba(template_color, 1.0)
             template_points = self._arrow_template.get_points()
@@ -962,9 +1044,8 @@ class FieldLines(VGroup):
         slots, paths, magnitudes = self._trace_slot_paths()
         self.paths = paths
         self.magnitudes = magnitudes
-        entries = list(zip(slots, paths, magnitudes))
-        self._update_lines(entries)
-        self._update_arrows(entries)
+        self._update_rust(slots, paths, magnitudes)
+        self._mark_boxes_dirty()
         self._drawing_signature_cache = self._drawing_signature()
 
     def refresh(self) -> "FieldLines":
@@ -973,13 +1054,157 @@ class FieldLines(VGroup):
             self.draw_lines()
             return self
         self._update_field_scale()
+        if len(self._line_slots) != len(self.lines.submobjects):
+            self._line_slots = list(self.lines.submobjects)
+        self._arrow_slots = list(self.arrows.submobjects)
         slots, paths, magnitudes = self._trace_slot_paths()
         self.paths = paths
         self.magnitudes = magnitudes
-        entries = list(zip(slots, paths, magnitudes))
-        self._update_lines(entries)
-        self._update_arrows(entries)
+        self._update_rust(slots, paths, magnitudes)
+        self._mark_boxes_dirty()
         return self
+
+    def _update_rust(self, slots, paths, magnitudes) -> None:
+        from phanimlib import _phanim
+
+        n_lines = len(self._line_slots)
+        if n_lines == 0:
+            return
+        if len(self._line_visible) != n_lines:
+            self._line_visible = [False] * n_lines
+        if paths:
+            offsets = [0]
+            total = 0
+            for path in paths:
+                total += len(path)
+                offsets.append(total)
+            paths_flat = np.ascontiguousarray(
+                np.concatenate(paths), dtype=np.float64,
+            )
+            magnitudes_flat = np.ascontiguousarray(
+                np.concatenate(magnitudes), dtype=np.float64,
+            )
+            slot_indices = [int(slot) for slot in slots]
+        else:
+            paths_flat = np.empty((0, 3), dtype=np.float64)
+            magnitudes_flat = np.empty(0, dtype=np.float64)
+            offsets = [0]
+            slot_indices = []
+
+        gradient = bool(self.color_by_magnitude)
+        if gradient:
+            if self._colormap_rgbs is None:
+                self._colormap_rgbs = np.asarray(
+                    get_colormap_list(self.color_map), dtype=float,
+                )
+            colormap = np.ascontiguousarray(self._colormap_rgbs, dtype=float)
+        else:
+            colormap = np.zeros((1, 3), dtype=float)
+        low, high = self.magnitude_range
+        fixed_line = (
+            None if self._fixed_line_rgba is None
+            else tuple(float(v) for v in self._fixed_line_rgba)
+        )
+        fixed_arrow = (
+            None if self._fixed_arrow_rgba is None
+            else tuple(float(v) for v in self._fixed_arrow_rgba)
+        )
+        line_handles = [int(slot._engine_handle) for slot in self._line_slots]
+        arrow_handles = [int(arrow._engine_handle) for arrow in self._arrow_slots]
+        seed_points = np.ascontiguousarray(self.seed_points, dtype=np.float64)
+        template = self._arrow_template
+        if template is not None and self.arrow_spacing is not None:
+            arrow_spacing = float(self.arrow_spacing)
+            local_x = np.ascontiguousarray(
+                self._buffers["arrow_local_x"], dtype=np.float64,
+            )
+            local_y = np.ascontiguousarray(
+                self._buffers["arrow_local_y"], dtype=np.float64,
+            )
+        else:
+            arrow_spacing = None
+            local_x = np.empty(0, dtype=np.float64)
+            local_y = np.empty(0, dtype=np.float64)
+        dtype = VMobject.data_dtype
+        fields = dtype.fields
+        arrow_count, extra = _phanim.field_lines_update(
+            line_handles,
+            seed_points,
+            list(self._line_visible),
+            arrow_handles,
+            paths_flat,
+            offsets,
+            magnitudes_flat,
+            slot_indices,
+            int(self.max_points_per_line),
+            int(self._max_line_points),
+            gradient,
+            float(self.stroke_width),
+            float(self.stroke_opacity),
+            bool(self.taper_stroke_width),
+            float(low),
+            float(high),
+            colormap,
+            fixed_line,
+            fixed_arrow,
+            arrow_spacing,
+            local_x,
+            local_y,
+            int(dtype.itemsize),
+            int(fields["point"][1] // 4),
+            int(fields["stroke_rgba"][1] // 4),
+            int(fields["stroke_width"][1] // 4),
+        )
+        active = set(slot_indices)
+        self._line_visible = [i in active for i in range(n_lines)]
+        for slot_index in active:
+            self._line_slots[slot_index].refresh_unit_normal()
+
+        if template is None:
+            return
+        count = int(arrow_count)
+        pool_len = len(self._arrow_slots)
+        visibility = self._arrow_visible
+        if len(visibility) > pool_len:
+            del visibility[pool_len:]
+        elif len(visibility) < pool_len:
+            visibility.extend([False] * (pool_len - len(visibility)))
+        if extra is not None:
+            extra_points, extra_fills = extra
+            new_count = len(extra_points)
+            if new_count:
+                new_arrows = [template.copy() for _ in range(new_count)]
+                self.arrows.add(*new_arrows)
+                self._arrow_slots.extend(new_arrows)
+                visibility.extend([True] * new_count)
+                for j, arrow in enumerate(new_arrows):
+                    arrow.fill_group = self.arrows
+                    uniforms_array = arrow.uniforms.array
+                    uniforms_array["fill_rgba"][0] = _ARROW_OPAQUE_FILL
+                    uniforms_array["fill_rgba_end"][0] = _ARROW_OPAQUE_FILL
+                    arrow.uniforms.note_change()
+                    with arrow.data.being_written() as data:
+                        data["point"][:] = extra_points[j]
+                        data["stroke_rgba"][:] = extra_fills[j]
+                pool_len = len(self._arrow_slots)
+        active_visible = min(count, pool_len)
+        for i in range(active_visible):
+            if not visibility[i]:
+                arrow = self._arrow_slots[i]
+                uniforms_array = arrow.uniforms.array
+                uniforms_array["fill_rgba"][0] = _ARROW_OPAQUE_FILL
+                uniforms_array["fill_rgba_end"][0] = _ARROW_OPAQUE_FILL
+                arrow.uniforms.note_change()
+                visibility[i] = True
+        for i in range(count, pool_len):
+            if not visibility[i]:
+                continue
+            arrow = self._arrow_slots[i]
+            uniforms_array = arrow.uniforms.array
+            uniforms_array["fill_rgba"][0, 3] = 0.0
+            uniforms_array["fill_rgba_end"][0, 3] = 0.0
+            arrow.uniforms.note_change()
+            visibility[i] = False
 
     def decimate(
         self,
@@ -993,10 +1218,10 @@ class FieldLines(VGroup):
         indices = np.linspace(0, len(path) - 1, limit).astype(int)
         return path[indices], values[indices]
 
-    def _update_lines(self, entries: list) -> None:
-        n_slots = len(self.lines.submobjects)
+    def _update_lines(self, entries: list) -> list:
+        n_slots = len(self._line_slots)
         if n_slots == 0:
-            return
+            return []
         n_points = self._max_line_points
         gradient = self.color_by_magnitude
         values_to_rgbs = None
@@ -1028,10 +1253,15 @@ class FieldLines(VGroup):
 
         active = set()
         offset = 0
+        drawn = []
         for slot_index, anchors, real_len, resampled in prepared:
-            slot = self.lines[slot_index]
+            slot = self._line_slots[slot_index]
             active.add(slot_index)
             points = _smooth_path_points(anchors)
+            curve_points, curve_values = _sample_drawn_curve(
+                points, resampled if gradient else None,
+            )
+            drawn.append((slot_index, curve_points, curve_values))
             was_visible = self._line_visible[slot_index]
             with slot.data.being_written() as data:
                 point_rows = data["point"]
@@ -1058,7 +1288,6 @@ class FieldLines(VGroup):
                         if real_len < n_points:
                             data["stroke_width"][real_len:, 0] = 0.0
                         self._line_width_len[slot_index] = real_len
-            slot.refresh_bounding_box()
             slot.refresh_unit_normal()
             self._line_visible[slot_index] = True
 
@@ -1066,15 +1295,15 @@ class FieldLines(VGroup):
             if slot_index in active or not self._line_visible[slot_index]:
                 continue
             self._hide_line_slot(slot_index)
+        return drawn
 
     def _hide_line_slot(self, slot_index: int) -> None:
-        slot = self.lines[slot_index]
+        slot = self._line_slots[slot_index]
         with slot.data.being_written() as data:
             data["point"][:] = self.seed_points[slot_index]
             data["stroke_rgba"][:] = 0.0
             if self.taper_stroke_width:
                 data["stroke_width"][:, 0] = 0.0
-        slot.refresh_bounding_box()
         self._line_visible[slot_index] = False
         self._line_width_len[slot_index] = -1
 
@@ -1128,7 +1357,10 @@ class FieldLines(VGroup):
                 capacity = new_capacity
             centers[count:count + count_here] = path[indices]
             directions_buf[count:count + count_here] = directions
-            values_buf[count:count + count_here] = values[indices]
+            if values is None:
+                values_buf[count:count + count_here] = 0.0
+            else:
+                values_buf[count:count + count_here] = values[indices]
             count += count_here
         if count == 0:
             return None, None, None, 0
@@ -1139,7 +1371,7 @@ class FieldLines(VGroup):
             return
         centers, directions, values, count = self._collect_arrows(entries)
         pool = self.arrows
-        pool_len = len(pool.submobjects)
+        pool_len = len(self._arrow_slots)
         visibility = self._arrow_visible
         if len(visibility) > pool_len:
             del visibility[pool_len:]
@@ -1149,8 +1381,9 @@ class FieldLines(VGroup):
         if count > pool_len:
             new_arrows = [self._arrow_template.copy() for _ in range(count - pool_len)]
             pool.add(*new_arrows)
+            self._arrow_slots.extend(new_arrows)
             visibility.extend([False] * len(new_arrows))
-            pool_len = len(pool.submobjects)
+            pool_len = len(self._arrow_slots)
 
         if count > 0:
             fills = None
@@ -1173,21 +1406,21 @@ class FieldLines(VGroup):
                 + (local_y[np.newaxis, :, np.newaxis] * sides[:, np.newaxis, :])
             )
             for i in range(count):
-                arrow = pool[i]
-                arrow.data["point"][:] = world[i]
-                arrow.data.note_change()
-                arrow.refresh_bounding_box()
+                arrow = self._arrow_slots[i]
                 arrow_fill = fills[i] if fills is not None else self._fixed_arrow_rgba
+                with arrow.data.being_written() as data:
+                    data["point"][:] = world[i]
+                    data["stroke_rgba"][:] = arrow_fill
                 uniforms_array = arrow.uniforms.array
-                uniforms_array["fill_rgba"][0] = arrow_fill
-                uniforms_array["fill_rgba_end"][0] = arrow_fill
+                uniforms_array["fill_rgba"][0] = _ARROW_OPAQUE_FILL
+                uniforms_array["fill_rgba_end"][0] = _ARROW_OPAQUE_FILL
                 arrow.uniforms.note_change()
                 visibility[i] = True
 
         for i in range(count, pool_len):
             if not visibility[i]:
                 continue
-            arrow = pool[i]
+            arrow = self._arrow_slots[i]
             uniforms_array = arrow.uniforms.array
             uniforms_array["fill_rgba"][0, 3] = 0.0
             uniforms_array["fill_rgba_end"][0, 3] = 0.0

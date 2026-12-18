@@ -9,13 +9,11 @@ buffers.
 from __future__ import annotations
 
 from collections import OrderedDict
-import copy
-import itertools as it
 from typing import TYPE_CHECKING
 
 import numpy as np
 
-from phanimlib.mobject.mobject import Mobject
+from phanimlib.mobject.mobject import Mobject, _SNAPSHOT_SKIP_ATTRS
 
 if TYPE_CHECKING:
     from phanimlib.mobject.mobject import Mobject
@@ -183,8 +181,31 @@ def _collect_root_buffers(root: Mobject) -> tuple[list[np.ndarray], dict[int, tu
     return buffers, positions
 
 
-def _root_uses_fallback(root: Mobject) -> bool:
-    return _collect_root_buffers(root) is None
+_snapshot_attr_cache: dict[type, tuple[frozenset, tuple, tuple]] = {}
+
+
+def _snapshot_attr_layout(live: Mobject) -> tuple[frozenset, tuple, tuple]:
+    cls = type(live)
+    cached = _snapshot_attr_cache.get(cls)
+    if cached is not None:
+        return cached
+    simple = (str, int, float, bool, type(None))
+    plain_attrs = []
+    nonsimple_attrs = []
+    for attr, value in live.__dict__.items():
+        if attr in _SNAPSHOT_SKIP_ATTRS:
+            continue
+        if isinstance(value, np.ndarray) or isinstance(value, simple):
+            plain_attrs.append(attr)
+        else:
+            nonsimple_attrs.append(attr)
+    cached = (
+        frozenset(live.__dict__.keys()),
+        tuple(plain_attrs),
+        tuple(nonsimple_attrs),
+    )
+    _snapshot_attr_cache[cls] = cached
+    return cached
 
 
 def _new_snapshot_shell(
@@ -192,47 +213,60 @@ def _new_snapshot_shell(
     data_blob: int,
     uniform_blob: int,
 ) -> Mobject:
-    shell = copy.copy(live)
-    shell.parents = []
-    shell.target = None
-    shell.saved_state = None
-    shell.data = SnapshotArray(
+    # Snapshot shells are immutable timeline data, not scene mobjects. Keep
+    # them out of the Rust mobject store so creating a shell needs no engine
+    # handle, tree links or link refresh work.
+    shell = live.__class__.__new__(live.__class__)
+    shell_dict = shell.__dict__
+    shell_dict.update(live.__dict__)
+    shell_dict.pop("_engine_handle", None)
+    shell_dict.pop("submobjects", None)
+    shell_dict.pop("parents", None)
+    shell_dict.pop("family", None)
+    shell_dict["submobjects"] = []
+    shell_dict["parents"] = []
+    shell_dict["target"] = None
+    shell_dict["saved_state"] = None
+    shell_dict["data"] = SnapshotArray(
         data_blob,
         live.data.dtype,
         len(live.data),
         live.data.defaults,
     )
-    shell.uniforms = SnapshotArray(
+    shell_dict["uniforms"] = SnapshotArray(
         uniform_blob,
         live.uniforms.dtype,
         len(live.uniforms),
         live.uniforms.defaults,
         uniforms=True,
     )
-    shell.textures = {name: src.copy() for name, src in live.textures.items()}
+    shell_dict["textures"] = {
+        name: src.copy() for name, src in live.textures.items()
+    }
     if hasattr(live, "_shader_style_slots"):
-        shell._shader_style_slots = set(live._shader_style_slots)
+        shell_dict["_shader_style_slots"] = set(live._shader_style_slots)
     if hasattr(live, "_shader_style_owners"):
-        shell._shader_style_owners = dict(live._shader_style_owners)
-    shell.updaters = list(live.updaters)
-    shell.family = None
-    shell.submobjects = []
+        shell_dict["_shader_style_owners"] = dict(live._shader_style_owners)
+    shell_dict["updaters"] = list(live.updaters)
+    shell_dict["_snapshot_family"] = [shell]
+    live_keys, plain_attrs, nonsimple_attrs = _snapshot_attr_layout(live)
+    shell_dict["_snapshot_live_keys"] = live_keys
+    shell_dict["_snapshot_plain_attrs"] = plain_attrs
+    shell_dict["_snapshot_nonsimple_attrs"] = nonsimple_attrs
     return shell
 
 
 def _copy_extra_attrs(live: Mobject, shell: Mobject) -> None:
-    family_live = live.get_family()
-    # `shell` already has copied scalar attributes from copy.copy. Copy ndarrays
-    # like Mobject.copy does and fix references to family mobjects after the
+    # `shell` already has copied scalar attributes. Copy ndarrays like
+    # Mobject.copy does; references to family mobjects are remapped after the
     # whole shell tree is linked.
+    shell_dict = shell.__dict__
+    skip = {"data", "uniforms", "submobjects", "family", "parents", "updaters"}
     for attr, value in live.__dict__.items():
-        if attr in {"data", "uniforms", "submobjects", "family", "parents", "updaters"}:
+        if attr in skip:
             continue
         if isinstance(value, np.ndarray):
-            setattr(shell, attr, value.copy())
-        elif isinstance(value, Mobject) and value is not live and value in family_live:
-            # Remapped after the tree is built.
-            pass
+            shell_dict[attr] = value.copy()
 
 
 def _remap_mobject_attrs(
@@ -240,6 +274,10 @@ def _remap_mobject_attrs(
     shell: Mobject,
     root_mapping: dict[int, Mobject],
 ) -> None:
+    snapshot_family = shell.__dict__.get("_snapshot_family")
+    if snapshot_family is not None and len(snapshot_family) == 1:
+        live._snapshot_finish_shell(shell, root_mapping)
+        return
     family_live = live.get_family()
     family_shell = shell.get_family()
     for attr, value in list(live.__dict__.items()):
@@ -257,18 +295,18 @@ def _subtree_can_reuse(
 ) -> bool:
     if previous is None or type(previous) is not type(live):
         return False
-    if len(previous.submobjects) != len(live.submobjects):
-        return False
     data = getattr(previous, "data", None)
     uniforms = getattr(previous, "uniforms", None)
     if not _is_snapshot_array(data) or not _is_snapshot_array(uniforms):
         return False
+    blob_data, blob_uniforms = assignments[id(live)]
+    if data._snapshot_blob_id != blob_data or uniforms._snapshot_blob_id != blob_uniforms:
+        return False
+    if len(previous.submobjects) != len(live.submobjects):
+        return False
     if data.dtype != live.data.dtype or uniforms.dtype != live.uniforms.dtype:
         return False
     if len(previous.data) != len(live.data) or len(previous.uniforms) != len(live.uniforms):
-        return False
-    blob_data, blob_uniforms = assignments[id(live)]
-    if data._snapshot_blob_id != blob_data or uniforms._snapshot_blob_id != blob_uniforms:
         return False
     if not live._snapshot_extra_equal(previous):
         return False
@@ -283,28 +321,35 @@ def _build_shell_tree(
     previous: Mobject | None,
     assignments: dict[int, tuple[int, int]],
     *,
-    check_root_reuse: bool = False,
+    root_checked: bool = False,
 ) -> tuple[Mobject, dict[int, Mobject], list[tuple[Mobject, Mobject]]]:
     """Build or reuse snapshot shells recursively.
 
     Returns the root shell, a map from live object id to shell object, and the
     list of newly created (live, shell) pairs that still need attribute remaps.
     """
-    if previous is not None and _subtree_can_reuse(previous, live, assignments):
+    if (
+        not root_checked
+        and previous is not None
+        and _subtree_can_reuse(previous, live, assignments)
+    ):
         mapping = {
             id(live_node): shell_node
             for live_node, shell_node in zip(live.get_family(), previous.get_family())
         }
         return previous, mapping, []
 
+    live_children = list(live.submobjects)
+    prev_children = (
+        list(previous.submobjects)
+        if previous is not None and len(previous.submobjects) == len(live_children)
+        else None
+    )
     children = []
     mapping: dict[int, Mobject] = {}
     new_pairs: list[tuple[Mobject, Mobject]] = []
-    for live_child in live.submobjects:
-        prev_child = None
-        if previous is not None and len(previous.submobjects) == len(live.submobjects):
-            index = live.submobjects.index(live_child)
-            prev_child = previous.submobjects[index]
+    for index, live_child in enumerate(live_children):
+        prev_child = prev_children[index] if prev_children is not None else None
         child_shell, child_map, child_new = _build_shell_tree(
             live_child, prev_child, assignments
         )
@@ -315,8 +360,12 @@ def _build_shell_tree(
     blob_data, blob_uniforms = assignments[id(live)]
     shell = _new_snapshot_shell(live, blob_data, blob_uniforms)
     _copy_extra_attrs(live, shell)
-    shell.submobjects = children
-    shell.family = [shell, *it.chain(*(child.get_family() for child in children))]
+    if children:
+        shell.submobjects = children
+        family = [shell]
+        for child in children:
+            family.extend(child.__dict__.get("_snapshot_family", [child]))
+        object.__setattr__(shell, "_snapshot_family", family)
     mapping[id(live)] = shell
     new_pairs.append((live, shell))
     return shell, mapping, new_pairs
@@ -396,7 +445,7 @@ def init_state(
             assignments[live_id] = (blob_ids[offset + position], blob_ids[offset + position + 1])
         offset += len(positions) * 2
 
-        if previous is not None and not _root_uses_fallback(mob):
+        if previous is not None:
             same_updaters = (
                 [u.func for u in previous.updaters]
                 == [u.func for u in mob.updaters]
@@ -408,7 +457,9 @@ def init_state(
                 shells[mob] = previous
                 continue
 
-        shell, _mapping, new_pairs = _build_shell_tree(mob, previous, assignments)
+        shell, _mapping, new_pairs = _build_shell_tree(
+            mob, previous, assignments, root_checked=previous is not None
+        )
         _apply_shell_mappings(new_pairs, mob, shell)
         shells[mob] = shell
 

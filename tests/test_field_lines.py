@@ -285,13 +285,13 @@ class FieldLinesTests(unittest.TestCase):
         sharp = FieldLines(
             rotation_field,
             make_system(),
-            seeds=np.array([[0.02, 0.0]]),
+            seeds=np.array([[0.005, 0.0]]),
             step_size=0.05,
             max_steps=100,
             quality="fast",
             bidirectional=False,
         )
-        # One step would turn far more than 40 degrees, so only the seed remains.
+        # Even the minimum step turns far more than 40 degrees, so only the seed remains.
         self.assertEqual(len(sharp.paths[0]), 1)
 
         angle = np.radians(120.0)
@@ -336,10 +336,15 @@ class FieldLinesTests(unittest.TestCase):
             *gradient_lines.magnitude_range, gradient_lines.color_map,
         )(magnitudes)
         for arrow, rgb in zip(arrows, expected):
-            rgba = arrow.uniforms["fill_rgba"]
-            np.testing.assert_allclose(rgba[:3], rgb, atol=1e-3)
-            np.testing.assert_allclose(rgba, arrow.uniforms["fill_rgba_end"])
-            self.assertEqual(float(rgba[3]), 1.0)
+            rgba = arrow.data["stroke_rgba"]
+            np.testing.assert_allclose(
+                rgba[:, :3], np.tile(rgb, (len(rgba), 1)), atol=1e-3,
+            )
+            self.assertTrue(np.allclose(rgba[:, 3], 1.0))
+            self.assertEqual(float(arrow.uniforms["fill_rgba"][3]), 1.0)
+            np.testing.assert_allclose(
+                arrow.uniforms["fill_rgba"], arrow.uniforms["fill_rgba_end"],
+            )
 
         fixed_lines = FieldLines(
             rotation_field,
@@ -352,8 +357,15 @@ class FieldLinesTests(unittest.TestCase):
         )
         expected_fixed = color_to_rgba(RED, 1.0)
         for arrow in fixed_lines.arrows.submobjects:
-            np.testing.assert_allclose(arrow.uniforms["fill_rgba"], expected_fixed, atol=1e-6)
-            np.testing.assert_allclose(arrow.uniforms["fill_rgba_end"], expected_fixed, atol=1e-6)
+            np.testing.assert_allclose(
+                arrow.data["stroke_rgba"],
+                np.tile(expected_fixed, (len(arrow.data), 1)),
+                atol=1e-6,
+            )
+            self.assertEqual(float(arrow.uniforms["fill_rgba"][3]), 1.0)
+            np.testing.assert_allclose(
+                arrow.uniforms["fill_rgba"], arrow.uniforms["fill_rgba_end"],
+            )
 
     def assert_matches_fresh(self, lines, fresh):
         self.assertEqual(len(lines.paths), len(fresh.paths))
@@ -375,6 +387,9 @@ class FieldLinesTests(unittest.TestCase):
         self.assertEqual(len(active), len(fresh_active))
         for arrow, fresh_arrow in zip(active, fresh_active):
             np.testing.assert_allclose(arrow.data["point"], fresh_arrow.data["point"], atol=1e-5)
+            np.testing.assert_allclose(
+                arrow.data["stroke_rgba"], fresh_arrow.data["stroke_rgba"], atol=1e-5,
+            )
             np.testing.assert_allclose(
                 arrow.uniforms["fill_rgba"], fresh_arrow.uniforms["fill_rgba"], atol=1e-5,
             )
@@ -411,7 +426,7 @@ class FieldLinesTests(unittest.TestCase):
         state["offset"] = 4.0
         lines.refresh()
         pool_size = len(lines.arrows.submobjects)
-        self.assertEqual(len(visible_arrows(lines)), 131)
+        self.assertEqual(len(visible_arrows(lines)), 128)
         arrow_ids = [id(arrow) for arrow in lines.arrows.submobjects]
 
         state["offset"] = 0.5
@@ -419,7 +434,7 @@ class FieldLinesTests(unittest.TestCase):
         self.assertEqual([id(line) for line in lines.lines.submobjects], line_ids)
         self.assertEqual([id(arrow) for arrow in lines.arrows.submobjects], arrow_ids)
         self.assertEqual(len(lines.arrows.submobjects), pool_size)
-        self.assertEqual(len(visible_arrows(lines)), 88)
+        self.assertEqual(len(visible_arrows(lines)), 89)
         hidden = lines.arrows.submobjects[len(visible_arrows(lines)):]
         self.assertTrue(all(arrow.get_fill_opacity() == 0.0 for arrow in hidden))
         hidden_versions = [(arrow.data.version, arrow.uniforms.version) for arrow in hidden]
@@ -433,7 +448,7 @@ class FieldLinesTests(unittest.TestCase):
         state["offset"] = 1.5
         lines.refresh()
         self.assertEqual([id(arrow) for arrow in lines.arrows.submobjects], arrow_ids)
-        self.assertEqual(len(visible_arrows(lines)), 116)
+        self.assertEqual(len(visible_arrows(lines)), 109)
 
     def test_inactive_slots_padding_taper_and_arrow_spacing_none(self):
         factor = {"value": 1.0}

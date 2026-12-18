@@ -73,6 +73,10 @@ impl Buffer {
         &self.bytes[..self.len]
     }
 
+    pub fn bytes_mut(&mut self) -> &mut [u8] {
+        &mut self.bytes[..self.len]
+    }
+
     pub fn address(&self) -> usize {
         self.bytes.as_ptr() as usize
     }
@@ -259,6 +263,16 @@ impl MobjectStore {
             return None;
         }
         self.buffers.get(&state.buffer_id).map(Buffer::bytes)
+    }
+
+    pub fn field_bytes_mut(&mut self, handle: u64, field: Field) -> Option<&mut [u8]> {
+        let state = self.entries.get(&handle)?.fields[field.index()].clone();
+        if state.buffer_id == 0 {
+            return None;
+        }
+        self.buffers
+            .get_mut(&state.buffer_id)
+            .map(Buffer::bytes_mut)
     }
 
     pub fn release_buffer(&mut self, buffer_id: u64) -> bool {

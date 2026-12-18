@@ -12,7 +12,7 @@ type FieldInfo = (u64, usize, usize, String, u64);
 
 static STORE: LazyLock<Mutex<MobjectStore>> = LazyLock::new(|| Mutex::new(MobjectStore::new()));
 
-fn store() -> PyResult<std::sync::MutexGuard<'static, MobjectStore>> {
+pub(crate) fn store() -> PyResult<std::sync::MutexGuard<'static, MobjectStore>> {
     STORE
         .lock()
         .map_err(|_| PyRuntimeError::new_err("mobject store lock was poisoned"))

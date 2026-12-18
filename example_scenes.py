@@ -1059,10 +1059,10 @@ class FieldLinesExample(Scene):
         field_lines = FieldLines(
             dipole,
             axes,
-            density=1,
-            step_size=0.1,
+            density=0.6,
+            step_size=0.2,
             color_by_magnitude=True,
-            arrow_spacing=2.5,
+            arrow_spacing=20.5,
             stroke_width=2.0,
         )
         field_lines.add_updater(lambda mob: mob.refresh())

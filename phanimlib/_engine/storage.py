@@ -338,8 +338,24 @@ class _TreeProxy:
         return iter(self._objects())
 
     def __getitem__(self, index):
-        objects = self._objects()
-        return objects[index]
+        ids = self._ids()
+        if isinstance(index, slice):
+            objects = []
+            for handle in ids[index]:
+                obj = _registry.get(handle)
+                if obj is not None:
+                    objects.append(obj)
+            return objects
+        try:
+            handle = ids[index]
+        except IndexError:
+            raise IndexError("list index out of range") from None
+        obj = _registry.get(handle)
+        if obj is not None:
+            return obj
+        # A missing registry entry is skipped by _objects(), so fall back to
+        # keep the same index meaning when a link has gone stale.
+        return self._objects()[index]
 
     def __setitem__(self, index, value) -> None:
         objects = self._objects()
