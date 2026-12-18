@@ -5,6 +5,7 @@ members = [
     "crates/phanim-expr",
     "crates/phanim-import",
     "crates/phanim-render",
+    "crates/phanim-window",
     "crates/phanim-python",
 ]
 

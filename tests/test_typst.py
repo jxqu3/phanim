@@ -1,13 +1,8 @@
-import importlib.util
 import unittest
 
 from phanimlib.utils.typst_file_writing import typst_to_svg
 
 
-HAS_TYPST = importlib.util.find_spec("typst") is not None
-
-
-@unittest.skipUnless(HAS_TYPST, "typst extra is not installed")
 class TypstTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

@@ -439,15 +439,10 @@ class Scene(object):
         from phanimlib.renderer.shader_source import read_shader_file
         read_shader_file.cache_clear()
         # The device outlives the scene, so an image or a video is read from its file again
-        # rather than drawn as it was first loaded, see Gpu.drop_images
-        self.camera.gpu.drop_images()
-        if hasattr(self.camera, "_engine_drop_images"):
-            self.camera._engine_drop_images()
-        # The shaders are built afresh too, the source they come from having been edited,
-        # see Gpu.new_generation
-        self.camera.gpu.new_generation()
-        if hasattr(self.camera, "_engine_new_generation"):
-            self.camera._engine_new_generation()
+        # rather than drawn as it was first loaded.
+        self.camera._engine_drop_images()
+        # The shaders are built afresh too, the source they come from having been edited.
+        self.camera._engine_new_generation()
         # If another save lands while a previous version is rebuilding, retain
         # the user's original playhead and transport state. The reconstruction
         # timeline itself temporarily reports playing while it catches up.
@@ -1266,8 +1261,8 @@ class Scene(object):
         if self.window.is_key_pressed(ord(manim_config.key_bindings.pan_3d)):
             ff_d_point = frame.to_fixed_frame_point(d_point, relative=True)
             ff_d_point *= self.pan_sensitivity
-            frame.increment_theta(-ff_d_point[0])
-            frame.increment_phi(ff_d_point[1])
+            frame.increment_theta(ff_d_point[0])
+            frame.increment_phi(-ff_d_point[1])
             self.camera.update_preview_view_offset(frame)
         # Handle frame movements
         elif self.window.is_key_pressed(ord(manim_config.key_bindings.pan)):
@@ -1483,40 +1478,7 @@ class SceneState():
     ):
         from phanimlib._engine import snapshot as snapshot_engine
 
-        if snapshot_engine.enabled():
-            snapshot_engine.init_state(self, scene, ignore, reference_state)
-            return
-        self._snapshot_backend = "python"
-        self.time = scene.time
-        self.num_plays = scene.num_plays
-        self.mobjects_to_copies = OrderedDict.fromkeys(scene.mobjects)
-        if ignore:
-            for mob in ignore:
-                self.mobjects_to_copies.pop(mob, None)
-        effect_states = []
-        for effect in scene.camera.post_processing_effects:
-            state = effect._timeline_state()
-            if state is not None:
-                effect_states.append((effect, state))
-        self.effect_states = tuple(effect_states)
-
-        if reference_state is not None:
-            last_m2c = reference_state.mobjects_to_copies
-        elif scene.undo_stack:
-            last_m2c = scene.undo_stack[-1].mobjects_to_copies
-        else:
-            last_m2c = dict()
-        for mob in self.mobjects_to_copies:
-            # If it hasn't changed since the last state, just point to the
-            # same copy as before
-            if (
-                mob in last_m2c
-                and last_m2c[mob].looks_identical(mob)
-                and [u.func for u in last_m2c[mob].updaters] == [u.func for u in mob.updaters]
-            ):
-                self.mobjects_to_copies[mob] = last_m2c[mob]
-            else:
-                self.mobjects_to_copies[mob] = mob.copy()
+        snapshot_engine.init_state(self, scene, ignore, reference_state)
 
     def __del__(self):
         release = getattr(self, "release", None)

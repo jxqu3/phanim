@@ -1,10 +1,11 @@
 # Benchmarks
 
-These scripts record the Python engine baseline before the gradual Rust port.
-They use warmup plus repeated `time.perf_counter` runs and report the median
-time in milliseconds.
+These scripts measure engine performance. They use warmup plus repeated
+`time.perf_counter` runs and report the median time in milliseconds.
+`benchmarks/baseline_python.json` records the pre-rewrite Python engine and
+`benchmarks/final_rust.json` records the current Rust engine.
 
-Run every benchmark and write `benchmarks/baseline_python.json`:
+Run every benchmark and write `benchmarks/final_rust.json`:
 
 ```sh
 uv run python benchmarks/run_benchmarks.py
@@ -29,13 +30,13 @@ uv run python benchmarks/bench_import.py
 - `bench_renderer.py`: frame capture CPU time for a text-heavy scene and a
   moving object. It records a `skipped` entry when no GPU adapter is available.
 - `bench_import.py`: Typst, LaTeX and SVG import, cold and cached,
-  including glyph-heavy Typst and LaTeX inputs. Cold runs clear both the
-  Python and Rust import caches. Missing optional tools are recorded as skipped.
+  including glyph-heavy Typst and LaTeX inputs. Cold runs clear the import
+  caches. Missing external tools are recorded as skipped.
 
 The JSON file includes the machine description that was recorded for the
 baseline. The machine block in this file is updated by `run_benchmarks.py`.
 
-## Baseline machine
+## Benchmark machine
 
 <!-- machine:start -->
 - Platform: Windows-11-10.0.26100-SP0

@@ -1,0 +1,18 @@
+[package]
+name = "phanim-window"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Rust window, input and presentation host for phanim"
+
+[lints]
+workspace = true
+
+[dependencies]
+pollster = "1.0.3"
+wgpu = { version = "31.0.1", default-features = false, features = ["std", "vulkan", "dx12", "gles", "wgsl"] }
+winit = "0.30"
+
+[target.'cfg(windows)'.dependencies]
+mouse_position = "0.1.4"

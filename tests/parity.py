@@ -134,12 +134,13 @@ def load_image(path) -> np.ndarray:
 
 
 def gpu_available() -> bool:
-    """Best-effort check for a usable wgpu adapter, without creating a window."""
+    """Best-effort check for a usable renderer, without creating a window."""
     try:
-        import wgpu
+        from phanimlib import Camera
 
-        adapter = wgpu.gpu.request_adapter_sync(power_preference="high-performance")
-        return adapter is not None
+        camera = Camera(resolution=(8, 8))
+        camera.capture()
+        return len(camera.get_frame_bytes()) == 8 * 8 * 4
     except Exception:
         return False
 

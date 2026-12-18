@@ -45,7 +45,7 @@ GOLDEN_SCENES = (
     {"name": "BloomStylesGolden", "requires": ()},
     {"name": "TextGolden", "requires": ()},
     {"name": "TexGolden", "requires": ("latex", "dvisvgm")},
-    {"name": "TypstGolden", "requires": ("typst",)},
+    {"name": "TypstGolden", "requires": ()},
     {"name": "FieldLinesGolden", "requires": ()},
     {"name": "ImplicitSurfaceGolden", "requires": ()},
     {

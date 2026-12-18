@@ -1,0 +1,314 @@
+//! PyO3 bindings for the phase 5 Rust window host and pure window helpers.
+
+use phanim_window::host::{WindowHost, WindowOptions};
+use phanim_window::input::{HostEvent, translate_key_name};
+use phanim_window::math::{
+    MonitorArea, clamp_monitor_index, default_size, logical_area, position_from_string,
+    select_surface_format_names,
+};
+use phanim_window::model::WindowModel;
+use pyo3::exceptions::PyValueError;
+use pyo3::prelude::*;
+use pyo3::types::{PyBytes, PyDict, PyList};
+
+use crate::bridge::catch_string;
+
+fn event_payload(py: Python<'_>, event: &HostEvent) -> PyResult<(String, Py<PyDict>)> {
+    let dict = PyDict::new(py);
+    let kind = match event {
+        HostEvent::PointerMove {
+            x,
+            y,
+            buttons,
+            modifiers,
+        } => {
+            dict.set_item("x", *x)?;
+            dict.set_item("y", *y)?;
+            dict.set_item("buttons", buttons.clone())?;
+            dict.set_item("modifiers", modifiers.clone())?;
+            "pointer_move"
+        }
+        HostEvent::PointerDown {
+            x,
+            y,
+            button,
+            modifiers,
+        } => {
+            dict.set_item("x", *x)?;
+            dict.set_item("y", *y)?;
+            dict.set_item("button", *button)?;
+            dict.set_item("modifiers", modifiers.clone())?;
+            "pointer_down"
+        }
+        HostEvent::PointerUp {
+            x,
+            y,
+            button,
+            modifiers,
+        } => {
+            dict.set_item("x", *x)?;
+            dict.set_item("y", *y)?;
+            dict.set_item("button", *button)?;
+            dict.set_item("modifiers", modifiers.clone())?;
+            "pointer_up"
+        }
+        HostEvent::Wheel { x, y, dx, dy } => {
+            dict.set_item("x", *x)?;
+            dict.set_item("y", *y)?;
+            dict.set_item("dx", *dx)?;
+            dict.set_item("dy", *dy)?;
+            "wheel"
+        }
+        HostEvent::KeyDown { key, modifiers } => {
+            dict.set_item("key", key)?;
+            dict.set_item("modifiers", modifiers.clone())?;
+            "key_down"
+        }
+        HostEvent::KeyUp { key, modifiers } => {
+            dict.set_item("key", key)?;
+            dict.set_item("modifiers", modifiers.clone())?;
+            "key_up"
+        }
+        HostEvent::Resize { width, height } => {
+            dict.set_item("width", *width)?;
+            dict.set_item("height", *height)?;
+            "resize"
+        }
+        HostEvent::Close => "close",
+    };
+    Ok((kind.to_string(), dict.unbind()))
+}
+
+#[pyclass(module = "phanimlib._phanim", name = "RustWindow")]
+pub struct RustWindow {
+    host: Option<WindowHost>,
+}
+
+#[pymethods]
+impl RustWindow {
+    #[new]
+    #[pyo3(signature = (
+        shader_source, title="Phanim", position_string="OO", monitor_index=0,
+        full_screen=false, size=None, position=None
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        shader_source: String,
+        title: &str,
+        position_string: &str,
+        monitor_index: usize,
+        full_screen: bool,
+        size: Option<(u32, u32)>,
+        position: Option<(i32, i32)>,
+    ) -> PyResult<Self> {
+        let options = WindowOptions {
+            title: title.to_string(),
+            position_string: position_string.to_string(),
+            monitor_index,
+            full_screen,
+            size,
+            position,
+            shader_source,
+        };
+        let host = catch_string(|| WindowHost::new(options))?;
+        Ok(Self { host: Some(host) })
+    }
+
+    fn show(&self) -> PyResult<()> {
+        let host = self.host()?;
+        catch_string(|| host.show())
+    }
+
+    fn hide(&self) -> PyResult<()> {
+        let host = self.host()?;
+        catch_string(|| host.hide())
+    }
+
+    fn set_title(&self, title: String) -> PyResult<()> {
+        let host = self.host()?;
+        catch_string(|| host.set_title(title))
+    }
+
+    fn focus(&self) -> PyResult<()> {
+        let host = self.host()?;
+        catch_string(|| host.focus())
+    }
+
+    fn poll_events<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
+        let host = self.host()?;
+        let events = host.poll_events();
+        let items = PyList::empty(py);
+        for event in &events {
+            let payload = event_payload(py, event)?;
+            items.append(payload)?;
+        }
+        Ok(items)
+    }
+
+    fn physical_size(&self) -> PyResult<(u32, u32)> {
+        Ok(self.host()?.physical_size())
+    }
+
+    fn logical_size(&self) -> PyResult<(u32, u32)> {
+        Ok(self.host()?.logical_size())
+    }
+
+    #[getter]
+    fn is_closing(&self) -> PyResult<bool> {
+        Ok(self.host()?.is_closing())
+    }
+
+    fn title(&self) -> PyResult<String> {
+        Ok(self.host()?.title())
+    }
+
+    fn present_rgba(&self, width: u32, height: u32, rgba: &Bound<'_, PyBytes>) -> PyResult<()> {
+        let host = self.host()?;
+        let bytes = rgba.as_bytes().to_vec();
+        catch_string(|| host.present_rgba(width, height, bytes))
+    }
+
+    fn destroy(&mut self) {
+        if let Some(mut host) = self.host.take() {
+            host.close();
+        }
+    }
+}
+
+impl RustWindow {
+    fn host(&self) -> PyResult<&WindowHost> {
+        self.host
+            .as_ref()
+            .ok_or_else(|| PyValueError::new_err("window has been destroyed"))
+    }
+}
+
+#[pyclass(module = "phanimlib._phanim", name = "RustWindowModel")]
+pub struct RustWindowModel {
+    model: WindowModel,
+}
+
+#[pymethods]
+impl RustWindowModel {
+    #[new]
+    fn new(title: &str, width: u32, height: u32) -> Self {
+        Self {
+            model: WindowModel::new(title, (width, height)),
+        }
+    }
+
+    fn set_title(&mut self, title: String) -> String {
+        self.model.set_title(title)
+    }
+
+    #[getter]
+    fn title(&self) -> &str {
+        &self.model.title
+    }
+
+    fn hide(&mut self) {
+        self.model.hide();
+    }
+
+    fn show(&mut self) {
+        self.model.show();
+    }
+
+    fn close(&mut self) {
+        self.model.close();
+    }
+
+    fn resize(&mut self, logical: (u32, u32), physical: (u32, u32)) -> bool {
+        self.model.resize(logical, physical)
+    }
+
+    fn should_present(&self) -> bool {
+        self.model.should_present()
+    }
+
+    #[getter]
+    fn logical_size(&self) -> (u32, u32) {
+        self.model.logical_size
+    }
+
+    #[getter]
+    fn physical_size(&self) -> (u32, u32) {
+        self.model.physical_size
+    }
+
+    #[getter]
+    fn closed(&self) -> bool {
+        self.model.closed
+    }
+
+    #[getter]
+    fn hidden(&self) -> bool {
+        self.model.hidden
+    }
+}
+
+#[pyfunction]
+pub fn window_position_from_string(
+    left: i32,
+    top: i32,
+    width: u32,
+    height: u32,
+    window_width: u32,
+    window_height: u32,
+    position_string: &str,
+) -> PyResult<(i32, i32)> {
+    let area = MonitorArea {
+        left,
+        top,
+        width,
+        height,
+    };
+    catch_string(|| position_from_string(area, (window_width, window_height), position_string))
+}
+
+#[pyfunction]
+pub fn window_default_size(
+    width: u32,
+    height: u32,
+    full_screen: bool,
+    aspect_ratio: f64,
+) -> (u32, u32) {
+    default_size(
+        MonitorArea {
+            left: 0,
+            top: 0,
+            width,
+            height,
+        },
+        full_screen,
+        aspect_ratio,
+    )
+}
+
+#[pyfunction]
+pub fn window_clamp_monitor_index(count: usize, index: usize) -> Option<usize> {
+    clamp_monitor_index(count, index)
+}
+
+#[pyfunction]
+pub fn window_logical_area(
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    scale_factor: f64,
+) -> (i32, i32, u32, u32) {
+    let area = logical_area(x, y, width, height, scale_factor);
+    (area.left, area.top, area.width, area.height)
+}
+
+#[pyfunction]
+#[pyo3(signature = (key, text=None))]
+pub fn window_translate_key(key: &str, text: Option<&str>) -> Option<String> {
+    translate_key_name(key, text)
+}
+
+#[pyfunction]
+pub fn window_select_surface_format(formats: Vec<String>) -> Option<String> {
+    select_surface_format_names(&formats)
+}

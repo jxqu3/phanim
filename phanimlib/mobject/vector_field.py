@@ -25,13 +25,6 @@ from phanimlib.utils.rate_functions import linear
 from phanimlib.utils.space_ops import get_norm
 
 
-_FAST_MAX_STEP = 0.5
-_FAST_MIN_STEP = 0.01
-_FAST_INITIAL_STEP = 0.1
-_FAST_TARGET_TURN = math.radians(10.0)
-_FAST_MAX_TURN = math.radians(40.0)
-
-
 def _resolve_quality(quality: str) -> str:
     """Pick the solver mode. Auto uses fast only in a live preview window."""
     if quality not in ("auto", "fast", "accurate"):
@@ -645,15 +638,10 @@ class FieldLines(VGroup):
         self.arrows = VGroup()
         self.add(self.lines, self.arrows)
 
-        from phanimlib import _engine
+        from phanimlib._engine.expr import try_lower_function
 
-        self._rust_enabled = _engine.subsystem_engine("field_lines") == "rust"
         self._rust_state = None
-        self._lowered_field = None
-        if self._rust_enabled:
-            from phanimlib._engine.expr import try_lower_function
-
-            self._lowered_field = try_lower_function(func, expected_arity=1)
+        self._lowered_field = try_lower_function(func, expected_arity=1)
 
         self.paths: list[np.ndarray] = []
         self.magnitudes: list[np.ndarray] = []
@@ -786,250 +774,27 @@ class FieldLines(VGroup):
             return np.zeros(0)
         return self.field_at_points(points)[1]
 
-    def rk4_step(self, points: np.ndarray, step: float) -> np.ndarray:
-        k1 = self.field_at_points(points)[0]
-        k2 = self.field_at_points(points + 0.5 * step * k1)[0]
-        k3 = self.field_at_points(points + 0.5 * step * k2)[0]
-        k4 = self.field_at_points(points + step * k3)[0]
-        return points + (step / 6.0) * (k1 + 2 * k2 + 2 * k3 + k4)
-
-    def inside_ranges(self, coords: np.ndarray) -> np.ndarray:
-        return np.all(
-            (coords >= self.range_low - 1e-9) & (coords <= self.range_high + 1e-9),
-            axis=1,
-        )
-
-    # Integration
-
-    def _integrate_batch(
-        self,
-        initial_points: np.ndarray,
-        signs: np.ndarray,
-        step_abs: float,
-    ) -> tuple[list[np.ndarray], list[np.ndarray]]:
-        n_rows = len(initial_points)
-        units, speeds, _ = self.field_at_points(initial_points)
-        use_buffer = n_rows * (self.max_steps + 1) <= 2_000_000
-        if use_buffer:
-            path_buffer = np.empty(
-                (n_rows, self.max_steps + 1, initial_points.shape[1]), dtype=float,
-            )
-            magnitude_buffer = np.empty((n_rows, self.max_steps + 1), dtype=float)
-            counts = np.ones(n_rows, dtype=int)
-            path_buffer[:, 0] = initial_points
-            magnitude_buffer[:, 0] = speeds
-        else:
-            paths = [[point.copy()] for point in initial_points]
-            magnitudes = [[speed] for speed in speeds]
-
-        def collected() -> tuple[list[np.ndarray], list[np.ndarray]]:
-            if not use_buffer:
-                return (
-                    [np.array(path) for path in paths],
-                    [np.array(values) for values in magnitudes],
-                )
-            return (
-                [path_buffer[i, :counts[i]].copy() for i in range(n_rows)],
-                [magnitude_buffer[i, :counts[i]].copy() for i in range(n_rows)],
-            )
-
-        active_indices = np.flatnonzero(speeds > self.min_magnitude)
-        if len(active_indices) == 0:
-            return collected()
-
-        active_points = initial_points[active_indices]
-        active_signs = signs[active_indices]
-        active_k1 = units[active_indices].copy()
-        lengths = np.zeros(len(active_indices))
-
-        for _ in range(self.max_steps):
-            if len(active_indices) == 0:
-                break
-            signed_step = (step_abs * active_signs)[:, np.newaxis]
-            k2 = self.field_at_points(active_points + 0.5 * signed_step * active_k1)[0]
-            k3 = self.field_at_points(active_points + 0.5 * signed_step * k2)[0]
-            k4 = self.field_at_points(active_points + signed_step * k3)[0]
-            new_points = active_points + (signed_step / 6.0) * (
-                active_k1 + 2 * k2 + 2 * k3 + k4
-            )
-            units_new, speeds_new, coords = self.field_at_points(new_points)
-            keep = self.inside_ranges(coords) & (speeds_new > self.min_magnitude)
-            if self.max_length is not None:
-                keep &= lengths + step_abs <= self.max_length + 1e-12
-            if not keep.any():
-                break
-            kept = np.flatnonzero(keep)
-            if use_buffer:
-                global_kept = active_indices[kept]
-                positions = counts[global_kept]
-                path_buffer[global_kept, positions] = new_points[kept]
-                magnitude_buffer[global_kept, positions] = speeds_new[kept]
-                counts[global_kept] = positions + 1
-            else:
-                for local in kept:
-                    index = active_indices[local]
-                    paths[index].append(new_points[local])
-                    magnitudes[index].append(speeds_new[local])
-            active_indices = active_indices[keep]
-            active_points = new_points[keep]
-            active_signs = active_signs[keep]
-            active_k1 = units_new[keep]
-            lengths = lengths[keep] + step_abs
-
-        return collected()
-
-    def _integrate_adaptive_batch(
-        self,
-        initial_points: np.ndarray,
-        signs: np.ndarray,
-    ) -> tuple[list[np.ndarray], list[np.ndarray]]:
-        n_rows = len(initial_points)
-        units, speeds, _ = self.field_at_points(initial_points)
-        use_buffer = n_rows * (self.max_steps + 1) <= 2_000_000
-        if use_buffer:
-            path_buffer = np.empty(
-                (n_rows, self.max_steps + 1, initial_points.shape[1]), dtype=float,
-            )
-            magnitude_buffer = np.empty((n_rows, self.max_steps + 1), dtype=float)
-            counts = np.ones(n_rows, dtype=int)
-            path_buffer[:, 0] = initial_points
-            magnitude_buffer[:, 0] = speeds
-        else:
-            paths = [[point.copy()] for point in initial_points]
-            magnitudes = [[speed] for speed in speeds]
-
-        def collected() -> tuple[list[np.ndarray], list[np.ndarray]]:
-            if not use_buffer:
-                return (
-                    [np.array(path) for path in paths],
-                    [np.array(values) for values in magnitudes],
-                )
-            return (
-                [path_buffer[i, :counts[i]].copy() for i in range(n_rows)],
-                [magnitude_buffer[i, :counts[i]].copy() for i in range(n_rows)],
-            )
-
-        budget = float(self.step_size * self.max_steps)
-        if self.max_length is not None:
-            budget = min(budget, float(self.max_length))
-        start_h = min(_FAST_INITIAL_STEP, _FAST_MAX_STEP, budget)
-        active_indices = np.flatnonzero(speeds > self.min_magnitude)
-        if (
-            len(active_indices) == 0
-            or self.max_steps <= 0
-            or start_h < _FAST_MIN_STEP
-        ):
-            return collected()
-
-        active_points = initial_points[active_indices]
-        active_signs = signs[active_indices].astype(float)
-        active_k1 = units[active_indices].copy()
-        active_h = np.full(len(active_indices), start_h)
-        lengths = np.zeros(len(active_indices))
-        steps = np.zeros(len(active_indices), dtype=int)
-
-        while len(active_indices) > 0:
-            h_now = active_h
-            signed_h = (h_now * active_signs)[:, np.newaxis]
-            k2 = self.field_at_points(active_points + 0.5 * signed_h * active_k1)[0]
-            k3 = self.field_at_points(active_points + 0.5 * signed_h * k2)[0]
-            k4 = self.field_at_points(active_points + signed_h * k3)[0]
-            new_points = active_points + (signed_h / 6.0) * (
-                active_k1 + 2 * k2 + 2 * k3 + k4
-            )
-            units_new, speeds_new, coords = self.field_at_points(new_points)
-
-            keep = self.inside_ranges(coords) & (speeds_new > self.min_magnitude)
-            new_lengths = lengths + h_now
-            keep &= new_lengths <= budget + 1e-12
-            dots = (active_k1 * units_new).sum(axis=1)
-            turn = np.arccos(np.clip(dots, -1.0, 1.0))
-            keep &= turn <= _FAST_MAX_TURN + 1e-12
-            keep &= steps < self.max_steps
-            if not keep.any():
-                break
-
-            kept = np.flatnonzero(keep)
-            if use_buffer:
-                global_kept = active_indices[kept]
-                positions = counts[global_kept]
-                path_buffer[global_kept, positions] = new_points[kept]
-                magnitude_buffer[global_kept, positions] = speeds_new[kept]
-                counts[global_kept] = positions + 1
-            else:
-                for local in kept:
-                    index = active_indices[local]
-                    paths[index].append(new_points[local])
-                    magnitudes[index].append(speeds_new[local])
-
-            ratio = np.empty_like(turn)
-            positive_turn = turn > 1e-12
-            np.divide(
-                _FAST_TARGET_TURN,
-                turn,
-                out=ratio,
-                where=positive_turn,
-            )
-            ratio[~positive_turn] = 2.0
-            ratio = np.clip(ratio, 0.5, 2.0)
-            raw_next_h = h_now * ratio
-            next_h = np.clip(raw_next_h, _FAST_MIN_STEP, _FAST_MAX_STEP)
-            steps_new = steps + 1
-            remaining = budget - new_lengths
-            next_h = np.minimum(next_h, remaining)
-            advance = (
-                keep
-                & (raw_next_h > _FAST_MIN_STEP + 1e-12)
-                & (remaining >= _FAST_MIN_STEP - 1e-12)
-                & (steps_new < self.max_steps)
-            )
-            advance_indices = np.flatnonzero(advance)
-            if len(advance_indices) == 0:
-                break
-
-            active_indices = active_indices[advance_indices]
-            active_points = new_points[advance_indices]
-            active_signs = active_signs[advance_indices]
-            active_k1 = units_new[advance_indices]
-            active_h = next_h[advance_indices]
-            lengths = new_lengths[advance_indices]
-            steps = steps_new[advance_indices]
-
-        return collected()
-
     def _trace_rows(
         self,
         initial_points: np.ndarray,
         signs: np.ndarray,
     ) -> tuple[list[np.ndarray], list[np.ndarray]]:
-        if (
-            getattr(self, "_rust_enabled", False)
-            and getattr(self, "_affine_mapping", None) is not None
-        ):
-            from phanimlib._engine.field_lines import trace_rows_rust
+        from phanimlib._engine.field_lines import trace_rows_rust
 
-            return trace_rows_rust(self, initial_points, signs)
-        if self.quality == "fast":
-            return self._integrate_adaptive_batch(initial_points, signs)
-        return self._integrate_batch(initial_points, signs, abs(self.step_size))
+        return trace_rows_rust(self, initial_points, signs)
 
     def integrate(self, step: float) -> tuple[list[np.ndarray], list[np.ndarray]]:
         """Move all seeds along the field with one fixed step size."""
         n_seeds = len(self.seed_points)
         if n_seeds == 0:
             return [], []
+        from phanimlib._engine.field_lines import trace_rows_rust
+
         sign = 1.0 if step >= 0 else -1.0
         signs = np.full(n_seeds, sign)
-        if (
-            getattr(self, "_rust_enabled", False)
-            and getattr(self, "_affine_mapping", None) is not None
-        ):
-            from phanimlib._engine.field_lines import trace_rows_rust
-
-            return trace_rows_rust(
-                self, self.seed_points, signs, step_abs_override=abs(step),
-            )
-        return self._integrate_batch(self.seed_points, signs, abs(step))
+        return trace_rows_rust(
+            self, self.seed_points, signs, step_abs_override=abs(step),
+        )
 
     def _trace_slot_paths(self) -> tuple[list[int], list[np.ndarray], list[np.ndarray]]:
         n_seeds = len(self.seed_points)

@@ -1,15 +1,11 @@
 from __future__ import annotations
 
-import glfw
 import numpy as np
-import wgpu
-from rendercanvas.glfw import RenderCanvas
 
 from phanimlib.constants import ASPECT_RATIO
 from phanimlib.constants import FRAME_SHAPE
 from phanimlib.event_keys import Keys
 from phanimlib.event_keys import Mods
-from phanimlib.renderer.gpu import Gpu
 from phanimlib.renderer.shader_source import read_shader_file
 
 from typing import TYPE_CHECKING
@@ -19,7 +15,7 @@ if TYPE_CHECKING:
     from phanimlib.scene.scene import Scene
 
 
-# The canvas names a key the way a browser does, manim names it after event_keys.py, and this
+# The Rust host names keys the way a browser does, manim names them after event_keys.py, and this
 # is where the two meet. A key which types something needs no entry, being named by what it
 # types in both.
 KEY_NAMES: dict[str, int] = {
@@ -48,7 +44,7 @@ MOD_NAMES: dict[str, int] = {
 }
 # A wheel is reported in hundredths of a notch, where scroll_sensitivity expects whole ones
 WHEEL_NOTCH = 100.0
-# The shader which puts a finished frame on the surface, see Window.present
+# The shader which puts a finished frame on the surface, see RustPresenter
 PRESENT_SHADER = "present.wgsl"
 # Where the corner named by a position string sits along each edge of the monitor
 POSITION_STEPS = {"L": 0.0, "U": 0.0, "O": 0.5, "R": 1.0, "D": 1.0}
@@ -69,18 +65,42 @@ def to_mods(names: Sequence[str]) -> int:
     return sum(MOD_NAMES.get(name, 0) for name in names)
 
 
+class _RustCanvasShim:
+    """Minimal canvas shim for callers using ``window.canvas.set_title``."""
+
+    def __init__(self, window: "Window"):
+        self._window = window
+
+    def set_title(self, title: str) -> None:
+        native = self._window._rust
+        if native is not None:
+            native.set_title(str(title))
+
+    def get_physical_size(self) -> tuple[int, int]:
+        native = self._window._rust
+        return native.physical_size() if native is not None else (0, 0)
+
+    def get_logical_size(self) -> tuple[int, int]:
+        native = self._window._rust
+        return native.logical_size() if native is not None else (0, 0)
+
+    def get_closed(self) -> bool:
+        native = self._window._rust
+        return bool(native is None or native.is_closing)
+
+    def close(self) -> None:
+        self._window.destroy()
+
+
 class Window(object):
     """
     Where a scene is previewed: somewhere to show a finished frame, and where mouse and key
     events come from.
 
     manim drives its own loop, self.wait and self.embed being that loop, so a frame is asked
-    for whenever the scene says rather than from a callback the canvas decides when to call.
-    What the canvas is left to own is the surface, kept configured through resizes and whatever
-    the display's scale factor is, and the presenting of a texture onto it.
-
-    That canvas is rendercanvas's glfw one, over a glfw window this reaches for directly in the
-    two places a canvas offers no say, see glfw_window.
+    for whenever the scene says rather than from a callback the window decides when to call.
+    The Rust window host owns the winit window, surface, input queue and presentation pass;
+    this class translates its events into manim's handlers and keeps the public API.
     """
 
     def __init__(
@@ -92,57 +112,45 @@ class Window(object):
         size: Optional[tuple[int, int]] = None,
         position: Optional[tuple[int, int]] = None,
     ):
+        try:
+            from phanimlib import _phanim
+        except ImportError as err:
+            raise RuntimeError(
+                "The preview window requires the compiled phanimlib._phanim extension"
+            ) from err
+
         self.scene: Optional[Scene] = None
         self.frame_view = None
         self.pressed_keys: set[int] = set()
         self.pointer_position = np.zeros(2)
         self.undrawn_event = True
-
-        # Asking about monitors needs glfw started, which creating the canvas would otherwise
-        # be what did
-        glfw.init()
-        monitor = self.get_monitor(monitor_index)
-        self.canvas = RenderCanvas(
-            size=size or self.get_default_size(monitor, full_screen),
-            update_mode="manual",
+        self._backend = "rust"
+        self._rust = _phanim.RustWindow(
+            read_shader_file(PRESENT_SHADER),
+            str(scene) if scene is not None else "Phanim",
+            position_string=position_string,
+            monitor_index=int(monitor_index),
+            full_screen=bool(full_screen),
+            size=None if size is None else (int(size[0]), int(size[1])),
+            position=None if position is None else (int(position[0]), int(position[1])),
         )
-        self.canvas.request_draw(self.draw)
-        # RenderCanvas shows itself when initialized. Hide it while the GPU pipeline is
-        # being created so it does not sit at GLFW's default position and then jump later.
-        glfw.hide_window(self.glfw_window)
-        glfw.set_window_pos(
-            self.glfw_window,
-            *(position if position is not None else self.get_position(monitor, position_string)),
-        )
-        self.context = self.canvas.get_context("wgpu")
-        # The device this window's frames are drawn by, made here and kept for as long as the
-        # window, see configure
-        self.gpu = Gpu()
-        self.configure()
-        glfw.show_window(self.glfw_window)
-
-        for event_type, handler in [
-            ("pointer_move", self.on_pointer_move),
-            ("pointer_down", self.on_pointer_down),
-            ("pointer_up", self.on_pointer_up),
-            ("wheel", self.on_wheel),
-            ("key_down", self.on_key_down),
-            ("key_up", self.on_key_up),
-            ("resize", self.on_resize),
-            ("close", self.on_close),
-        ]:
-            self.canvas.add_event_handler(handler, event_type)
-
+        self.canvas = _RustCanvasShim(self)
+        self.format = None
+        self._rust.show()
         if scene:
             self.init_for_scene(scene)
 
     @property
     def glfw_window(self):
-        """
-        The window itself, for the two things a canvas offers no way to say: where on which
-        monitor it opens, and that it should take focus.
-        """
-        return self.canvas._window
+        """Legacy property; the Rust window host has no GLFW window handle."""
+        return None
+
+    @property
+    def _uses_rust_bytes(self) -> bool:
+        return True
+
+    def _logical_size(self) -> tuple[int, int]:
+        return self._rust.logical_size()
 
     def init_for_scene(self, scene: Scene) -> None:
         """
@@ -157,112 +165,54 @@ class Window(object):
         self.canvas.set_title(str(scene))
 
     def configure(self) -> None:
-        """
-        Points the surface at the device whose frames it will be showing.
-
-        A surface can be configured for one device only, and a window outlives the scenes
-        shown in it, so the device belongs to the window rather than to any of them: a scene
-        previewed here draws through this one, see Camera.init_renderer. A scene which is
-        being written to file rather than shown brings its own.
-
-        The plain form of whatever format the surface prefers, never the sRGB one. Writing to
-        an sRGB target gamma encodes what the shader returned, and a frame here already holds
-        the color it means: encoding again lightens everything and washes it out.
-        """
-        self.device = self.gpu.device
-        preferred = self.context.get_preferred_format(self.gpu.adapter)
-        self.format = preferred.removesuffix("-srgb")
-        self.context.configure(device=self.device, format=self.format)
-        self.init_present_resources()
+        """Compatibility no-op; the Rust presenter configures its own surface."""
+        return None
 
     def get_size(self) -> tuple[int, int]:
         """How many pixels there are to draw, which is not the size in screen coordinates"""
-        return self.canvas.get_physical_size()
+        return self._rust.physical_size()
 
     def show(self, frame_view) -> None:
-        """
-        Puts a finished frame on screen. The canvas presents whatever its draw function drew,
-        so the frame is handed over and then asked for.
-        """
-        if min(self.get_size()) <= 0:
-            return
+        """Compatibility no-op; finished RGBA frames go through ``_show_rgba``."""
         self.frame_view = frame_view
-        self.canvas.force_draw()
+
+    def _show_rgba(self, width: int, height: int, rgba) -> None:
+        """Present one finished RGBA frame through the Rust window host."""
+        if width <= 0 or height <= 0 or min(self.get_size()) <= 0:
+            return
+        self._rust.present_rgba(int(width), int(height), bytes(rgba))
         self.undrawn_event = False
         self.poll_events()
 
     def draw(self) -> None:
-        self.present(self.context.get_current_texture().create_view())
+        """Compatibility no-op; presentation is driven by ``_show_rgba``."""
+        return None
 
     def init_present_resources(self) -> None:
-        """What a finished frame is read through on its way to the surface, made once"""
-        self.present_layout = self.device.create_bind_group_layout(entries=[
-            {"binding": 0, "visibility": wgpu.ShaderStage.FRAGMENT,
-             "texture": {"sample_type": wgpu.TextureSampleType.float}},
-            {"binding": 1, "visibility": wgpu.ShaderStage.FRAGMENT,
-             "sampler": {"type": wgpu.SamplerBindingType.filtering}},
-        ])
-        # Smoothly, since a window is rarely exactly the size of the frame drawn for it
-        self.present_sampler = self.device.create_sampler(
-            mag_filter=wgpu.FilterMode.linear, min_filter=wgpu.FilterMode.linear,
-        )
-        # The group holding the frame is kept for as long as the frame's view is the same
-        # object, see present
-        self.present_group = None
-        self.present_view = None
-        module = self.gpu.module(read_shader_file(PRESENT_SHADER))
-        self.present_pipeline = self.device.create_render_pipeline(
-            layout=self.device.create_pipeline_layout(
-                bind_group_layouts=[self.present_layout],
-            ),
-            vertex={"module": module, "entry_point": "vs_main"},
-            fragment={
-                "module": module,
-                "entry_point": "fs_main",
-                "targets": [{"format": self.format}],
-            },
-            primitive={"topology": wgpu.PrimitiveTopology.triangle_list},
-        )
+        """Compatibility no-op; the Rust presenter owns its resources."""
+        return None
 
     def present(self, target_view) -> None:
-        """
-        Draws the finished frame onto what the surface gave us, stretched to fill it, see
-        shaders/present.wgsl. A pass of its own, the two textures differing in size and format.
-        """
-        # Made again only when the frame itself was made again, which presenting must not
-        # make a habit of: a group is a driver allocation, and this is where a frame waits
-        if self.present_group is None or self.present_view is not self.frame_view:
-            self.present_group = self.device.create_bind_group(
-                layout=self.present_layout, entries=[
-                    {"binding": 0, "resource": self.frame_view},
-                    {"binding": 1, "resource": self.present_sampler},
-                ],
-            )
-            self.present_view = self.frame_view
-        bind_group = self.present_group
-        encoder = self.device.create_command_encoder()
-        render_pass = encoder.begin_render_pass(color_attachments=[{
-            "view": target_view,
-            "load_op": wgpu.LoadOp.clear,
-            "store_op": wgpu.StoreOp.store,
-            "clear_value": (0.0, 0.0, 0.0, 1.0),
-        }])
-        render_pass.set_pipeline(self.present_pipeline)
-        render_pass.set_bind_group(0, bind_group)
-        render_pass.draw(3)
-        render_pass.end()
-        self.gpu.queue.submit([encoder.finish()])
+        """Compatibility no-op; the Rust presenter draws onto the surface."""
+        return None
 
     def poll_events(self) -> None:
         """
         Hands whatever the window has to say to the handlers below, and notices if it has been
-        closed. A canvas would do this from its own loop, which manim does not run.
+        closed. The Rust host fills its queue from the winit event loop thread.
         """
-        self.canvas._process_events()
+        if self._rust is None:
+            return
+        for event_type, event in self._rust.poll_events():
+            handler = getattr(self, f"on_{event_type}", None)
+            if handler is not None:
+                handler(event)
 
     @property
     def is_closing(self) -> bool:
-        return self.canvas.get_closed()
+        if self._rust is None:
+            return True
+        return self._rust.is_closing
 
     def has_undrawn_event(self) -> bool:
         return self.undrawn_event
@@ -271,22 +221,26 @@ class Window(object):
         return key in self.pressed_keys
 
     def focus(self) -> None:
-        glfw.focus_window(self.glfw_window)
+        if self._rust is not None:
+            self._rust.focus()
 
     def destroy(self) -> None:
-        self.canvas.close()
+        native = self._rust
+        self._rust = None
+        if native is not None:
+            native.destroy()
 
     # Where it opens
 
     def get_monitor(self, index: int):
-        monitors = glfw.get_monitors()
-        return monitors[min(index, len(monitors) - 1)] if monitors else None
+        """Legacy helper; monitor selection happens inside the Rust window host."""
+        return None
 
     def get_monitor_area(self, monitor) -> tuple[int, int, int, int]:
         """Where the monitor's usable area is and how big it is, in screen coordinates"""
         if monitor is None:
             return (0, 0, 1920, 1080)
-        return glfw.get_monitor_workarea(monitor)
+        return monitor
 
     def get_default_size(self, monitor, full_screen: bool) -> tuple[int, int]:
         _, _, width, _ = self.get_monitor_area(monitor)
@@ -300,7 +254,7 @@ class Window(object):
         upper right or OO for the middle, see the window section of default_config.yml.
         """
         left, top, width, height = self.get_monitor_area(monitor)
-        size = self.canvas.get_logical_size()
+        size = self._logical_size()
         return (
             int(left + POSITION_STEPS[position_string[1]] * (width - size[0])),
             int(top + POSITION_STEPS[position_string[0]] * (height - size[1])),
@@ -324,7 +278,7 @@ class Window(object):
         if self.scene is None or not hasattr(self.scene, "frame"):
             return np.zeros(3)
 
-        pixel_shape = np.array(self.canvas.get_logical_size())
+        pixel_shape = np.array(self._logical_size())
         fixed_frame_shape = np.array(FRAME_SHAPE)
         frame = self.scene.camera.get_preview_frame()
 
@@ -339,7 +293,7 @@ class Window(object):
         Where in the window something happened, measuring y upwards from the bottom the way
         the scene does, where an event measures it downwards from the top.
         """
-        _, height = self.canvas.get_logical_size()
+        _, height = self._logical_size()
         return np.array([event["x"], height - event["y"]])
 
     def event_point(self, event: dict) -> np.ndarray:
@@ -402,7 +356,7 @@ class Window(object):
                 self.scene.on_key_press(key, to_mods(event["modifiers"]))
             except Exception as err:
                 # Reload exits are handled by Scene.run. Defer the signal until
-                # event dispatch returns, since rendercanvas logs callback errors.
+                # event dispatch returns.
                 from phanimlib.scene.scene import EndScene
                 if not isinstance(err, EndScene):
                     raise

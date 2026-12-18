@@ -4,6 +4,8 @@ import os
 import re
 from functools import lru_cache
 
+import numpy as np
+
 from phanimlib.renderer.uniform_block import uniform_block_code
 from phanimlib.utils.directories import get_shader_dir
 from phanimlib.utils.file_ops import find_file
@@ -145,22 +147,17 @@ def resample_colors(colors: Sequence, count: int) -> list:
     last = len(colors) - 1
     if last <= 0:
         return [colors[0] if colors else (0.0, 0.0, 0.0)] * count
-    from phanimlib import _engine
+    from phanimlib import _phanim
 
-    if _engine.core_enabled():
-        from phanimlib import _phanim
-        try:
-            array = np.asarray(colors, dtype=np.float64)
-            if array.ndim == 2:
-                flat = _phanim.color_resample(
-                    np.ascontiguousarray(array), int(count)
-                )
-                resampled_array = np.asarray(flat, dtype=np.float64).reshape(
-                    (int(count), array.shape[1])
-                )
-                return [tuple(row) for row in resampled_array]
-        except Exception:
-            pass
+    array = np.asarray(colors, dtype=np.float64)
+    if array.ndim == 2:
+        flat = _phanim.color_resample(
+            np.ascontiguousarray(array), int(count)
+        )
+        resampled_array = np.asarray(flat, dtype=np.float64).reshape(
+            (int(count), array.shape[1])
+        )
+        return [tuple(row) for row in resampled_array]
     resampled = []
     for index in range(count):
         position = index * last / (count - 1)

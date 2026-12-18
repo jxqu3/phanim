@@ -1,0 +1,56 @@
+{
+  "recorded_at": "2026-12-18T07:43:21.287606+00:00",
+  "engine": "rust",
+  "machine": {
+    "platform": "Windows-11-10.0.26100-SP0",
+    "system": "Windows",
+    "machine": "AMD64",
+    "processor": "AMD64 Family 25 Model 68 Stepping 1, AuthenticAMD",
+    "cpu_count": 16,
+    "python": "3.12.14",
+    "python_implementation": "CPython"
+  },
+  "results": {
+    "field_lines": {
+      "trace_fast_ms": 2.2881,
+      "build_fast_ms": 50.1958,
+      "refresh_fast_ms": 7.8677,
+      "seed_count_fast": 54,
+      "trace_accurate_ms": 8.5838,
+      "build_accurate_ms": 57.0827,
+      "refresh_accurate_ms": 15.6468,
+      "seed_count_accurate": 54
+    },
+    "implicit_surface": {
+      "gyroid_32_rebuild_ms": 3.0884,
+      "gyroid_96_kernel_ms": 36.2454,
+      "trefoil_44_rebuild_ms": 22.4892
+    },
+    "timeline": {
+      "recorded_frames": 11,
+      "mobject_count": 3,
+      "record_state_ms": 1.8847,
+      "seek_restore_ms": 1.1799,
+      "seek_end_ms": 1.1099,
+      "static_frames": 11,
+      "static_snapshot_payload_bytes": 27512,
+      "static_snapshot_bytes_per_frame": 2501.1
+    },
+    "renderer": {
+      "text_heavy_frame_ms": 1.0146,
+      "moving_object_frame_ms": 0.4362
+    },
+    "import": {
+      "typst_cold_ms": 12.6612,
+      "typst_object_cached_ms": 3.4396,
+      "typst_math_cold_ms": 8.0141,
+      "typst_glyph_heavy_cold_ms": 16.4789,
+      "typst_glyph_heavy_cached_ms": 4.0482,
+      "svg_cold_ms": 2.8098,
+      "svg_cached_ms": 1.191,
+      "latex_cold_ms": 8.0959,
+      "latex_cached_ms": 2.3919,
+      "latex_glyph_heavy_cold_ms": 16.3209
+    }
+  }
+}

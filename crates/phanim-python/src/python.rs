@@ -22,6 +22,11 @@ use crate::snapshot::{
     snapshot_blob_bytes, snapshot_blob_equals, snapshot_blob_len, snapshot_clear, snapshot_create,
     snapshot_release, snapshot_restore_blob, snapshot_stats,
 };
+use crate::window::{
+    RustWindow, RustWindowModel, window_clamp_monitor_index, window_default_size,
+    window_logical_area, window_position_from_string, window_select_surface_format,
+    window_translate_key,
+};
 
 /// Version reported by the bridge crate.
 #[pyfunction]
@@ -62,6 +67,14 @@ fn _phanim(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<ExprProgram>()?;
     m.add_class::<FieldLinesState>()?;
     m.add_class::<RustRenderer>()?;
+    m.add_class::<RustWindow>()?;
+    m.add_class::<RustWindowModel>()?;
+    m.add_function(wrap_pyfunction!(window_position_from_string, m)?)?;
+    m.add_function(wrap_pyfunction!(window_default_size, m)?)?;
+    m.add_function(wrap_pyfunction!(window_clamp_monitor_index, m)?)?;
+    m.add_function(wrap_pyfunction!(window_logical_area, m)?)?;
+    m.add_function(wrap_pyfunction!(window_translate_key, m)?)?;
+    m.add_function(wrap_pyfunction!(window_select_surface_format, m)?)?;
     m.add_function(wrap_pyfunction!(implicit_sample_compiled, m)?)?;
     m.add_function(wrap_pyfunction!(implicit_mesh_only, m)?)?;
     m.add_function(wrap_pyfunction!(implicit_mesh_field, m)?)?;

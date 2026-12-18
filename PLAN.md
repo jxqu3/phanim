@@ -1,7 +1,10 @@
 # Plan: Rewrite the Phanim engine in Rust
 
 Status: **approved; phase 0 complete; phase 1 complete; phase 2
-complete; phase 3 complete; phase 4 complete.** Phase 1 (shared Rust math, bezier, color and layout modules;
+complete; phase 3 complete; phase 4 complete; phase 5 complete; phase 6 in
+progress (legacy engine cleanup and dependency removal done; Rust-owned
+mobject storage/tree ownership and batch animation storage remain before the
+phase 6 gate).** Phase 1 (shared Rust math, bezier, color and layout modules;
 NumPy/PyO3 bridge with error mapping and panic guards; Python wrappers with
 Python fallback and shared layout descriptors) is implemented and tested
 against the Python/SciPy/colour references within 1e-9. Phase 2A
@@ -27,7 +30,13 @@ for runtime, timeline, camera, zones and sound) is implemented; the local gate
 passed with 172 tests under both engines, timeline differential tests, and
 benchmark gains (seek restore 1.14 ms vs 3.85 ms baseline, static snapshot
 payload 27.5 KB vs 443.6 KB for 11 frames). The timeline subsystem now
-resolves to Rust by default. Phase 0 local gate checks
+resolves to Rust by default. Phase 5 (`phanim-window`: pure position/workarea/
+input/model helpers, winit window host, wgpu present pass, PyO3 bindings, and
+the Rust-only Python `Window` facade) is implemented; its local gate passed
+after the Windows preview checklist signed off, the default window flips to
+Rust, the GLFW/rendercanvas path and the direct `glfw` dependency are removed
+(`rendercanvas` remains only as a `wgpu` dependency until phase 6), and the
+old window code is removed from the engine path. Phase 0 local gate checks
 passed earlier (full test suite, extension import, `cargo test`,
 `cargo fmt --check`, `cargo clippy`, local wheel and sdist build, recorded
 golden PNGs, baseline benchmarks). CI workflows were added but have not run on
@@ -1013,6 +1022,21 @@ Gate 5: preview and interactive features match old window; automated tests
 pass; manual checklist signed off by user; default flips to Rust window and old
 window code is removed from the engine path.
 
+Gate 5 status: **passed locally.** The `phanim-window` crate provides pure
+`math`, `model` and `input` modules with unit tests, a `Presenter` trait and
+`WgpuPresenter` using `present.wgsl` with a non-sRGB surface format, and a
+`WindowHost` that runs winit on a dedicated Windows any-thread event loop with
+a manual `poll_events` queue, synchronous RGBA presentation,
+size/focus/title/close commands and hidden-until-ready startup. `phanim-python`
+exposes `RustWindow`, `RustWindowModel` and pure helper functions.
+`phanimlib/window.py` now always uses the Rust host; the old GLFW/rendercanvas
+path and the direct `glfw` dependency are removed (`rendercanvas` remains only
+as a `wgpu` dependency until phase 6). `Camera` sends RGBA bytes to the Rust host
+for both renderers. The Windows preview checklist was signed off by the user;
+178 tests pass under both engine settings, and all Rust checks pass. Other
+platforms need a main-thread winit pump before the Rust window host can run
+there; Windows is the supported preview platform for this phase.
+
 ---
 
 ### Phase 6 — Consolidate engine-owned mobject storage, draw pipeline, and clean up
@@ -1087,6 +1111,16 @@ Steps:
      once the old paths are gone;
    - update README/USAGE/STRUCTURE/AGENTS/ROADMAP status and docs where
      install/architecture changed.
+
+Phase 6 progress note: legacy Python engine paths were removed (`renderer/gpu.py`,
+`renderer/renderer.py`, `renderer/material.py`, `renderer/pipeline.py`,
+`renderer/shared_buffer.py`, Python snapshot fallback, Python field-line
+integrator, Python marching cubes and Python Typst/SVG fallbacks), `wgpu`,
+`rendercanvas`, `svgelements` and the optional Python `typst` extra were removed
+from the dependency graph, `PHANIM_ENGINE` selection was retired, and tests were
+updated to the Rust-only paths. Step 2's single-ownership Rust mobject storage,
+Rust tree-link ownership and engine-handle renderer submission are not yet
+implemented, so Gate 6 is not yet passed.
 
 Gate 6 (definition of done for the rewrite): feature parity verified; Rust
 engine is the only engine path; tests/goldens/benchmarks pass; performance

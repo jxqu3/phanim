@@ -3,7 +3,6 @@ from __future__ import annotations
 from contextlib import contextmanager
 
 import numpy as np
-import wgpu
 from PIL import Image
 from scipy.spatial.transform import Rotation
 
@@ -14,12 +13,9 @@ from phanimlib.constants import FRAME_HEIGHT
 from phanimlib.constants import FRAME_WIDTH
 from phanimlib.mobject.mobject import Mobject
 from phanimlib.mobject.mobject import Point
-from phanimlib.renderer.gpu import Gpu
 from phanimlib.renderer.lighting import Light
-from phanimlib.renderer.pipeline import COLOR_FORMAT
-from phanimlib.renderer.pipeline import DEPTH_STENCIL_FORMAT
 from phanimlib.renderer.postprocess import Bloom, PostProcessingEffect
-from phanimlib.renderer.renderer import Renderer
+from phanimlib.renderer.uniform_block import Uniforms, uniform_block_dtype
 from phanimlib.utils.color import color_to_rgba
 
 from typing import TYPE_CHECKING
@@ -28,6 +24,47 @@ if TYPE_CHECKING:
     from typing import Optional
     from phanimlib.typing import ManimColor, Vect3
     from phanimlib.window import Window
+
+
+# The camera's uniforms travel as one block for the whole frame, read by every shader from the
+# same buffer, see inserts/frame_uniforms.wgsl.
+FRAME_UNIFORMS = (
+    ("view", 16),
+    ("frame_rescale_factors", 3),
+    ("frame_scale", 1),
+    ("camera_position", 3),
+    ("pixel_size", 1),
+    ("light_position", 3),
+    ("fovy", 1),
+    ("time", 1),
+    ("ambient_color", 3),
+    ("ambient_intensity", 1),
+    ("key_color", 4),
+    ("fill_position", 3),
+    ("fill_intensity", 1),
+    ("fill_color", 4),
+    ("rim_position", 3),
+    ("rim_intensity", 1),
+    ("rim_color", 4),
+)
+FRAME_DTYPE = uniform_block_dtype(*FRAME_UNIFORMS)
+
+
+class _FrameState:
+    """CPU-side frame uniforms and sample count for the Rust renderer."""
+
+    def __init__(self):
+        self.frame_uniforms = Uniforms(FRAME_DTYPE)
+        self.samples = 1
+
+    def drop_images(self) -> None:
+        return None
+
+    def new_generation(self) -> None:
+        return None
+
+    def send_frame_uniforms(self) -> None:
+        return None
 
 
 class FrameStream(object):
@@ -55,78 +92,21 @@ class FrameStream(object):
         # A texture copy leaves each row a multiple of 256 bytes from the next, so rows come
         # back with padding on the end of them unless the width happens to suit
         self.padded_row = self.row + (-self.row % 256)
-        self._rust_engine = getattr(camera, "_rust_renderer", None)
-        if self._rust_engine is not None:
-            self._rust_ring = self._rust_engine.create_readback_ring(
-                self.width, self.height, behind
-            )
-            self.device = None
-            self.queue = None
-            self.buffers = []
-            self.waiting: list = []
-            self.asked = 0
-            return
-        self._rust_ring = None
-        self.device = camera.gpu.device
-        self.queue = camera.gpu.queue
-        # One buffer per frame in flight and one more to be copying into, which is what being
-        # a frame behind costs: a frame's worth of memory each, so 33MB apiece at 4k
-        self.buffers = [
-            self.device.create_buffer(
-                size=self.padded_row * self.height,
-                usage=wgpu.BufferUsage.COPY_DST | wgpu.BufferUsage.MAP_READ,
-            )
-            for _ in range(behind + 1)
-        ]
-        # Which buffers are waiting to be read, oldest first, and how many have been asked
-        # for, counted so that no buffer receives a copy while still mapped from an earlier
-        # frame
-        self.waiting = []
-        self.asked = 0
+        self._rust_engine = camera._rust_renderer
+        self._rust_ring = self._rust_engine.create_readback_ring(
+            self.width, self.height, behind
+        )
 
     def send(self) -> None:
         """Asks for the frame as it stands, and writes whichever one is ready"""
-        if self._rust_ring is not None:
-            frame = self._rust_engine.readback_send(self._rust_ring)
-            if frame is not None:
-                self.sink.write(frame)
-            return
-        buffer = self.buffers[self.asked % len(self.buffers)]
-        self.asked += 1
-        encoder = self.device.create_command_encoder()
-        encoder.copy_texture_to_buffer(
-            {"texture": self.camera.output_texture, "mip_level": 0, "origin": (0, 0, 0)},
-            {"buffer": buffer, "offset": 0,
-             "bytes_per_row": self.padded_row, "rows_per_image": self.height},
-            (self.width, self.height, 1),
-        )
-        self.queue.submit([encoder.finish()])
-        self.waiting.append((buffer, buffer.map_async("READ", 0, buffer.size)))
-        if len(self.waiting) > self.behind:
-            self.write_oldest()
+        frame = self._rust_engine.readback_send(self._rust_ring)
+        if frame is not None:
+            self.sink.write(frame)
 
     def drain(self) -> None:
-        """
-        Writes every frame still in flight. Whatever is being written to has to be told this
-        before it is closed, or the last frames of it are the ones which never arrive.
-        """
-        if self._rust_ring is not None:
-            for frame in self._rust_engine.readback_drain(self._rust_ring):
-                self.sink.write(frame)
-            return
-        while self.waiting:
-            self.write_oldest()
-
-    def write_oldest(self) -> None:
-        buffer, promise = self.waiting.pop(0)
-        promise.sync_wait()
-        frame = buffer.read_mapped(copy=False)
-        if self.padded_row > self.row:
-            rows = np.frombuffer(frame, np.uint8).reshape((self.height, self.padded_row))
-            frame = rows[:, :self.row].tobytes()
-        self.sink.write(frame)
-        # What was read is a view onto the buffer, so it is done with before the buffer is
-        buffer.unmap()
+        """Writes every frame still in flight."""
+        for frame in self._rust_engine.readback_drain(self._rust_ring):
+            self.sink.write(frame)
 
 
 class Camera(object):
@@ -257,31 +237,17 @@ class Camera(object):
         frame.move_to(center)
 
     def init_renderer(self) -> None:
-        # A window's surface can be configured for one device only, so a scene shown in one
-        # draws through the device it already holds rather than bringing another, see
-        # Window.configure. That also spares every scene after the first the compiling of
-        # every pipeline again, those being kept on the device.
-        self.gpu = Gpu() if self.window is None else self.window.gpu
-        from phanimlib import _engine
+        from phanimlib.renderer.rust_backend import RustEngineRenderer
 
-        if _engine.subsystem_engine("renderer") == "rust":
-            from phanimlib.renderer.rust_backend import RustEngineRenderer
-
-            self._rust_renderer = RustEngineRenderer(self)
-            self.renderer = self._rust_renderer
-        else:
-            self._rust_renderer = None
-            self.renderer = Renderer(
-                self.gpu, bundle=self.bundle_draws, together=self.draw_together,
-            )
+        self.gpu = _FrameState()
+        self._rust_renderer = RustEngineRenderer(self)
+        self.renderer = self._rust_renderer
 
     def _engine_drop_images(self) -> None:
-        if self._rust_renderer is not None:
-            self._rust_renderer.drop_images()
+        self._rust_renderer.drop_images()
 
     def _engine_new_generation(self) -> None:
-        if self._rust_renderer is not None:
-            self._rust_renderer.new_generation()
+        self._rust_renderer.new_generation()
 
     def get_target_shape(self) -> tuple[int, int]:
         if self.draw_at_window_size and self.window is not None:
@@ -321,94 +287,19 @@ class Camera(object):
             self.resize_target()
 
     def init_target(self) -> None:
-        """
-        What every frame is drawn into: one color texture and one depth-stencil texture. Where
-        samples are being taken there is a second color texture holding them, which the first
-        is resolved down to.
-        """
+        """Record the target size and sample count for the Rust renderer."""
         self.pixel_shape = self.get_target_shape()
-        width, height = self.pixel_shape
-        samples = self.gpu.samples = max(1, self.samples)
-        if self._rust_renderer is not None:
-            self.color_texture = None
-            self.output_texture = None
-            self.post_processing_textures = []
-            self.multisample_texture = None
-            self.depth_stencil_texture = None
-            self.color_view = None
-            self.resolve_view = None
-            self.depth_stencil_view = None
-            self.frame_view = None
-            if self.window is not None:
-                device = self.gpu.device
-                texture = device.create_texture(
-                    size=(width, height, 1),
-                    format=COLOR_FORMAT,
-                    usage=(
-                        wgpu.TextureUsage.TEXTURE_BINDING
-                        | wgpu.TextureUsage.COPY_DST
-                    ),
-                )
-                self.color_texture = texture
-                self.output_texture = texture
-                self.frame_view = texture.create_view()
-            return
-
-        device = self.gpu.device
-        self.color_texture = device.create_texture(
-            size=(width, height, 1),
-            format=COLOR_FORMAT,
-            usage=(
-                wgpu.TextureUsage.RENDER_ATTACHMENT
-                | wgpu.TextureUsage.COPY_SRC
-                | wgpu.TextureUsage.TEXTURE_BINDING
-            ),
-        )
-        self.output_texture = self.color_texture
+        self.gpu.samples = max(1, self.samples)
+        # Retained as compatibility attributes; the Rust engine owns GPU targets.
+        self.color_texture = None
+        self.output_texture = None
         self.post_processing_textures = []
-        if self.post_processing_effects:
-            self.output_texture = device.create_texture(
-                size=(width, height, 1),
-                format=COLOR_FORMAT,
-                usage=(
-                    wgpu.TextureUsage.RENDER_ATTACHMENT
-                    | wgpu.TextureUsage.COPY_SRC
-                    | wgpu.TextureUsage.TEXTURE_BINDING
-                ),
-            )
-            for _ in range(len(self.post_processing_effects) - 1):
-                self.post_processing_textures.append(device.create_texture(
-                    size=(width, height, 1),
-                    format=COLOR_FORMAT,
-                    usage=(
-                        wgpu.TextureUsage.RENDER_ATTACHMENT
-                        | wgpu.TextureUsage.COPY_SRC
-                        | wgpu.TextureUsage.TEXTURE_BINDING
-                    ),
-                ))
         self.multisample_texture = None
-        if samples > 1:
-            self.multisample_texture = device.create_texture(
-                size=(width, height, 1),
-                format=COLOR_FORMAT,
-                usage=wgpu.TextureUsage.RENDER_ATTACHMENT,
-                sample_count=samples,
-            )
-        self.depth_stencil_texture = device.create_texture(
-            size=(width, height, 1),
-            format=DEPTH_STENCIL_FORMAT,
-            usage=wgpu.TextureUsage.RENDER_ATTACHMENT,
-            sample_count=samples,
-        )
-
-        # A view onto a texture is the same every frame, so they are made along with it
-        drawn_into = self.multisample_texture or self.color_texture
-        self.color_view = drawn_into.create_view()
-        self.resolve_view = self.color_texture.create_view() if samples > 1 else None
-        self.depth_stencil_view = self.depth_stencil_texture.create_view()
-        # What a finished frame is read from, which is where samples end up rather than
-        # where they are taken
-        self.frame_view = self.output_texture.create_view()
+        self.depth_stencil_texture = None
+        self.color_view = None
+        self.resolve_view = None
+        self.depth_stencil_view = None
+        self.frame_view = None
 
     def init_light_source(self) -> None:
         self.light_source = Point(self.light_source_position)
@@ -454,42 +345,12 @@ class Camera(object):
         return self
 
     def get_attachments(self) -> dict:
-        """
-        The textures a frame is drawn into, and what to do with what they already hold.
-        Beginning the pass is what clears them.
-        """
-        return {
-            "color_attachments": [{
-                "view": self.color_view,
-                "resolve_target": self.resolve_view,
-                "clear_value": tuple(self.background_rgba),
-                "load_op": wgpu.LoadOp.clear,
-                "store_op": wgpu.StoreOp.store,
-            }],
-            "depth_stencil_attachment": {
-                "view": self.depth_stencil_view,
-                "depth_clear_value": 1.0,
-                "depth_load_op": wgpu.LoadOp.clear,
-                "depth_store_op": wgpu.StoreOp.store,
-                "stencil_clear_value": 0,
-                "stencil_load_op": wgpu.LoadOp.clear,
-                "stencil_store_op": wgpu.StoreOp.store,
-            },
-        }
+        """Compatibility no-op; the Rust renderer owns its attachments."""
+        return {}
 
     def get_frame_bytes(self) -> memoryview:
-        """
-        The frame as it stands, four bytes to a pixel, a row at a time from the top, as a view
-        onto what came off the gpu rather than a copy of it.
-        """
-        if self._rust_renderer is not None:
-            return memoryview(self._rust_renderer.get_frame_bytes())
-        width, height = self.pixel_shape
-        return self.gpu.queue.read_texture(
-            {"texture": self.output_texture, "mip_level": 0, "origin": (0, 0, 0)},
-            {"offset": 0, "bytes_per_row": 4 * width, "rows_per_image": height},
-            (width, height, 1),
-        )
+        """The finished frame as top-down RGBA bytes."""
+        return memoryview(self._rust_renderer.get_frame_bytes())
 
     def get_image(self) -> Image.Image:
         return Image.frombytes("RGBA", self.pixel_shape, self.get_frame_bytes())
@@ -544,44 +405,20 @@ class Camera(object):
         self.frame.set_width(frame_width, stretch=True)
 
     def _present_rust_frame(self) -> None:
-        """Uploads the Rust renderer's finished frame for the window to present."""
-        if self.window is None or self.frame_view is None:
+        """Present the Rust renderer's finished frame through the window host."""
+        if self.window is None:
             return
         width, height = self.pixel_shape
         frame = self._rust_renderer.get_frame_bytes()
-        pixels = np.frombuffer(frame, dtype=np.uint8).reshape((height, width, 4))
-        self.gpu.queue.write_texture(
-            {"texture": self.output_texture, "mip_level": 0, "origin": (0, 0, 0)},
-            pixels,
-            {"offset": 0, "bytes_per_row": 4 * width, "rows_per_image": height},
-            (width, height, 1),
-        )
-        self.window.show(self.frame_view)
+        self.window._show_rgba(width, height, frame)
 
     # Rendering
     def capture(self, *mobjects: Mobject) -> None:
         self.resize_target()
         self.refresh_uniforms()
-        self.gpu.send_frame_uniforms()
-        if self._rust_renderer is not None:
-            self.renderer.draw(mobjects, None)
-            if self.window is not None:
-                self._present_rust_frame()
-            return
-        self.renderer.draw(mobjects, self.get_attachments())
-        if self.post_processing_effects:
-            source_texture = self.color_texture
-            last_index = len(self.post_processing_effects) - 1
-            for index, effect in enumerate(self.post_processing_effects):
-                output_texture = (
-                    self.output_texture
-                    if index == last_index
-                    else self.post_processing_textures[index]
-                )
-                effect.apply(self, source_texture, output_texture)
-                source_texture = output_texture
+        self.renderer.draw(mobjects, None)
         if self.window is not None:
-            self.window.show(self.frame_view)
+            self._present_rust_frame()
 
     def add_post_processing_effect(self, effect: PostProcessingEffect) -> PostProcessingEffect:
         """Append an effect to the full-frame post-processing chain."""
@@ -634,7 +471,7 @@ class Camera(object):
     def refresh_uniforms(self) -> None:
         """
         What every shader reads about where the frame, the camera and the light are,
-        written into the block they all share, see Gpu.
+        written into the block they all share.
         """
         frame = self.get_preview_frame()
         key_position = (

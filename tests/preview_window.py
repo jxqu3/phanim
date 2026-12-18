@@ -28,7 +28,7 @@ from pathlib import Path
 
 WORK = Path("/tmp/phanim-preview-window")
 # What the canvas says when there is no display to open a window on
-NO_DISPLAY = ("glfw", "GLFW", "display")
+NO_DISPLAY = ("display", "window event loop", "main-thread pump")
 # What a frame drawn by one device and presented on a surface belonging to another comes to
 DEVICE_MISMATCH = "doesn't match Device"
 # Long enough for a scene to be built and shown, short enough that a window left open is
@@ -44,12 +44,12 @@ from phanimlib.window import Window
 FAILURES = []
 PRESENTS = [0]
 
-present_original = Window.present
+present_original = Window._show_rgba
 
 
-def present(self, target_view):
+def present(self, width, height, rgba):
     try:
-        result = present_original(self, target_view)
+        result = present_original(self, width, height, rgba)
     except BaseException as error:
         FAILURES.append(f"{type(error).__name__}: {error}")
         raise
@@ -57,7 +57,7 @@ def present(self, target_view):
     return result
 
 
-Window.present = present
+Window._show_rgba = present
 
 
 class Shown(Scene):
@@ -68,7 +68,7 @@ class Shown(Scene):
         dot = Dot(color=YELLOW)
         self.add(dot)
         self.play(dot.animate.shift(RIGHT * 2), run_time=0.3)
-        own = self.camera.gpu is self.window.gpu
+        own = getattr(self.window, "_uses_rust_bytes", False)
         print(f"WINDOW|{type(self).__name__}|{PRESENTS[0]}|{own}|"
               f"{'; '.join(FAILURES[:1])}")
         # Ends the loop Scene.run enters after construct, which otherwise waits to be

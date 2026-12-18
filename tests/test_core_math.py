@@ -471,15 +471,9 @@ class CoreLayoutAndBridgeTests(unittest.TestCase):
         self.assertIn("internal Rust panic", str(ctx.exception))
         self.assertEqual(_phanim.ping(), "pong")
 
-    def test_core_enabled_and_library_wrappers_under_both_engines(self):
-        with _env("python"):
-            self.assertFalse(_engine.core_enabled())
-        with _env("rust"):
-            self.assertTrue(_engine.core_enabled())
-            self.assertTrue(np.allclose(space_ops.get_norm(np.array([3.0, 4.0])), 5.0))
-            with _env("python"):
-                self.assertFalse(_engine.core_enabled())
-                self.assertTrue(np.allclose(space_ops.get_norm(np.array([3.0, 4.0])), 5.0))
+    def test_core_enabled_and_library_wrappers(self):
+        self.assertTrue(_engine.core_enabled())
+        self.assertTrue(np.allclose(space_ops.get_norm(np.array([3.0, 4.0])), 5.0))
 
     def test_gil_release_and_threaded_calls(self):
         stop = threading.Event()

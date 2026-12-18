@@ -1,4 +1,6 @@
-from phanimlib.renderer.gpu import Gpu
-from phanimlib.renderer.renderer import Renderer
+"""Renderer facades and descriptors.
 
-__all__ = ["Gpu", "Renderer"]
+The GPU renderer is implemented in Rust (``phanim-render``) and accessed through
+``phanimlib.renderer.rust_backend``. The old Python ``Gpu`` and ``Renderer``
+classes were removed in phase 6.
+"""

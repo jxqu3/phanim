@@ -31,8 +31,6 @@ SCENES_FILE = TESTS / "golden_scenes.py"
 
 
 def requirement_available(name: str) -> bool:
-    if name == "typst":
-        return importlib.util.find_spec("typst") is not None
     return shutil.which(name) is not None
 
 

@@ -86,10 +86,7 @@ class TimelineRustTests(unittest.TestCase):
 
     def test_capability_and_default_engine(self):
         self.assertTrue(_engine.capability_flags()["timeline"])
-        with _set_engine("rust"):
-            self.assertEqual(_engine.subsystem_engine("timeline"), "rust")
-        with _set_engine("python"):
-            self.assertEqual(_engine.subsystem_engine("timeline"), "python")
+        self.assertEqual(_engine.subsystem_engine("timeline"), "rust")
 
     def test_busy_scene_differential_record_and_seek(self):
         with _set_engine("rust"):

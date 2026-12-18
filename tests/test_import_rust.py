@@ -1,4 +1,3 @@
-import importlib.util
 import os
 import shutil
 import unittest
@@ -9,7 +8,6 @@ import numpy as np
 from phanimlib import _engine, _phanim
 
 
-HAS_TYPST = importlib.util.find_spec("typst") is not None
 HAS_LATEX = shutil.which("latex") is not None and shutil.which("dvisvgm") is not None
 
 
@@ -55,14 +53,9 @@ class ImportKernelTests(unittest.TestCase):
 
     def test_capability_flag_is_enabled(self):
         self.assertTrue(_engine.capability_flags()["import"])
-        with _set_engine("rust"):
-            self.assertEqual(_engine.subsystem_engine("import"), "rust")
-        with _set_engine("python"):
-            self.assertEqual(_engine.subsystem_engine("import"), "python")
+        self.assertEqual(_engine.subsystem_engine("import"), "rust")
 
     def test_typst_differential_points_and_height(self):
-        if not HAS_TYPST:
-            self.skipTest("typst extra is not installed")
         from phanimlib.mobject.svg.typst_mobject import MathTypst, Typst
 
         sources = [
@@ -87,8 +80,6 @@ class ImportKernelTests(unittest.TestCase):
                 np.testing.assert_allclose(a.get_center(), b.get_center(), atol=1e-4)
 
     def test_typst_document_cache_and_reference_height(self):
-        if not HAS_TYPST:
-            self.skipTest("typst extra is not installed")
         from phanimlib.mobject.svg.typst_mobject import Typst, _typst_layout
 
         _typst_layout.cache_clear()

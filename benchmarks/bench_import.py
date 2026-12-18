@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib.util
 import shutil
 import sys
 
@@ -61,47 +60,44 @@ SVG_SAMPLE = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
 def run() -> dict:
     results = {}
 
-    if importlib.util.find_spec("typst") is not None:
-        try:
-            from phanimlib.mobject.svg.typst_mobject import MathTypst, Typst
+    try:
+        from phanimlib.mobject.svg.typst_mobject import MathTypst, Typst
 
-            clear_typst_caches()
-            results["typst_cold_ms"] = measure(
-                lambda: (clear_typst_caches(), Typst("benchmark text")),
-                repeats=3,
-                warmup=0,
-            )
-            Typst("benchmark text")
-            results["typst_object_cached_ms"] = measure(
-                lambda: Typst("benchmark text"), repeats=5, warmup=1
-            )
-            clear_typst_caches()
-            results["typst_math_cold_ms"] = measure(
-                lambda: (clear_typst_caches(), MathTypst("sum_(k=1)^n k")),
-                repeats=2,
-                warmup=0,
-            )
-            clear_typst_caches()
-            results["typst_glyph_heavy_cold_ms"] = measure(
-                lambda: (
-                    clear_typst_caches(),
-                    MathTypst("integral_0^infinity e^(-x^2) dif x = sqrt(pi)/2", font_size=48),
-                ),
-                repeats=2,
-                warmup=0,
-            )
-            MathTypst("integral_0^infinity e^(-x^2) dif x = sqrt(pi)/2", font_size=48)
-            results["typst_glyph_heavy_cached_ms"] = measure(
-                lambda: MathTypst(
-                    "integral_0^infinity e^(-x^2) dif x = sqrt(pi)/2", font_size=48
-                ),
-                repeats=3,
-                warmup=1,
-            )
-        except Exception as error:
-            results["typst_error"] = str(error)
-    else:
-        results["typst_skipped"] = "typst extra is not installed"
+        clear_typst_caches()
+        results["typst_cold_ms"] = measure(
+            lambda: (clear_typst_caches(), Typst("benchmark text")),
+            repeats=3,
+            warmup=0,
+        )
+        Typst("benchmark text")
+        results["typst_object_cached_ms"] = measure(
+            lambda: Typst("benchmark text"), repeats=5, warmup=1
+        )
+        clear_typst_caches()
+        results["typst_math_cold_ms"] = measure(
+            lambda: (clear_typst_caches(), MathTypst("sum_(k=1)^n k")),
+            repeats=2,
+            warmup=0,
+        )
+        clear_typst_caches()
+        results["typst_glyph_heavy_cold_ms"] = measure(
+            lambda: (
+                clear_typst_caches(),
+                MathTypst("integral_0^infinity e^(-x^2) dif x = sqrt(pi)/2", font_size=48),
+            ),
+            repeats=2,
+            warmup=0,
+        )
+        MathTypst("integral_0^infinity e^(-x^2) dif x = sqrt(pi)/2", font_size=48)
+        results["typst_glyph_heavy_cached_ms"] = measure(
+            lambda: MathTypst(
+                "integral_0^infinity e^(-x^2) dif x = sqrt(pi)/2", font_size=48
+            ),
+            repeats=3,
+            warmup=1,
+        )
+    except Exception as error:
+        results["typst_error"] = str(error)
 
     try:
         from phanimlib.mobject.svg.svg_mobject import SVGMobject

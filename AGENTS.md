@@ -41,7 +41,7 @@ Three names are easy to mix up:
   End users of binary wheels do not need Rust.
 
 ```sh
-uv sync --extra typst      # make .venv, build extension, install this checkout
+uv sync                    # make .venv, build extension, install this checkout
 uv run phanim example_scenes.py OpeningManimExample
 uv run python -m phanimlib example_scenes.py OpeningManimExample
 cargo test --workspace
@@ -49,10 +49,9 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --check
 ```
 
-- Plain `uv sync` removes the `typst` extra. Add `--extra typst` to keep Typst
-  objects working.
+- Typst is built into the Rust extension; there is no Python `typst` extra.
 - If `uv sync` leaves the environment without the `phanim` command, run
-  `uv sync --extra typst --reinstall-package phanimgl`.
+  `uv sync --reinstall-package phanimgl`.
 - `uv run` changes whenever `pyproject.toml` or `uv.lock` changes. After you
   edit either file, commit `uv.lock` too. CI runs `uv lock --check`.
 
@@ -70,22 +69,20 @@ cargo fmt --check
   Rust side in `crates/phanim-render/`. Change them together.
 - Package data is configured under `[tool.maturin] include` in `pyproject.toml`;
   it keeps `*.wgsl`, `*.yml` and the inserts inside the wheel and sdist.
-- `phanimlib/_engine/` holds backend selection and capability flags.
-  `core_enabled()` controls the phase 1 wrappers in `space_ops`, `bezier`,
-  `color`, `shader_source` and `uniform_block`; they call Rust when the
-  extension is present unless `PHANIM_ENGINE=python`. `_engine/layout.py`
-  builds structured-dtype descriptors and shares WGSL layout code generation.
+- `phanimlib/_engine/` holds diagnostic capability flags and Rust wrappers; the
+  old `PHANIM_ENGINE` selector is ignored and there is no runtime Python engine
+  fallback. The compiled extension is required. `core_enabled()` reports the
+  extension availability used by the phase 1 wrappers in `space_ops`, `bezier`,
+  `color`, `shader_source` and `uniform_block`. `_engine/layout.py` builds
+  structured-dtype descriptors and shares WGSL layout code generation.
   `_engine/geometry.py` wraps the phase 2D Rust geometry kernels (transforms,
-  bounds, f32 blending, interpolation, corners and path containment) and falls
-  back to Python when disabled. `_engine/import_engine.py` wraps the phase 2E
-  `phanim-import` Typst/LaTeX/SVG pipeline, structured shape records and caches.
-  `_engine/snapshot.py` wraps the phase 4 Rust snapshot store and compact
-  metadata shells. `field_lines`, `implicit_surface`, `import`, `renderer` and
-  `timeline` resolve to Rust by default when the extension is present;
-  `PHANIM_ENGINE=python` forces the reference path, including the Python wgpu
-  renderer, Python Typst/LaTeX/SVG import and Python timeline snapshots. `_engine/expr.py` lowers simple field functions to Rust IR and falls
-  back to callback evaluation for unsupported Python constructs. See `PLAN.md`
-  for what is finished in each phase.
+  bounds, f32 blending, interpolation, corners and path containment).
+  `_engine/import_engine.py` wraps the phase 2E `phanim-import` Typst/LaTeX/SVG
+  pipeline, structured shape records and caches. `_engine/snapshot.py` wraps
+  the phase 4 Rust snapshot store and compact metadata shells. `_engine/expr.py`
+  lowers simple field functions to Rust IR and uses callback evaluation for
+  unsupported Python constructs. See `PLAN.md` for what is finished in each
+  phase.
 - `crates/phanim-core/` is pure Rust with no Python or GPU dependency. It
   holds shared math, bezier, color, geometry, layout and snapshot modules (`math`,
   `bezier`, `color`, `geometry`, `layout`, `snapshot`, `error`), field-line tracing
@@ -95,6 +92,8 @@ cargo fmt --check
   and runs the LaTeX/dvisvgm toolchain; `crates/phanim-render/` owns the wgpu
   device, shader/pipeline caches, shared buffers, generic materials,
   vector/surface passes, render targets, post-processing and readback;
+  `crates/phanim-window/` owns the winit window host, pure position/workarea/
+  key/input/model modules and the wgpu `present.wgsl` presenter.
   `crates/phanim-python/` holds the PyO3 bindings for `phanimlib._phanim`,
   including shared NumPy array, error-mapping and panic-guard helpers in
   `bridge.rs`. Its `extension-module` feature is enabled by maturin, so plain
@@ -114,9 +113,9 @@ suite on three OSes, and the wheel matrix.
 uv run python -m unittest discover -s tests
 ```
 
-172 tests, about one to two minutes on a development machine; golden render and
+173 tests, about one to two minutes on a development machine; golden render and
 Rust renderer feature tests run only when a GPU adapter, recorded PNGs, and
-optional tools (Typst, LaTeX) are present. Sources:
+optional external tools (LaTeX) are present. Typst is built in. Sources:
 
 - `tests/test_timeline.py`
 - `tests/test_sounds.py`
@@ -131,6 +130,7 @@ optional tools (Typst, LaTeX) are present. Sources:
 - `tests/test_geometry_rust.py`
 - `tests/test_import_rust.py`
 - `tests/test_timeline_rust.py`
+- `tests/test_window_rust.py`
 - `tests/test_style_postprocess_animation.py`
 - `tests/test_renderer_rust.py`
 - `tests/test_public_api.py` (fixture in `tests/fixtures/public_api.json`,
@@ -145,7 +145,8 @@ optional tools (Typst, LaTeX) are present. Sources:
 
 `tests/parity.py`, `tests/golden_scenes.py` and `tests/tools/` hold test helpers.
 Benchmarks live in `benchmarks/`; run `uv run python benchmarks/run_benchmarks.py`
-to compare against `benchmarks/baseline_python.json`.
+to write `benchmarks/final_rust.json` for comparison with
+`benchmarks/baseline_python.json`.
 
 Other files in `tests/` are manual checks: `preview_window.py`,
 `render_compare.py`, `readback.py`, `bounding_box.py`, `surface_order.py`.
@@ -233,6 +234,34 @@ When new behaviour that is important to keep in mind for future changes is intro
 
 # Behavioural notes and side effects
 
+- Phase 5 window host: `phanim-window` keeps pure logic in `math.rs`, `model.rs`
+  and `input.rs`; `presenter.rs` owns the surface and `present.wgsl` pass;
+  `host.rs` runs winit on a dedicated Windows any-thread event loop and exposes
+  a manual `poll_events` queue plus synchronous RGBA presentation commands.
+  Non-Windows builds return a clear error and need a main-thread winit pump;
+  Windows is the supported preview platform after the phase 5 checklist.
+  `phanimlib/window.py` always uses `_phanim.RustWindow`; the legacy public
+  `Window` methods stay as compatibility shims, and `Camera` sends finished RGBA
+  bytes through `Window._show_rgba`. The old GLFW/rendercanvas path and the
+  Python `wgpu` dependency are removed. With the default `monitor_index: 0`,
+  the window picks the monitor under the mouse cursor and falls back to the
+  primary monitor; it is centered on that monitor in physical pixels. Wheel
+  events use the old canvas sign convention (positive `dy` scrolls down), and
+  `d`-drag theta/phi signs match the old view direction. The Windows taskbar
+  shows the Python process icon because the Rust window runs inside
+  `python.exe`; `engine_info()` and the startup banner report `window=rust`.
+- Phase 6 legacy cleanup: Python fallback engines and dependencies are gone.
+  `renderer/gpu.py`, `renderer/renderer.py`, `renderer/material.py`,
+  `renderer/pipeline.py` and `renderer/shared_buffer.py` were deleted; the
+  drawing/texture modules keep only descriptor classes, and `postprocess.py`
+  keeps effect settings/timeline state with GPU passes in Rust. `Camera` owns a
+  lightweight CPU `_FrameState` instead of a Python GPU device. Snapshot,
+  FieldLines (affine systems), ImplicitSurface marching cubes, and Typst/SVG
+  import have only their Rust paths. `wgpu`, `rendercanvas`, `svgelements` and
+  the Python `typst` package are removed from `pyproject.toml`/`uv.lock`.
+  `PHANIM_ENGINE` is ignored; `engine_info()` is diagnostic. Single-ownership
+  Rust mobject storage and tree-link ownership (phase 6 step 2) remain to be
+  implemented.
 - Phase 4 timeline snapshots: `phanim-core::snapshot::SnapshotStore` interns
   `data`/`uniforms` byte buffers by content, keeps an `Arc` canonical copy and
   reference-counts it per snapshot; releasing a `SceneState` releases its
@@ -281,9 +310,9 @@ When new behaviour that is important to keep in mind for future changes is intro
   raises `ValueError`. Slot ownership is kept in `_shader_style_slots` and
   `_shader_style_owners` and is copied by `Mobject.copy` and `become`.
 - `VideoSource._sources` is a weak-value cache keyed by path. A source closes its
-  `av` container when no mobject holds it, and `Gpu.drop_images` calls
-  `VideoSource.clear()` with the texture caches so scene reload releases open
-  files.
+  `av` container when no mobject holds it; `RustEngineRenderer.drop_images()`
+  calls `VideoSource.clear()` with the texture caches so scene reload releases
+  open files.
 - Post-processing settings are not mobjects, so `SceneState.effect_states`
   saves them separately through each effect's `_timeline_state()` and
   `_restore_timeline_state(state)`. New effects with animatable settings must
@@ -297,31 +326,29 @@ When new behaviour that is important to keep in mind for future changes is intro
   `timeline.finish_recording()`, so an animation still active when `construct`
   ends jumps to its final state. Timeline seeking relies on per-frame mobject
   snapshots, not on animation timers.
-- Rust import (`PHANIM_ENGINE` import subsystem) compiles Typst documents in
-  `phanim-import` with a 256-entry LRU cache, runs LaTeX/dvisvgm through
-  `std::process`, and parses SVG into structured records. The Rust SVG raw
-  path cache is keyed by the path string and approximation mode; the default
-  full cubic approximation matches `_svg_path_to_points`, while
-  `use_simple_quadratic_approx` (used by Pango `Text`) uses the single-quad
-  approximation per cubic. Generic SVG/Tex/Text paths round the previous cubic
-  point through float32 because VMobject data is stored in float32; Typst's fast
-  importer passes `vmobject_f32_points=False` and keeps float64 coordinates to
-  match its Python fast path. `_from_points` bypasses the subclass `path_obj`
-  path during initialization. `_engine/import_engine.py` returns `None` when
-  disabled, so Python fallbacks remain selectable.
+- Rust import compiles Typst documents in `phanim-import` with a 256-entry LRU
+  cache, runs LaTeX/dvisvgm through `std::process`, and parses SVG into
+  structured records. The Rust SVG raw path cache is keyed by the path string
+  and approximation mode; the default full cubic approximation matches the
+  removed Python path reader, while `use_simple_quadratic_approx` (used by Pango
+  `Text`) uses the single-quad approximation per cubic. Generic SVG/Tex/Text
+  paths round the previous cubic point through float32 because VMobject data is
+  stored in float32; Typst passes `vmobject_f32_points=False` and keeps float64
+  coordinates. `SVGMobject`, `Typst`, `Typst`'s `_typst_layout` and
+  `typst_file_writing.typst_to_svg` call the Rust importer directly; there is no
+  `svgelements` or Python `typst` package path anymore. `_from_points` bypasses
+  the subclass `path_obj` path during initialization.
 - Typst layout is cached in `_typst_layout(text, preamble)` as simplified SVG.
   `Typst` defaults `color` to `None`, so `#text(fill: ...)` in the Typst source
   is kept; an explicit `color` or `fill_color` overrides every fill. The SVG
   simplifier registers the default SVG namespace so it does not emit `ns0:`
   tags. `Typst` keeps geometry in Typst units (`height = None`) and scales by
-  `font_size` against the cached `"0"` reference height, so it does not parse
-  the SVG once more just to measure height. It imports path-only simplified
-  SVGs with `_typst_mobjects_from_svg`; unsupported SVG features fall back to
-  `SVGMobject.mobjects_from_svg_string`. Glyph paths use `_svg_path_to_points`,
-  which batches cubic approximation and stores results in `RAW_PATH_TO_POINTS`
-  before transforms. `timeline.suspend_audio()` and `timeline.resume_audio()`
-  are the public hooks `suspend_preview_audio_during_typst_work` uses.
-- `FieldLines` caches an affine coordinate mapping when the coordinate system is linear (`_affine_mapping`); nonlinear systems fall back to `c2p` and `p2c`. Integration keeps only active rows, reuses the RK4 first stage, batches forward and backward directions together, and writes to preallocated path buffers when small enough. `quality` is resolved at construction: `"auto"` picks `"fast"` only when `manim_config.run.current_scene` has a window and `file_writer.write_to_movie` is false; headless and movie renders stay `"accurate"`. The accurate solver path must stay unchanged. The fast solver is adaptive RK4: max step 0.5, min step 0.01, initial step 0.1, target turn 10 degrees, stop at turn over 40 degrees or a next step at the minimum, and a length budget of `step_size * max_steps` capped by `max_length`. `integrate(step)` stays fixed-step; `line_paths()` uses the selected solver.
+  `font_size` against the cached `"0"` reference height. Typst passes its
+  simplified SVG to `SVGMobject.mobjects_from_svg_string` and the Rust record
+  importer; the old Python fast SVG reader was removed. `timeline.suspend_audio()`
+  and `timeline.resume_audio()` are the public hooks
+  `suspend_preview_audio_during_typst_work` uses.
+- `FieldLines` caches an affine coordinate mapping when the coordinate system is linear (`_affine_mapping`); tracing requires that affine mapping and uses the Rust solver through `_engine/field_lines.py`. The Python integrator was removed in phase 6. Integration keeps only active rows, reuses the RK4 first stage, batches forward and backward directions together, and writes to preallocated path buffers when small enough. `quality` is resolved at construction: `"auto"` picks `"fast"` only when `manim_config.run.current_scene` has a window and `file_writer.write_to_movie` is false; headless and movie renders stay `"accurate"`. The accurate solver path must stay unchanged. The fast solver is adaptive RK4: max step 0.5, min step 0.01, initial step 0.1, target turn 10 degrees, stop at turn over 40 degrees or a next step at the minimum, and a length budget of `step_size * max_steps` capped by `max_length`. `integrate(step)` stays fixed-step; `line_paths()` uses the selected solver.
   Lines have one fixed slot per seed with `2 * max_points_per_line - 1` points. Refresh smooths the real anchors, pads the array tail by repeating the last point, and writes points, single-subpath ranges (once), colors and widths directly. Stroke widths and colors are fixed fields and skipped when unchanged; tapered widths depend on the real path length. Hidden slots have zero stroke alpha and collapsed points and are not rewritten while hidden. Arrows share a growing pool; the pool never shrinks, active arrows are written directly as points plus `fill_rgba`/`fill_rgba_end` (no per-arrow `rgb_to_color`), and extra arrows are hidden with zero fill alpha. Magnitude colors use a cached colormap and one batch gradient call; auto `magnitude_range` and `min_magnitude` are recomputed on refresh to match a fresh build. Scratch arrays live in `_buffers` so timeline copies do not copy them. `refresh()` assumes fixed seeds, point count, arrow options and style; a changed fixed option triggers a full `draw_lines()` rebuild. Timeline restore can trim or extend the arrow pool, so `refresh()` syncs its visibility list to `len(self.arrows.submobjects)` before writing.
 - Zones and subzones live in `Zone.subzones`. A `Subzone` is a `Zone` with `parent`, `scale` and `view_height`. `add_subzone(scale, offset)` places its origin at the parent origin plus `offset` and stores `view_height = parent.view_height / scale`, so nested subzones multiply their scale. `go_to_subzone` moves the camera to the subzone center and uses that stored height; it uses the same direction alignment as `camera_face`, with `OUT` as the default viewing direction. `add_zone` and `go_to_zone` also default to viewing from `OUT`. `Subzone.add` (and `play` when it adopts new targets) scales each new child by `1 / total_scale`, where `total_scale` is the product of the subzone's scale and its parent subzones' scales, before shifting it by the subzone offset. `go_to_zone` restores the zone's saved `view_height`. Keep `Zone.subzones` shallow-copied in `Zone.copy` so timeline snapshots do not share the dictionary, and preserve `subzones` in `Zone.become`.
 - `Scene.camera_follow(target, distance=..., run_time=..., animate=..., direction=...)` adds one updater on `self.frame`. That updater both eases the pose from a saved start frame to a saved end frame (using `scene.time - start_time` and `smooth`) and moves the frame center toward `target.get_center()` with the same eased alpha, so a moving target is tracked during the approach and never snaps at the end. It runs in `update_mobjects`, after background animations, and is a plain frame updater, so timeline snapshots record it and seeking restores it. The approach duration is advanced by a no-op `Animation` on the frame played with `run_time`. `distance` sets the end frame height to `2 * distance * tan(fovy / 2)` so the implied camera location is that far from the target. `camera_follow` returns a `CameraFollow` handle; `handle.stop()` or `Scene.stop_camera_follow()` removes the updater. Starting a new follow stops the previous one.

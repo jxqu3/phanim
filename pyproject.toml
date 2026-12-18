@@ -30,7 +30,6 @@ dependencies = [
     "ipython>=8.18.0",
     "isosurfaces",
     "fonttools",
-    "glfw",
     "manimpango>=0.6.0",
     "matplotlib",
     "numpy",
@@ -39,21 +38,15 @@ dependencies = [
     "pyperclip",
     "pywavefront",
     "pyyaml",
-    "rendercanvas",
     "rich",
     "scipy",
     "sounddevice",
     "skia-pathops",
-    "svgelements>=1.8.1",
     "sympy",
     "trimesh",
     "tqdm",
     "validators",
-    "wgpu",
 ]
-
-[project.optional-dependencies]
-typst = ["typst>=0.14"]
 
 [project.scripts]
 phanim = "phanimlib.__main__:main"

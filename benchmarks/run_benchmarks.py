@@ -1,4 +1,4 @@
-"""Run every benchmark and write benchmarks/baseline_python.json."""
+"""Run every benchmark and write benchmarks/final_rust.json."""
 
 from __future__ import annotations
 
@@ -53,7 +53,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--out",
-        default=str(BENCHMARKS / "baseline_python.json"),
+        default=str(BENCHMARKS / "final_rust.json"),
         help="JSON file to write",
     )
     parser.add_argument(
@@ -69,7 +69,7 @@ def main() -> int:
     machine = machine_info()
     payload = {
         "recorded_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-        "engine": "python",
+        "engine": "rust",
         "machine": machine,
         "results": {},
     }

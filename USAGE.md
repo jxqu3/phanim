@@ -6,7 +6,7 @@ This repository is a local, editable installation of ManimGL. It requires Python
 
 - [FFmpeg](https://ffmpeg.org/) is required to write video files.
 - LaTeX is optional and is needed for `Tex` objects.
-- Typst is optional and is needed for `Typst` and `MathTypst` objects.
+- Typst is built into the Rust extension and needs no extra Python package.
 - Linux users need Pango and its development headers for text rendering (for Debian or Ubuntu: `sudo apt install ffmpeg libpango1.0-dev`).
 - The interactive preview needs a working graphics driver. Timeline audio playback uses the system's default audio output device.
 
@@ -23,12 +23,6 @@ uv sync
 ```
 
 This makes `.venv`, installs the dependencies at the versions in `uv.lock`, and builds and installs this checkout in editable mode with `maturin`. The first build compiles the Rust extension (`phanimlib._phanim`) and can take a little time. Editable mode means changes to this checkout are used directly by the environment; Rust changes need another `uv sync`.
-
-To enable Typst as well, add the optional extra:
-
-```sh
-uv sync --extra typst
-```
 
 Run ManimGL through the project environment:
 
@@ -50,14 +44,15 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --check
 ```
 
-`PHANIM_ENGINE` selects the engine backend (`auto`, `python` or `rust`). With the extension built, phase 1 core math, bezier, color and layout helpers, the vectorized geometry kernels, `field_lines`, `implicit_surface`, the phase 2E Typst/LaTeX/SVG import pipeline, the phase 3 wgpu `renderer` and the phase 4 timeline snapshot backend use Rust by default; window still stays on Python until its phase gate. Set `PHANIM_ENGINE=python` to use the Python reference renderer and paths for comparison. `phanimlib._engine.engine_info()` shows the active engines and available capabilities, and `phanimlib._engine.core_enabled()` reports whether the shared core wrappers use Rust.
+The engine is implemented in Rust inside the mandatory compiled extension. All subsystems — core math/bezier/color/layout, vectorized geometry, `field_lines`, `implicit_surface`, Typst/LaTeX/SVG import, the renderer, timeline snapshots and the preview window — have only the Rust path. The old `PHANIM_ENGINE` selector is gone; `phanimlib._engine.engine_info()` remains as a diagnostic helper and reports the available Rust capabilities.
+
+The preview window uses the Rust winit host, which presents finished RGBA frames on its own window-thread wgpu device and keeps the same `Window` methods and event handlers. Windows is the supported preview platform; other platforms need a main-thread winit pump before the window can open. The old GLFW/rendercanvas path and the Python `wgpu` dependency were removed. Because the window runs inside the Python process, Windows shows the Python taskbar icon even though the window host is Rust.
 
 You can replace `example_scenes.py OpeningManimExample` with the path to your scene file and the scene class name. To see all command-line options, add `--help`.
 
 ## Typst text and math
 
-After installing the `typst` extra, use `Typst` for regular Typst markup and
-`MathTypst` for math. Both compile to vector shapes and can be animated like
+Use `Typst` for regular Typst markup and `MathTypst` for math. Typst compilation is built into the Rust extension. Both compile to vector shapes and can be animated like
 other mobjects:
 
 ```python
@@ -75,6 +70,25 @@ class TypstExample(Scene):
 `MathTypst` accepts Typst math syntax without surrounding dollar signs. For
 example, `MathTypst("sum_(k=1)^n k = (n(n + 1)) / 2")`. Existing `Tex` and
 `TexText` objects continue to use LaTeX.
+
+## Phase 6 breaking changes
+
+- The compiled extension (`phanimlib._phanim`) is required; the pure-Python
+  engine fallback is removed.
+- Removed internal Python engine modules: `renderer/gpu.py`,
+  `renderer/renderer.py`, `renderer/material.py`, `renderer/pipeline.py` and
+  `renderer/shared_buffer.py`. `renderer/gpu` exports `Gpu`/`Renderer` are no
+  longer available; `CustomQuad`-style mobjects still use drawing descriptors
+  from `renderer/drawing.py` and texture sources from `renderer/texture.py`.
+- `PHANIM_ENGINE` is ignored; `phanimlib._engine.engine_info()` is diagnostic
+  only and reports Rust.
+- Dependencies removed: `wgpu`, `rendercanvas`, `svgelements`, and the optional
+  Python `typst` extra. Typst compilation is built into the extension.
+- `FieldLines` tracing needs an affine coordinate system; the removed Python
+  nonlinear integrator fallback no longer exists.
+- `ImplicitSurface` uses only the Rust marching-cubes kernel; the Python
+  reference table and `_marching_cubes` helper were removed.
+- `SVGMobject`/`Typst` import uses only the Rust SVG/Typst importer.
 
 Colors set inside the Typst document with `#text(fill: ...)` are kept by
 default. Pass `color=...` (or `fill_color=...`) to replace every fill with one
@@ -787,6 +801,38 @@ uv run phanim path/to/scenes.py MyScene
 Saving the scene file restarts the preview. The saved code must compile; if it has a syntax error, the current preview stays open until you save a valid edit.
 
 The preview timeline supports play/pause (`space` or `p`), rewind (`0` or `home`), left/right seek, frame step (`,` and `.`), and segment navigation (`[` and `]`). Audio added with `self.add_sound(...)` follows timeline playback and seeking.
+
+## Performance notes (phase 6 cleanup)
+
+`benchmarks/final_rust.json` records the Rust engine on the reference machine;
+`benchmarks/baseline_python.json` is the pre-rewrite Python baseline. Selected
+median timings (milliseconds, lower is better):
+
+| Benchmark | Python baseline | Rust engine | Speedup |
+| --- | ---: | ---: | ---: |
+| FieldLines trace fast | 20.71 | 2.29 | 9.05x |
+| FieldLines build fast | 79.67 | 50.20 | 1.59x |
+| FieldLines refresh fast | 28.65 | 7.87 | 3.64x |
+| FieldLines trace accurate | 91.07 | 8.58 | 10.61x |
+| FieldLines build accurate | 179.41 | 57.08 | 3.14x |
+| FieldLines refresh accurate | 105.19 | 15.65 | 6.72x |
+| ImplicitSurface gyroid 32 | 11.06 | 3.09 | 3.58x |
+| ImplicitSurface gyroid 96 kernel | 177.88 | 36.25 | 4.91x |
+| ImplicitSurface trefoil 44 | 96.97 | 22.49 | 4.31x |
+| Timeline record state | 2.52 | 1.88 | 1.34x |
+| Timeline seek restore | 4.04 | 1.18 | 3.43x |
+| Timeline seek end | 4.40 | 1.11 | 3.96x |
+| Renderer text-heavy frame | 1.30 | 1.01 | 1.28x |
+| Renderer moving-object frame | 0.65 | 0.44 | 1.48x |
+| Import Typst object cached | 4.82 | 3.44 | 1.40x |
+| Import Typst math cold | 9.67 | 8.01 | 1.21x |
+| Import SVG cached | 1.52 | 1.19 | 1.28x |
+| Import LaTeX cold | 98.72 | 8.10 | 12.19x |
+| Import LaTeX cached | 3.41 | 2.39 | 1.43x |
+
+First-time Typst and SVG imports are slower than the old Python paths (12.66 vs
+5.42 ms for Typst cold, 2.81 vs 1.57 ms for SVG cold) because the Rust importer
+loads its embedded fonts and records on first use; cached imports are faster.
 
 ## Render a video
 

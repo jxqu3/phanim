@@ -3,8 +3,7 @@
 The Rust snapshot store owns canonical `data` and `uniforms` byte buffers and
 shares equal buffers between frames. Snapshot mobjects keep lightweight Python
 metadata shells whose `data`/`uniforms` are proxy objects pointing at those
-buffers. The Python reference path stays available with
-``PHANIM_ENGINE=python``.
+buffers.
 """
 
 from __future__ import annotations
@@ -26,19 +25,11 @@ if TYPE_CHECKING:
 def enabled() -> bool:
     from phanimlib import _engine
 
-    return (
-        _engine.subsystem_engine("timeline") == "rust"
-        and _engine.extension_available()
-    )
+    return _engine.extension_available()
 
 
 def _core():
-    if not enabled():
-        return None
-    try:
-        from phanimlib import _phanim
-    except ImportError:
-        return None
+    from phanimlib import _phanim
     return _phanim
 
 
