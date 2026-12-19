@@ -248,7 +248,7 @@ impl RustRenderer {
         draws: &Bound<'_, PyAny>,
         bundle: bool,
         together: bool,
-    ) -> PyResult<()> {
+    ) -> PyResult<Vec<String>> {
         let frame_slice = frame_uniforms.as_slice().map_err(|e| {
             PyValueError::new_err(format!("frame uniforms must be contiguous: {e}"))
         })?;

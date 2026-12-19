@@ -42,6 +42,7 @@ from phanimlib import (  # noqa: E402
 )
 from phanimlib._engine import subsystem_engine  # noqa: E402
 from phanimlib.camera.camera import FrameStream  # noqa: E402
+from phanimlib.renderer.texture import LayeredPixels  # noqa: E402
 from phanimlib.renderer.postprocess import (  # noqa: E402
     Bloom,
     ShaderPostProcessingEffect,
@@ -111,6 +112,23 @@ class CustomQuad(Mobject):
 
     def init_colors(self) -> None:
         pass
+
+
+class UniquePixels(LayeredPixels):
+    """Single-layer pixels drawn as an ordinary 2D image."""
+
+    def kind(self) -> str:
+        return "2d"
+
+
+class UniqueImage(ImageMobject):
+    """Image mobject holding pixels which are never shared or evicted with a key prefix."""
+
+    def init_texture(self, filename: str) -> UniquePixels:
+        self.image_path = str(filename)
+        self.image = Image.open(self.image_path)
+        pixels = np.asarray(self.image.convert("RGBA"), dtype=np.uint8)
+        return UniquePixels(pixels)
 
 
 def frame(camera: Camera, *mobjects: Mobject) -> np.ndarray:
@@ -275,6 +293,33 @@ class RustRendererTests(unittest.TestCase):
                 self.assertGreater(int(second[..., 1].mean()), int(second[..., 0].mean()))
             finally:
                 VideoSource.clear()
+
+    def test_unique_texture_is_reuploaded_after_eviction(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temporary:
+            image_path = Path(temporary) / "unique.png"
+            pixels = np.zeros((8, 8, 3), dtype=np.uint8)
+            pixels[..., 0] = 255
+            pixels[..., 1] = 80
+            pixels[..., 2] = 20
+            Image.fromarray(pixels).save(image_path)
+            camera = Camera(resolution=(64, 64))
+            picture = UniqueImage(str(image_path), height=2.5)
+            first = frame(camera, picture)
+            self.assertGreater(int(first[..., 0].max()), 100)
+            # Hide the mobject without removing it, so its drawing id is kept while
+            # the Rust renderer evicts its unique texture.
+            saved_points = picture.data.array.copy()
+            picture.resize_points(0)
+            blank = frame(camera, picture)
+            self.assertEqual(int(blank.max()), 0)
+            picture.set_data(saved_points)
+            second = frame(camera, picture)
+            self.assertGreater(int(second[..., 0].max()), 100)
+            ok, report = parity.frames_close(
+                first, second, max_tolerance=2 / 255.0
+            )
+            self.assertTrue(ok, f"re-shown unique texture changed: {report}")
+            picture.image.close()
 
     def test_bloom_and_shader_postprocessing(self):
         circle = Circle(radius=1.5, fill_color=WHITE, fill_opacity=1, stroke_width=0)

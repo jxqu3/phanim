@@ -206,8 +206,20 @@ impl ResourceStore {
         Ok(entry)
     }
 
-    pub fn remove_unused(&mut self, active_keys: &std::collections::HashSet<String>) {
-        self.textures
-            .retain(|key, _| active_keys.contains(key) || !key.starts_with("unique:"));
+    pub fn remove_unused(
+        &mut self,
+        active_keys: &std::collections::HashSet<String>,
+    ) -> Vec<String> {
+        let mut evicted: Vec<String> = self
+            .textures
+            .keys()
+            .filter(|key| !active_keys.contains(*key) && key.starts_with("unique:"))
+            .cloned()
+            .collect();
+        for key in &evicted {
+            self.textures.remove(key);
+        }
+        evicted.sort();
+        evicted
     }
 }

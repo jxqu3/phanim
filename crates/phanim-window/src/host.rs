@@ -369,6 +369,9 @@ impl ApplicationHandler<UserEvent> for App {
                 let _ = inner_size_writer;
                 if let Some(window) = &self.window {
                     let physical = window.inner_size();
+                    if let Some(presenter) = &mut self.presenter {
+                        presenter.resize(physical.width, physical.height);
+                    }
                     let logical = logical_size_from_physical(physical, scale_factor);
                     self.sync_model(logical, (physical.width, physical.height));
                     self.push_event(HostEvent::Resize {

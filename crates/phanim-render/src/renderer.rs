@@ -407,7 +407,7 @@ impl Renderer {
         Ok(())
     }
 
-    pub fn render_frame(&mut self, frame: &FrameInput) -> Result<(), String> {
+    pub fn render_frame(&mut self, frame: &FrameInput) -> Result<Vec<String>, String> {
         if frame.frame_uniforms.len() != FRAME_UNIFORM_SIZE {
             return Err(format!(
                 "frame uniforms have {} bytes, expected {FRAME_UNIFORM_SIZE}",
@@ -630,7 +630,21 @@ impl Renderer {
             state.texture_keys = keys;
             state.texture_versions = versions;
         }
-        self.resources.remove_unused(&active_texture_keys);
+        let evicted_textures = self.resources.remove_unused(&active_texture_keys);
+        if !evicted_textures.is_empty() {
+            for state in self.draws.values_mut() {
+                if state
+                    .texture_keys
+                    .iter()
+                    .any(|key| evicted_textures.contains(key))
+                {
+                    state.texture_signature.clear();
+                    state.own_bind_group = None;
+                    state.invalidated = true;
+                    any_invalidated = true;
+                }
+            }
+        }
 
         // Compare uniforms across adjacent claims only when claims may have moved.
         if regroup || created_draw {
@@ -967,7 +981,7 @@ impl Renderer {
         // Drop state for drawings no longer present.
         let active_inputs: HashSet<u64> = frame.draws.iter().map(|i| i.id).collect();
         self.draws.retain(|id, _| active_inputs.contains(id));
-        Ok(())
+        Ok(evicted_textures)
     }
 
     fn group_draws(&mut self, frame: &FrameInput, order: &[usize]) -> Result<(), String> {

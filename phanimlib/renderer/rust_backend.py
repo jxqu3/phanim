@@ -388,7 +388,7 @@ class RustEngineRenderer:
 
         width, height = camera.pixel_shape
         frame_uniforms = camera.gpu.frame_uniforms.bytes
-        self.native.render_frame(
+        evicted_textures = self.native.render_frame(
             int(width),
             int(height),
             int(camera.gpu.samples),
@@ -403,6 +403,8 @@ class RustEngineRenderer:
         # Commit only after the frame succeeded.
         self._sent_states = pending_states
         self._textures_sent.update(pending_textures)
+        for key in evicted_textures:
+            self._textures_sent.pop(key, None)
         if len(self._textures_sent) > 4096:
             active_keys = {
                 key

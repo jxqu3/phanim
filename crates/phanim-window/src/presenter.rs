@@ -218,7 +218,6 @@ impl Presenter for WgpuPresenter {
                 rgba.len()
             ));
         }
-        self.resize(width, height);
         self.ensure_frame_texture(width, height);
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo {

@@ -113,7 +113,7 @@ suite on three OSes, and the wheel matrix.
 uv run python -m unittest discover -s tests
 ```
 
-189 tests, about one to two minutes on a development machine; golden render and
+190 tests, about one to two minutes on a development machine; golden render and
 Rust renderer feature tests run only when a GPU adapter, recorded PNGs, and
 optional external tools (LaTeX) are present. Typst is built in. Sources:
 
@@ -245,7 +245,10 @@ When new behaviour that is important to keep in mind for future changes is intro
   `phanimlib/window.py` always uses `_phanim.RustWindow`; the legacy public
   `Window` methods stay as compatibility shims, and `Camera` sends finished RGBA
   bytes through `Window._show_rgba`. The old GLFW/rendercanvas path and the
-  Python `wgpu` dependency are removed. With the default `monitor_index: 0`,
+  Python `wgpu` dependency are removed. The swapchain size follows the window's
+  physical inner size (`Resized` and `ScaleFactorChanged`); presenting a frame
+  never resizes the swapchain, and `present.wgsl` scales the frame texture to
+  the surface. With the default `monitor_index: 0`,
   the window picks the monitor under the mouse cursor and falls back to the
   primary monitor; it is centered on that monitor in physical pixels. Wheel
   events use the old canvas sign convention (positive `dy` scrolls down), and
@@ -337,6 +340,11 @@ When new behaviour that is important to keep in mind for future changes is intro
   share one shader target and stage on the same mobject; applying a second one
   raises `ValueError`. Slot ownership is kept in `_shader_style_slots` and
   `_shader_style_owners` and is copied by `Mobject.copy` and `become`.
+- Unique (`unique:` prefixed) textures are evicted by the Rust renderer when absent
+  from a frame. `render_frame` returns the evicted keys, its draw states drop matching
+  texture bind-group signatures, and `RustEngineRenderer.draw` removes them from
+  `_textures_sent` so a re-shown mobject uploads its pixels again instead of binding a
+  blank texture.
 - `VideoSource._sources` is a weak-value cache keyed by path. A source closes its
   `av` container when no mobject holds it; `RustEngineRenderer.drop_images()`
   calls `VideoSource.clear()` with the texture caches so scene reload releases

@@ -185,13 +185,13 @@ A pass over the Rust crates (`crates/phanim-*`), the Python engine bridge
 **Files:** `phanimlib/renderer/rust_backend.py` (`_texture_inputs`, `_textures_sent`); `crates/phanim-render/src/renderer.rs` (`render_frame`); `crates/phanim-render/src/resources.rs` (`upload_texture`)
 **Problem:** `Renderer::render_frame` calls `self.resources.remove_unused(&active_texture_keys)` at the end of texture realization, dropping any texture absent from the current frame. However, `RustEngineRenderer._textures_sent` still retains `(version, width, height, layers)` for that key. When the textured mobject is later re-added or shown again (e.g. after being hidden or on a timeline seek) with the same version, `_texture_inputs` sees `last == signature` and passes `payload = None`. `ResourceStore::upload_texture` allocates a fresh zeroed GPU texture and never uploads pixels, rendering blank/black.
 **Fix:** Either return evicted texture keys from `render_frame` so Python removes them from `_textures_sent`, or retain textures in `ResourceStore` up to an LRU/memory budget rather than evicting on a single absent frame.
-**Complexity:** S. | **Severity:** 8/10.
+**Complexity:** S. | **Severity:** 8/10. **Status:** fixed — `ResourceStore::remove_unused` returns evicted keys, `Renderer::render_frame` clears affected texture bind-group state and returns the keys, and `RustEngineRenderer.draw` removes them from `_textures_sent` so the next frame uploads the pixels again.
 
 #### C-03 — Window swapchain configured to rendered frame size instead of window inner size
 **Files:** `crates/phanim-window/src/presenter.rs` (`WgpuPresenter::present_rgba`)
 **Problem:** `present_rgba(width, height, rgba)` calls `self.resize(width, height)` using the rendered frame's pixel dimensions (`camera.pixel_shape`) rather than the window's physical `inner_size()`. Whenever the camera's render resolution differs from the window's physical size (e.g. `at_output_resolution` or DPI scaling mismatch), the swapchain is reconfigured to the wrong dimensions, causing stretching or `Suboptimal`/`Outdated` surface errors.
 **Fix:** Remove `self.resize(width, height)` from `present_rgba`; keep swapchain resizing in `WindowEvent::Resized` and `ScaleFactorChanged`, and let `present.wgsl` sample `frame_texture` (`width x height`) onto the swapchain's actual size.
-**Complexity:** S. | **Severity:** 7/10.
+**Complexity:** S. | **Severity:** 7/10. **Status:** fixed — `present_rgba` no longer resizes the swapchain; the swapchain follows window `Resized` and `ScaleFactorChanged` events, and `present.wgsl` scales the rendered frame to the surface size.
 
 #### C-04 — Zero-division in `Window.pixel_coords_to_space_coords` when minimized
 **Files:** `phanimlib/window.py` (`Window.pixel_coords_to_space_coords`)
