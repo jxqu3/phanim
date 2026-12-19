@@ -22,18 +22,6 @@ None open.
 
 ## 2. Performance bottlenecks
 
-### P-01 — Colored pencil hatching is a Python loop of point-in-path tests
-**File:** `phanimlib/mobject/style.py`, `ColoredPencilStyle._make_hatches`
-**Problem:** for every hatch line it samples the span at `min(spacing * 0.45, 0.025)`
-units and calls `SkiaPath.contains` for each sample from a Python generator. For a shape a
-few units wide that is thousands of calls per path, and a text object has tens of paths,
-so applying the theme to text can take seconds. It is also the slowest part of
-`StyleShowcase`.
-**Fix:** build one coarse coverage mask with a few vectorized scanlines, or compute the
-inside intervals with the Bezier curves directly, instead of one Python call per sample.
-Also raise the sample step to about `spacing * 0.5` (the noise hides the coarseness).
-**Size:** M. | **Severity:** 6/10.
-
 ### P-02 — Every frame is compared against a full copy of the previous frame
 **File:** `phanimlib/scene/scene.py`, `SceneState.__init__` with
 `Mobject.looks_identical`; `phanimlib/scene/timeline.py`, `record_frame`
@@ -69,9 +57,9 @@ error from a generated shader with no line number to point at.
 
 ## Suggested order
 
-1. The frame-time work, measured first: P-03, P-04, P-05, P-06.
-2. P-01 and P-02 last: both are real, both are larger, and both change behaviour a user
-   can see (hatch density, snapshot granularity).
+1. The frame-time work, measured first: P-14's shared preview device.
+2. P-02 last: it is real, it is larger, and it changes behaviour a user can see
+   (snapshot granularity).
 
 ---
 

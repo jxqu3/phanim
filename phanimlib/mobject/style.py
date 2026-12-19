@@ -670,7 +670,6 @@ class ColoredPencilStyle(StyleModifier):
         mobject.add(outline)
 
     def _make_hatches(self, mobject: VMobject, color) -> VGroup:
-        fill_path = _convert_vmobject_to_skia_path(mobject)
         points = mobject.get_points()
         result = VGroup()
         if len(points) < 3:
@@ -703,23 +702,31 @@ class ColoredPencilStyle(StyleModifier):
             t_min, t_max = along_extents.min(), along_extents.max()
             count = int(np.ceil((normal_extents.max() - normal_extents.min()) / self.spacing)) + 1
             offsets = np.linspace(normal_extents.min(), normal_extents.max(), count)
-            sample_step = min(self.spacing * 0.45, 0.025)
+            offsets += rng.uniform(-self.spacing * 0.12, self.spacing * 0.12, count)
+            sample_step = self.spacing * 0.5
             samples_count = max(2, int(np.ceil((t_max - t_min) / sample_step)) + 1)
             along_samples = np.linspace(t_min, t_max, samples_count)
-            path_points: list[np.ndarray] = []
+            # Every hatch line is one scanline. Testing them all in a single
+            # call walks the path once instead of once per line.
+            scanlines = (
+                offsets[:, None, None] * normal
+                + along_samples[None, :, None] * direction
+            )
+            queries = np.ascontiguousarray(scanlines.reshape(-1, 2))
             from phanimlib._engine import geometry
 
-            for offset in offsets:
-                line_offset = offset + rng.uniform(-self.spacing * 0.12, self.spacing * 0.12)
-                samples = line_offset * normal + along_samples[:, None] * direction
-                inside = geometry.path_contains(points, samples)
-                if inside is None:
-                    inside = np.fromiter(
-                        (fill_path.contains((float(x), float(y))) for x, y in samples),
-                        dtype=bool,
-                        count=len(samples),
-                    )
-                transitions = np.diff(np.pad(inside.astype(np.int8), (1, 1)))
+            inside = geometry.path_contains(points, queries)
+            if inside is None:
+                fill_path = _convert_vmobject_to_skia_path(mobject)
+                inside = np.fromiter(
+                    (fill_path.contains((float(x), float(y))) for x, y in queries),
+                    dtype=bool,
+                    count=len(queries),
+                )
+            path_points: list[np.ndarray] = []
+            rows = np.asarray(inside, dtype=bool).reshape(count, samples_count)
+            for line_offset, row in zip(offsets, rows):
+                transitions = np.diff(np.pad(row.astype(np.int8), (1, 1)))
                 starts = np.flatnonzero(transitions == 1)
                 ends = np.flatnonzero(transitions == -1)
                 for start, end in zip(starts, ends):
@@ -729,7 +736,10 @@ class ColoredPencilStyle(StyleModifier):
                     # few points per stroke, instead of every sample, to keep
                     # vector geometry and timeline snapshots compact.
                     indices = np.linspace(start, end - 1, 5).round().astype(int)
-                    anchors = samples[indices].copy()
+                    anchors = (
+                        line_offset * normal
+                        + along_samples[indices, None] * direction
+                    )
                     noise = rng.normal(0, self.roughness * 0.7, len(anchors) - 2)
                     anchors[1:-1] += noise[:, None] * normal
                     stroke_points = [anchors[0]]
