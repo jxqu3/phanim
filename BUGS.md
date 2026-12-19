@@ -22,16 +22,20 @@ None open.
 
 ## 2. Performance bottlenecks
 
-### P-02 — Every frame is compared against a full copy of the previous frame
-**File:** `phanimlib/scene/scene.py`, `SceneState.__init__` with
-`Mobject.looks_identical`; `phanimlib/scene/timeline.py`, `record_frame`
-**Problem:** each recorded frame compares every point and uniform of every changed mobject
-(`np.array_equal` twice per family member) and then copies every mobject that differs. For
-a preview of a long, busy scene that is both the main per-frame CPU cost and the largest
-memory use: the timeline holds a copy of the scene per frame.
-**Fix:** record snapshots per segment or at a fixed stride (say every third frame) and
-interpolate on playback; or store only the mobjects that an animation touched. Either is
-a change to how `record_frame` is called, not to `SceneState` itself.
+### P-02 — Every recorded frame collects and re-interns the whole scene's buffers
+**File:** `phanimlib/scene/scene.py`, `SceneState`; `phanimlib/scene/timeline.py`,
+`record_frame`; `phanimlib/_engine/snapshot.py`, `init_state`
+**Problem:** each recorded frame walks every root's family, collects each member's data and
+uniform buffers and sends them through `snapshot_create`, which interns them by content; a
+moving scene creates new unique buffers every frame. Unchanged subtrees are already reused
+through `_subtree_can_reuse` (blob-id equality), so a frame is not a full copy of the scene,
+but memory still grows with the number of distinct frame states and the per-frame
+collection is the main CPU cost. (`np.array_equal` remains only in `looks_identical`, used
+by `n_changes`/undo, not by `record_frame`.)
+**Fix:** keep snapshots exact: skip re-capturing family members whose data/uniform version
+did not change (Rust already reuses equal blobs), and measure the frame cost first.
+Recording at a stride and interpolating, or storing only the mobjects an animation touched,
+changes exact seeking/playback and misses updaters, which may change anything.
 **Size:** L. | **Severity:** 6/10.
 
 ---
@@ -50,7 +54,7 @@ None open.
 **Problem:** the kind is a bare string on both sides ("2d", "2d-array"), mapped to WGSL and
 wgpu values in two places by hand. A new kind means editing both, and a typo is a compile
 error from a generated shader with no line number to point at.
-**Fix:** one enum with the type name and the wgpu dimension on it.
+**Fix:** make one serialized kind table the single source of truth for both sides (Rust already parses the kind string for the WGSL type and wgpu view dimension; Python should read the same table), so a new kind is added once. A Python-only enum leaves the cross-language table to agree by hand.
 **Size:** S. | **Severity:** 3/10.
 
 ---
@@ -131,8 +135,11 @@ directly.
 `setattr(self, "parents", None)` reaches the proxy branch `existing[:] = list(None)`, raising
 `TypeError`. Every `Mobject.deepcopy()`, `copy(deep=True)`, `save_state(use_deepcopy=True)`
 and `serialize()` fails.
-**Fix:** treat `_TreeProxy` like a list when choosing the null value, or stash/restore through
-`object.__setattr__`/the engine rather than the proxy path.
+**Fix:** stash through `object.__setattr__` (with a plain `[]` placeholder for `parents`) and
+restore the proxy from the stash, so the engine links are never touched. Treating
+`_TreeProxy` like a list only avoids the `TypeError`: the slice assignment still reaches
+`storage_set_parents` and clears the real parent links, which the stash restore does not put
+back.
 **Size:** S. | **Severity:** 6/10.
 
 #### B-23 — A degenerate SVG arc appends an odd number of points and breaks the quadratic invariant
@@ -163,8 +170,10 @@ drawn with the leader's uniform offset, so merged members get the leader's color
 `-q` are the same rotation, so a plain float lerp spins the long way and can pass through
 the zero quaternion, where `Rotation.from_quat` raises. This hits `camera_follow`,
 `go_to_zone`/`add_slide` and `frame.animate.reorient`.
-**Fix:** override `CameraFrame.interpolate` to sign-align and slerp the orientation (sign
-canonicalisation is a smaller stopgap).
+**Fix:** override `CameraFrame.interpolate` to sign-align (flip when the dot product is
+negative) and slerp the orientation. Sign canonicalisation is not a stopgap: a `w >= 0` rule
+leaves a 180° rotation (`w == 0`) antipodal, and even dot-product alignment only avoids the
+zero quaternion while keeping non-uniform angular speed.
 **Size:** M. | **Severity:** 6/10.
 
 #### B-26 — Lowering accepts column-matrix arithmetic the Rust evaluator rejects
@@ -184,8 +193,11 @@ reject shapes it cannot evaluate so `try_lower_function` returns `None`.
 writes the snapshot's child order back into the live tree. `_trim_submobjects_to_match`
 only truncates or appends, so after a reorder (`reverse`, `sort`, `shuffle`) seeking back
 cross-assigns each child's data. The docstring promises identical submobjects.
-**Fix:** reorder the live child list to the shell's order before pairing, or carry identity
-information in the snapshot.
+**Fix:** carry identity information in the snapshot (a stable per-node id, or a weak
+reference to the live node the shell was captured from) and match children by it during
+restore. Reordering the live child list to the shell's order cannot work on its own: the
+live list has already been permuted and the shell stores no inverse permutation, so the
+reorder is undefined.
 **Size:** M. | **Severity:** 5/10.
 
 #### B-28 — `TexturedSurface` discards its `uv_surface`'s ranges and closed axes
@@ -245,8 +257,9 @@ changed (the pattern `ImplicitSurface` already uses).
 `_arrow_visible` and `_buffers` are shared. `refresh()` only re-lists `_line_slots` when the
 lengths differ, which they do not after a copy, so the copy sends the original's handles and
 the Rust update writes the original's buffers; `_arrow_visible` is mutated in place.
-**Fix:** re-list the slots unconditionally in `refresh()`, or copy these lists in
-`FieldLines.copy()`.
+**Fix:** copy or re-list the mutable per-line state (`_line_slots`, `_arrow_slots`,
+`_arrow_visible`) in `FieldLines.copy()` or unconditionally in `refresh()`. Leave `_buffers`
+shared: the dict exists on purpose so timeline copies do not copy the scratch arrays.
 **Size:** S. | **Severity:** 5/10.
 
 #### B-34 — `LayeredPixels.copy` drops `version`, so a restored texture can be skipped as uploaded
@@ -364,7 +377,7 @@ buffer exists.
 #### B-46 — Copying a group drops its children's `fill_group`
 **Files:** `phanimlib/mobject/types/vectorized_mobject.py:207-224`
 **Problem:** Children are copied recursively first. In a child's own copy its `fill_group` points at the parent group, which is not in the child's family, so the mapping lookup returns `None` and the reference is erased. The parent then only remaps copies that still have a `fill_group`, so a copied `Text`/`VGroup` loses its fill batching.
-**Fix:** remap `fill_group` for the whole copied family after the tree is built, keeping unresolved references until then.
+**Fix:** remap `fill_group` for the whole copied family after the tree is built, keeping unresolved references until then, and clear any reference that still resolves outside the finished family (a standalone child copy would otherwise point at a group it is not part of).
 **Size:** S. | **Severity:** 3/10.
 
 #### B-47 — `expand_uses` silently drops a `<use>` transform when inlining Typst glyphs
@@ -418,7 +431,7 @@ buffer exists.
 #### B-55 — Adding a start tip to an object that already has an end tip moves the end outward
 **Files:** `phanimlib/mobject/geometry.py:116-129`, `:188-198`
 **Problem:** `reset_endpoints_based_on_tip(at_start=True)` takes `end = self.get_end()`, which is tip-aware and returns the existing end tip's start; the line is then scaled to that point and the end tip is carried one tip length farther out. `CurvedDoubleArrow` is exactly this sequence and is asymmetric.
-**Fix:** reset against the raw underlying endpoint (`VMobject.get_end`) or the other tip's base.
+**Fix:** exclude the existing tip from the reset: detach it, run `put_start_and_end_on` on the base path against the raw underlying endpoint, then re-add and re-position the tip. Reading `VMobject.get_end` alone is not enough, because `put_start_and_end_on` transforms the whole family, tip included, so the end tip still moves.
 **Size:** S. | **Severity:** 3/10.
 
 #### B-56 — `Slider` crashes with its default `var_name=None`
@@ -585,7 +598,7 @@ buffer exists.
 #### S-19 — Style decorations can never be removed once their style object is collected
 **Files:** `phanimlib/mobject/style.py:137-148`
 **Problem:** Decorations hold only a weak reference to their owning style, and `_remove_decorations` removes a child only when that weakref still resolves to the current style. A temporary style (`CartoonStyle(width=3).apply(square)`) dies immediately, and a later style with a different identity can never remove its outline/hatch, so decorations accumulate permanently.
-**Fix:** give decorations a stable owner token (or a strong reference the cyclic GC can collect) so stale ones can be cleaned up.
+**Fix:** record the owner's identity on the decoration instead of relying on a live weakref, and have `_remove_decorations` drop decorations of the same style class whose recorded identity differs from the current one, plus any whose owner is gone; an explicit `detach()` covers the rest. A stable token alone only helps when the identities match, and a strong reference only keeps the old style alive.
 **Size:** S. | **Severity:** 3/10.
 
 #### S-20 — `boxes_are_disjoint`'s Rust sweep is unreachable from its only production caller
