@@ -11,7 +11,7 @@ workspace = true
 
 [dependencies]
 pollster = "1.0.3"
-wgpu = { version = "31.0.1", default-features = false, features = ["std", "vulkan", "dx12", "gles", "wgsl"] }
+wgpu = { version = "31.0.1", default-features = false, features = ["std", "vulkan", "dx12", "gles", "wgsl", "metal"] }
 winit = "0.30"
 
 [target.'cfg(windows)'.dependencies]
