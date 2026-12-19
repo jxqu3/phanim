@@ -1,5 +1,7 @@
 //! PyO3 wrapper for `phanim-expr` programs.
 
+use std::sync::Arc;
+
 use numpy::{PyReadonlyArray1, PyReadonlyArray2};
 use phanim_core::error::CoreError;
 use phanim_expr::ExprProgram as CoreProgram;
@@ -9,7 +11,7 @@ use crate::bridge::{array1_from_vec, catch_string, detach_core, vec_from_array1,
 
 #[pyclass]
 pub struct ExprProgram {
-    pub(crate) program: CoreProgram,
+    pub(crate) program: Arc<CoreProgram>,
 }
 
 #[pymethods]
@@ -17,7 +19,9 @@ impl ExprProgram {
     #[new]
     fn new(source: &str) -> PyResult<Self> {
         let program = catch_string(|| CoreProgram::from_json(source))?;
-        Ok(Self { program })
+        Ok(Self {
+            program: Arc::new(program),
+        })
     }
 
     fn param_names(&self) -> Vec<String> {

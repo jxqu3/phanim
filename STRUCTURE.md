@@ -58,7 +58,7 @@ surfaces inside `construct()` can briefly delay preview generation.
 | `Cargo.toml` | Rust workspace manifest with shared package settings and lints. |
 | `Cargo.lock` | Exact Rust dependency versions. Commit it. |
 | `rust-toolchain.toml` | Pinned Rust toolchain (1.97.1) with rustfmt and clippy. |
-| `crates/` | Rust crates: `phanim-core` (`math`, `bezier`, `color`, `geometry`, `layout`, `snapshot`, `storage`, `error` plus field-line solvers and marching cubes), `phanim-expr` (expression IR evaluator), `phanim-import` (Typst/LaTeX compilation and SVG parsing), `phanim-render` (wgpu renderer, materials, shared buffers, surfaces, targets, post-processing and readback), `phanim-window` (winit window host, pure position/input/model logic and wgpu present pass), and `phanim-python` (PyO3 bindings for `phanimlib._phanim`, including `storage.rs`, with shared error/panic/NumPy bridge helpers in `bridge.rs`). |
+| `crates/` | Rust crates: `phanim-core` (`math`, `bezier`, `color`, `geometry`, `layout`, `snapshot`, `storage`, `error` plus rayon-parallel field-line solvers with reusable scan workspace and marching cubes), `phanim-expr` (expression IR evaluator with a flat-bytecode fast vector-field path), `phanim-import` (Typst/LaTeX compilation and SVG parsing), `phanim-render` (wgpu renderer, materials, shared buffers, surfaces, targets, post-processing, cached readback staging and generation-tracked texture signatures), `phanim-window` (winit window host, pure position/input/model logic and wgpu present pass with a cached frame bind group), and `phanim-python` (PyO3 bindings for `phanimlib._phanim`, including `storage.rs`, with shared error/panic/NumPy bridge helpers in `bridge.rs`). |
 | `benchmarks/` | Benchmark scripts, the pre-rewrite `baseline_python.json`, and `final_rust.json` results for the Rust engine. |
 | `LICENSE.md` | Project license. |
 | `logo/` | Logo-generation script and logo images used by project materials. |
@@ -83,7 +83,7 @@ surfaces inside `construct()` can briefly delay preview generation.
 | `phanimlib/typing.py` | Shared type aliases for arrays, colors, selectors, and other engine types. |
 | `phanimlib/_engine/__init__.py` | Diagnostic capability flags, `core_enabled()`, `engine_info()`, and extension version lookup. All subsystems resolve to Rust; the old `PHANIM_ENGINE` selector is ignored. |
 | `phanimlib/_engine/expr.py` | Lowers supported Python field functions into the Rust expression IR, with dynamic binding thunks and callback fallback. |
-| `phanimlib/_engine/field_lines.py` | Configures `FieldLinesState` and converts Rust trace arrays back to NumPy paths and magnitudes. |
+| `phanimlib/_engine/field_lines.py` | Configures `FieldLinesState`, converts Rust trace arrays back to NumPy paths and magnitudes, and runs the fused compiled bidirectional trace. |
 | `phanimlib/_engine/geometry.py` | Wrappers for the Rust vectorized geometry kernels (affine transforms, bounds, f32 blending, interpolation, corner handles and path containment), with `None` fallback to Python. |
 | `phanimlib/_engine/import_engine.py` | Wrappers for the Rust Typst/LaTeX/SVG import pipeline: compiled documents/SVGs, structured shape records, raw path cache, SVG simplification and TeX template parsing. |
 | `phanimlib/_engine/layout.py` | Builds structured-array layout descriptors from NumPy dtypes and generates WGSL data-layout constants and uniform-block members through `LayoutSpec` when Rust is enabled. |
@@ -119,7 +119,7 @@ that animations and updaters can change.
 | `mobject/numbers.py` | Decimal/integer number mobjects and numeric formatting. |
 | `mobject/matrix.py` | Matrix layouts and matrix-specific mobjects. |
 | `mobject/probability.py` | Probability diagrams, sample spaces, and charts. |
-| `mobject/vector_field.py` | Vector fields, streamlines, and numerical flow helpers. |
+| `mobject/vector_field.py` | Vector fields, streamlines, batched `FieldLines` line/arrow drawing and refresh, and numerical flow helpers. |
 | `mobject/value_tracker.py` | Scalar, complex, and exponential value trackers for animated values. |
 | `mobject/mobject_update_utils.py` | Convenience functions that attach or manage mobject updaters. |
 | `mobject/changing.py` | Dynamic boundaries and traced paths. |
@@ -274,7 +274,7 @@ with the Python-side bind groups.
 | `tests/test_sounds.py` | Sound utility and playback checks. |
 | `tests/test_space_ops.py` | 3D and vector math checks. |
 | `tests/test_coordinate_systems.py` | Coordinate-system behavior checks. |
-| `tests/test_field_lines.py` | `FieldLines` integration, bounds, determinism and style checks. |
+| `tests/test_field_lines.py` | `FieldLines` integration, bounds, determinism, batching/draw-count, callback refresh and style checks. |
 | `tests/test_camera_keyframes.py` | Camera keyframe track: holds, interpolation, angle wrapping and unused channels. |
 | `tests/test_camera_follow.py` | `Scene.camera_follow`: approach animation, distance, following, stopping, and timeline restore. |
 | `tests/test_implicit_surface.py` | `ImplicitSurface` Rust mesh extraction, winding, watertightness, level changes, empty fields, and mesh cache. |

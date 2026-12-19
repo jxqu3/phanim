@@ -4,7 +4,21 @@
 //! JSON IR parsed here. Evaluation is deterministic `f64` math and mirrors
 //! NumPy broadcasting for scalars and one-dimensional row vectors.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+
 use serde_json::Value as Json;
+
+const MAX_COLUMNS: usize = 4;
+
+thread_local! {
+    static FAST_SCRATCH: RefCell<FastScratch> = const {
+        RefCell::new(FastScratch {
+            arena: Vec::new(),
+            values: Vec::new(),
+        })
+    };
+}
 
 /// A batch value. Element-wise operations broadcast scalars to vectors.
 #[derive(Clone, Debug, PartialEq)]
@@ -49,7 +63,7 @@ impl Value {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 enum BinKind {
     Add,
     Sub,
@@ -65,7 +79,7 @@ enum BinKind {
     Ne,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 enum UnKind {
     Neg,
     Pos,
@@ -507,6 +521,838 @@ fn evaluate_call(name: &str, args: &[Value]) -> Result<Value, String> {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+enum FastCall {
+    Unary(fn(f64) -> f64),
+    Binary(fn(f64, f64) -> f64),
+    Hypot,
+    Clip,
+}
+
+impl FastCall {
+    fn from_name(name: &str) -> Option<Self> {
+        let unary = |f: fn(f64) -> f64| Some(Self::Unary(f));
+        let binary = |f: fn(f64, f64) -> f64| Some(Self::Binary(f));
+        match name {
+            "sin" => unary(f64::sin),
+            "cos" => unary(f64::cos),
+            "tan" => unary(f64::tan),
+            "asin" | "arcsin" => unary(f64::asin),
+            "acos" | "arccos" => unary(f64::acos),
+            "atan" | "arctan" => unary(f64::atan),
+            "sinh" => unary(f64::sinh),
+            "cosh" => unary(f64::cosh),
+            "tanh" => unary(f64::tanh),
+            "exp" => unary(f64::exp),
+            "log" | "ln" => unary(f64::ln),
+            "log10" => unary(f64::log10),
+            "sqrt" => unary(f64::sqrt),
+            "abs" | "fabs" => unary(f64::abs),
+            "floor" => unary(f64::floor),
+            "ceil" => unary(f64::ceil),
+            "square" => unary(|v| v * v),
+            "sign" => unary(|v| {
+                if v > 0.0 {
+                    1.0
+                } else if v < 0.0 {
+                    -1.0
+                } else {
+                    0.0
+                }
+            }),
+            "radians" | "deg2rad" => unary(|v| v.to_radians()),
+            "degrees" | "rad2deg" => unary(|v| v.to_degrees()),
+            "hypot" => Some(Self::Hypot),
+            "atan2" | "arctan2" => binary(f64::atan2),
+            "power" => binary(|a, b| a.powf(b)),
+            "minimum" => binary(f64::min),
+            "maximum" => binary(f64::max),
+            "clip" => Some(Self::Clip),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+enum FastExpr {
+    Const(f64),
+    Binding(usize),
+    Var(usize),
+    Column {
+        source: Option<Box<FastExpr>>,
+        slot: Option<usize>,
+        index: usize,
+    },
+    Stack(Vec<FastExpr>),
+    Bin {
+        kind: BinKind,
+        a: Box<FastExpr>,
+        b: Box<FastExpr>,
+    },
+    Un {
+        kind: UnKind,
+        a: Box<FastExpr>,
+    },
+    Bool {
+        and: bool,
+        a: Box<FastExpr>,
+        b: Box<FastExpr>,
+    },
+    Where {
+        cond: Box<FastExpr>,
+        yes: Box<FastExpr>,
+        no: Box<FastExpr>,
+    },
+    Call {
+        call: FastCall,
+        args: Vec<FastExpr>,
+    },
+}
+
+fn parse_bin_kind(kind: &str) -> Option<BinKind> {
+    Some(match kind {
+        "+" => BinKind::Add,
+        "-" => BinKind::Sub,
+        "*" => BinKind::Mul,
+        "/" => BinKind::Div,
+        "**" => BinKind::Pow,
+        "%" => BinKind::Mod,
+        "<" => BinKind::Lt,
+        "<=" => BinKind::Le,
+        ">" => BinKind::Gt,
+        ">=" => BinKind::Ge,
+        "==" => BinKind::Eq,
+        "!=" => BinKind::Ne,
+        _ => return None,
+    })
+}
+
+fn compile_fast(expr: &Expr, names: &HashMap<String, usize>) -> Option<FastExpr> {
+    match expr.op.as_str() {
+        "const" => Some(FastExpr::Const(expr.value)),
+        "var" => names.get(&expr.name).copied().map(FastExpr::Var),
+        "binding" => Some(FastExpr::Binding(expr.index)),
+        "column" => {
+            if let Some(operand) = &expr.a {
+                if operand.op == "var" {
+                    let slot = names.get(&operand.name).copied()?;
+                    Some(FastExpr::Column {
+                        source: None,
+                        slot: Some(slot),
+                        index: expr.index,
+                    })
+                } else {
+                    Some(FastExpr::Column {
+                        source: Some(Box::new(compile_fast(operand, names)?)),
+                        slot: None,
+                        index: expr.index,
+                    })
+                }
+            } else {
+                let slot = names.get(&expr.name).copied()?;
+                Some(FastExpr::Column {
+                    source: None,
+                    slot: Some(slot),
+                    index: expr.index,
+                })
+            }
+        }
+        "stack" => {
+            let mut args = Vec::with_capacity(expr.args.len());
+            for arg in &expr.args {
+                args.push(compile_fast(arg, names)?);
+            }
+            Some(FastExpr::Stack(args))
+        }
+        "bin" => Some(FastExpr::Bin {
+            kind: parse_bin_kind(&expr.kind)?,
+            a: Box::new(compile_fast(expr.a.as_deref()?, names)?),
+            b: Box::new(compile_fast(expr.b.as_deref()?, names)?),
+        }),
+        "un" => Some(FastExpr::Un {
+            kind: match expr.kind.as_str() {
+                "-" => UnKind::Neg,
+                "+" => UnKind::Pos,
+                "not" => UnKind::Not,
+                _ => return None,
+            },
+            a: Box::new(compile_fast(expr.a.as_deref()?, names)?),
+        }),
+        "bool" => Some(FastExpr::Bool {
+            and: match expr.kind.as_str() {
+                "and" => true,
+                "or" => false,
+                _ => return None,
+            },
+            a: Box::new(compile_fast(expr.a.as_deref()?, names)?),
+            b: Box::new(compile_fast(expr.b.as_deref()?, names)?),
+        }),
+        "where" => Some(FastExpr::Where {
+            cond: Box::new(compile_fast(expr.a.as_deref()?, names)?),
+            yes: Box::new(compile_fast(expr.b.as_deref()?, names)?),
+            no: Box::new(compile_fast(expr.c.as_deref()?, names)?),
+        }),
+        "call" => {
+            let call = FastCall::from_name(&expr.name)?;
+            let mut args = Vec::with_capacity(expr.args.len());
+            for arg in &expr.args {
+                args.push(compile_fast(arg, names)?);
+            }
+            Some(FastExpr::Call { call, args })
+        }
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum FlatOperand {
+    Slot(usize),
+    Const(f64),
+    Binding(usize),
+}
+
+#[derive(Clone, Debug)]
+enum FlatOp {
+    Set {
+        dest: usize,
+        source: FlatOperand,
+    },
+    Column {
+        dest: usize,
+        source: FlatOperand,
+        index: usize,
+    },
+    Stack {
+        dest: usize,
+        args: [FlatOperand; MAX_COLUMNS],
+        len: usize,
+    },
+    Bin {
+        dest: usize,
+        kind: BinKind,
+        a: FlatOperand,
+        b: FlatOperand,
+    },
+    Un {
+        dest: usize,
+        kind: UnKind,
+        a: FlatOperand,
+    },
+    Cube {
+        dest: usize,
+        a: FlatOperand,
+    },
+    Bool {
+        dest: usize,
+        and: bool,
+        a: FlatOperand,
+        b: FlatOperand,
+    },
+    Where {
+        dest: usize,
+        cond: FlatOperand,
+        yes: FlatOperand,
+        no: FlatOperand,
+    },
+    Call {
+        dest: usize,
+        call: FastCall,
+        args: [FlatOperand; 3],
+        len: usize,
+    },
+}
+
+struct FastBuilder {
+    ops: Vec<FlatOp>,
+    next_slot: usize,
+}
+
+impl FastBuilder {
+    fn temp(&mut self) -> usize {
+        let slot = self.next_slot;
+        self.next_slot += 1;
+        slot
+    }
+
+    fn dest(&mut self, target: Option<usize>) -> usize {
+        target.unwrap_or_else(|| self.temp())
+    }
+
+    fn flatten(&mut self, expr: &FastExpr, target: Option<usize>) -> Option<FlatOperand> {
+        match expr {
+            FastExpr::Const(value) => {
+                let source = FlatOperand::Const(*value);
+                if let Some(dest) = target {
+                    self.ops.push(FlatOp::Set { dest, source });
+                    Some(FlatOperand::Slot(dest))
+                } else {
+                    Some(source)
+                }
+            }
+            FastExpr::Binding(index) => {
+                let source = FlatOperand::Binding(*index);
+                if let Some(dest) = target {
+                    self.ops.push(FlatOp::Set { dest, source });
+                    Some(FlatOperand::Slot(dest))
+                } else {
+                    Some(source)
+                }
+            }
+            FastExpr::Var(slot) => {
+                let source = FlatOperand::Slot(*slot);
+                if let Some(dest) = target {
+                    self.ops.push(FlatOp::Set { dest, source });
+                    Some(FlatOperand::Slot(dest))
+                } else {
+                    Some(source)
+                }
+            }
+            FastExpr::Column {
+                source,
+                slot,
+                index,
+            } => {
+                let source = match source {
+                    Some(operand) => self.flatten(operand, None)?,
+                    None => FlatOperand::Slot((*slot)?),
+                };
+                let dest = self.dest(target);
+                self.ops.push(FlatOp::Column {
+                    dest,
+                    source,
+                    index: *index,
+                });
+                Some(FlatOperand::Slot(dest))
+            }
+            FastExpr::Stack(args) => {
+                if args.is_empty() || args.len() > MAX_COLUMNS {
+                    return None;
+                }
+                let mut operands = [FlatOperand::Const(0.0); MAX_COLUMNS];
+                for (i, arg) in args.iter().enumerate() {
+                    operands[i] = self.flatten(arg, None)?;
+                }
+                let dest = self.dest(target);
+                self.ops.push(FlatOp::Stack {
+                    dest,
+                    args: operands,
+                    len: args.len(),
+                });
+                Some(FlatOperand::Slot(dest))
+            }
+            FastExpr::Bin { kind, a, b } => {
+                if matches!(*kind, BinKind::Pow)
+                    && matches!(b.as_ref(), FastExpr::Const(value) if *value == 3.0)
+                {
+                    let a = self.flatten(a, None)?;
+                    let dest = self.dest(target);
+                    self.ops.push(FlatOp::Cube { dest, a });
+                    return Some(FlatOperand::Slot(dest));
+                }
+                let a = self.flatten(a, None)?;
+                let b = self.flatten(b, None)?;
+                let dest = self.dest(target);
+                self.ops.push(FlatOp::Bin {
+                    dest,
+                    kind: *kind,
+                    a,
+                    b,
+                });
+                Some(FlatOperand::Slot(dest))
+            }
+            FastExpr::Un { kind, a } => {
+                let a = self.flatten(a, None)?;
+                let dest = self.dest(target);
+                self.ops.push(FlatOp::Un {
+                    dest,
+                    kind: *kind,
+                    a,
+                });
+                Some(FlatOperand::Slot(dest))
+            }
+            FastExpr::Bool { and, a, b } => {
+                let a = self.flatten(a, None)?;
+                let b = self.flatten(b, None)?;
+                let dest = self.dest(target);
+                self.ops.push(FlatOp::Bool {
+                    dest,
+                    and: *and,
+                    a,
+                    b,
+                });
+                Some(FlatOperand::Slot(dest))
+            }
+            FastExpr::Where { cond, yes, no } => {
+                let cond = self.flatten(cond, None)?;
+                let yes = self.flatten(yes, None)?;
+                let no = self.flatten(no, None)?;
+                let dest = self.dest(target);
+                self.ops.push(FlatOp::Where {
+                    dest,
+                    cond,
+                    yes,
+                    no,
+                });
+                Some(FlatOperand::Slot(dest))
+            }
+            FastExpr::Call { call, args } => {
+                if args.len() > 3 {
+                    return None;
+                }
+                let mut operands = [FlatOperand::Const(0.0); 3];
+                for (i, arg) in args.iter().enumerate() {
+                    operands[i] = self.flatten(arg, None)?;
+                }
+                let dest = self.dest(target);
+                self.ops.push(FlatOp::Call {
+                    dest,
+                    call: *call,
+                    args: operands,
+                    len: args.len(),
+                });
+                Some(FlatOperand::Slot(dest))
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct FlatProgram {
+    ops: Vec<FlatOp>,
+    result: FlatOperand,
+    slots: usize,
+}
+
+#[derive(Clone, Debug)]
+struct FastVectorField {
+    flat: FlatProgram,
+}
+
+impl FastVectorField {
+    fn compile(params: &[String], locals: &[(String, Expr)], result: &Expr) -> Option<Self> {
+        if params.len() != 1 {
+            return None;
+        }
+        let mut names: HashMap<String, usize> = HashMap::new();
+        let mut slots = 0;
+        for name in params {
+            names.insert(name.clone(), slots);
+            slots += 1;
+        }
+        let mut compiled = Vec::with_capacity(locals.len());
+        for (name, expr) in locals {
+            compiled.push(compile_fast(expr, &names)?);
+            names.insert(name.clone(), slots);
+            slots += 1;
+        }
+        let result = compile_fast(result, &names)?;
+        let mut builder = FastBuilder {
+            ops: Vec::new(),
+            next_slot: 1 + compiled.len(),
+        };
+        for (i, expr) in compiled.iter().enumerate() {
+            builder.flatten(expr, Some(1 + i))?;
+        }
+        let result = builder.flatten(&result, None)?;
+        Some(Self {
+            flat: FlatProgram {
+                ops: builder.ops,
+                result,
+                slots: builder.next_slot,
+            },
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum FastVal {
+    Scalar(f64),
+    Vector {
+        off: usize,
+        len: usize,
+    },
+    Columns {
+        cols: [(usize, usize); MAX_COLUMNS],
+        len: usize,
+    },
+}
+
+impl FastVal {
+    fn len(&self) -> Option<usize> {
+        match self {
+            FastVal::Scalar(_) => None,
+            FastVal::Vector { len, .. } => Some(*len),
+            FastVal::Columns { cols, len } => {
+                if *len == 0 {
+                    None
+                } else {
+                    Some(cols[0].1)
+                }
+            }
+        }
+    }
+
+    fn at(&self, arena: &[f64], row: usize) -> f64 {
+        match self {
+            FastVal::Scalar(value) => *value,
+            FastVal::Vector { off, .. } => arena[*off + row],
+            FastVal::Columns { .. } => unreachable!("columns are not element-wise values"),
+        }
+    }
+}
+
+struct FastScratch {
+    arena: Vec<f64>,
+    values: Vec<FastVal>,
+}
+
+struct FastContext<'a> {
+    arena: &'a mut Vec<f64>,
+}
+
+impl FastContext<'_> {
+    fn push_vector(&mut self, len: usize, mut write: impl FnMut(&[f64], usize) -> f64) -> FastVal {
+        let off = self.arena.len();
+        self.arena.reserve(len);
+        for row in 0..len {
+            let value = write(self.arena, row);
+            self.arena.push(value);
+        }
+        FastVal::Vector { off, len }
+    }
+
+    fn push_constant(&mut self, value: f64, len: usize) -> FastVal {
+        let off = self.arena.len();
+        self.arena.resize(off + len, value);
+        FastVal::Vector { off, len }
+    }
+
+    fn push_unary<F: Fn(f64) -> f64>(&mut self, value: FastVal, op: F) -> Option<FastVal> {
+        match value {
+            FastVal::Scalar(v) => Some(FastVal::Scalar(op(v))),
+            FastVal::Vector { off, len } => {
+                let start = self.arena.len();
+                self.arena.resize(start + len, 0.0);
+                let (old, new) = self.arena.split_at_mut(start);
+                let source = &old[off..off + len];
+                for (dst, &v) in new.iter_mut().zip(source.iter()) {
+                    *dst = op(v);
+                }
+                Some(FastVal::Vector { off: start, len })
+            }
+            FastVal::Columns { .. } => None,
+        }
+    }
+
+    fn push_binary<F: Fn(f64, f64) -> f64>(
+        &mut self,
+        left: FastVal,
+        right: FastVal,
+        op: F,
+    ) -> Option<FastVal> {
+        match (left, right) {
+            (FastVal::Scalar(x), FastVal::Scalar(y)) => Some(FastVal::Scalar(op(x, y))),
+            (FastVal::Vector { off: a, len }, FastVal::Scalar(y)) => {
+                let start = self.arena.len();
+                self.arena.resize(start + len, 0.0);
+                let (old, new) = self.arena.split_at_mut(start);
+                let source = &old[a..a + len];
+                for (dst, &x) in new.iter_mut().zip(source.iter()) {
+                    *dst = op(x, y);
+                }
+                Some(FastVal::Vector { off: start, len })
+            }
+            (FastVal::Scalar(x), FastVal::Vector { off: b, len }) => {
+                let start = self.arena.len();
+                self.arena.resize(start + len, 0.0);
+                let (old, new) = self.arena.split_at_mut(start);
+                let source = &old[b..b + len];
+                for (dst, &y) in new.iter_mut().zip(source.iter()) {
+                    *dst = op(x, y);
+                }
+                Some(FastVal::Vector { off: start, len })
+            }
+            (
+                FastVal::Vector {
+                    off: a,
+                    len: left_len,
+                },
+                FastVal::Vector {
+                    off: b,
+                    len: right_len,
+                },
+            ) if left_len == right_len => {
+                let len = left_len;
+                let start = self.arena.len();
+                self.arena.resize(start + len, 0.0);
+                let (old, new) = self.arena.split_at_mut(start);
+                let left_slice = &old[a..a + len];
+                let right_slice = &old[b..b + len];
+                for ((dst, &x), &y) in new
+                    .iter_mut()
+                    .zip(left_slice.iter())
+                    .zip(right_slice.iter())
+                {
+                    *dst = op(x, y);
+                }
+                Some(FastVal::Vector { off: start, len })
+            }
+            _ => None,
+        }
+    }
+
+    fn push_bool(&mut self, left: FastVal, right: FastVal, and: bool) -> Option<FastVal> {
+        let combine = move |x: f64, y: f64| {
+            let tx = x != 0.0;
+            let ty = y != 0.0;
+            f64::from(if and { tx && ty } else { tx || ty })
+        };
+        self.push_binary(left, right, combine)
+    }
+
+    fn push_where(&mut self, cond: FastVal, yes: FastVal, no: FastVal) -> Option<FastVal> {
+        if matches!(cond, FastVal::Columns { .. })
+            || matches!(yes, FastVal::Columns { .. })
+            || matches!(no, FastVal::Columns { .. })
+        {
+            return None;
+        }
+        let Some(len) = Self::vector_len(&[&cond, &yes, &no]) else {
+            return match (cond, yes, no) {
+                (FastVal::Scalar(c), FastVal::Scalar(y), FastVal::Scalar(z)) => {
+                    Some(FastVal::Scalar(if c != 0.0 { y } else { z }))
+                }
+                _ => None,
+            };
+        };
+        Some(self.push_vector(len, |arena, row| {
+            if cond.at(arena, row) != 0.0 {
+                yes.at(arena, row)
+            } else {
+                no.at(arena, row)
+            }
+        }))
+    }
+
+    fn push_clip(&mut self, a: FastVal, low: FastVal, high: FastVal) -> Option<FastVal> {
+        if matches!(a, FastVal::Columns { .. })
+            || matches!(low, FastVal::Columns { .. })
+            || matches!(high, FastVal::Columns { .. })
+        {
+            return None;
+        }
+        let clip = |a: f64, low: f64, high: f64| {
+            let raised = if a < low { low } else { a };
+            if raised > high { high } else { raised }
+        };
+        let Some(len) = Self::vector_len(&[&a, &low, &high]) else {
+            return match (a, low, high) {
+                (FastVal::Scalar(a), FastVal::Scalar(low), FastVal::Scalar(high)) => {
+                    Some(FastVal::Scalar(clip(a, low, high)))
+                }
+                _ => None,
+            };
+        };
+        Some(self.push_vector(len, |arena, row| {
+            clip(a.at(arena, row), low.at(arena, row), high.at(arena, row))
+        }))
+    }
+
+    fn eval_flat(
+        &mut self,
+        fast: &FlatProgram,
+        slots: &mut [FastVal],
+        bindings: &[f64],
+    ) -> Option<()> {
+        for op in &fast.ops {
+            match op {
+                FlatOp::Set { dest, source } => {
+                    slots[*dest] = operand_value(*source, slots, bindings)?;
+                }
+                FlatOp::Column {
+                    dest,
+                    source,
+                    index,
+                } => {
+                    let value = operand_value(*source, slots, bindings)?;
+                    match value {
+                        FastVal::Columns { cols, len } if *index < len => {
+                            let (off, len) = cols[*index];
+                            slots[*dest] = FastVal::Vector { off, len };
+                        }
+                        _ => return None,
+                    }
+                }
+                FlatOp::Stack { dest, args, len } => {
+                    let mut items = [FastVal::Scalar(0.0); MAX_COLUMNS];
+                    for i in 0..*len {
+                        items[i] = operand_value(args[i], slots, bindings)?;
+                    }
+                    let mut expected: Option<usize> = None;
+                    for item in &items[..*len] {
+                        match item {
+                            FastVal::Vector { len, .. } => {
+                                if let Some(previous) = expected {
+                                    if previous == 0 || previous != *len {
+                                        return None;
+                                    }
+                                } else {
+                                    expected = Some(*len);
+                                }
+                            }
+                            FastVal::Scalar(_) => {
+                                if expected.is_none() {
+                                    expected = Some(0);
+                                }
+                            }
+                            FastVal::Columns { .. } => return None,
+                        }
+                    }
+                    let col_len = expected?;
+                    if col_len == 0 {
+                        return None;
+                    }
+                    let mut cols = [(0usize, 0usize); MAX_COLUMNS];
+                    for (i, item) in items[..*len].iter().enumerate() {
+                        match *item {
+                            FastVal::Vector { off, len: n } => cols[i] = (off, n),
+                            FastVal::Scalar(value) => {
+                                let column = self.push_constant(value, col_len);
+                                if let FastVal::Vector { off, len: n } = column {
+                                    cols[i] = (off, n);
+                                }
+                            }
+                            FastVal::Columns { .. } => return None,
+                        }
+                    }
+                    slots[*dest] = FastVal::Columns { cols, len: *len };
+                }
+                FlatOp::Bin { dest, kind, a, b } => {
+                    let left = operand_value(*a, slots, bindings)?;
+                    let right = operand_value(*b, slots, bindings)?;
+                    let value = match *kind {
+                        BinKind::Add => self.push_binary(left, right, |x, y| x + y),
+                        BinKind::Sub => self.push_binary(left, right, |x, y| x - y),
+                        BinKind::Mul => self.push_binary(left, right, |x, y| x * y),
+                        BinKind::Div => self.push_binary(left, right, |x, y| x / y),
+                        BinKind::Pow => self.push_binary(left, right, |x, y| x.powf(y)),
+                        BinKind::Mod => self.push_binary(left, right, |x, y| x % y),
+                        BinKind::Lt => self.push_binary(left, right, |x, y| f64::from(x < y)),
+                        BinKind::Le => self.push_binary(left, right, |x, y| f64::from(x <= y)),
+                        BinKind::Gt => self.push_binary(left, right, |x, y| f64::from(x > y)),
+                        BinKind::Ge => self.push_binary(left, right, |x, y| f64::from(x >= y)),
+                        BinKind::Eq => self.push_binary(left, right, |x, y| f64::from(x == y)),
+                        BinKind::Ne => self.push_binary(left, right, |x, y| f64::from(x != y)),
+                    }?;
+                    slots[*dest] = value;
+                }
+                FlatOp::Un { dest, kind, a } => {
+                    let value = operand_value(*a, slots, bindings)?;
+                    let result = match *kind {
+                        UnKind::Neg => self.push_unary(value, |v| -v),
+                        UnKind::Pos => self.push_unary(value, |v| v),
+                        UnKind::Not => self.push_unary(value, |v| f64::from(v == 0.0)),
+                    }?;
+                    slots[*dest] = result;
+                }
+                FlatOp::Cube { dest, a } => {
+                    let value = operand_value(*a, slots, bindings)?;
+                    slots[*dest] = self.push_unary(value, |v| v * v * v)?;
+                }
+                FlatOp::Bool { dest, and, a, b } => {
+                    let left = operand_value(*a, slots, bindings)?;
+                    let right = operand_value(*b, slots, bindings)?;
+                    slots[*dest] = self.push_bool(left, right, *and)?;
+                }
+                FlatOp::Where {
+                    dest,
+                    cond,
+                    yes,
+                    no,
+                } => {
+                    let cond = operand_value(*cond, slots, bindings)?;
+                    let yes = operand_value(*yes, slots, bindings)?;
+                    let no = operand_value(*no, slots, bindings)?;
+                    slots[*dest] = self.push_where(cond, yes, no)?;
+                }
+                FlatOp::Call {
+                    dest,
+                    call,
+                    args,
+                    len,
+                } => {
+                    let mut values = [FastVal::Scalar(0.0); 3];
+                    for i in 0..*len {
+                        values[i] = operand_value(args[i], slots, bindings)?;
+                    }
+                    let result = match call {
+                        FastCall::Unary(f) => {
+                            if *len != 1 {
+                                return None;
+                            }
+                            self.push_unary(values[0], *f)?
+                        }
+                        FastCall::Binary(f) => {
+                            if *len != 2 {
+                                return None;
+                            }
+                            self.push_binary(values[0], values[1], *f)?
+                        }
+                        FastCall::Hypot => {
+                            if *len != 2 {
+                                return None;
+                            }
+                            self.push_binary(values[0], values[1], fast_hypot)?
+                        }
+                        FastCall::Clip => {
+                            if *len != 3 {
+                                return None;
+                            }
+                            self.push_clip(values[0], values[1], values[2])?
+                        }
+                    };
+                    slots[*dest] = result;
+                }
+            }
+        }
+        Some(())
+    }
+
+    fn vector_len(values: &[&FastVal]) -> Option<usize> {
+        let mut len: Option<usize> = None;
+        for value in values {
+            if let Some(n) = value.len() {
+                if let Some(previous) = len {
+                    if previous != n {
+                        return None;
+                    }
+                } else {
+                    len = Some(n);
+                }
+            }
+        }
+        len
+    }
+}
+
+fn fast_hypot(x: f64, y: f64) -> f64 {
+    let ax = x.abs();
+    let ay = y.abs();
+    if ax > 1e150 || ay > 1e150 || (ax < 1e-150 && ay < 1e-150) {
+        x.hypot(y)
+    } else {
+        (x * x + y * y).sqrt()
+    }
+}
+
+fn operand_value(operand: FlatOperand, values: &[FastVal], bindings: &[f64]) -> Option<FastVal> {
+    match operand {
+        FlatOperand::Slot(slot) => values.get(slot).copied(),
+        FlatOperand::Const(value) => Some(FastVal::Scalar(value)),
+        FlatOperand::Binding(index) => bindings.get(index).copied().map(FastVal::Scalar),
+    }
+}
+
 /// A compiled expression program in JSON IR form.
 #[derive(Clone, Debug)]
 pub struct ExprProgram {
@@ -514,6 +1360,7 @@ pub struct ExprProgram {
     locals: Vec<(String, Expr)>,
     result: Expr,
     binding_count: usize,
+    fast: Option<FastVectorField>,
 }
 
 impl ExprProgram {
@@ -547,11 +1394,13 @@ impl ExprProgram {
             }
         }
         let result = Expr::parse(obj.get("result").ok_or("program needs 'result'")?)?;
+        let fast = FastVectorField::compile(&params, &locals, &result);
         Ok(Self {
             params,
             locals,
             result,
             binding_count,
+            fast,
         })
     }
 
@@ -594,6 +1443,19 @@ impl ExprProgram {
         dim: usize,
         bindings: &[f64],
     ) -> Result<Vec<f64>, String> {
+        let mut out = Vec::new();
+        self.eval_vector_field_into(coords, dim, bindings, &mut out)?;
+        Ok(out)
+    }
+
+    /// Evaluate a vector field into a reusable flat output buffer.
+    pub fn eval_vector_field_into(
+        &self,
+        coords: &[f64],
+        dim: usize,
+        bindings: &[f64],
+        out: &mut Vec<f64>,
+    ) -> Result<(), String> {
         if self.params.len() != 1 {
             return Err(format!(
                 "vector field program needs 1 parameter, has {}",
@@ -607,6 +1469,15 @@ impl ExprProgram {
             ));
         }
         let rows = coords.len() / dim;
+        out.clear();
+        if let Some(fast) = &self.fast
+            && self
+                .eval_fast_vector_field(fast, coords, dim, rows, bindings, out)
+                .is_some()
+        {
+            return Ok(());
+        }
+        out.clear();
         let mut columns = vec![Vec::with_capacity(rows); dim];
         for row in 0..rows {
             for col in 0..dim {
@@ -625,18 +1496,74 @@ impl ExprProgram {
                 if cols.iter().any(|col| col.len() != rows) {
                     return Err("field returned ragged columns".to_string());
                 }
-                let mut flat = Vec::with_capacity(coords.len());
+                out.reserve(coords.len());
                 for row in 0..rows {
                     for col in &cols {
-                        flat.push(col[row]);
+                        out.push(col[row]);
                     }
                 }
-                Ok(flat)
+                Ok(())
             }
             other => Err(format!(
                 "vector field must return stacked columns, got {other:?}"
             )),
         }
+    }
+
+    fn eval_fast_vector_field(
+        &self,
+        fast: &FastVectorField,
+        coords: &[f64],
+        dim: usize,
+        rows: usize,
+        bindings: &[f64],
+        out: &mut Vec<f64>,
+    ) -> Option<()> {
+        if dim > MAX_COLUMNS {
+            return None;
+        }
+        FAST_SCRATCH.with(|cell| {
+            let mut scratch = cell.borrow_mut();
+            let FastScratch { arena, values, .. } = &mut *scratch;
+            arena.clear();
+            arena.reserve(rows * (dim + fast.flat.ops.len() * 2 + 4));
+            let mut columns = [(0usize, 0usize); MAX_COLUMNS];
+            for col in 0..dim {
+                let off = arena.len();
+                for row in 0..rows {
+                    arena.push(coords[row * dim + col]);
+                }
+                columns[col] = (off, rows);
+            }
+            values.clear();
+            values.resize(fast.flat.slots, FastVal::Scalar(0.0));
+            values[0] = FastVal::Columns {
+                cols: columns,
+                len: dim,
+            };
+            let mut context = FastContext { arena };
+            context.eval_flat(&fast.flat, values, bindings)?;
+            let result = operand_value(fast.flat.result, values, bindings)?;
+            let FastVal::Columns { cols, len } = result else {
+                return None;
+            };
+            if len != dim {
+                return None;
+            }
+            for &(_, col_len) in &cols[..len] {
+                if col_len != rows {
+                    return None;
+                }
+            }
+            out.clear();
+            out.reserve(coords.len());
+            for row in 0..rows {
+                for &(off, _) in &cols[..len] {
+                    out.push(context.arena[off + row]);
+                }
+            }
+            Some(())
+        })
     }
 
     /// Sample a scalar grid program `func(x, y, z)` on a Cartesian grid.

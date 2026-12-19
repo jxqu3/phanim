@@ -2,7 +2,10 @@ use pyo3::prelude::*;
 
 use crate::core::*;
 use crate::expr::ExprProgram;
-use crate::field_lines::{FieldLinesState, field_lines_update};
+use crate::field_lines::{
+    FieldLinesState, field_lines_update, field_lines_update_batched,
+    field_lines_write_batched_arrows,
+};
 use crate::geometry::{
     geometry_arrays_equal_f32, geometry_blend_f32, geometry_bounds, geometry_corner_handles,
     geometry_path_contains, geometry_resize_with_interpolation, geometry_transform_points,
@@ -77,6 +80,8 @@ fn _phanim(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<ExprProgram>()?;
     m.add_class::<FieldLinesState>()?;
     m.add_function(wrap_pyfunction!(field_lines_update, m)?)?;
+    m.add_function(wrap_pyfunction!(field_lines_update_batched, m)?)?;
+    m.add_function(wrap_pyfunction!(field_lines_write_batched_arrows, m)?)?;
     m.add_class::<RustRenderer>()?;
     m.add_class::<RustWindow>()?;
     m.add_class::<RustWindowModel>()?;

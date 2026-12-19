@@ -326,13 +326,13 @@ A pass over the Rust crates (`crates/phanim-*`), the Python engine bridge
 **Files:** `crates/phanim-render/src/renderer.rs` (`render_frame`, `can_follow`)
 **Problem:** `can_follow` performs two `frame.draws.iter().find(|input| input.id == ...)` linear scans for every adjacent pair in `order`, and the run-upload loop performs another `frame.draws.iter().find(...)` for every run leader.
 **Fix:** Index `frame.draws` directly via `order[index]` for O(1) lookup.
-**Complexity:** S. | **Severity:** 7/10.
+**Complexity:** S. | **Severity:** 7/10. **Status:** fixed in FieldLines plan Phase D.
 
 #### P-11 — Per-frame `matching_claims()` scan and global `self.rebinds` bind-group churn
 **Files:** `crates/phanim-render/src/renderer.rs` (`render_frame`); `crates/phanim-render/src/shared_buffer.rs` (`matching_claims`)
 **Problem:** Even when no uniform changed (`regroup == false`), `render_frame` calls `SharedBuffer::matching_claims()` for every uniform size every frame, byte-comparing all adjacent uniform blocks. Furthermore, `texture_signature` includes `Renderer::rebinds`, so any rebind or growth in any unrelated `SharedBuffer` invalidates and recreates the `BindGroup`s of all textured drawings and invalidates `RenderBundle`s.
 **Fix:** Only compute `matching_claims()` when `regroup` is true, and track a per-`SharedBuffer` generation counter instead of global `self.rebinds` in `texture_signature`.
-**Complexity:** M. | **Severity:** 7/10.
+**Complexity:** M. | **Severity:** 7/10. **Status:** fixed in FieldLines plan Phase D (matching is also needed when a new draw appears).
 
 #### P-12 — Custom post-processing shader reads disk and runs Naga validation every frame
 **Files:** `crates/phanim-render/src/postprocess.rs` (`PostProcessCache::custom_pipeline`, `record`)
@@ -350,7 +350,7 @@ A pass over the Rust crates (`crates/phanim-*`), the Python engine bridge
 **Files:** `crates/phanim-render/src/readback.rs` (`read_output_rgba`); `crates/phanim-window/src/presenter.rs` (`WgpuPresenter`); `phanimlib/camera/camera.py` (`_present_rust_frame`)
 **Problem:** `phanim-render` and `phanim-window` each create their own `wgpu::Instance`/`Adapter`/`Device`. Every preview frame blocks on `read_output_rgba` (`device.poll(wait_indefinitely)` with a freshly allocated staging buffer), copies RGBA bytes to Python, copies them again over an `mpsc::channel` to the window thread, and re-uploads them to the window's separate GPU device (`queue.write_texture` + new `BindGroup` per frame).
 **Fix:** Cache the staging buffer in `read_output_rgba` and cache `BindGroup` on `WgpuPresenter.frame_texture` (S); longer term, share a single `wgpu::Instance`/`Device` or surface target between `phanim-render` and `phanim-window` when previewing (L).
-**Complexity:** L (S for staging buffer + bind group caching). | **Severity:** 6/10.
+**Complexity:** L (S for staging buffer + bind group caching). | **Severity:** 6/10. **Status:** staging buffer and presenter bind-group caching fixed in FieldLines plan Phase D; shared preview `wgpu::Instance`/surface deferred.
 
 #### P-15 — `SnapshotStore` O(N) free-slot scan and stale `by_hash` accumulation
 **Files:** `crates/phanim-core/src/snapshot.rs` (`SnapshotStore::intern`, `release_snapshot`)

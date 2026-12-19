@@ -3,9 +3,9 @@
 use std::sync::Arc;
 
 use wgpu::{
-    BindGroupLayout, BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingType, BlendState,
-    ColorTargetState, ColorWrites, CurrentSurfaceTexture, Device, FilterMode, FragmentState,
-    LoadOp, MultisampleState, Operations, PipelineLayoutDescriptor, PrimitiveState,
+    BindGroup, BindGroupLayout, BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingType,
+    BlendState, ColorTargetState, ColorWrites, CurrentSurfaceTexture, Device, FilterMode,
+    FragmentState, LoadOp, MultisampleState, Operations, PipelineLayoutDescriptor, PrimitiveState,
     PrimitiveTopology, RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline,
     RenderPipelineDescriptor, SamplerBindingType, SamplerDescriptor, ShaderModuleDescriptor,
     ShaderSource, ShaderStages, StoreOp, Surface, SurfaceColorSpace, SurfaceConfiguration,
@@ -32,7 +32,7 @@ pub struct WgpuPresenter {
     pipeline: RenderPipeline,
     layout: BindGroupLayout,
     sampler: wgpu::Sampler,
-    frame_texture: Option<(u32, u32, wgpu::Texture, TextureView)>,
+    frame_texture: Option<(u32, u32, wgpu::Texture, TextureView, BindGroup)>,
 }
 
 impl WgpuPresenter {
@@ -155,7 +155,7 @@ impl WgpuPresenter {
     }
 
     fn ensure_frame_texture(&mut self, width: u32, height: u32) {
-        if let Some((w, h, _, _)) = &self.frame_texture
+        if let Some((w, h, _, _, _)) = &self.frame_texture
             && *w == width
             && *h == height
         {
@@ -177,7 +177,21 @@ impl WgpuPresenter {
             texture_binding_view_dimension: None,
         });
         let view = texture.create_view(&Default::default());
-        self.frame_texture = Some((width, height, texture, view));
+        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("phanim present bind group"),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        });
+        self.frame_texture = Some((width, height, texture, view, bind_group));
     }
 }
 
@@ -225,22 +239,7 @@ impl Presenter for WgpuPresenter {
                 depth_or_array_layers: 1,
             },
         );
-        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("phanim present bind group"),
-            layout: &self.layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(
-                        &self.frame_texture.as_ref().unwrap().3,
-                    ),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
-                },
-            ],
-        });
+        let bind_group = &self.frame_texture.as_ref().unwrap().4;
         let frame = match self.surface.get_current_texture() {
             CurrentSurfaceTexture::Success(frame) | CurrentSurfaceTexture::Suboptimal(frame) => {
                 frame
@@ -284,7 +283,7 @@ impl Presenter for WgpuPresenter {
                 multiview_mask: None,
             });
             pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &bind_group, &[]);
+            pass.set_bind_group(0, bind_group, &[]);
             pass.draw(0..3, 0..1);
         }
         self.queue.submit([encoder.finish()]);

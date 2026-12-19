@@ -1,5 +1,5 @@
 {
-  "recorded_at": "2026-12-18T07:43:21.287606+00:00",
+  "recorded_at": "2026-12-19T10:45:56.713901+00:00",
   "engine": "rust",
   "machine": {
     "platform": "Windows-11-10.0.26100-SP0",
@@ -12,13 +12,13 @@
   },
   "results": {
     "field_lines": {
-      "trace_fast_ms": 2.2881,
-      "build_fast_ms": 50.1958,
-      "refresh_fast_ms": 7.8677,
+      "trace_fast_ms": 0.5217,
+      "build_fast_ms": 4.0635,
+      "refresh_fast_ms": 0.7546,
       "seed_count_fast": 54,
-      "trace_accurate_ms": 8.5838,
-      "build_accurate_ms": 57.0827,
-      "refresh_accurate_ms": 15.6468,
+      "trace_accurate_ms": 1.0395,
+      "build_accurate_ms": 4.7881,
+      "refresh_accurate_ms": 1.311,
       "seed_count_accurate": 54
     },
     "implicit_surface": {

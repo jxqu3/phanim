@@ -150,11 +150,26 @@ class FieldLinesTests(unittest.TestCase):
             seeds=np.array([[1.0, 1.0], [0.0, 0.0]]),
             step_size=0.05,
             max_steps=10,
+            batched=False,
         )
         self.assertEqual(len(lines.paths), 0)
         # One fixed slot per seed exists, but every slot is hidden.
         self.assertEqual(len(lines.lines), 2)
         self.assertEqual(len(visible_lines(lines)), 0)
+
+        batched = FieldLines(
+            zero_field,
+            make_system(),
+            seeds=np.array([[1.0, 1.0], [0.0, 0.0]]),
+            step_size=0.05,
+            max_steps=10,
+            arrow_spacing=0.5,
+        )
+        self.assertEqual(len(batched.paths), 0)
+        self.assertEqual(len(batched.lines), 1)
+        self.assertFalse(np.any(batched.lines[0].data["stroke_rgba"][:, 3] > 0))
+        self.assertEqual(len(batched.arrows), 1)
+        self.assertEqual(batched.arrows[0].get_fill_opacity(), 0.0)
 
     def test_same_seeds_give_the_same_paths(self):
         args = dict(step_size=0.05, max_steps=40, seeds=np.array([[1.0, 0.5]]))
@@ -207,6 +222,7 @@ class FieldLinesTests(unittest.TestCase):
             density=1.0,
             step_size=0.05,
             max_steps=20,
+            batched=False,
         )
         self.assertEqual(len(visible_lines(lines)), len(lines.paths))
         self.assertGreater(len(lines.paths), 0)
@@ -327,6 +343,7 @@ class FieldLinesTests(unittest.TestCase):
             arrow_spacing=0.5,
             color_by_magnitude=True,
             magnitude_range=(0.0, 4.0),
+            batched=False,
         )
         arrows = gradient_lines.arrows.submobjects
         self.assertGreater(len(arrows), 0)
@@ -354,6 +371,7 @@ class FieldLinesTests(unittest.TestCase):
             max_steps=50,
             arrow_spacing=0.5,
             arrow_color=RED,
+            batched=False,
         )
         expected_fixed = color_to_rgba(RED, 1.0)
         for arrow in fixed_lines.arrows.submobjects:
@@ -409,18 +427,123 @@ class FieldLinesTests(unittest.TestCase):
             taper_stroke_width=True,
         )
         system = make_system(x_range=(-6.0, 6.0, 1.0), y_range=(-4.0, 4.0, 1.0))
-        lines = FieldLines(field, system, **args)
-        for offset in (0.5, 4.0, 1.5, 3.0):
+        for batched in (True, False):
+            with self.subTest(batched=batched):
+                lines = FieldLines(field, system, batched=batched, **args)
+                for offset in (0.5, 4.0, 1.5, 3.0):
+                    state["offset"] = offset
+                    lines.refresh()
+                    fresh = FieldLines(field, system, batched=batched, **args)
+                    self.assert_matches_fresh(lines, fresh)
+
+    def extract_segments(self, data):
+        segments = []
+        index = 0
+        count = len(data)
+        ranges = data["subpath_range"]
+        alpha = data["stroke_rgba"][:, 3]
+        while index < count:
+            if alpha[index] > 0 and ranges[index, 0] == 0:
+                length = int(ranges[index, 1]) + 1
+                if length > 1 and index + length <= count:
+                    segments.append((index, length))
+                    index += length + 1
+                    continue
+            index += 1
+        return segments
+
+    def test_batched_mode_matches_individual_slots(self):
+        state = {"offset": 1.5}
+        field = make_dipole(state)
+        args = dict(
+            dipole_args,
+            stroke_width=1.5,
+            color_by_magnitude=True,
+            taper_stroke_width=True,
+        )
+        system = make_system(x_range=(-6.0, 6.0, 1.0), y_range=(-4.0, 4.0, 1.0))
+        batched = FieldLines(field, system, batched=True, **args)
+        single = FieldLines(field, system, batched=False, **args)
+        self.assertEqual(len(batched.lines), 1)
+        self.assertEqual(len(batched.arrows), 1)
+        for offset in (0.5, 4.0, 1.5):
             state["offset"] = offset
-            lines.refresh()
-            fresh = FieldLines(field, system, **args)
-            self.assert_matches_fresh(lines, fresh)
+            batched.refresh()
+            single.refresh()
+            line_data = batched.lines[0].data
+            single_lines = [
+                line.data for line in single.lines
+                if line.get_stroke_opacity() > 0
+            ]
+            segments = self.extract_segments(line_data)
+            self.assertEqual(len(segments), len(single_lines))
+            for (start, length), expected in zip(segments, single_lines):
+                for key in ("point", "stroke_rgba", "stroke_width"):
+                    np.testing.assert_allclose(
+                        line_data[key][start:start + length],
+                        expected[key][:length],
+                        atol=1e-5,
+                    )
+            arrow_data = batched.arrows[0].data
+            single_arrows = [
+                arrow.data for arrow in single.arrows
+                if arrow.get_fill_opacity() > 0
+            ]
+            arrow_segments = self.extract_segments(arrow_data)
+            self.assertEqual(len(arrow_segments), len(single_arrows))
+            for (start, length), expected in zip(arrow_segments, single_arrows):
+                np.testing.assert_allclose(
+                    arrow_data["point"][start:start + length],
+                    expected["point"],
+                    atol=1e-5,
+                )
+                np.testing.assert_allclose(
+                    arrow_data["stroke_rgba"][start:start + length],
+                    expected["stroke_rgba"],
+                    atol=1e-5,
+                )
+
+    def test_batched_field_lines_emit_at_most_two_draws(self):
+        state = {"offset": 1.5}
+        field = make_dipole(state)
+        lines = FieldLines(
+            field,
+            make_system(x_range=(-6.0, 6.0, 1.0), y_range=(-4.0, 4.0, 1.0)),
+            **dipole_args,
+        )
+        active = [
+            mob
+            for mob in lines.get_family()
+            if mob.drawing_class.draws(mob) and len(mob.data) > 0
+        ]
+        self.assertGreaterEqual(len(active), 1)
+        self.assertLessEqual(len(active), 2)
+
+    def test_batched_arrow_buffer_grows_when_full(self):
+        seeds = np.array([
+            [np.cos(angle), np.sin(angle)]
+            for angle in np.linspace(0.0, 2.0 * np.pi, 40, endpoint=False)
+        ])
+        lines = FieldLines(
+            rotation_field,
+            make_system(),
+            seeds=seeds,
+            step_size=0.02,
+            max_steps=50,
+            arrow_spacing=0.1,
+        )
+        self.assertEqual(len(lines.arrows), 1)
+        arrow = lines.arrows[0]
+        self.assertEqual(float(arrow.uniforms["fill_rgba"][3]), 1.0)
+        self.assertEqual(len(self.extract_segments(arrow.data)), 800)
+        lines.refresh()
+        self.assertEqual(len(self.extract_segments(arrow.data)), 800)
 
     def test_refresh_reuses_slots_and_hides_extra_arrows(self):
         state = {"offset": 1.5}
         field = make_dipole(state)
         system = make_system(x_range=(-6.0, 6.0, 1.0), y_range=(-4.0, 4.0, 1.0))
-        lines = FieldLines(field, system, **dipole_args)
+        lines = FieldLines(field, system, batched=False, **dipole_args)
         line_ids = [id(line) for line in lines.lines.submobjects]
 
         state["offset"] = 4.0
@@ -470,6 +593,7 @@ class FieldLinesTests(unittest.TestCase):
             color_by_magnitude=False,
             taper_stroke_width=True,
             arrow_spacing=None,
+            batched=False,
         )
         self.assertEqual(len(lines.lines), 2)
         self.assertEqual(len(lines.paths), 1)
@@ -506,7 +630,7 @@ class FieldLinesTests(unittest.TestCase):
         state = {"offset": 1.5}
         field = make_dipole(state)
         system = make_system(x_range=(-6.0, 6.0, 1.0), y_range=(-4.0, 4.0, 1.0))
-        lines = FieldLines(field, system, **dipole_args)
+        lines = FieldLines(field, system, batched=False, **dipole_args)
         self.assertGreater(len(lines.arrows.submobjects), 0)
 
         lines.arrow_spacing = None
@@ -579,6 +703,45 @@ class FieldLinesTests(unittest.TestCase):
             )
         self.assertIsNone(rust_lines._lowered_field)
         self.assert_matches_fresh(rust_lines, python_lines)
+
+    def test_callback_refresh_matches_fresh_build(self):
+        state = {"tx": 0.0, "ty": 0.0}
+
+        def callback_field(coords):
+            x = coords[:, 0] - state["tx"]
+            y = coords[:, 1] - state["ty"]
+            values = np.stack([-y, x], axis=-1)
+            for index in range(len(values)):
+                values[index] = values[index]
+            return values
+
+        seeds = np.array([[1.0, 0.0], [-1.0, 0.5]])
+        for batched in (True, False):
+            with self.subTest(batched=batched):
+                lines = FieldLines(
+                    callback_field,
+                    make_system(),
+                    seeds=seeds,
+                    step_size=0.05,
+                    max_steps=20,
+                    arrow_spacing=0.5,
+                    batched=batched,
+                )
+                self.assertIsNone(lines._lowered_field)
+                for tx, ty in ((0.25, -0.25), (-0.5, 0.5), (0.0, 0.0)):
+                    state["tx"] = tx
+                    state["ty"] = ty
+                    lines.refresh()
+                    fresh = FieldLines(
+                        callback_field,
+                        make_system(),
+                        seeds=seeds,
+                        step_size=0.05,
+                        max_steps=20,
+                        arrow_spacing=0.5,
+                        batched=batched,
+                    )
+                    self.assert_matches_fresh(lines, fresh)
 
     def test_refresh_survives_timeline_seek(self):
         from phanimlib.mobject.value_tracker import ValueTracker

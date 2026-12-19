@@ -16,22 +16,53 @@ pub fn padded_row(width: u32) -> u32 {
     row + ((256 - (row % 256)) % 256)
 }
 
+/// Reusable staging buffer for synchronous frame readback.
+pub struct ReadbackScratch {
+    buffer: Option<(u32, u32, Buffer)>,
+}
+
+impl ReadbackScratch {
+    pub fn new() -> Self {
+        Self { buffer: None }
+    }
+
+    fn buffer(&mut self, device: &Device, width: u32, height: u32) -> &Buffer {
+        let needs_new = match &self.buffer {
+            Some((w, h, _)) => *w != width || *h != height,
+            None => true,
+        };
+        if needs_new {
+            let padded = padded_row(width);
+            let size = padded as u64 * height as u64;
+            let buffer = device.create_buffer(&BufferDescriptor {
+                label: Some("phanim readback"),
+                size,
+                usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            self.buffer = Some((width, height, buffer));
+        }
+        &self.buffer.as_ref().unwrap().2
+    }
+}
+
+impl Default for ReadbackScratch {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Read the output texture into tightly packed RGBA rows.
 pub fn read_output_rgba(
     device: &Device,
     queue: &Queue,
     targets: &RenderTargets,
+    scratch: &mut ReadbackScratch,
 ) -> Result<Vec<u8>, String> {
     let width = targets.width;
     let height = targets.height;
     let padded = padded_row(width);
-    let size = padded as u64 * height as u64;
-    let buffer = device.create_buffer(&BufferDescriptor {
-        label: Some("phanim readback"),
-        size,
-        usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
-        mapped_at_creation: false,
-    });
+    let buffer = scratch.buffer(device, width, height);
     let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor {
         label: Some("phanim readback encoder"),
     });
@@ -43,7 +74,7 @@ pub fn read_output_rgba(
             aspect: wgpu::TextureAspect::All,
         },
         TexelCopyBufferInfo {
-            buffer: &buffer,
+            buffer,
             layout: TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(padded),

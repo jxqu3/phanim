@@ -582,7 +582,9 @@ class FieldLines(VGroup):
     density
         Seed density when `seeds` is None.
     seeds
-        Optional seed coordinates, one row per line.
+        Optional seed coordinates, one row per line. A function with no
+        arguments is also accepted; it is called again on each `refresh()`,
+        so the seeds can follow a moving field.
     seed_filter
         Optional function that takes the seed coordinates and returns a bool
         mask. Use it to start lines only in part of the plane.
@@ -606,6 +608,10 @@ class FieldLines(VGroup):
         Solver mode: "auto" (default), "fast" or "accurate". "auto" uses
         the adaptive fast solver only in a live preview window that is not
         writing a movie. Final renders and headless use stay accurate.
+    batched
+        Pack all lines into one mobject and all arrows into one mobject
+        (default True) so they use at most two GPU draws. Set False to keep
+        one mobject per line slot and per arrow for compatibility.
 
     Call `refresh()` to retrace the field and update the existing lines and
     arrows in place when the field changes, for example from an updater.
@@ -637,6 +643,7 @@ class FieldLines(VGroup):
         arrow_size: float = 0.15,
         arrow_thickness: float = 1.5,
         arrow_color: Optional[ManimColor] = None,
+        batched: bool = True,
         **kwargs
     ):
         super().__init__(**kwargs)
@@ -660,6 +667,7 @@ class FieldLines(VGroup):
         self.arrow_size = arrow_size
         self.arrow_thickness = arrow_thickness
         self.arrow_color = arrow_color
+        self.batched = bool(batched)
 
         ranges = coordinate_system.get_all_ranges()
         if len(ranges) == 0:
@@ -672,6 +680,8 @@ class FieldLines(VGroup):
         self.origin = coordinate_system.get_origin()
         self._affine_mapping = self._build_affine_mapping()
 
+        self._seed_source = seeds if callable(seeds) else None
+        self._seed_filter = seed_filter
         self.seed_coords = self.get_seed_coords(seeds, seed_filter)
         self.seed_points = self.coords_to_points(self.seed_coords)
 
@@ -695,6 +705,9 @@ class FieldLines(VGroup):
         self._line_width_len: list[int] = []
         self._line_slots: list = []
         self._arrow_slots: list = []
+        self._batched_line = None
+        self._batched_arrow = None
+        self._batched_arrow_visible = False
         self._buffers: dict = {}
         self._max_line_points = 2 * max(2, int(max_points_per_line)) - 1
         self._drawing_signature_cache = None
@@ -708,9 +721,33 @@ class FieldLines(VGroup):
         self._rust_state = None
         self._lowered_field = try_lower_function(func, expected_arity=1)
 
-        self.paths: list[np.ndarray] = []
-        self.magnitudes: list[np.ndarray] = []
+        self._paths_cache: list[np.ndarray] | None = []
+        self._magnitudes_cache: list[np.ndarray] | None = []
         self.draw_lines()
+
+    @property
+    def paths(self) -> list[np.ndarray]:
+        if self._paths_cache is None:
+            paths, magnitudes = self.line_paths()
+            self._paths_cache = paths
+            self._magnitudes_cache = magnitudes
+        return self._paths_cache
+
+    @paths.setter
+    def paths(self, value: list[np.ndarray]) -> None:
+        self._paths_cache = value
+
+    @property
+    def magnitudes(self) -> list[np.ndarray]:
+        if self._magnitudes_cache is None:
+            paths, magnitudes = self.line_paths()
+            self._paths_cache = paths
+            self._magnitudes_cache = magnitudes
+        return self._magnitudes_cache
+
+    @magnitudes.setter
+    def magnitudes(self, value: list[np.ndarray]) -> None:
+        self._magnitudes_cache = value
 
     # Seed handling
 
@@ -719,6 +756,8 @@ class FieldLines(VGroup):
         seeds: Optional[VectArray],
         seed_filter: Optional[Callable[[VectArray], np.ndarray]],
     ) -> np.ndarray:
+        if callable(seeds):
+            seeds = seeds()
         if seeds is None:
             coords = np.asarray(get_sample_coords(self.coordinate_system, self.density))
         else:
@@ -876,6 +915,10 @@ class FieldLines(VGroup):
                 [traced_values[i] for i in slots],
             )
 
+        if self._lowered_field is not None and self._affine_mapping is not None:
+            from phanimlib._engine.field_lines import trace_bidirectional_rust
+
+            return trace_bidirectional_rust(self)
         initial_points = np.vstack([self.seed_points, self.seed_points])
         signs = np.concatenate([np.ones(n_seeds), -np.ones(n_seeds)])
         all_paths, all_magnitudes = self._trace_rows(initial_points, signs)
@@ -931,6 +974,7 @@ class FieldLines(VGroup):
             self.max_length,
             self.min_magnitude_ratio,
             self.bidirectional,
+            self.batched,
         )
 
     def _get_values_to_rgbs(self):
@@ -967,6 +1011,10 @@ class FieldLines(VGroup):
             slot._needs_new_bounding_box = True
         for arrow in self._arrow_slots:
             arrow._needs_new_bounding_box = True
+        if self._batched_line is not None:
+            self._batched_line._needs_new_bounding_box = True
+        if self._batched_arrow is not None:
+            self._batched_arrow._needs_new_bounding_box = True
 
     def draw_lines(self) -> None:
         """Build the line slots, arrow pool and arrows from the current field."""
@@ -988,27 +1036,45 @@ class FieldLines(VGroup):
         line_slots = []
         self._line_slots = line_slots
         self._arrow_slots = []
+        self._batched_line = None
+        self._batched_arrow = None
+        self._batched_arrow_visible = False
 
-        ranges_index = np.arange(n_points, dtype=np.float32)
-        subpath_ranges = np.empty((n_points, 2), dtype=np.float32)
-        subpath_ranges[:, 0] = ranges_index
-        subpath_ranges[:, 1] = (n_points - 1) - ranges_index
+        if self.batched:
+            if n_seeds > 0:
+                line = VMobject()
+                # One row per line shorter than a full (n_points + 1)-row slot:
+                # a VMobject path must have 2 * curves + 1 points.
+                line.data.resize(n_seeds * (n_points + 1) - 1)
+                with line.data.being_written() as data:
+                    data["point"][:] = self.seed_points[0]
+                    data["stroke_rgba"][:] = 0.0
+                    data["stroke_width"][:, 0] = 0.0 if self.taper_stroke_width else float(self.stroke_width)
+                line._needs_new_bounding_box = True
+                line.refresh_unit_normal()
+                self._batched_line = line
+                self.lines.add(line)
+        else:
+            ranges_index = np.arange(n_points, dtype=np.float32)
+            subpath_ranges = np.empty((n_points, 2), dtype=np.float32)
+            subpath_ranges[:, 0] = ranges_index
+            subpath_ranges[:, 1] = (n_points - 1) - ranges_index
 
-        for seed_point in self.seed_points:
-            line = VMobject()
-            line.data.resize(n_points)
-            with line.data.being_written() as data:
-                data["point"][:] = seed_point
-                data["stroke_rgba"][:] = 0.0
-                if self.taper_stroke_width:
-                    data["stroke_width"][:, 0] = 0.0
-                else:
-                    data["stroke_width"][:, 0] = float(self.stroke_width)
-                data["subpath_range"][:] = subpath_ranges
-            line._needs_new_bounding_box = True
-            line.refresh_unit_normal()
-            line_slots.append(line)
-            self.lines.add(line)
+            for seed_point in self.seed_points:
+                line = VMobject()
+                line.data.resize(n_points)
+                with line.data.being_written() as data:
+                    data["point"][:] = seed_point
+                    data["stroke_rgba"][:] = 0.0
+                    if self.taper_stroke_width:
+                        data["stroke_width"][:, 0] = 0.0
+                    else:
+                        data["stroke_width"][:, 0] = float(self.stroke_width)
+                    data["subpath_range"][:] = subpath_ranges
+                line._needs_new_bounding_box = True
+                line.refresh_unit_normal()
+                line_slots.append(line)
+                self.lines.add(line)
 
         self._fixed_line_rgba = None
         if not self.color_by_magnitude:
@@ -1040,57 +1106,86 @@ class FieldLines(VGroup):
                 template_points[:, 0] - 0.5 * self.arrow_size
             )
             self._buffers["arrow_local_y"] = template_points[:, 1].copy()
+            if self.batched:
+                batched_arrow = self._arrow_template.copy()
+                batched_arrow.fill_group = self.arrows
+                arrow_pts = len(template_points)
+                initial_arrows = max(256, n_seeds * 6)
+                batched_arrow.data.resize(initial_arrows * (arrow_pts + 1) - 1)
+                with batched_arrow.data.being_written() as data:
+                    data["point"][:] = 0.0
+                    data["stroke_rgba"][:] = 0.0
+                uniforms_array = batched_arrow.uniforms.array
+                uniforms_array["fill_rgba"][0, 3] = 0.0
+                uniforms_array["fill_rgba_end"][0, 3] = 0.0
+                batched_arrow.uniforms.note_change()
+                self._batched_arrow = batched_arrow
+                self._batched_arrow_visible = False
+                self.arrows.add(batched_arrow)
 
-        slots, paths, magnitudes = self._trace_slot_paths()
-        self.paths = paths
-        self.magnitudes = magnitudes
-        self._update_rust(slots, paths, magnitudes)
+        if self._affine_mapping is not None:
+            self._paths_cache = None
+            self._magnitudes_cache = None
+            self._refresh_rust_compiled()
+        else:
+            slots, paths, magnitudes = self._trace_slot_paths()
+            self._paths_cache = paths
+            self._magnitudes_cache = magnitudes
+            self._update_rust(slots, paths, magnitudes)
         self._mark_boxes_dirty()
         self._drawing_signature_cache = self._drawing_signature()
 
+    def _sync_dynamic_seeds(self) -> bool:
+        """Re-evaluate callable seeds. Return False when the count changed."""
+        if self._seed_source is None:
+            return True
+        coords = self.get_seed_coords(self._seed_source(), self._seed_filter)
+        points = self.coords_to_points(coords)
+        same_count = len(points) == len(self.seed_points)
+        self.seed_coords = coords
+        self.seed_points = points
+        return same_count
+
     def refresh(self) -> "FieldLines":
         """Retrace the field and update the existing lines and arrows in place."""
+        if not self._sync_dynamic_seeds():
+            self.draw_lines()
+            return self
         if self._drawing_signature() != self._drawing_signature_cache:
             self.draw_lines()
             return self
-        self._update_field_scale()
-        if len(self._line_slots) != len(self.lines.submobjects):
-            self._line_slots = list(self.lines.submobjects)
-        self._arrow_slots = list(self.arrows.submobjects)
-        slots, paths, magnitudes = self._trace_slot_paths()
-        self.paths = paths
-        self.magnitudes = magnitudes
-        self._update_rust(slots, paths, magnitudes)
+        if not self.batched:
+            if len(self._line_slots) != len(self.lines.submobjects):
+                self._line_slots = list(self.lines.submobjects)
+            self._arrow_slots = list(self.arrows.submobjects)
+        if self._affine_mapping is not None:
+            self._paths_cache = None
+            self._magnitudes_cache = None
+            self._refresh_rust_compiled()
+        else:
+            self._update_field_scale()
+            slots, paths, magnitudes = self._trace_slot_paths()
+            self._paths_cache = paths
+            self._magnitudes_cache = magnitudes
+            self._update_rust(slots, paths, magnitudes)
         self._mark_boxes_dirty()
         return self
 
-    def _update_rust(self, slots, paths, magnitudes) -> None:
-        from phanimlib import _phanim
+    def _field_callback(self):
+        func = self.func
 
+        def callback(coords):
+            out = np.asarray(func(coords), dtype=np.float64)
+            if out.ndim == 1:
+                out = out[np.newaxis, :]
+            return out
+
+        return callback
+
+    def _rust_common_args(self):
         n_lines = len(self._line_slots)
-        if n_lines == 0:
-            return
         if len(self._line_visible) != n_lines:
             self._line_visible = [False] * n_lines
-        if paths:
-            offsets = [0]
-            total = 0
-            for path in paths:
-                total += len(path)
-                offsets.append(total)
-            paths_flat = np.ascontiguousarray(
-                np.concatenate(paths), dtype=np.float64,
-            )
-            magnitudes_flat = np.ascontiguousarray(
-                np.concatenate(magnitudes), dtype=np.float64,
-            )
-            slot_indices = [int(slot) for slot in slots]
-        else:
-            paths_flat = np.empty((0, 3), dtype=np.float64)
-            magnitudes_flat = np.empty(0, dtype=np.float64)
-            offsets = [0]
-            slot_indices = []
-
         gradient = bool(self.color_by_magnitude)
         if gradient:
             if self._colormap_rgbs is None:
@@ -1100,7 +1195,6 @@ class FieldLines(VGroup):
             colormap = np.ascontiguousarray(self._colormap_rgbs, dtype=float)
         else:
             colormap = np.zeros((1, 3), dtype=float)
-        low, high = self.magnitude_range
         fixed_line = (
             None if self._fixed_line_rgba is None
             else tuple(float(v) for v in self._fixed_line_rgba)
@@ -1127,6 +1221,347 @@ class FieldLines(VGroup):
             local_y = np.empty(0, dtype=np.float64)
         dtype = VMobject.data_dtype
         fields = dtype.fields
+        return (
+            line_handles,
+            seed_points,
+            arrow_handles,
+            gradient,
+            colormap,
+            fixed_line,
+            fixed_arrow,
+            arrow_spacing,
+            local_x,
+            local_y,
+            int(dtype.itemsize),
+            int(fields["point"][1] // 4),
+            int(fields["stroke_rgba"][1] // 4),
+            int(fields["stroke_width"][1] // 4),
+        )
+
+    def _refresh_rust_compiled(self) -> None:
+        from phanimlib._engine.field_lines import _configure_state
+
+        if self.batched:
+            if self._batched_line is None:
+                self._update_field_scale()
+                return
+            state = _configure_state(self)
+            (
+                _line_handles,
+                seed_points,
+                _arrow_handles,
+                gradient,
+                colormap,
+                fixed_line,
+                fixed_arrow,
+                arrow_spacing,
+                local_x,
+                local_y,
+                itemsize,
+                point_offset,
+                stroke_offset,
+                width_offset,
+            ) = self._rust_common_args()
+            subpath_offset = int(VMobject.data_dtype.fields["subpath_range"][1] // 4)
+            low, high = self.magnitude_range
+            lowered = self._lowered_field
+            arrow_handle = (
+                int(self._batched_arrow._engine_handle)
+                if self._batched_arrow is not None
+                else None
+            )
+            if lowered is None:
+                result = state.refresh_batched_callback(
+                    self._field_callback(),
+                    seed_points,
+                    bool(self.bidirectional),
+                    float(self.min_magnitude_ratio),
+                    bool(self._auto_magnitude_range),
+                    float(low),
+                    float(high),
+                    int(self._batched_line._engine_handle),
+                    arrow_handle,
+                    int(self.max_points_per_line),
+                    gradient,
+                    float(self.stroke_width),
+                    float(self.stroke_opacity),
+                    bool(self.taper_stroke_width),
+                    colormap,
+                    fixed_line,
+                    fixed_arrow,
+                    arrow_spacing,
+                    local_x,
+                    local_y,
+                    itemsize,
+                    point_offset,
+                    stroke_offset,
+                    width_offset,
+                    subpath_offset,
+                )
+            else:
+                bindings = lowered.evaluate_bindings()
+                result = state.refresh_batched_compiled(
+                    lowered.program,
+                    bindings,
+                    seed_points,
+                    bool(self.bidirectional),
+                    float(self.min_magnitude_ratio),
+                    bool(self._auto_magnitude_range),
+                    float(low),
+                    float(high),
+                    int(self._batched_line._engine_handle),
+                    arrow_handle,
+                    int(self.max_points_per_line),
+                    gradient,
+                    float(self.stroke_width),
+                    float(self.stroke_opacity),
+                    bool(self.taper_stroke_width),
+                    colormap,
+                    fixed_line,
+                    fixed_arrow,
+                    arrow_spacing,
+                    local_x,
+                    local_y,
+                    itemsize,
+                    point_offset,
+                    stroke_offset,
+                    width_offset,
+                    subpath_offset,
+                )
+            min_magnitude, max_speed, arrow_count, needed_rows, overflow = result
+            self.min_magnitude = float(min_magnitude)
+            if self._auto_magnitude_range:
+                self.magnitude_range = (0.0, float(max_speed))
+            self._apply_batched_rust_result(
+                arrow_count,
+                needed_rows,
+                overflow,
+                len(local_x),
+                itemsize,
+                point_offset,
+                stroke_offset,
+                width_offset,
+                subpath_offset,
+            )
+            return
+
+        n_lines = len(self._line_slots)
+        if n_lines == 0:
+            self._update_field_scale()
+            return
+        state = _configure_state(self)
+        (
+            line_handles,
+            seed_points,
+            arrow_handles,
+            gradient,
+            colormap,
+            fixed_line,
+            fixed_arrow,
+            arrow_spacing,
+            local_x,
+            local_y,
+            itemsize,
+            point_offset,
+            stroke_offset,
+            width_offset,
+        ) = self._rust_common_args()
+        low, high = self.magnitude_range
+        lowered = self._lowered_field
+        if lowered is None:
+            result = state.refresh_callback(
+                self._field_callback(),
+                seed_points,
+                bool(self.bidirectional),
+                float(self.min_magnitude_ratio),
+                bool(self._auto_magnitude_range),
+                float(low),
+                float(high),
+                line_handles,
+                list(self._line_visible),
+                arrow_handles,
+                int(self.max_points_per_line),
+                int(self._max_line_points),
+                gradient,
+                float(self.stroke_width),
+                float(self.stroke_opacity),
+                bool(self.taper_stroke_width),
+                colormap,
+                fixed_line,
+                fixed_arrow,
+                arrow_spacing,
+                local_x,
+                local_y,
+                itemsize,
+                point_offset,
+                stroke_offset,
+                width_offset,
+            )
+        else:
+            bindings = lowered.evaluate_bindings()
+            result = state.refresh_compiled(
+                lowered.program,
+                bindings,
+                seed_points,
+                bool(self.bidirectional),
+                float(self.min_magnitude_ratio),
+                bool(self._auto_magnitude_range),
+                float(low),
+                float(high),
+                line_handles,
+                list(self._line_visible),
+                arrow_handles,
+                int(self.max_points_per_line),
+                int(self._max_line_points),
+                gradient,
+                float(self.stroke_width),
+                float(self.stroke_opacity),
+                bool(self.taper_stroke_width),
+                colormap,
+                fixed_line,
+                fixed_arrow,
+                arrow_spacing,
+                local_x,
+                local_y,
+                itemsize,
+                point_offset,
+                stroke_offset,
+                width_offset,
+            )
+        min_magnitude, max_speed, slot_indices, arrow_count, extra = result
+        self.min_magnitude = float(min_magnitude)
+        if self._auto_magnitude_range:
+            self.magnitude_range = (0.0, float(max_speed))
+        self._apply_rust_result(n_lines, slot_indices, arrow_count, extra)
+
+    def _update_rust(self, slots, paths, magnitudes) -> None:
+        from phanimlib import _phanim
+
+        if self.batched:
+            if self._batched_line is None:
+                return
+            if paths:
+                offsets = [0]
+                total = 0
+                for path in paths:
+                    total += len(path)
+                    offsets.append(total)
+                paths_flat = np.ascontiguousarray(
+                    np.concatenate(paths), dtype=np.float64,
+                )
+                magnitudes_flat = np.ascontiguousarray(
+                    np.concatenate(magnitudes), dtype=np.float64,
+                )
+                slot_indices = [int(slot) for slot in slots]
+            else:
+                paths_flat = np.empty((0, 3), dtype=np.float64)
+                magnitudes_flat = np.empty(0, dtype=np.float64)
+                offsets = [0]
+                slot_indices = []
+            (
+                _line_handles,
+                _seed_points,
+                _arrow_handles,
+                gradient,
+                colormap,
+                fixed_line,
+                fixed_arrow,
+                arrow_spacing,
+                local_x,
+                local_y,
+                itemsize,
+                point_offset,
+                stroke_offset,
+                width_offset,
+            ) = self._rust_common_args()
+            subpath_offset = int(VMobject.data_dtype.fields["subpath_range"][1] // 4)
+            low, high = self.magnitude_range
+            arrow_handle = (
+                int(self._batched_arrow._engine_handle)
+                if self._batched_arrow is not None
+                else None
+            )
+            arrow_count, needed_rows, overflow = _phanim.field_lines_update_batched(
+                int(self._batched_line._engine_handle),
+                arrow_handle,
+                paths_flat,
+                offsets,
+                magnitudes_flat,
+                slot_indices,
+                int(self.max_points_per_line),
+                gradient,
+                float(self.stroke_width),
+                float(self.stroke_opacity),
+                bool(self.taper_stroke_width),
+                float(low),
+                float(high),
+                colormap,
+                fixed_line,
+                fixed_arrow,
+                arrow_spacing,
+                local_x,
+                local_y,
+                itemsize,
+                point_offset,
+                stroke_offset,
+                width_offset,
+                subpath_offset,
+            )
+            self._apply_batched_rust_result(
+                arrow_count,
+                needed_rows,
+                overflow,
+                len(local_x),
+                itemsize,
+                point_offset,
+                stroke_offset,
+                width_offset,
+                subpath_offset,
+            )
+            return
+
+        n_lines = len(self._line_slots)
+        if n_lines == 0:
+            return
+        if len(self._line_visible) != n_lines:
+            self._line_visible = [False] * n_lines
+        if paths:
+            offsets = [0]
+            total = 0
+            for path in paths:
+                total += len(path)
+                offsets.append(total)
+            paths_flat = np.ascontiguousarray(
+                np.concatenate(paths), dtype=np.float64,
+            )
+            magnitudes_flat = np.ascontiguousarray(
+                np.concatenate(magnitudes), dtype=np.float64,
+            )
+            slot_indices = [int(slot) for slot in slots]
+        else:
+            paths_flat = np.empty((0, 3), dtype=np.float64)
+            magnitudes_flat = np.empty(0, dtype=np.float64)
+            offsets = [0]
+            slot_indices = []
+
+        n_lines = len(self._line_slots)
+        (
+            line_handles,
+            seed_points,
+            arrow_handles,
+            gradient,
+            colormap,
+            fixed_line,
+            fixed_arrow,
+            arrow_spacing,
+            local_x,
+            local_y,
+            itemsize,
+            point_offset,
+            stroke_offset,
+            width_offset,
+        ) = self._rust_common_args()
+        low, high = self.magnitude_range
         arrow_count, extra = _phanim.field_lines_update(
             line_handles,
             seed_points,
@@ -1150,16 +1585,69 @@ class FieldLines(VGroup):
             arrow_spacing,
             local_x,
             local_y,
-            int(dtype.itemsize),
-            int(fields["point"][1] // 4),
-            int(fields["stroke_rgba"][1] // 4),
-            int(fields["stroke_width"][1] // 4),
+            itemsize,
+            point_offset,
+            stroke_offset,
+            width_offset,
         )
+        self._apply_rust_result(n_lines, slot_indices, arrow_count, extra)
+
+    def _apply_batched_rust_result(
+        self,
+        arrow_count: int,
+        needed_rows: int,
+        overflow,
+        arrow_points: int,
+        itemsize: int,
+        point_offset: int,
+        stroke_offset: int,
+        width_offset: int,
+        subpath_offset: int,
+    ) -> None:
+        if self._batched_line is not None:
+            self._batched_line.refresh_unit_normal()
+            self._batched_line._needs_new_bounding_box = True
+        arrow = self._batched_arrow
+        if arrow is None:
+            return
+        if overflow is not None:
+            from phanimlib import _phanim
+
+            points, fills = overflow
+            if len(arrow.data) != needed_rows:
+                arrow.data.resize(needed_rows)
+            _phanim.field_lines_write_batched_arrows(
+                int(arrow._engine_handle),
+                np.ascontiguousarray(points, dtype=np.float32),
+                np.ascontiguousarray(fills, dtype=np.float32),
+                int(arrow_count),
+                int(arrow_points),
+                itemsize,
+                point_offset,
+                stroke_offset,
+                width_offset,
+                subpath_offset,
+            )
+        visible = int(arrow_count) > 0 and int(arrow_points) > 0
+        if visible != self._batched_arrow_visible:
+            uniforms_array = arrow.uniforms.array
+            if visible:
+                uniforms_array["fill_rgba"][0] = _ARROW_OPAQUE_FILL
+                uniforms_array["fill_rgba_end"][0] = _ARROW_OPAQUE_FILL
+            else:
+                uniforms_array["fill_rgba"][0, 3] = 0.0
+                uniforms_array["fill_rgba_end"][0, 3] = 0.0
+            arrow.uniforms.note_change()
+            self._batched_arrow_visible = visible
+        arrow._needs_new_bounding_box = True
+
+    def _apply_rust_result(self, n_lines: int, slot_indices, arrow_count: int, extra) -> None:
         active = set(slot_indices)
         self._line_visible = [i in active for i in range(n_lines)]
         for slot_index in active:
             self._line_slots[slot_index].refresh_unit_normal()
 
+        template = self._arrow_template
         if template is None:
             return
         count = int(arrow_count)

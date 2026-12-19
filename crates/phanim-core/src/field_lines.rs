@@ -71,61 +71,28 @@ pub struct TraceOutput {
 ///
 /// Receives row-major coordinates of shape `(rows, dim)` and must return
 /// row-major field vectors of the same shape.
-pub type FieldEvaluator<'a> = dyn FnMut(&[f64], usize) -> Result<Vec<f64>, String> + 'a;
+pub type FieldEvaluator<'a> = dyn FnMut(&[f64], usize, &mut Vec<f64>) -> Result<(), String> + 'a;
 
-struct FieldSample {
-    units: Vec<[f64; 3]>,
-    speeds: Vec<f64>,
-    coords: Vec<f64>,
-}
-
-fn field_at_points(
+/// Evaluate field speeds (magnitudes) at 3D world points.
+pub fn field_speeds_at_points(
     points: &[[f64; 3]],
     affine: &AffineMapping,
     evaluator: &mut FieldEvaluator<'_>,
-) -> Result<FieldSample, String> {
-    let n = points.len();
-    let dim = affine.dim;
-    let mut coords = vec![0.0; n * dim];
-    for (row, point) in points.iter().enumerate() {
-        for (d, &offset) in affine.coord_offset.iter().enumerate() {
-            let mut value = offset;
-            for (axis, &p) in point.iter().enumerate() {
-                value += p * affine.pinv_t[axis * dim + d];
-            }
-            coords[row * dim + d] = value;
-        }
-    }
-    let out = evaluator(&coords, dim)?;
-    if out.len() != n * dim {
-        return Err(format!(
-            "field returned {} values, expected {}",
-            out.len(),
-            n * dim
-        ));
-    }
-    let mut units = vec![[0.0_f64; 3]; n];
-    let mut speeds = vec![0.0_f64; n];
-    for row in 0..n {
-        let base = row * dim;
-        let mut vector = [0.0_f64; 3];
-        for d in 0..dim {
-            let component = out[base + d];
-            for (axis, slot) in vector.iter_mut().enumerate() {
-                *slot += component * affine.basis_t[d * 3 + axis];
-            }
-        }
-        let speed = (vector[0] * vector[0] + vector[1] * vector[1] + vector[2] * vector[2]).sqrt();
-        speeds[row] = speed;
-        if speed > 0.0 {
-            units[row] = [vector[0] / speed, vector[1] / speed, vector[2] / speed];
-        }
-    }
-    Ok(FieldSample {
-        units,
-        speeds,
-        coords,
-    })
+) -> Result<Vec<f64>, String> {
+    let mut coords = Vec::new();
+    let mut units = Vec::new();
+    let mut speeds = Vec::new();
+    let mut out = Vec::new();
+    field_at_points_into(
+        points,
+        affine,
+        evaluator,
+        &mut coords,
+        &mut units,
+        &mut speeds,
+        &mut out,
+    )?;
+    Ok(speeds)
 }
 
 fn inside_ranges(coords: &[f64], row: usize, config: &FieldTraceConfig) -> bool {
@@ -148,39 +115,248 @@ fn add_scaled(point: [f64; 3], delta: [f64; 3], factor: f64) -> [f64; 3] {
     ]
 }
 
-fn rk4_body(
+struct TraceWorkspace {
+    coords: Vec<f64>,
+    out: Vec<f64>,
+    units: Vec<[f64; 3]>,
+    speeds: Vec<f64>,
+    stage: Vec<[f64; 3]>,
+    k2: Vec<[f64; 3]>,
+    k3: Vec<[f64; 3]>,
+    k4: Vec<[f64; 3]>,
+    new_points: Vec<[f64; 3]>,
+}
+
+impl TraceWorkspace {
+    fn new() -> Self {
+        Self {
+            coords: Vec::new(),
+            out: Vec::new(),
+            units: Vec::new(),
+            speeds: Vec::new(),
+            stage: Vec::new(),
+            k2: Vec::new(),
+            k3: Vec::new(),
+            k4: Vec::new(),
+            new_points: Vec::new(),
+        }
+    }
+}
+
+fn field_at_points_into(
+    points: &[[f64; 3]],
+    affine: &AffineMapping,
+    evaluator: &mut FieldEvaluator<'_>,
+    coords_buf: &mut Vec<f64>,
+    units_buf: &mut Vec<[f64; 3]>,
+    speeds_buf: &mut Vec<f64>,
+    out_buf: &mut Vec<f64>,
+) -> Result<(), String> {
+    let n = points.len();
+    let dim = affine.dim;
+    coords_buf.clear();
+    coords_buf.resize(n * dim, 0.0);
+    match dim {
+        1 => {
+            let c = &affine.pinv_t;
+            let off = affine.coord_offset[0];
+            for (row, point) in points.iter().enumerate() {
+                let mut value = off;
+                value += point[0] * c[0];
+                value += point[1] * c[1];
+                value += point[2] * c[2];
+                coords_buf[row] = value;
+            }
+        }
+        2 => {
+            let c = &affine.pinv_t;
+            let off0 = affine.coord_offset[0];
+            let off1 = affine.coord_offset[1];
+            for (row, point) in points.iter().enumerate() {
+                let mut v0 = off0;
+                v0 += point[0] * c[0];
+                v0 += point[1] * c[2];
+                v0 += point[2] * c[4];
+                let mut v1 = off1;
+                v1 += point[0] * c[1];
+                v1 += point[1] * c[3];
+                v1 += point[2] * c[5];
+                coords_buf[row * 2] = v0;
+                coords_buf[row * 2 + 1] = v1;
+            }
+        }
+        3 => {
+            let c = &affine.pinv_t;
+            let off0 = affine.coord_offset[0];
+            let off1 = affine.coord_offset[1];
+            let off2 = affine.coord_offset[2];
+            for (row, point) in points.iter().enumerate() {
+                let mut v0 = off0;
+                v0 += point[0] * c[0];
+                v0 += point[1] * c[3];
+                v0 += point[2] * c[6];
+                let mut v1 = off1;
+                v1 += point[0] * c[1];
+                v1 += point[1] * c[4];
+                v1 += point[2] * c[7];
+                let mut v2 = off2;
+                v2 += point[0] * c[2];
+                v2 += point[1] * c[5];
+                v2 += point[2] * c[8];
+                let base = row * 3;
+                coords_buf[base] = v0;
+                coords_buf[base + 1] = v1;
+                coords_buf[base + 2] = v2;
+            }
+        }
+        _ => {
+            for (row, point) in points.iter().enumerate() {
+                for (d, &offset) in affine.coord_offset.iter().enumerate() {
+                    let mut value = offset;
+                    for (axis, &p) in point.iter().enumerate() {
+                        value += p * affine.pinv_t[axis * dim + d];
+                    }
+                    coords_buf[row * dim + d] = value;
+                }
+            }
+        }
+    }
+    evaluator(coords_buf, dim, out_buf)?;
+    if out_buf.len() != n * dim {
+        return Err(format!(
+            "field returned {} values, expected {}",
+            out_buf.len(),
+            n * dim
+        ));
+    }
+    units_buf.clear();
+    units_buf.resize(n, [0.0_f64; 3]);
+    speeds_buf.clear();
+    speeds_buf.resize(n, 0.0_f64);
+    let basis = &affine.basis_t;
+    for row in 0..n {
+        let base = row * dim;
+        let mut vector = [0.0_f64; 3];
+        match dim {
+            1 => {
+                let c0 = out_buf[base];
+                vector[0] += c0 * basis[0];
+                vector[1] += c0 * basis[1];
+                vector[2] += c0 * basis[2];
+            }
+            2 => {
+                let c0 = out_buf[base];
+                let c1 = out_buf[base + 1];
+                vector[0] += c0 * basis[0];
+                vector[1] += c0 * basis[1];
+                vector[2] += c0 * basis[2];
+                vector[0] += c1 * basis[3];
+                vector[1] += c1 * basis[4];
+                vector[2] += c1 * basis[5];
+            }
+            3 => {
+                let c0 = out_buf[base];
+                let c1 = out_buf[base + 1];
+                let c2 = out_buf[base + 2];
+                vector[0] += c0 * basis[0];
+                vector[1] += c0 * basis[1];
+                vector[2] += c0 * basis[2];
+                vector[0] += c1 * basis[3];
+                vector[1] += c1 * basis[4];
+                vector[2] += c1 * basis[5];
+                vector[0] += c2 * basis[6];
+                vector[1] += c2 * basis[7];
+                vector[2] += c2 * basis[8];
+            }
+            _ => {
+                for d in 0..dim {
+                    let component = out_buf[base + d];
+                    for (axis, slot) in vector.iter_mut().enumerate() {
+                        *slot += component * basis[d * 3 + axis];
+                    }
+                }
+            }
+        }
+        let speed = (vector[0] * vector[0] + vector[1] * vector[1] + vector[2] * vector[2]).sqrt();
+        speeds_buf[row] = speed;
+        if speed > 0.0 {
+            units_buf[row] = [vector[0] / speed, vector[1] / speed, vector[2] / speed];
+        }
+    }
+    Ok(())
+}
+
+fn rk4_body_into(
     points: &[[f64; 3]],
     k1: &[[f64; 3]],
     signed_h: &[f64],
     affine: &AffineMapping,
     evaluator: &mut FieldEvaluator<'_>,
-) -> Result<(Vec<[f64; 3]>, FieldSample), String> {
+    ws: &mut TraceWorkspace,
+) -> Result<(), String> {
     let n = points.len();
-    let mut stage = Vec::with_capacity(n);
+    ws.stage.clear();
     for i in 0..n {
-        stage.push(add_scaled(points[i], k1[i], 0.5 * signed_h[i]));
+        ws.stage
+            .push(add_scaled(points[i], k1[i], 0.5 * signed_h[i]));
     }
-    let k2 = field_at_points(&stage, affine, evaluator)?.units;
+    field_at_points_into(
+        &ws.stage,
+        affine,
+        evaluator,
+        &mut ws.coords,
+        &mut ws.k2,
+        &mut ws.speeds,
+        &mut ws.out,
+    )?;
+    ws.stage.clear();
     for i in 0..n {
-        stage[i] = add_scaled(points[i], k2[i], 0.5 * signed_h[i]);
+        ws.stage
+            .push(add_scaled(points[i], ws.k2[i], 0.5 * signed_h[i]));
     }
-    let k3 = field_at_points(&stage, affine, evaluator)?.units;
+    field_at_points_into(
+        &ws.stage,
+        affine,
+        evaluator,
+        &mut ws.coords,
+        &mut ws.k3,
+        &mut ws.speeds,
+        &mut ws.out,
+    )?;
+    ws.stage.clear();
     for i in 0..n {
-        stage[i] = add_scaled(points[i], k3[i], signed_h[i]);
+        ws.stage.push(add_scaled(points[i], ws.k3[i], signed_h[i]));
     }
-    let k4 = field_at_points(&stage, affine, evaluator)?.units;
-    let mut new_points = Vec::with_capacity(n);
+    field_at_points_into(
+        &ws.stage,
+        affine,
+        evaluator,
+        &mut ws.coords,
+        &mut ws.k4,
+        &mut ws.speeds,
+        &mut ws.out,
+    )?;
+    ws.new_points.clear();
     for i in 0..n {
         let factor = signed_h[i] / 6.0;
         let mut point = [0.0; 3];
         for axis in 0..3 {
             point[axis] = points[i][axis]
-                + factor * (k1[i][axis] + 2.0 * k2[i][axis] + 2.0 * k3[i][axis] + k4[i][axis]);
+                + factor
+                    * (k1[i][axis] + 2.0 * ws.k2[i][axis] + 2.0 * ws.k3[i][axis] + ws.k4[i][axis]);
         }
-        new_points.push(point);
+        ws.new_points.push(point);
     }
-    let last = field_at_points(&new_points, affine, evaluator)?;
-    Ok((new_points, last))
+    field_at_points_into(
+        &ws.new_points,
+        affine,
+        evaluator,
+        &mut ws.coords,
+        &mut ws.units,
+        &mut ws.speeds,
+        &mut ws.out,
+    )?;
+    Ok(())
 }
 
 fn trace_accurate(
@@ -192,63 +368,71 @@ fn trace_accurate(
     step_abs: f64,
 ) -> Result<TraceOutput, String> {
     let n_rows = initial_points.len();
-    let initial = field_at_points(initial_points, affine, evaluator)?;
+    let mut ws = TraceWorkspace::new();
+    field_at_points_into(
+        initial_points,
+        affine,
+        evaluator,
+        &mut ws.coords,
+        &mut ws.units,
+        &mut ws.speeds,
+        &mut ws.out,
+    )?;
     let mut paths: Vec<Vec<[f64; 3]>> = initial_points.iter().map(|p| vec![*p]).collect();
-    let mut magnitudes: Vec<Vec<f64>> = initial.speeds.iter().map(|speed| vec![*speed]).collect();
+    let mut magnitudes: Vec<Vec<f64>> = ws.speeds.iter().map(|speed| vec![*speed]).collect();
 
     let mut active: Vec<usize> = (0..n_rows)
-        .filter(|&i| initial.speeds[i] > config.min_magnitude)
+        .filter(|&i| ws.speeds[i] > config.min_magnitude)
         .collect();
     if active.is_empty() {
         return Ok(TraceOutput { paths, magnitudes });
     }
     let mut points: Vec<[f64; 3]> = active.iter().map(|&i| initial_points[i]).collect();
     let mut active_signs: Vec<f64> = active.iter().map(|&i| signs[i]).collect();
-    let mut k1: Vec<[f64; 3]> = active.iter().map(|&i| initial.units[i]).collect();
+    let mut k1: Vec<[f64; 3]> = active.iter().map(|&i| ws.units[i]).collect();
     let mut lengths = vec![0.0_f64; active.len()];
+    let mut signed_step = vec![0.0_f64; active.len()];
 
     for _ in 0..config.max_steps {
         if active.is_empty() {
             break;
         }
-        let signed_step: Vec<f64> = active_signs.iter().map(|sign| step_abs * sign).collect();
-        let (new_points, sample) = rk4_body(&points, &k1, &signed_step, affine, evaluator)?;
-        let keep: Vec<bool> = (0..active.len())
-            .map(|local| {
-                if !inside_ranges(&sample.coords, local, config) {
-                    return false;
-                }
-                if sample.speeds[local] <= config.min_magnitude {
-                    return false;
-                }
-                if let Some(max_length) = config.max_length
-                    && lengths[local] + step_abs > max_length + 1e-12
-                {
-                    return false;
-                }
-                true
-            })
-            .collect();
-        if !keep.iter().any(|&k| k) {
-            break;
-        }
         for local in 0..active.len() {
-            if !keep[local] {
+            signed_step[local] = step_abs * active_signs[local];
+        }
+        rk4_body_into(&points, &k1, &signed_step, affine, evaluator, &mut ws)?;
+        let mut write = 0usize;
+        for local in 0..active.len() {
+            if !inside_ranges(&ws.coords, local, config) {
+                continue;
+            }
+            if ws.speeds[local] <= config.min_magnitude {
+                continue;
+            }
+            if let Some(max_length) = config.max_length
+                && lengths[local] + step_abs > max_length + 1e-12
+            {
                 continue;
             }
             let index = active[local];
-            paths[index].push(new_points[local]);
-            magnitudes[index].push(sample.speeds[local]);
+            paths[index].push(ws.new_points[local]);
+            magnitudes[index].push(ws.speeds[local]);
+            active[write] = index;
+            points[write] = ws.new_points[local];
+            active_signs[write] = active_signs[local];
+            k1[write] = ws.units[local];
+            lengths[write] = lengths[local] + step_abs;
+            write += 1;
         }
-        let kept: Vec<usize> = (0..active.len()).filter(|&local| keep[local]).collect();
-        active = kept.iter().map(|&local| active[local]).collect();
-        points = kept.iter().map(|&local| new_points[local]).collect();
-        active_signs = kept.iter().map(|&local| active_signs[local]).collect();
-        k1 = kept.iter().map(|&local| sample.units[local]).collect();
-        lengths = kept
-            .iter()
-            .map(|&local| lengths[local] + step_abs)
-            .collect();
+        if write == 0 {
+            break;
+        }
+        active.truncate(write);
+        points.truncate(write);
+        active_signs.truncate(write);
+        k1.truncate(write);
+        lengths.truncate(write);
+        signed_step.truncate(write);
     }
     Ok(TraceOutput { paths, magnitudes })
 }
@@ -261,9 +445,18 @@ fn trace_adaptive(
     evaluator: &mut FieldEvaluator<'_>,
 ) -> Result<TraceOutput, String> {
     let n_rows = initial_points.len();
-    let initial = field_at_points(initial_points, affine, evaluator)?;
+    let mut ws = TraceWorkspace::new();
+    field_at_points_into(
+        initial_points,
+        affine,
+        evaluator,
+        &mut ws.coords,
+        &mut ws.units,
+        &mut ws.speeds,
+        &mut ws.out,
+    )?;
     let mut paths: Vec<Vec<[f64; 3]>> = initial_points.iter().map(|p| vec![*p]).collect();
-    let mut magnitudes: Vec<Vec<f64>> = initial.speeds.iter().map(|speed| vec![*speed]).collect();
+    let mut magnitudes: Vec<Vec<f64>> = ws.speeds.iter().map(|speed| vec![*speed]).collect();
 
     let mut budget = config.step_size * config.max_steps as f64;
     if let Some(max_length) = config.max_length {
@@ -271,7 +464,7 @@ fn trace_adaptive(
     }
     let start_h = FAST_INITIAL_STEP.min(FAST_MAX_STEP).min(budget);
     let mut active: Vec<usize> = (0..n_rows)
-        .filter(|&i| initial.speeds[i] > config.min_magnitude)
+        .filter(|&i| ws.speeds[i] > config.min_magnitude)
         .collect();
     if active.is_empty() || config.max_steps == 0 || start_h < FAST_MIN_STEP {
         return Ok(TraceOutput { paths, magnitudes });
@@ -279,35 +472,34 @@ fn trace_adaptive(
 
     let mut points: Vec<[f64; 3]> = active.iter().map(|&i| initial_points[i]).collect();
     let mut active_signs: Vec<f64> = active.iter().map(|&i| signs[i]).collect();
-    let mut k1: Vec<[f64; 3]> = active.iter().map(|&i| initial.units[i]).collect();
+    let mut k1: Vec<[f64; 3]> = active.iter().map(|&i| ws.units[i]).collect();
     let mut active_h = vec![start_h; active.len()];
     let mut lengths = vec![0.0_f64; active.len()];
     let mut steps = vec![0_usize; active.len()];
+    let mut signed_h = vec![0.0_f64; active.len()];
+    let mut keep = vec![false; active.len()];
 
     loop {
         if active.is_empty() {
             break;
         }
-        let current_h = active_h.clone();
-        let signed_h: Vec<f64> = current_h
-            .iter()
-            .zip(&active_signs)
-            .map(|(h, sign)| h * sign)
-            .collect();
-        let (new_points, sample) = rk4_body(&points, &k1, &signed_h, affine, evaluator)?;
-
-        let mut keep = vec![false; active.len()];
-        let mut accepted = vec![false; active.len()];
-        let mut new_lengths = lengths.clone();
-        let mut next_h = current_h.clone();
         for local in 0..active.len() {
-            let proposed_len = lengths[local] + current_h[local];
-            let dot = k1[local][0] * sample.units[local][0]
-                + k1[local][1] * sample.units[local][1]
-                + k1[local][2] * sample.units[local][2];
+            signed_h[local] = active_h[local] * active_signs[local];
+            keep[local] = false;
+        }
+        rk4_body_into(&points, &k1, &signed_h, affine, evaluator, &mut ws)?;
+
+        let mut any_keep = false;
+        let mut any_accepted = false;
+        for local in 0..active.len() {
+            let current_h = active_h[local];
+            let proposed_len = lengths[local] + current_h;
+            let dot = k1[local][0] * ws.units[local][0]
+                + k1[local][1] * ws.units[local][1]
+                + k1[local][2] * ws.units[local][2];
             let turn = dot.clamp(-1.0, 1.0).acos();
-            let in_range = inside_ranges(&sample.coords, local, config)
-                && sample.speeds[local] > config.min_magnitude
+            let in_range = inside_ranges(&ws.coords, local, config)
+                && ws.speeds[local] > config.min_magnitude
                 && proposed_len <= budget + 1e-12
                 && steps[local] < config.max_steps;
             if !in_range {
@@ -316,81 +508,70 @@ fn trace_adaptive(
             if turn > FAST_MAX_TURN + 1e-12 {
                 // A sharp turn is a reason to take a smaller step, not to stop
                 // the curve. Only give up once the minimum step is reached.
-                if current_h[local] > FAST_MIN_STEP + 1e-12 {
+                if current_h > FAST_MIN_STEP + 1e-12 {
                     keep[local] = true;
-                    next_h[local] = (current_h[local] * 0.5).max(FAST_MIN_STEP);
+                    any_keep = true;
+                    active_h[local] = (current_h * 0.5).max(FAST_MIN_STEP);
                 }
                 continue;
             }
-            accepted[local] = true;
-            new_lengths[local] = proposed_len;
+            any_accepted = true;
             let ratio = if turn > 1e-12 {
                 FAST_TARGET_TURN / turn
             } else {
                 2.0
             };
             let ratio = ratio.clamp(0.5, 2.0);
-            let raw_next_h = current_h[local] * ratio;
-            let remaining = budget - new_lengths[local];
+            let raw_next_h = current_h * ratio;
+            let remaining = budget - proposed_len;
             let mut candidate = raw_next_h.clamp(FAST_MIN_STEP, FAST_MAX_STEP);
             candidate = candidate.min(remaining);
-            next_h[local] = candidate;
-            keep[local] = raw_next_h > FAST_MIN_STEP + 1e-12
+            active_h[local] = candidate;
+            let next_step = steps[local] + 1;
+            let keep_flag = raw_next_h > FAST_MIN_STEP + 1e-12
                 && remaining >= FAST_MIN_STEP - 1e-12
-                && (steps[local] + 1) < config.max_steps;
+                && next_step < config.max_steps;
+            let index = active[local];
+            paths[index].push(ws.new_points[local]);
+            magnitudes[index].push(ws.speeds[local]);
+            points[local] = ws.new_points[local];
+            k1[local] = ws.units[local];
+            lengths[local] = proposed_len;
+            steps[local] = next_step;
+            if keep_flag {
+                keep[local] = true;
+                any_keep = true;
+            }
         }
-        if !keep.iter().any(|&k| k) && !accepted.iter().any(|&a| a) {
+        if !any_keep && !any_accepted {
             break;
         }
+        if !any_keep {
+            break;
+        }
+        let mut write = 0usize;
         for local in 0..active.len() {
-            if !accepted[local] {
+            if !keep[local] {
                 continue;
             }
-            let index = active[local];
-            paths[index].push(new_points[local]);
-            magnitudes[index].push(sample.speeds[local]);
+            active[write] = active[local];
+            points[write] = points[local];
+            active_signs[write] = active_signs[local];
+            k1[write] = k1[local];
+            active_h[write] = active_h[local];
+            lengths[write] = lengths[local];
+            steps[write] = steps[local];
+            write += 1;
         }
-        if !keep.iter().any(|&k| k) {
-            break;
-        }
-        let chosen: Vec<usize> = (0..active.len()).filter(|&local| keep[local]).collect();
-        active = chosen.iter().map(|&local| active[local]).collect();
-        points = chosen
-            .iter()
-            .map(|&local| {
-                if accepted[local] {
-                    new_points[local]
-                } else {
-                    points[local]
-                }
-            })
-            .collect();
-        active_signs = chosen.iter().map(|&local| active_signs[local]).collect();
-        k1 = chosen
-            .iter()
-            .map(|&local| {
-                if accepted[local] {
-                    sample.units[local]
-                } else {
-                    k1[local]
-                }
-            })
-            .collect();
-        active_h = chosen.iter().map(|&local| next_h[local]).collect();
-        lengths = chosen
-            .iter()
-            .map(|&local| {
-                if accepted[local] {
-                    new_lengths[local]
-                } else {
-                    lengths[local]
-                }
-            })
-            .collect();
-        steps = chosen
-            .iter()
-            .map(|&local| steps[local] + usize::from(accepted[local]))
-            .collect();
+        active.truncate(write);
+        points.truncate(write);
+        active_signs.truncate(write);
+        k1.truncate(write);
+        active_h.truncate(write);
+        lengths.truncate(write);
+        steps.truncate(write);
+        signed_h.truncate(write);
+        keep.truncate(write);
     }
     Ok(TraceOutput { paths, magnitudes })
 }
@@ -421,6 +602,64 @@ pub fn trace_field_lines(
         let step_abs = step_abs_override.unwrap_or(config.step_size.abs());
         trace_accurate(initial_points, signs, config, affine, evaluator, step_abs)
     }
+}
+
+/// Parallelized `trace_field_lines` for `Sync` evaluators (e.g. compiled IR).
+/// Splits rows into independent chunks so output is bit-identical to
+/// `trace_field_lines`.
+pub fn trace_field_lines_parallel<F>(
+    initial_points: &[[f64; 3]],
+    signs: &[f64],
+    config: &FieldTraceConfig,
+    affine: &AffineMapping,
+    evaluator: &F,
+    step_abs_override: Option<f64>,
+) -> Result<TraceOutput, String>
+where
+    F: Fn(&[f64], usize, &mut Vec<f64>) -> Result<(), String> + Sync,
+{
+    if initial_points.len() != signs.len() {
+        return Err(format!(
+            "got {} initial points but {} signs",
+            initial_points.len(),
+            signs.len()
+        ));
+    }
+    if config.range_low.len() != affine.dim || config.range_high.len() != affine.dim {
+        return Err("range arrays do not match the coordinate dimension".to_string());
+    }
+    let n = initial_points.len();
+    if n < 8 {
+        let mut eval = |coords: &[f64], dim: usize, out: &mut Vec<f64>| evaluator(coords, dim, out);
+        return trace_field_lines(
+            initial_points,
+            signs,
+            config,
+            affine,
+            &mut eval,
+            step_abs_override,
+        );
+    }
+    use rayon::prelude::*;
+    let threads = rayon::current_num_threads().max(1);
+    let chunk_size = n.div_ceil(threads).max(4);
+    let chunk_results: Result<Vec<TraceOutput>, String> = initial_points
+        .par_chunks(chunk_size)
+        .zip(signs.par_chunks(chunk_size))
+        .map(|(pts, sgn)| {
+            let mut eval =
+                |coords: &[f64], dim: usize, out: &mut Vec<f64>| evaluator(coords, dim, out);
+            trace_field_lines(pts, sgn, config, affine, &mut eval, step_abs_override)
+        })
+        .collect();
+    let chunks = chunk_results?;
+    let mut paths = Vec::with_capacity(n);
+    let mut magnitudes = Vec::with_capacity(n);
+    for chunk in chunks {
+        paths.extend(chunk.paths);
+        magnitudes.extend(chunk.magnitudes);
+    }
+    Ok(TraceOutput { paths, magnitudes })
 }
 
 fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -680,15 +919,17 @@ mod tests {
         let cfg = config(0.01, 40, false);
         let initial = [[1.0, 0.0, 0.0]];
         let signs = [1.0];
-        let mut evaluator = |coords: &[f64], dim: usize| -> Result<Vec<f64>, String> {
-            assert_eq!(dim, 2);
-            let mut out = Vec::with_capacity(coords.len());
-            for row in coords.chunks_exact(dim) {
-                out.push(-row[1]);
-                out.push(row[0]);
-            }
-            Ok(out)
-        };
+        let mut evaluator =
+            |coords: &[f64], dim: usize, out: &mut Vec<f64>| -> Result<(), String> {
+                assert_eq!(dim, 2);
+                out.clear();
+                out.reserve(coords.len());
+                for row in coords.chunks_exact(dim) {
+                    out.push(-row[1]);
+                    out.push(row[0]);
+                }
+                Ok(())
+            };
         let result =
             trace_field_lines(&initial, &signs, &cfg, &affine, &mut evaluator, None).unwrap();
         assert_eq!(result.paths.len(), 1);
@@ -706,14 +947,16 @@ mod tests {
         let cfg = config(0.02, 100, true);
         let initial = [[1.0, 0.0, 0.0], [0.0, 0.0, 0.0]];
         let signs = [1.0, 1.0];
-        let mut evaluator = |coords: &[f64], _dim: usize| -> Result<Vec<f64>, String> {
-            let mut out = Vec::with_capacity(coords.len());
-            for row in coords.chunks_exact(2) {
-                out.push(-row[1]);
-                out.push(row[0]);
-            }
-            Ok(out)
-        };
+        let mut evaluator =
+            |coords: &[f64], _dim: usize, out: &mut Vec<f64>| -> Result<(), String> {
+                out.clear();
+                out.reserve(coords.len());
+                for row in coords.chunks_exact(2) {
+                    out.push(-row[1]);
+                    out.push(row[0]);
+                }
+                Ok(())
+            };
         let result =
             trace_field_lines(&initial, &signs, &cfg, &affine, &mut evaluator, None).unwrap();
         let path = &result.paths[0];
@@ -728,13 +971,58 @@ mod tests {
     }
 
     #[test]
+    fn parallel_trace_is_bit_identical() {
+        let affine = identity_affine();
+        let cfg = config(0.02, 50, true);
+        let initial: Vec<[f64; 3]> = (0..16)
+            .map(|i| {
+                let angle = std::f64::consts::TAU * i as f64 / 16.0;
+                [0.5 * angle.cos(), 0.5 * angle.sin(), 0.0]
+            })
+            .collect();
+        let signs = vec![1.0_f64; initial.len()];
+        let evaluator = |coords: &[f64], _dim: usize, out: &mut Vec<f64>| -> Result<(), String> {
+            out.clear();
+            out.reserve(coords.len());
+            for row in coords.chunks_exact(2) {
+                out.push(-row[1]);
+                out.push(row[0]);
+            }
+            Ok(())
+        };
+        let mut sequential_eval =
+            |coords: &[f64], dim: usize, out: &mut Vec<f64>| evaluator(coords, dim, out);
+        let sequential =
+            trace_field_lines(&initial, &signs, &cfg, &affine, &mut sequential_eval, None).unwrap();
+        let parallel =
+            trace_field_lines_parallel(&initial, &signs, &cfg, &affine, &evaluator, None).unwrap();
+        assert_eq!(sequential.paths.len(), parallel.paths.len());
+        for (left, right) in sequential.paths.iter().zip(&parallel.paths) {
+            assert_eq!(left.len(), right.len());
+            for (a, b) in left.iter().zip(right) {
+                assert_eq!(a.map(f64::to_bits), b.map(f64::to_bits));
+            }
+        }
+        for (left, right) in sequential.magnitudes.iter().zip(&parallel.magnitudes) {
+            assert_eq!(left.len(), right.len());
+            for (a, b) in left.iter().zip(right) {
+                assert_eq!(a.to_bits(), b.to_bits());
+            }
+        }
+    }
+
+    #[test]
     fn malformed_shape_is_reported() {
         let affine = identity_affine();
         let cfg = config(0.1, 2, false);
         let initial = [[1.0, 0.0, 0.0]];
         let signs = [1.0];
         let mut evaluator =
-            |_coords: &[f64], _dim: usize| -> Result<Vec<f64>, String> { Ok(vec![1.0]) };
+            |_coords: &[f64], _dim: usize, out: &mut Vec<f64>| -> Result<(), String> {
+                out.clear();
+                out.push(1.0);
+                Ok(())
+            };
         assert!(trace_field_lines(&initial, &signs, &cfg, &affine, &mut evaluator, None).is_err());
     }
 }

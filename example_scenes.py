@@ -1056,20 +1056,63 @@ class FieldLinesExample(Scene):
                 y / r1 - y / r2,
             ], axis=-1)
 
+        # Seeds at equal angles around the positive charge follow it as it
+        # moves. One angle lies on the axis, so there is a straight line
+        # between the charges, and nearby angles no longer trace the same
+        # curve twice.
+        seed_radius = 0.5
+        seed_count = 16
+
+        def dipole_seeds():
+            angles = np.linspace(0.0, TAU, seed_count, endpoint=False)
+            center = offset.get_value()
+            return np.stack([
+                center + seed_radius * np.cos(angles),
+                seed_radius * np.sin(angles),
+            ], axis=-1)
+
         field_lines = FieldLines(
             dipole,
             axes,
-            density=0.6,
+            seeds=dipole_seeds,
             step_size=0.2,
+            max_points_per_line=240,
             color_by_magnitude=True,
-            arrow_spacing=20.5,
+            arrow_spacing=1.4,
+            arrow_size=0.16,
+            arrow_thickness=2.0,
             stroke_width=2.0,
         )
         field_lines.add_updater(lambda mob: mob.refresh())
 
+        # The two charges: a red circle with + and a blue circle with -
+        def charge(sign, color):
+            disk = Circle(
+                radius=0.26,
+                stroke_color=color,
+                stroke_width=3.0,
+                fill_color=color,
+                fill_opacity=0.35,
+            )
+            label = Text(sign, font_size=32, color=color)
+            return VGroup(disk, label).move_to(ORIGIN)
+
+        positive = charge("+", RED)
+        negative = charge("−", BLUE)
+        positive.add_updater(
+            lambda mob: mob.move_to(axes.c2p(offset.get_value(), 0))
+        )
+        negative.add_updater(
+            lambda mob: mob.move_to(axes.c2p(-offset.get_value(), 0))
+        )
+        positive.update()
+        negative.update()
+        particles = VGroup(positive, negative)
 
         self.add(axes)
-        self.play(ShowCreation(field_lines), run_time=1)
+        self.play(
+            ShowCreation(field_lines), FadeIn(particles), run_time=1
+        )
         self.play(offset.animate.set_value(3.0), run_time=4)
         self.wait(2)
 

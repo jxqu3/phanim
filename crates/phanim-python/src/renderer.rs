@@ -299,7 +299,7 @@ impl RustRenderer {
         catch_string(|| self.inner.render_frame(&frame))
     }
 
-    fn get_frame_bytes<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
+    fn get_frame_bytes<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
         let bytes = catch_string(|| self.inner.get_frame_bytes())?;
         Ok(PyBytes::new(py, &bytes))
     }

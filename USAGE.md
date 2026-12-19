@@ -598,7 +598,10 @@ class DipoleFieldScene(Scene):
 Main options:
 
 - `seeds` gives the start points as coordinates, one row per curve. Without it,
-  a grid over the coordinate ranges is used at `density`.
+  a grid over the coordinate ranges is used at `density`. A function with no
+  arguments is also accepted; it is called again on each `refresh()`, so the
+  seeds can follow a moving field, for example points on a circle around a
+  moving charge.
 - `seed_filter` keeps a part of the grid. It takes the coordinates and returns
   a bool mask.
 - `step_size` is the length of one step in frame units. Smaller values are more
@@ -618,6 +621,10 @@ Main options:
   steps on tight bends. It may stop a curve a little earlier than accurate mode
   near a point charge. Set `quality="accurate"` if the preview must match the
   final video exactly.
+- `batched` (default `True`) packs all curves into one mobject and all arrowheads
+  into one mobject, so the whole `FieldLines` uses at most two GPU draws.
+  `lines` and `arrows` stay `VGroup`s. Set `batched=False` to keep one mobject
+  per line slot and per arrow for compatibility.
 
 A curve stops at the edge of the coordinate ranges, so give the system ranges
 that are large enough for the picture you want.
@@ -652,10 +659,15 @@ field_lines.add_updater(lambda mob: mob.refresh())
 self.add(field_lines, offset)
 ```
 
-`refresh()` keeps the seed points, point count per line, arrow spacing, arrow
-size and style fixed. If you change those options, `refresh()` rebuilds the
-drawing once. The arrow pool can grow on the first updates; after it reaches
-the largest count it stays fixed and unused arrows are hidden.
+`refresh()` keeps the seed points fixed unless `seeds` is a function, in which
+case it is called again on every refresh. For example, seeds on a circle around
+the positive charge at equal angles give evenly spaced lines, including one on
+the axis between the charges. A change in seed count rebuilds the drawing.
+The point count per line, arrow spacing, arrow size and style stay fixed. If you
+change those options, `refresh()` rebuilds the drawing once. The arrow pool can grow on the first updates; after it reaches
+the largest count it stays fixed and unused arrows are hidden. For lowerable
+field functions and Python callbacks alike, `refresh()` retraces, merges,
+smooths, colors and writes into the existing buffers in one Rust call.
 
 ## Implicit surfaces
 
@@ -821,12 +833,12 @@ median timings (milliseconds, lower is better):
 
 | Benchmark | Python baseline | Rust engine | Speedup |
 | --- | ---: | ---: | ---: |
-| FieldLines trace fast | 20.71 | 2.29 | 9.05x |
-| FieldLines build fast | 79.67 | 50.20 | 1.59x |
-| FieldLines refresh fast | 28.65 | 7.87 | 3.64x |
-| FieldLines trace accurate | 91.07 | 8.58 | 10.61x |
-| FieldLines build accurate | 179.41 | 57.08 | 3.14x |
-| FieldLines refresh accurate | 105.19 | 15.65 | 6.72x |
+| FieldLines trace fast | 20.71 | 0.52 | 39.70x |
+| FieldLines build fast | 79.67 | 4.06 | 19.61x |
+| FieldLines refresh fast | 28.65 | 0.75 | 37.97x |
+| FieldLines trace accurate | 91.07 | 1.04 | 87.61x |
+| FieldLines build accurate | 179.41 | 4.79 | 37.47x |
+| FieldLines refresh accurate | 105.19 | 1.31 | 80.24x |
 | ImplicitSurface gyroid 32 | 11.06 | 3.09 | 3.58x |
 | ImplicitSurface gyroid 96 kernel | 177.88 | 36.25 | 4.91x |
 | ImplicitSurface trefoil 44 | 96.97 | 22.49 | 4.31x |

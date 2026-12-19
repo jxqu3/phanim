@@ -16,7 +16,7 @@ use wgpu::{
 use crate::material::{DrawingKind, Material, MaterialDesc, ShaderCaches};
 use crate::pipeline::{COLOR_FORMAT, DEPTH_STENCIL_FORMAT, FRAME_UNIFORM_SIZE, PipelineState};
 use crate::postprocess::{EffectDesc, PostProcessCache};
-use crate::readback::{ReadbackRing, read_output_rgba};
+use crate::readback::{ReadbackRing, ReadbackScratch, read_output_rgba};
 use crate::resources::{ResourceStore, TextureKind, TextureUpload};
 use crate::shared_buffer::SharedBuffer;
 use crate::surface::{SurfaceOrder, order_surface};
@@ -238,6 +238,7 @@ pub struct Renderer {
     rebinds: u64,
     readback_rings: HashMap<u64, ReadbackRing>,
     next_ring: u64,
+    readback_scratch: ReadbackScratch,
 }
 
 impl Renderer {
@@ -341,6 +342,7 @@ impl Renderer {
             rebinds: 0,
             readback_rings: HashMap::new(),
             next_ring: 1,
+            readback_scratch: ReadbackScratch::new(),
         })
     }
 
@@ -437,11 +439,12 @@ impl Renderer {
         }
 
         // Update cached arrays for active drawings.
+        let mut created_draw = false;
         for input in &frame.draws {
-            let state = self
-                .draws
-                .entry(input.id)
-                .or_insert_with(|| DrawState::new(input));
+            let state = self.draws.entry(input.id).or_insert_with(|| {
+                created_draw = true;
+                DrawState::new(input)
+            });
             if state.material_key != input.material_key {
                 state.material_key.clear();
                 state.material_key.push_str(input.material_key);
@@ -629,41 +632,45 @@ impl Renderer {
         }
         self.resources.remove_unused(&active_texture_keys);
 
-        // Compare uniforms across adjacent claims.
-        let mut matching: HashMap<u32, Vec<bool>> = HashMap::new();
-        let mut repeats_updates: Vec<(u64, bool)> = Vec::with_capacity(order.len());
-        for &index in &order {
-            let input = &frame.draws[index];
-            let uniform_size = self
-                .materials
-                .get(input.material_key)
-                .map(|m| m.desc.uniform_size)
-                .ok_or_else(|| format!("material '{}' is not registered", input.material_key))?;
-            let claims = matching.entry(uniform_size).or_insert_with(|| {
-                self.shared_buffers
+        // Compare uniforms across adjacent claims only when claims may have moved.
+        if regroup || created_draw {
+            let mut matching: HashMap<u32, Vec<bool>> = HashMap::new();
+            let mut repeats_updates: Vec<(u64, bool)> = Vec::with_capacity(order.len());
+            for &index in &order {
+                let input = &frame.draws[index];
+                let uniform_size = self
+                    .materials
+                    .get(input.material_key)
+                    .map(|m| m.desc.uniform_size)
+                    .ok_or_else(|| {
+                        format!("material '{}' is not registered", input.material_key)
+                    })?;
+                let claims = matching.entry(uniform_size).or_insert_with(|| {
+                    self.shared_buffers
+                        .get(&BufferKey::Uniform(uniform_size))
+                        .map(SharedBuffer::matching_claims)
+                        .unwrap_or_default()
+                });
+                let state = self.draws.get(&input.id).unwrap();
+                let buffer = self
+                    .shared_buffers
                     .get(&BufferKey::Uniform(uniform_size))
-                    .map(SharedBuffer::matching_claims)
-                    .unwrap_or_default()
-            });
-            let state = self.draws.get(&input.id).unwrap();
-            let buffer = self
-                .shared_buffers
-                .get(&BufferKey::Uniform(uniform_size))
-                .unwrap();
-            let window = buffer.window.max(1);
-            let claim_index = (state.uniform_offset / window) as usize;
-            let repeats = claims.get(claim_index).copied().unwrap_or(false);
-            repeats_updates.push((input.id, repeats));
-        }
-        for (id, repeats) in repeats_updates {
-            if let Some(state) = self.draws.get_mut(&id) {
-                state.repeats_uniforms = repeats;
+                    .unwrap();
+                let window = buffer.window.max(1);
+                let claim_index = (state.uniform_offset / window) as usize;
+                let repeats = claims.get(claim_index).copied().unwrap_or(false);
+                repeats_updates.push((input.id, repeats));
+            }
+            for (id, repeats) in repeats_updates {
+                if let Some(state) = self.draws.get_mut(&id) {
+                    state.repeats_uniforms = repeats;
+                }
             }
         }
 
         // Group runs when needed.
         if self.bundling.stale || regroup {
-            self.group_draws(frame)?;
+            self.group_draws(frame, &order)?;
             let lengths: Vec<usize> = self.runs.iter().map(Vec::len).collect();
             if lengths != self.run_lengths {
                 self.bundling.invalidate();
@@ -676,9 +683,7 @@ impl Renderer {
         let ordered = self.ordered_ids.clone();
         for run in runs {
             let leader_id = ordered[run[0]];
-            let Some(leader_input) = frame.draws.iter().find(|input| input.id == leader_id) else {
-                return Err("leader input missing".to_string());
-            };
+            let leader_input = &frame.draws[order[run[0]]];
             let Some(material_desc) = self
                 .materials
                 .get(leader_input.material_key)
@@ -799,6 +804,15 @@ impl Renderer {
             if keys.is_empty() {
                 continue;
             }
+            let data_size = self
+                .materials
+                .get(input.material_key)
+                .map(|m| m.desc.record_size)
+                .ok_or_else(|| "material missing for textured drawing".to_string())?;
+            let shared = self
+                .shared_buffers
+                .get(&BufferKey::Data(data_size))
+                .ok_or_else(|| "data buffer missing for textured material".to_string())?;
             let signature = format!(
                 "{}|{}|{}|{}",
                 input.texture_filter,
@@ -808,7 +822,7 @@ impl Renderer {
                     .map(u64::to_string)
                     .collect::<Vec<_>>()
                     .join(","),
-                self.rebinds
+                shared.generation
             );
             let needs_new = signature != signature_old
                 || self
@@ -819,15 +833,6 @@ impl Renderer {
             if !needs_new {
                 continue;
             }
-            let data_size = self
-                .materials
-                .get(input.material_key)
-                .map(|m| m.desc.record_size)
-                .ok_or_else(|| "material missing for textured drawing".to_string())?;
-            let shared = self
-                .shared_buffers
-                .get(&BufferKey::Data(data_size))
-                .ok_or_else(|| "data buffer missing for textured material".to_string())?;
             let data_buffer = shared
                 .buffer
                 .as_ref()
@@ -965,7 +970,7 @@ impl Renderer {
         Ok(())
     }
 
-    fn group_draws(&mut self, frame: &FrameInput) -> Result<(), String> {
+    fn group_draws(&mut self, frame: &FrameInput, order: &[usize]) -> Result<(), String> {
         let count = self.ordered_ids.len();
         if !frame.together {
             self.runs = (0..count).map(|index| vec![index]).collect();
@@ -979,7 +984,7 @@ impl Renderer {
                 continue;
             }
             let prev_index = *current.last().unwrap();
-            if self.can_follow(prev_index, index, frame)? {
+            if self.can_follow(prev_index, index, frame, order)? {
                 current.push(index);
             } else {
                 runs.push(std::mem::take(&mut current));
@@ -998,6 +1003,7 @@ impl Renderer {
         previous_index: usize,
         current_index: usize,
         frame: &FrameInput,
+        order: &[usize],
     ) -> Result<bool, String> {
         let prev_id = self.ordered_ids[previous_index];
         let curr_id = self.ordered_ids[current_index];
@@ -1009,16 +1015,8 @@ impl Renderer {
             .draws
             .get(&curr_id)
             .ok_or_else(|| "current draw state missing".to_string())?;
-        let prev_input = frame
-            .draws
-            .iter()
-            .find(|input| input.id == prev_id)
-            .ok_or_else(|| "previous input missing".to_string())?;
-        let curr_input = frame
-            .draws
-            .iter()
-            .find(|input| input.id == curr_id)
-            .ok_or_else(|| "current input missing".to_string())?;
+        let prev_input = &frame.draws[order[previous_index]];
+        let curr_input = &frame.draws[order[current_index]];
         let curr_material = self
             .materials
             .get(curr_input.material_key)
@@ -1248,8 +1246,13 @@ impl Renderer {
         })
     }
 
-    pub fn get_frame_bytes(&self) -> Result<Vec<u8>, String> {
-        read_output_rgba(&self.device, &self.queue, &self.targets)
+    pub fn get_frame_bytes(&mut self) -> Result<Vec<u8>, String> {
+        read_output_rgba(
+            &self.device,
+            &self.queue,
+            &self.targets,
+            &mut self.readback_scratch,
+        )
     }
 
     pub fn create_readback_ring(&mut self, width: u32, height: u32, behind: usize) -> u64 {

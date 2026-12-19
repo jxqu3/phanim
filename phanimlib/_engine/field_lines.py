@@ -87,3 +87,22 @@ def trace_rows_rust(
     ]
     values = [np.asarray(value, dtype=np.float64) for value in magnitudes]
     return paths, values
+
+
+def trace_bidirectional_rust(owner: "FieldLines"):
+    """Trace forward and backward in Rust and return combined slot paths."""
+    state = _configure_state(owner)
+    if state is None:
+        raise ValueError("Rust FieldLines tracing needs an affine coordinate map")
+    lowered = owner._lowered_field
+    if lowered is None:
+        raise ValueError("bidirectional Rust tracing needs a lowered field")
+    bindings = lowered.evaluate_bindings()
+    slots, (flat_paths, magnitudes) = state.trace_bidirectional_compiled(
+        lowered.program,
+        bindings,
+        owner.seed_points,
+        None,
+    )
+    paths = [path.reshape(-1, 3) for path in flat_paths]
+    return slots, paths, magnitudes

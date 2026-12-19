@@ -4859,6 +4859,11 @@
             "name": "arrow_color"
           },
           {
+            "default": "True",
+            "kind": "POSITIONAL_OR_KEYWORD",
+            "name": "batched"
+          },
+          {
             "default": "<required>",
             "kind": "VAR_KEYWORD",
             "name": "kwargs"
@@ -5063,6 +5068,7 @@
         "length_over_dim": "function",
         "line_paths": "function",
         "looks_identical": "function",
+        "magnitudes": "property",
         "make_approximately_smooth": "function",
         "make_jagged": "function",
         "make_smooth": "function",
@@ -5081,6 +5087,7 @@
         "move_to": "function",
         "next_to": "function",
         "note_changed_family": "function",
+        "paths": "property",
         "pfp": "function",
         "point_from_proportion": "function",
         "pointwise_become_partial": "function",

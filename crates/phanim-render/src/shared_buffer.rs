@@ -21,6 +21,7 @@ pub struct SharedBuffer {
     pub bind_group: Option<BindGroup>,
     pub dirty_start: Option<usize>,
     pub dirty_end: usize,
+    pub generation: u64,
     window_changed_since_last_bind: bool,
 }
 
@@ -45,6 +46,7 @@ impl SharedBuffer {
             bind_group: None,
             dirty_start: None,
             dirty_end: 0,
+            generation: 0,
             window_changed_since_last_bind: false,
         }
     }
@@ -182,6 +184,7 @@ impl SharedBuffer {
         }
         if self.window_changed_since_last_bind || self.bind_group.is_none() {
             self.make_bindings(device);
+            self.generation = self.generation.wrapping_add(1);
             rebind = true;
         }
         rebind
