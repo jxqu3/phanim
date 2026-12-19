@@ -118,6 +118,7 @@ that animations and updaters can change.
 | `mobject/number_line.py` | Number lines, intervals, ticks, and sliders. |
 | `mobject/numbers.py` | Decimal/integer number mobjects and numeric formatting. |
 | `mobject/matrix.py` | Matrix layouts and matrix-specific mobjects. |
+| `mobject/physics.py` | Physics mobjects: `Particle`, `ThreeDParticle`, and `BohrAtom`. |
 | `mobject/probability.py` | Probability diagrams, sample spaces, and charts. |
 | `mobject/vector_field.py` | Vector fields, streamlines, batched `FieldLines` line/arrow drawing and refresh, and numerical flow helpers. |
 | `mobject/value_tracker.py` | Scalar, complex, and exponential value trackers for animated values. |

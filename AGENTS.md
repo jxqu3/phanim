@@ -113,7 +113,7 @@ suite on three OSes, and the wheel matrix.
 uv run python -m unittest discover -s tests
 ```
 
-177 tests, about one to two minutes on a development machine; golden render and
+186 tests, about one to two minutes on a development machine; golden render and
 Rust renderer feature tests run only when a GPU adapter, recorded PNGs, and
 optional external tools (LaTeX) are present. Typst is built in. Sources:
 
@@ -122,6 +122,7 @@ optional external tools (LaTeX) are present. Typst is built in. Sources:
 - `tests/test_space_ops.py`
 - `tests/test_coordinate_systems.py`
 - `tests/test_field_lines.py`
+- `tests/test_physics.py`
 - `tests/test_camera_keyframes.py`
 - `tests/test_camera_follow.py`
 - `tests/test_implicit_surface.py`

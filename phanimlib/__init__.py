@@ -52,6 +52,7 @@ from phanimlib.mobject.mobject_update_utils import *
 from phanimlib.mobject.number_line import *
 from phanimlib.mobject.numbers import *
 from phanimlib.mobject.probability import *
+from phanimlib.mobject.physics import *
 from phanimlib.mobject.shape_matchers import *
 from phanimlib.mobject.style import *
 from phanimlib.mobject.svg.brace import *

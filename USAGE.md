@@ -729,6 +729,45 @@ the largest count it stays fixed and unused arrows are hidden. For lowerable
 field functions and Python callbacks alike, `refresh()` retraces, merges,
 smooths, colors and writes into the existing buffers in one Rust call.
 
+## Physics mobjects
+
+`Particle`, `ThreeDParticle` and `BohrAtom` build common physics visuals:
+
+```python
+from phanimlib import *
+
+# A 2D circle with a centered label
+electron = Particle("-", color=BLUE, radius=0.26)
+positron = Particle("+", color=RED, radius=0.26)
+
+# A 3D sphere with a centered label
+proton3d = ThreeDParticle("+", color=RED, radius=0.5)
+
+# Carbon-12: 6 protons, 6 neutrons and electron counts per shell
+atom = BohrAtom(protons=6, neutrons=6, orbitals=[2, 4])
+```
+
+- `Particle(label="+", color=RED, radius=0.26)` draws a circle with the label
+  centered on it. Set `label=None` or `""` for no label. Other options are
+  `font_size`, `label_color`, `fill_opacity` and `stroke_width`. The circle is
+  `particle.circle` and the label mobject is `particle.label_mobject`.
+- `ThreeDParticle(label="+", color=RED, radius=0.4)` is the same in 3D with a
+  `Sphere`. Options include `resolution`, `font_size` and `label_color`. The
+  sphere is `particle.sphere`.
+- `BohrAtom(protons=1, neutrons=0, orbitals=None)` stores `protons`, `neutrons`
+  and `orbitals`. `orbitals` is a list of electron counts per shell, for
+  example `[2, 8, 1]`. When it is `None`, the protons fill shells with the
+  2, 8, 18, 32 pattern. The parts are `atom.nucleus`, `atom.shells` and
+  `atom.electrons`. Use `proton_color`, `neutron_color`, `electron_color`,
+  `shell_color`, `nucleon_radius`, `electron_radius`, `shell_radius`,
+  `shell_spacing` and `shell_stroke_width` to change the look.
+
+Run the still showcase with:
+
+```sh
+uv run phanim example_scenes.py PhysicsMobjectsShowcase
+```
+
 ## Implicit surfaces
 
 `ImplicitSurface` draws the surface where a function of three variables equals a

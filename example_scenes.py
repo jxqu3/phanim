@@ -1043,17 +1043,6 @@ class FieldLinesExample(Scene):
         self.add(SpaceSkybox())
         axes = Axes(x_range=(-6, 6, 1), y_range=(-4, 4, 1))
 
-        def particle(label, color, point, radius=0.26):
-            disk = Circle(
-                radius=radius,
-                stroke_color=color,
-                stroke_width=3.0,
-                fill_color=color,
-                fill_opacity=0.35,
-            )
-            text = Text(label, font_size=32, color=color)
-            return VGroup(disk, text).move_to(point)
-
         # Electric dipole: red + charge on the right, blue - charge on the left
         offset = ValueTracker(1.6)
         electric = ElectrostaticFieldLines(
@@ -1068,8 +1057,12 @@ class FieldLinesExample(Scene):
             stroke_width=2.0,
             max_points_per_line=240,
         )
-        positive = particle("+", RED, axes.c2p(offset.get_value(), 0))
-        negative = particle("−", BLUE, axes.c2p(-offset.get_value(), 0))
+        positive = Particle("+", color=RED).move_to(
+            axes.c2p(offset.get_value(), 0)
+        )
+        negative = Particle("−", color=BLUE).move_to(
+            axes.c2p(-offset.get_value(), 0)
+        )
         charges = VGroup(positive, negative)
         electric.add_updater(
             lambda mob: mob.set_source_positions([
@@ -1107,8 +1100,12 @@ class FieldLinesExample(Scene):
             stroke_width=2.0,
             max_points_per_line=240,
         )
-        heavy = particle("m", YELLOW, axes.c2p(*mass_points()[0]), radius=0.34)
-        light = particle("m", ORANGE, axes.c2p(*mass_points()[1]), radius=0.27)
+        heavy = Particle("m", color=YELLOW, radius=0.34).move_to(
+            axes.c2p(*mass_points()[0])
+        )
+        light = Particle("m", color=ORANGE, radius=0.27).move_to(
+            axes.c2p(*mass_points()[1])
+        )
         masses = VGroup(heavy, light)
         heavy.add_updater(
             lambda mob: mob.move_to(axes.c2p(*mass_points()[0]))
@@ -1129,6 +1126,83 @@ class FieldLinesExample(Scene):
         self.play(ShowCreation(gravity), FadeIn(masses), run_time=1.2)
         self.play(orbit.animate.set_value(TAU), run_time=5)
         self.wait(1.5)
+
+
+class PhysicsMobjectsShowcase(ThreeDScene):
+    """Show the physics mobjects on a still screen, each with a label."""
+
+    def construct(self):
+        self.camera_face([0, 0, 0], direction=OUT, animate=False)
+
+        particle = Particle("+", color=RED, radius=0.42).move_to(
+            LEFT * 4.2 + UP * 1.7
+        )
+        three_particle = ThreeDParticle("−", color=BLUE, radius=0.52).move_to(
+            UP * 1.7
+        )
+        atom = BohrAtom(
+            protons=6,
+            neutrons=6,
+            orbitals=[2, 4],
+            nucleon_radius=0.1,
+            electron_radius=0.075,
+            shell_radius=0.58,
+            shell_spacing=0.3,
+        ).move_to(RIGHT * 4.2 + UP * 1.7)
+
+        planet = Planet(radius=0.58, seed=0.0).move_to(LEFT * 4.2 + DOWN * 1.55)
+        star = Star(radius=0.5, temperature=5200.0, seed=0.4).move_to(DOWN * 1.55)
+
+        field_axes = Axes(
+            x_range=(-1.6, 1.6, 1),
+            y_range=(-1.6, 1.6, 1),
+            width=3.2,
+            height=3.2,
+        )
+        field_lines = ElectrostaticFieldLines(
+            [((0.0, 0.0), 1.0)],
+            field_axes,
+            softening=0.06,
+            seeds_per_source=8,
+            seed_radius=0.22,
+            max_length=0.78,
+            step_size=0.02,
+            max_steps=120,
+            max_points_per_line=140,
+            stroke_width=1.8,
+            arrow_spacing=0.55,
+            arrow_size=0.11,
+            arrow_thickness=1.5,
+        )
+        charge = Particle("+", color=RED, radius=0.2).move_to(
+            field_axes.c2p(0, 0)
+        )
+        field_group = VGroup(field_lines, charge).shift(
+            RIGHT * 4.2 + DOWN * 1.55
+        )
+
+        labels = VGroup(*[
+            Text(name, font_size=24, color=WHITE).move_to(point)
+            for name, point in (
+                ("Particle", LEFT * 4.2 + UP * 0.2),
+                ("ThreeDParticle", UP * 0.2),
+                ("BohrAtom", RIGHT * 4.2 + UP * 0.2),
+                ("Planet", LEFT * 4.2 + DOWN * 3.15),
+                ("Star", DOWN * 3.15),
+                ("FieldLines", RIGHT * 4.2 + DOWN * 3.15),
+            )
+        ])
+
+        self.add(
+            particle,
+            atom,
+            field_group,
+            labels,
+            set_depth_test=False,
+            perp_stroke=False,
+        )
+        self.add(three_particle, planet, star)
+        self.wait(3)
 
 
 class CameraKeyframeExample(ThreeDScene):

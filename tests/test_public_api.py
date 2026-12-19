@@ -64,6 +64,9 @@ class PublicApiFixtureTests(unittest.TestCase):
         used = self.current["example_scenes"]["public_names_used"]
         self.assertIn("ElectrostaticFieldLines", used)
         self.assertIn("GravitationalFieldLines", used)
+        self.assertIn("Particle", used)
+        self.assertIn("ThreeDParticle", used)
+        self.assertIn("BohrAtom", used)
 
 
 if __name__ == "__main__":
