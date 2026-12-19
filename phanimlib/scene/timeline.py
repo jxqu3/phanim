@@ -7,13 +7,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from phanimlib.constants import BLUE_C, FRAME_HEIGHT, FRAME_WIDTH, GREY_B, LEFT, RIGHT, WHITE
-from phanimlib.mobject.geometry import Dot, Line, Polygon, Rectangle, RoundedRectangle
-from phanimlib.mobject.numbers import DecimalNumber
-from phanimlib.mobject.types.vectorized_mobject import VGroup
-
 if TYPE_CHECKING:
-    from phanimlib.mobject.mobject import Mobject
     from phanimlib.scene.scene import Scene, SceneState
 
 
@@ -46,280 +40,6 @@ class Slide:
     end_state: SceneState | None = None
 
 
-class TimelineOverlay:
-    """Fixed-in-frame transport bar with play/pause, rewind, and scrubbable seek bar."""
-
-    bar_width: float = FRAME_WIDTH - 0.5
-    bar_height: float = 0.52
-    bar_y: float = -FRAME_HEIGHT / 2 + 0.34
-    rewind_x: float = -(FRAME_WIDTH - 0.5) / 2 + 0.42
-    play_x: float = -(FRAME_WIDTH - 0.5) / 2 + 0.92
-    track_left: float = -(FRAME_WIDTH - 0.5) / 2 + 1.38
-    track_right: float = (FRAME_WIDTH - 0.5) / 2 - 2.05
-    track_width: float = track_right - track_left
-    time_center_x: float = (FRAME_WIDTH - 0.5) / 2 - 1.05
-    button_hit_radius: float = 0.24
-    track_hit_half_height: float = 0.22
-    label_update_interval: float = 0.25
-
-    def __init__(self):
-        self._built: bool = False
-        self._mobjects: list[Mobject] = []
-        self._last_segment_signature: tuple[int, float] | None = None
-        self._last_curr_tenth: int | None = None
-        self._last_total_tenth: int | None = None
-        self._last_label_update_time: float | None = None
-
-    @staticmethod
-    def _configure_hud_mobject(mob: Mobject) -> Mobject:
-        mob.fix_in_frame()
-        for submob in mob.get_family():
-            submob.depth_test = False
-            submob.z_index = 1000
-        return mob
-
-    def _ensure_built(self) -> None:
-        if self._built:
-            return
-
-        self.backdrop = self._configure_hud_mobject(
-            RoundedRectangle(
-                width=self.bar_width,
-                height=self.bar_height,
-                corner_radius=0.1,
-                fill_color="#141414",
-                fill_opacity=0.82,
-                stroke_color="#444444",
-                stroke_width=1.0,
-            ).move_to([0.0, self.bar_y, 0.0])
-        )
-
-        # Rewind icon: vertical bar + two left-pointing triangles
-        rewind_bar = Line(
-            [-0.12, -0.09, 0.0],
-            [-0.12, 0.09, 0.0],
-            stroke_color=WHITE,
-            stroke_width=2.5,
-        )
-        tri1 = Polygon(
-            [-0.10, 0.0, 0.0],
-            [0.02, 0.09, 0.0],
-            [0.02, -0.09, 0.0],
-            fill_color=WHITE,
-            fill_opacity=1.0,
-            stroke_width=0.0,
-        )
-        tri2 = tri1.copy().shift([0.11, 0.0, 0.0])
-        self.rewind_icon = self._configure_hud_mobject(
-            VGroup(rewind_bar, tri1, tri2).move_to([self.rewind_x, self.bar_y, 0.0])
-        )
-
-        # Play icon: right-pointing triangle
-        self.play_icon = self._configure_hud_mobject(
-            Polygon(
-                [-0.08, 0.11, 0.0],
-                [-0.08, -0.11, 0.0],
-                [0.12, 0.0, 0.0],
-                fill_color=WHITE,
-                fill_opacity=1.0,
-                stroke_width=0.0,
-            ).move_to([self.play_x, self.bar_y, 0.0])
-        )
-
-        # Pause icon: two vertical bars
-        bar_l = Rectangle(
-            width=0.055,
-            height=0.20,
-            fill_color=WHITE,
-            fill_opacity=1.0,
-            stroke_width=0.0,
-        ).shift([-0.055, 0.0, 0.0])
-        bar_r = bar_l.copy().shift([0.11, 0.0, 0.0])
-        self.pause_icon = self._configure_hud_mobject(
-            VGroup(bar_l, bar_r).move_to([self.play_x, self.bar_y, 0.0])
-        )
-
-        track_center_x = 0.5 * (self.track_left + self.track_right)
-        self.track_bg = self._configure_hud_mobject(
-            Rectangle(
-                width=self.track_width,
-                height=0.07,
-                fill_color="#4A4A4A",
-                fill_opacity=1.0,
-                stroke_width=0.0,
-            ).move_to([track_center_x, self.bar_y, 0.0])
-        )
-
-        self.track_fill = self._configure_hud_mobject(
-            Rectangle(
-                width=0.001,
-                height=0.07,
-                fill_color=BLUE_C,
-                fill_opacity=1.0,
-                stroke_width=0.0,
-            ).move_to([self.track_left, self.bar_y, 0.0])
-        )
-
-        self.segment_ticks = self._configure_hud_mobject(VGroup())
-
-        self.playhead = self._configure_hud_mobject(
-            Dot(
-                radius=0.085,
-                fill_color=WHITE,
-                fill_opacity=1.0,
-            ).move_to([self.track_left, self.bar_y, 0.0])
-        )
-
-        self.curr_label = self._configure_hud_mobject(
-            DecimalNumber(
-                0.0,
-                num_decimal_places=1,
-                font_size=22,
-                color=WHITE,
-                edge_to_fix=RIGHT,
-            )
-        )
-        self.slash_line = self._configure_hud_mobject(
-            Line(
-                [-0.04, -0.09, 0.0],
-                [0.04, 0.09, 0.0],
-                stroke_color=GREY_B,
-                stroke_width=1.8,
-            )
-        )
-        self.total_label = self._configure_hud_mobject(
-            DecimalNumber(0.0, num_decimal_places=1, font_size=22, color=GREY_B)
-        )
-        self._layout_time_labels()
-
-        self._built = True
-
-    def _layout_time_labels(self) -> None:
-        self.slash_line.move_to([self.time_center_x, self.bar_y, 0.0])
-        self.curr_label.next_to(self.slash_line, LEFT, buff=0.07)
-        self.total_label.next_to(self.slash_line, RIGHT, buff=0.07)
-        self._configure_hud_mobject(self.curr_label)
-        self._configure_hud_mobject(self.total_label)
-
-    def _update_segment_ticks(self, timeline: SceneTimeline) -> None:
-        duration = timeline.duration
-        sig = (len(timeline.segments), round(duration, 4))
-        if sig == self._last_segment_signature:
-            return
-        self._last_segment_signature = sig
-
-        ticks = []
-        if duration > 0:
-            start_t = timeline.start_time
-            for seg in timeline.segments:
-                frac = (seg.start_time - start_t) / duration
-                if 0.0 < frac < 1.0:
-                    x = self.track_left + frac * self.track_width
-                    ticks.append(
-                        Line(
-                            [x, self.bar_y - 0.08, 0.0],
-                            [x, self.bar_y + 0.08, 0.0],
-                            stroke_color="#999999",
-                            stroke_width=1.5,
-                        )
-                    )
-        self.segment_ticks.set_submobjects(ticks)
-        self._configure_hud_mobject(self.segment_ticks)
-
-    def update(self, timeline: SceneTimeline) -> None:
-        self._ensure_built()
-
-        frac = timeline.progress
-        fill_width = max(0.001, frac * self.track_width)
-        half_h = 0.035
-        x0 = self.track_left
-        x1 = self.track_left + fill_width
-        y0 = self.bar_y - half_h
-        y1 = self.bar_y + half_h
-        self.track_fill.set_points_as_corners([
-            [x0, y0, 0.0],
-            [x1, y0, 0.0],
-            [x1, y1, 0.0],
-            [x0, y1, 0.0],
-            [x0, y0, 0.0],
-        ])
-        self.playhead.move_to([self.track_left + frac * self.track_width, self.bar_y, 0.0])
-
-        self._update_segment_ticks(timeline)
-
-        curr_rel = max(0.0, timeline.current_time - timeline.start_time)
-        total_rel = timeline.duration
-        curr_tenth = int(round(curr_rel * 10))
-        total_tenth = int(round(total_rel * 10))
-        curr_changed = curr_tenth != self._last_curr_tenth
-        total_changed = total_tenth != self._last_total_tenth
-        if not (curr_changed or total_changed):
-            return
-        now = time.time()
-        last = self._last_label_update_time
-        if last is not None and now - last < self.label_update_interval:
-            return
-        if curr_changed:
-            self._last_curr_tenth = curr_tenth
-            self.curr_label.set_value(curr_tenth / 10.0)
-            self._configure_hud_mobject(self.curr_label)
-        if total_changed:
-            self._last_total_tenth = total_tenth
-            self.total_label.set_value(total_tenth / 10.0)
-            self._configure_hud_mobject(self.total_label)
-        self._last_label_update_time = now
-
-    def get_mobjects(self, timeline: SceneTimeline) -> list[Mobject]:
-        self.update(timeline)
-        transport_icon = self.pause_icon if timeline.is_playing else self.play_icon
-        return [
-            self.backdrop,
-            self.rewind_icon,
-            transport_icon,
-            self.track_bg,
-            self.segment_ticks,
-            self.track_fill,
-            self.playhead,
-            self.curr_label,
-            self.slash_line,
-            self.total_label,
-        ]
-
-    # Pure geometry hit-testing in fixed-frame coordinates
-
-    def hit_bar(self, fixed_point: np.ndarray) -> bool:
-        x, y = float(fixed_point[0]), float(fixed_point[1])
-        half_w = self.bar_width / 2
-        half_h = self.bar_height / 2 + 0.06
-        return (-half_w <= x <= half_w) and (self.bar_y - half_h <= y <= self.bar_y + half_h)
-
-    def hit_rewind(self, fixed_point: np.ndarray) -> bool:
-        x, y = float(fixed_point[0]), float(fixed_point[1])
-        return (
-            abs(x - self.rewind_x) <= self.button_hit_radius
-            and abs(y - self.bar_y) <= self.button_hit_radius
-        )
-
-    def hit_play_pause(self, fixed_point: np.ndarray) -> bool:
-        x, y = float(fixed_point[0]), float(fixed_point[1])
-        return (
-            abs(x - self.play_x) <= self.button_hit_radius
-            and abs(y - self.bar_y) <= self.button_hit_radius
-        )
-
-    def hit_track(self, fixed_point: np.ndarray) -> bool:
-        x, y = float(fixed_point[0]), float(fixed_point[1])
-        return (
-            (self.track_left - 0.1 <= x <= self.track_right + 0.1)
-            and abs(y - self.bar_y) <= self.track_hit_half_height
-        )
-
-    def track_fraction_for_x(self, x: float) -> float:
-        if self.track_width <= 0:
-            return 0.0
-        return float(np.clip((x - self.track_left) / self.track_width, 0.0, 1.0))
-
-
 class SceneTimeline:
     """Records scene states across frames and provides play/pause/rewind/seek playback."""
 
@@ -349,14 +69,12 @@ class SceneTimeline:
         self.is_live: bool = False
         self.manually_paused: bool = False
         self.is_scrubbing: bool = False
-        self.capturing_pointer: bool = False
 
         self._active_segment_start_time: float | None = None
         self._active_segment_start_frame: int = 0
         self._active_segment_label: str = ""
         self._play_anchor_time: float = 0.0
         self._play_wall_start: float = 0.0
-        self.overlay: TimelineOverlay = TimelineOverlay()
         self._audio_player = None
         self._audio_unavailable = False
 
@@ -806,8 +524,33 @@ class SceneTimeline:
     def should_show_overlay(self) -> bool:
         return self.enabled and self.show_overlay and len(self.frames) > 1
 
-    def get_overlay_mobjects(self) -> list[Mobject]:
-        return self.overlay.get_mobjects(self)
+    def _overlay_fraction(self, time_value: float) -> float:
+        if self.duration <= 0:
+            return 0.0
+        return float(np.clip((time_value - self.start_time) / self.duration, 0.0, 1.0))
+
+    def overlay_state(self) -> dict:
+        """Snapshot for the Rust ``InteractiveOverlay`` transport bar."""
+        return {
+            "visible": self.should_show_overlay(),
+            "playing": self.is_playing,
+            "current_time": max(0.0, self.current_time - self.start_time),
+            "total_time": self.duration,
+            "progress": self.progress,
+            "segments": [
+                fraction
+                for segment in self.segments
+                if 0.0 < (fraction := self._overlay_fraction(segment.start_time)) < 1.0
+            ],
+            "slides": [
+                fraction
+                for slide in self.slides
+                if 0.0 < (fraction := self._overlay_fraction(slide.start_time)) < 1.0
+            ],
+            "frame_index": self.current_index,
+            "frame_count": len(self.frames),
+            "scene_title": type(self.scene).__name__,
+        }
 
     def _sync_live_frontier_clock(self) -> None:
         self.scene.virtual_animation_start_time = self.scene.time
@@ -919,44 +662,25 @@ class SceneTimeline:
         spent = time.time() - loop_start
         time.sleep(max(frame_dt - spent, 0.0))
 
-    # Mouse interaction on the overlay
+    # Overlay interaction
 
-    def handle_mouse_press(self, fixed_point: np.ndarray) -> bool:
-        if not self.should_show_overlay():
-            return False
-        if not self.overlay.hit_bar(fixed_point):
-            return False
-
-        self.capturing_pointer = True
-        if self.overlay.hit_rewind(fixed_point):
-            self.rewind()
-        elif self.overlay.hit_play_pause(fixed_point):
+    def handle_overlay_action(self, action: str, value: float = 0.0) -> bool:
+        """Apply an intent from the Rust overlay widgets."""
+        if action == "toggle_play":
             self.toggle_play()
-        elif self.overlay.hit_track(fixed_point):
-            self.pause()
-            self.is_scrubbing = True
-            self.seek_fraction(
-                self.overlay.track_fraction_for_x(float(fixed_point[0])),
-                sync_audio=False,
-            )
-        return True
-
-    def handle_mouse_drag(self, fixed_point: np.ndarray) -> bool:
-        if not self.capturing_pointer:
+        elif action == "rewind":
+            self.rewind()
+        elif action == "seek":
+            if not self.is_scrubbing:
+                if self.is_playing:
+                    self.pause()
+                self.is_scrubbing = True
+            self.seek_fraction(float(value), sync_audio=False)
+        elif action == "seek_released":
+            was_scrubbing = self.is_scrubbing
+            self.is_scrubbing = False
+            if was_scrubbing:
+                self._sync_audio(playing=False)
+        else:
             return False
-        if self.is_scrubbing:
-            self.seek_fraction(
-                self.overlay.track_fraction_for_x(float(fixed_point[0])),
-                sync_audio=False,
-            )
-        return True
-
-    def handle_mouse_release(self) -> bool:
-        if not self.capturing_pointer and not self.is_scrubbing:
-            return False
-        was_scrubbing = self.is_scrubbing
-        self.is_scrubbing = False
-        self.capturing_pointer = False
-        if was_scrubbing:
-            self._sync_audio(playing=False)
         return True

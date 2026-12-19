@@ -58,7 +58,7 @@ surfaces inside `construct()` can briefly delay preview generation.
 | `Cargo.toml` | Rust workspace manifest with shared package settings and lints. |
 | `Cargo.lock` | Exact Rust dependency versions. Commit it. |
 | `rust-toolchain.toml` | Pinned Rust toolchain (1.97.1) with rustfmt and clippy. |
-| `crates/` | Rust crates: `phanim-core` (`math`, `bezier`, `color`, `geometry`, `layout`, `snapshot`, `storage`, `error` plus rayon-parallel field-line solvers with reusable scan workspace and marching cubes), `phanim-expr` (expression IR evaluator with a flat-bytecode fast vector-field path), `phanim-import` (Typst/LaTeX compilation and SVG parsing), `phanim-render` (wgpu renderer, materials, shared buffers, surfaces, targets, post-processing, cached readback staging and generation-tracked texture signatures), `phanim-window` (winit window host, pure position/input/model logic and wgpu present pass with a cached frame bind group), and `phanim-python` (PyO3 bindings for `phanimlib._phanim`, including `storage.rs`, with shared error/panic/NumPy bridge helpers in `bridge.rs`). |
+| `crates/` | Rust crates: `phanim-core` (`math`, `bezier`, `color`, `geometry`, `layout`, `snapshot`, `storage`, `error` plus rayon-parallel field-line solvers with reusable scan workspace and marching cubes), `phanim-expr` (expression IR evaluator with a flat-bytecode fast vector-field path), `phanim-import` (Typst/LaTeX compilation and SVG parsing), `phanim-render` (wgpu renderer, materials, shared buffers, surfaces, targets, post-processing, cached readback staging and generation-tracked texture signatures), `phanim-window` (winit window host, pure position/input/model logic, wgpu present pass with a cached frame bind group, and the egui `InteractiveOverlay` transport/FPS/debug HUD), and `phanim-python` (PyO3 bindings for `phanimlib._phanim`, including `storage.rs`, with shared error/panic/NumPy bridge helpers in `bridge.rs`). |
 | `benchmarks/` | Benchmark scripts, the pre-rewrite `baseline_python.json`, and `final_rust.json` results for the Rust engine. |
 | `LICENSE.md` | Project license. |
 | `logo/` | Logo-generation script and logo images used by project materials. |
@@ -97,7 +97,7 @@ surfaces inside `construct()` can briefly delay preview generation.
 | `scene/scene.py` | Core `Scene` class and public thin delegates: construct/play/wait/play_bg, add/remove mobjects, camera helpers, zones, slides, reload handling, sound placement, themes, and per-frame updates. Internals live in `scene/controllers.py`; start here for public behavior or in the controller for its details. |
 | `scene/controllers.py` | Small Scene controllers: `SceneRuntime` (background animations and play/wait/play_bg), `TimelineController` (transport and slides), `CameraController` (moves, follow handles, keyframes), `ZoneManager` (zones/subzones) and `SoundTrack`. |
 | `scene/interactive_scene.py` | Interactive scene subclass and controls for camera and user interaction. |
-| `scene/timeline.py` | Timeline frames, segments and slide markers, state snapshots, seeking, playback transport, live preview catch-up, and synchronization with preview audio. |
+| `scene/timeline.py` | Timeline frames, segments and slide markers, state snapshots, seeking, playback transport, live preview catch-up, synchronization with preview audio, and the `OverlayState` snapshot handed to the Rust HUD. |
 | `scene/zone.py` | Zone and Subzone groups, their `play()` shorthand, nested subzone creation and placement, and camera-facing direction behavior. |
 | `scene/scene_file_writer.py` | Collects rendered frames and audio, writes output files, and combines media for movie rendering. |
 | `scene/scene_embed.py` | Embedding scenes into other scenes and checkpoint/state support used by interactive embedding. |
@@ -261,7 +261,7 @@ with the Python-side bind groups.
 
 | File | Purpose |
 | --- | --- |
-| `phanimlib/window.py` | Window facade, event dispatch, key/mouse handling, coordinate helpers and presentation through the phase 5 `_phanim.RustWindow` host. The old GLFW/rendercanvas path is removed; legacy public methods remain as compatibility shims. |
+| `phanimlib/window.py` | Window facade, event dispatch, key/mouse handling, coordinate helpers and presentation through the phase 5 `_phanim.RustWindow` host. It forwards timeline HUD state to the Rust overlay and routes its actions back to the scene. The old GLFW/rendercanvas path is removed; legacy public methods remain as compatibility shims. |
 | `event_handler/event_dispatcher.py` | Registers and dispatches events to listeners. |
 | `event_handler/event_listner.py` | Event-listener abstractions (the filename uses the existing spelling `listner`). |
 | `event_handler/event_type.py` | Event type identifiers. |
@@ -324,7 +324,7 @@ examples; `docs/source/_static/icon.png` is a documentation image.
 | Change camera behavior | `phanimlib/camera/` | `scene/scene.py`, `renderer/`, preview controls in `window.py` |
 | Add a post-processing effect | `renderer/postprocess.py` | GPU textures/pipelines and `camera.py` capture flow |
 | Change a shader | The relevant `shaders/*.wgsl` file | `renderer/shader_source.py`, `pipeline.py`, and `uniform_block.py` |
-| Change timeline playback/seeking | `scene/timeline.py` | `scene/scene.py` frame recording; `utils/sounds.py` audio sync |
+| Change timeline playback/seeking | `scene/timeline.py` | `scene/scene.py` frame recording; `utils/sounds.py` audio sync; transport widgets in `crates/phanim-window/src/overlay/` |
 | Change zones or zone playback | `scene/zone.py` | zone helpers in `scene/scene.py` |
 | Change audio loading or playback | `utils/sounds.py` | `scene/scene_file_writer.py` and `scene/timeline.py` |
 | Change LaTeX or Typst rendering | `utils/tex_file_writing.py` or `utils/typst_file_writing.py` | matching object file in `mobject/svg/` and SVG importer |

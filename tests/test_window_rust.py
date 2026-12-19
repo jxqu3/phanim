@@ -95,6 +95,60 @@ class WindowRustTests(unittest.TestCase):
         )
         self.assertEqual(fn(["rgba8unorm-srgb"]), "rgba8unorm-srgb")
 
+    def test_window_forwards_overlay_state(self):
+        from types import SimpleNamespace
+
+        from phanimlib.window import Window
+
+        calls = []
+        window = object.__new__(Window)
+        window._rust = SimpleNamespace(set_overlay_state=lambda **kwargs: calls.append(kwargs))
+        window.set_overlay_state({
+            "visible": True,
+            "playing": True,
+            "current_time": 1.5,
+            "total_time": 3.0,
+            "progress": 0.5,
+            "segments": [0.25],
+            "slides": [0.75],
+            "frame_index": 4,
+            "frame_count": 9,
+            "scene_title": "Demo",
+        })
+        self.assertTrue(calls[0]["visible"])
+        self.assertTrue(calls[0]["playing"])
+        self.assertEqual(calls[0]["segments"], [0.25])
+        self.assertEqual(calls[0]["slides"], [0.75])
+        self.assertEqual(calls[0]["scene_title"], "Demo")
+
+        window.set_overlay_state(None)
+        self.assertFalse(calls[1]["visible"])
+        self.assertEqual(calls[1]["current_time"], 0.0)
+
+    def test_window_dispatches_overlay_events(self):
+        from types import SimpleNamespace
+
+        from phanimlib.window import Window
+
+        class FakeRust:
+            @staticmethod
+            def poll_events():
+                return [
+                    ("wake", {}),
+                    ("overlay_action", {"action": "seek", "value": 0.5}),
+                ]
+
+        received = []
+        window = object.__new__(Window)
+        window._rust = FakeRust()
+        window.scene = SimpleNamespace(
+            on_overlay_action=lambda action, value: received.append((action, value)),
+        )
+        window.undrawn_event = False
+        window.poll_events()
+        self.assertTrue(window.undrawn_event)
+        self.assertEqual(received, [("seek", 0.5)])
+
 
 if __name__ == "__main__":
     unittest.main()

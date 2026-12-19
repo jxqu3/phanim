@@ -19,6 +19,7 @@ use crate::input::{
 use crate::math::{
     MonitorArea, clamp_monitor_index, default_size, monitor_containing, position_from_string,
 };
+use crate::overlay::OverlayState;
 use crate::presenter::{Presenter, WgpuPresenter};
 
 const DEFAULT_ASPECT_RATIO: f64 = 16.0 / 9.0;
@@ -85,6 +86,7 @@ enum Command {
     Hide,
     SetTitle(String),
     Focus,
+    SetOverlay(OverlayState),
     Present {
         width: u32,
         height: u32,
@@ -158,6 +160,11 @@ impl App {
                         window.focus_window();
                     }
                 }
+                Command::SetOverlay(state) => {
+                    if let Some(presenter) = &mut self.presenter {
+                        presenter.set_overlay_state(state);
+                    }
+                }
                 Command::Present {
                     width,
                     height,
@@ -175,6 +182,14 @@ impl App {
                         }
                         _ => Err("window presenter is not ready".to_string()),
                     };
+                    let actions = self
+                        .presenter
+                        .as_mut()
+                        .map(WgpuPresenter::take_overlay_actions)
+                        .unwrap_or_default();
+                    for action in actions {
+                        self.push_event(HostEvent::OverlayAction(action));
+                    }
                     let _ = done.send(result);
                 }
                 Command::Close => {
@@ -343,6 +358,15 @@ impl ApplicationHandler<UserEvent> for App {
             .as_ref()
             .map(|window| window.scale_factor())
             .unwrap_or(1.0);
+        let consumed = self
+            .presenter
+            .as_mut()
+            .is_some_and(|presenter| presenter.on_window_event(&event));
+        if consumed && is_pointer_event(&event) {
+            // The overlay swallowed the event, but the scene still has to draw
+            // a frame for the widget to react.
+            self.push_event(HostEvent::Wake);
+        }
         match event {
             WindowEvent::CloseRequested => {
                 self.push_event(HostEvent::Close);
@@ -388,6 +412,9 @@ impl ApplicationHandler<UserEvent> for App {
                     position.x / scale_factor.max(1.0e-6),
                     position.y / scale_factor.max(1.0e-6),
                 );
+                if consumed {
+                    return;
+                }
                 self.push_event(HostEvent::PointerMove {
                     x: self.cursor.0,
                     y: self.cursor.1,
@@ -403,25 +430,32 @@ impl ApplicationHandler<UserEvent> for App {
                         if !self.buttons.contains(&code) {
                             self.buttons.push(code);
                         }
-                        self.push_event(HostEvent::PointerDown {
-                            x: self.cursor.0,
-                            y: self.cursor.1,
-                            button: code,
-                            modifiers,
-                        });
+                        if !consumed {
+                            self.push_event(HostEvent::PointerDown {
+                                x: self.cursor.0,
+                                y: self.cursor.1,
+                                button: code,
+                                modifiers,
+                            });
+                        }
                     }
                     ElementState::Released => {
                         self.buttons.retain(|pressed| *pressed != code);
-                        self.push_event(HostEvent::PointerUp {
-                            x: self.cursor.0,
-                            y: self.cursor.1,
-                            button: code,
-                            modifiers,
-                        });
+                        if !consumed {
+                            self.push_event(HostEvent::PointerUp {
+                                x: self.cursor.0,
+                                y: self.cursor.1,
+                                button: code,
+                                modifiers,
+                            });
+                        }
                     }
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
+                if consumed {
+                    return;
+                }
                 let (dx, dy) = wheel_units(delta);
                 self.push_event(HostEvent::Wheel {
                     x: self.cursor.0,
@@ -471,6 +505,16 @@ fn cursor_screen_position() -> Option<(f64, f64)> {
         }
     }
     None
+}
+
+/// Input the overlay is allowed to take away from the scene.
+fn is_pointer_event(event: &WindowEvent) -> bool {
+    matches!(
+        event,
+        WindowEvent::CursorMoved { .. }
+            | WindowEvent::MouseInput { .. }
+            | WindowEvent::MouseWheel { .. }
+    )
 }
 
 fn physical_size_from_logical(width: u32, height: u32, scale_factor: f64) -> (u32, u32) {
@@ -650,6 +694,11 @@ impl WindowHost {
 
     pub fn focus(&self) -> Result<(), String> {
         self.send(Command::Focus)
+    }
+
+    /// Push a timeline snapshot to the interactive overlay.
+    pub fn set_overlay_state(&self, state: OverlayState) -> Result<(), String> {
+        self.send(Command::SetOverlay(state))
     }
 
     pub fn present_rgba(&self, width: u32, height: u32, rgba: Vec<u8>) -> Result<(), String> {

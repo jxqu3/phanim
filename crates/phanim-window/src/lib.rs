@@ -4,6 +4,7 @@ pub mod host;
 pub mod input;
 pub mod math;
 pub mod model;
+pub mod overlay;
 pub mod presenter;
 
 pub use host::{HostStatus, WindowHost, WindowOptions};
@@ -17,4 +18,5 @@ pub use math::{
     validate_position_string,
 };
 pub use model::WindowModel;
+pub use overlay::{InteractiveOverlay, OverlayAction, OverlayState};
 pub use presenter::{Presenter, WgpuPresenter};

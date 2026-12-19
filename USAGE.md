@@ -922,7 +922,7 @@ uv run phanim path/to/scenes.py MyScene
 
 Saving the scene file restarts the preview. The saved code must compile; if it has a syntax error, the current preview stays open until you save a valid edit.
 
-The preview timeline supports play/pause (`space` or `p`), rewind (`0` or `home`), left/right seek, frame step (`,` and `.`), and segment navigation (`[` and `]`). Audio added with `self.add_sound(...)` follows timeline playback and seeking.
+The preview timeline supports play/pause (`space` or `p`), rewind (`0` or `home`), left/right seek, frame step (`,` and `.`), and segment navigation (`[` and `]`). The transport bar at the bottom of the window is clickable and scrubbable; `tab` shows or hides it, `F11` toggles the FPS counter, and `F12` opens the debug panel. Audio added with `self.add_sound(...)` follows timeline playback and seeking.
 
 ## Performance notes (phase 6 cleanup)
 

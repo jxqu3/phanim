@@ -113,7 +113,7 @@ suite on three OSes, and the wheel matrix.
 uv run python -m unittest discover -s tests
 ```
 
-192 tests, about one to two minutes on a development machine; golden render and
+202 tests, about one to two minutes on a development machine; golden render and
 Rust renderer feature tests run only when a GPU adapter, recorded PNGs, and
 optional external tools (LaTeX) are present. Typst is built in. Sources:
 
@@ -403,4 +403,18 @@ When new behaviour that is important to keep in mind for future changes is intro
   `timeline.is_live` is true, slides mode skips preview drawing and pacing in
   `draw_frame`, so `construct()` records the timeline quickly and the preview
   enters presentation directly in `Scene.interact()`.
+- Preview HUD: the transport bar, FPS counter and debug panel are drawn by the
+  Rust `InteractiveOverlay` in `phanim-window` with egui, not as scene
+  mobjects. Before each capture, `Scene.draw_frame` pushes
+  `SceneTimeline.overlay_state()` through `Window.set_overlay_state`. Widgets
+  emit `OverlayAction`s (`toggle_play`, `rewind`, `seek`, `seek_released`) that
+  return as window events and are applied by
+  `SceneTimeline.handle_overlay_action`, so playback stays in Python. Pointer
+  events the overlay wants are consumed by the host, and a `wake` event makes
+  the scene draw a frame anyway. `F11` toggles the FPS counter, `F12` the debug
+  panel, and `Tab` still toggles the transport through the timeline. The egui
+  mesh renderer is custom (`overlay/renderer.rs`, `overlay/egui.wgsl`) because
+  `egui-wgpu` tracks a different wgpu release; do not add `egui-wgpu` unless the
+  workspace wgpu version matches. The first egui frame of a new `Area` is an
+  invisible sizing pass, so a brand-new HUD element appears one present later.
  

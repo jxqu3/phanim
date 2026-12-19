@@ -211,3 +211,48 @@ Measured numbers in `benchmarks/final_rust.json` (54-seed dipole) show that **tr
 ## Questions to confirm before starting
 1. Resolved: batched single-`VMobject` mode is the default (`batched=True`); `batched=False` keeps the old individual-slot layout inside the same `lines` / `arrows` `VGroup`s.
 2. Resolved: implementation ran Phase A through Phase D, with Phase D's shared preview-instance part left as a follow-up.
+
+---
+
+# Plan: Move the preview HUD into the Rust engine (egui)
+
+Status: **complete.** The Python HUD mobjects are removed and the egui
+`InteractiveOverlay` is in `phanim-window`. Gates: `cargo test --workspace`,
+`cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check`
+and the Python suite pass (the golden-render background-color mismatches are
+pre-existing and unrelated).
+
+This fixes `BUGS.md` P-07 by deleting the Python HUD mobjects instead of
+optimizing them. The transport bar, FPS counter and debug panel become an
+`InteractiveOverlay` drawn by egui inside `phanim-window`.
+
+## Design
+
+- New module tree `crates/phanim-window/src/overlay/`:
+  - `mod.rs`: `InteractiveOverlay`, `OverlayState`, `OverlayAction`, egui input
+    plumbing and the FPS window.
+  - `ui.rs`: the transport bar, FPS counter and debug panel widgets.
+  - `renderer.rs`: a small egui mesh renderer (font atlas, vertex/index
+    buffers, scissor rectangles) on the same wgpu device as the present pass.
+- Python pushes `OverlayState` (visible, playing, current/total time, progress,
+  segment and slide marks, frame index/count, scene title) to the window. Rust
+  returns `OverlayAction`s (toggle play, rewind, seek, seek release) as window
+  events, so the timeline keeps owning playback.
+- Pointer events are consumed by egui while the HUD wants them, so the scene no
+  longer receives HUD clicks.
+- `F11` toggles the FPS counter and `F12` the debug panel, handled in the window
+  host. `Tab` still toggles the transport bar through the timeline.
+- `TimelineOverlay` and the `_preview_fps_overlay` mobjects are removed from
+  `timeline.py` / `scene.py`; their tests become overlay-state and
+  overlay-action tests.
+
+## Steps
+
+1. Add `egui` and `egui-winit` to `phanim-window` and implement the overlay
+   module.
+2. Wire the host commands/events and the presenter (draw the overlay after the
+   frame in the present pass).
+3. Expose the state/actions through `phanim-python` and `phanimlib/window.py`.
+4. Replace the Python HUD in `timeline.py` / `scene.py`; update tests.
+5. Run `cargo fmt`, `cargo clippy`, `cargo test` and the Python suite.
+6. Update `STRUCTURE.md`, `USAGE.md`, `AGENTS.md` and the `BUGS.md` entry.

@@ -184,6 +184,24 @@ class Window(object):
         self.undrawn_event = False
         self.poll_events()
 
+    def set_overlay_state(self, state: dict | None = None) -> None:
+        """Hand the timeline HUD state to the Rust ``InteractiveOverlay``."""
+        if self._rust is None:
+            return
+        state = state or {}
+        self._rust.set_overlay_state(
+            visible=bool(state.get("visible", False)),
+            playing=bool(state.get("playing", False)),
+            current_time=float(state.get("current_time", 0.0)),
+            total_time=float(state.get("total_time", 0.0)),
+            progress=float(state.get("progress", 0.0)),
+            segments=[float(value) for value in state.get("segments", ())],
+            slides=[float(value) for value in state.get("slides", ())],
+            frame_index=int(state.get("frame_index", -1)),
+            frame_count=int(state.get("frame_count", 0)),
+            scene_title=str(state.get("scene_title", "")),
+        )
+
     def draw(self) -> None:
         """Compatibility no-op; presentation is driven by ``_show_rgba``."""
         return None
@@ -204,6 +222,14 @@ class Window(object):
         if self._rust is None:
             return
         for event_type, event in self._rust.poll_events():
+            if event_type == "wake":
+                # The overlay took an input event; the scene still needs a frame.
+                self.note_event()
+                continue
+            if event_type == "overlay_action":
+                if self.scene is not None:
+                    self.scene.on_overlay_action(event["action"], event.get("value", 0.0))
+                continue
             handler = getattr(self, f"on_{event_type}", None)
             if handler is not None:
                 handler(event)

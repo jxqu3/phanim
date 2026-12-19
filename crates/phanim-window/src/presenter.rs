@@ -12,9 +12,11 @@ use wgpu::{
     TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType, TextureUsages,
     TextureView, VertexState,
 };
+use winit::event::WindowEvent;
 use winit::window::Window;
 
 use crate::math::select_surface_format;
+use crate::overlay::{InteractiveOverlay, OverlayAction, OverlayState};
 
 /// Owns only the present pass and surface target. Creation, focus and size live
 /// in the window host.
@@ -33,6 +35,8 @@ pub struct WgpuPresenter {
     layout: BindGroupLayout,
     sampler: wgpu::Sampler,
     frame_texture: Option<(u32, u32, wgpu::Texture, TextureView, BindGroup)>,
+    window: Arc<Window>,
+    overlay: InteractiveOverlay,
 }
 
 impl WgpuPresenter {
@@ -142,6 +146,7 @@ impl WgpuPresenter {
             multiview_mask: None,
             cache: None,
         });
+        let overlay = InteractiveOverlay::new(&device, format, &window);
         Ok(Self {
             surface,
             config,
@@ -151,6 +156,8 @@ impl WgpuPresenter {
             layout,
             sampler,
             frame_texture: None,
+            window,
+            overlay,
         })
     }
 
@@ -239,6 +246,13 @@ impl Presenter for WgpuPresenter {
             },
         );
         let bind_group = &self.frame_texture.as_ref().unwrap().4;
+        self.overlay.note_present();
+        let overlay_ready = self.overlay.prepare(
+            &self.device,
+            &self.queue,
+            &self.window,
+            (self.config.width, self.config.height),
+        );
         let frame = match self.surface.get_current_texture() {
             CurrentSurfaceTexture::Success(frame) | CurrentSurfaceTexture::Suboptimal(frame) => {
                 frame
@@ -284,6 +298,9 @@ impl Presenter for WgpuPresenter {
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, bind_group, &[]);
             pass.draw(0..3, 0..1);
+            if overlay_ready {
+                self.overlay.render(&mut pass);
+            }
         }
         self.queue.submit([encoder.finish()]);
         self.queue.present(frame);
@@ -292,5 +309,22 @@ impl Presenter for WgpuPresenter {
 
     fn target_size(&self) -> (u32, u32) {
         (self.config.width, self.config.height)
+    }
+}
+
+impl WgpuPresenter {
+    /// Replace the timeline snapshot shown by the overlay.
+    pub fn set_overlay_state(&mut self, state: OverlayState) {
+        self.overlay.set_state(state);
+    }
+
+    /// Drain widget intents produced by the last overlay frame.
+    pub fn take_overlay_actions(&mut self) -> Vec<OverlayAction> {
+        self.overlay.take_actions()
+    }
+
+    /// Feed a winit event to the overlay. Returns whether it wants the event.
+    pub fn on_window_event(&mut self, event: &WindowEvent) -> bool {
+        self.overlay.on_window_event(&self.window, event)
     }
 }

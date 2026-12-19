@@ -7,6 +7,7 @@ use phanim_window::math::{
     select_surface_format_names,
 };
 use phanim_window::model::WindowModel;
+use phanim_window::overlay::OverlayState;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList};
@@ -74,6 +75,12 @@ fn event_payload(py: Python<'_>, event: &HostEvent) -> PyResult<(String, Py<PyDi
             dict.set_item("height", *height)?;
             "resize"
         }
+        HostEvent::OverlayAction(action) => {
+            dict.set_item("action", action.name())?;
+            dict.set_item("value", action.value())?;
+            "overlay_action"
+        }
+        HostEvent::Wake => "wake",
         HostEvent::Close => "close",
     };
     Ok((kind.to_string(), dict.unbind()))
@@ -160,6 +167,41 @@ impl RustWindow {
 
     fn title(&self) -> PyResult<String> {
         Ok(self.host()?.title())
+    }
+
+    #[pyo3(signature = (
+        visible=false, playing=false, current_time=0.0, total_time=0.0, progress=0.0,
+        segments=Vec::new(), slides=Vec::new(), frame_index=-1, frame_count=0,
+        scene_title=String::new()
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn set_overlay_state(
+        &self,
+        visible: bool,
+        playing: bool,
+        current_time: f64,
+        total_time: f64,
+        progress: f64,
+        segments: Vec<f64>,
+        slides: Vec<f64>,
+        frame_index: i64,
+        frame_count: i64,
+        scene_title: String,
+    ) -> PyResult<()> {
+        let host = self.host()?;
+        let state = OverlayState {
+            visible,
+            playing,
+            current_time,
+            total_time,
+            progress,
+            segments,
+            slides,
+            frame_index,
+            frame_count,
+            scene_title,
+        };
+        catch_string(|| host.set_overlay_state(state))
     }
 
     fn present_rgba(&self, width: u32, height: u32, rgba: &Bound<'_, PyBytes>) -> PyResult<()> {

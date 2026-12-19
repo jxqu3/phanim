@@ -10,9 +10,15 @@ description = "Rust window, input and presentation host for phanim"
 workspace = true
 
 [dependencies]
+bytemuck = { version = "1.25", features = ["derive"] }
+egui = { version = "0.38.1", features = ["default_fonts"] }
+egui-winit = { version = "0.38.1", default-features = false }
 pollster = "1.0.3"
 wgpu = { version = "31.0.1", default-features = false, features = ["std", "vulkan", "dx12", "gles", "wgsl", "metal"] }
 winit = "0.30"
 
 [target.'cfg(windows)'.dependencies]
 mouse_position = "0.1.4"
+
+[dev-dependencies]
+naga = { version = "31.0.1", features = ["wgsl-in"] }

@@ -72,7 +72,11 @@ playhead moves.
 by more than a pixel.
 **Size:** S. | **Severity:** 3/10.
 
-(note from jxqu3: I want to actually fix this by changing the hud from mobjects into egui. I want to have a egui interface which will also help when and it I ever add an editor. This can also help make a nice debug info overlay)
+**Status:** fixed. The transport bar, FPS counter and debug panel are now an
+egui `InteractiveOverlay` inside `phanim-window` (see
+`crates/phanim-window/src/overlay/`). The Python HUD mobjects were deleted;
+the scene only pushes an `OverlayState` snapshot and handles `OverlayAction`s.
+The FPS counter is toggled with `F11`, the debug panel with `F12`.
 
 ---
 

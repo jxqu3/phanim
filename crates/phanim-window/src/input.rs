@@ -4,12 +4,16 @@ use winit::dpi::PhysicalSize;
 use winit::event::{KeyEvent, MouseButton, MouseScrollDelta};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
+use crate::overlay::OverlayAction;
+
 pub fn translate_key_name(key: &str, text: Option<&str>) -> Option<String> {
     let parsed = match key {
         "Enter" => Key::Named(NamedKey::Enter),
         "Escape" => Key::Named(NamedKey::Escape),
         "Space" => Key::Named(NamedKey::Space),
         "F5" => Key::Named(NamedKey::F5),
+        "F11" => Key::Named(NamedKey::F11),
+        "F12" => Key::Named(NamedKey::F12),
         "Shift" => Key::Named(NamedKey::Shift),
         other => Key::Character(other.into()),
     };
@@ -56,6 +60,10 @@ pub enum HostEvent {
         width: u32,
         height: u32,
     },
+    /// An overlay widget was used; the timeline handles it.
+    OverlayAction(OverlayAction),
+    /// The overlay consumed an input event; a frame is still needed.
+    Wake,
     Close,
 }
 
@@ -102,6 +110,8 @@ fn named_key_name(key: NamedKey) -> Option<&'static str> {
         NamedKey::Home => Some("Home"),
         NamedKey::End => Some("End"),
         NamedKey::F5 => Some("F5"),
+        NamedKey::F11 => Some("F11"),
+        NamedKey::F12 => Some("F12"),
         NamedKey::Shift => Some("Shift"),
         NamedKey::Control => Some("Control"),
         NamedKey::Alt => Some("Alt"),

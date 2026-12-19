@@ -13,7 +13,6 @@ from phanimlib.mobject.numbers import DecimalNumber
 from phanimlib.mobject.types.vectorized_mobject import VGroup
 from phanimlib.mobject.value_tracker import ValueTracker
 from phanimlib.scene.scene import Scene
-from phanimlib.scene.timeline import TimelineOverlay
 from phanimlib.scene.zone import Subzone, Zone
 from phanimlib.utils.rate_functions import linear
 
@@ -40,21 +39,6 @@ class SlideDemoScene(Scene):
         self.play(sq.animate.shift(RIGHT * 2), run_time=0.5, rate_func=linear)
         self.add_slide(label="two")
         self.play(sq.animate.shift(RIGHT * 2), run_time=0.5, rate_func=linear)
-
-
-class _OverlayTimeline:
-    def __init__(self, duration: float):
-        self.start_time = 0.0
-        self.duration = duration
-        self.current_time = 0.0
-        self.segments = []
-        self.is_playing = False
-
-    @property
-    def progress(self) -> float:
-        if self.duration <= 0:
-            return 0.0
-        return float(np.clip(self.current_time / self.duration, 0.0, 1.0))
 
 
 class TimelineTests(unittest.TestCase):
@@ -184,73 +168,55 @@ class TimelineTests(unittest.TestCase):
         scene.seek(0.0)
         self.assertEqual(len(group.submobjects), 1)
 
-    def test_overlay_mobjects_and_mouse_scrubbing(self):
+    def test_overlay_state_reports_transport_and_marks(self):
         scene = self._build_demo_scene()
         tl = scene.timeline
-        overlay = tl.overlay
+        state = tl.overlay_state()
+        self.assertTrue(state["visible"])
+        self.assertFalse(state["playing"])
+        self.assertAlmostEqual(state["total_time"], tl.duration, places=5)
+        self.assertEqual(state["frame_count"], len(tl.frames))
+        self.assertEqual(state["scene_title"], "AnimatedDemoScene")
+        expected_segments = [
+            tl._overlay_fraction(segment.start_time) for segment in tl.segments
+        ]
+        self.assertEqual(
+            state["segments"],
+            [fraction for fraction in expected_segments if 0.0 < fraction < 1.0],
+        )
+        for fraction in state["segments"]:
+            self.assertGreaterEqual(fraction, 0.0)
+            self.assertLessEqual(fraction, 1.0)
 
-        self.assertTrue(tl.should_show_overlay())
-        mobs = tl.get_overlay_mobjects()
-        self.assertGreater(len(mobs), 5)
+        tl.show_overlay = False
+        self.assertFalse(tl.overlay_state()["visible"])
+        tl.show_overlay = True
 
-        # Click play button
-        play_pt = np.array([overlay.play_x, overlay.bar_y, 0.0])
-        self.assertTrue(tl.handle_mouse_press(play_pt))
+    def test_overlay_actions_drive_the_timeline(self):
+        scene = self._build_demo_scene()
+        tl = scene.timeline
+        self.assertTrue(tl.handle_overlay_action("toggle_play"))
         self.assertTrue(tl.is_playing)
-        self.assertTrue(tl.handle_mouse_release())
-
-        # Click rewind button
-        rewind_pt = np.array([overlay.rewind_x, overlay.bar_y, 0.0])
-        tl.seek(1.5)
-        self.assertTrue(tl.handle_mouse_press(rewind_pt))
-        self.assertAlmostEqual(tl.current_time, 0.0, places=5)
-        self.assertTrue(tl.handle_mouse_release())
-
-        # Click and drag on scrubber track to 50% and 80%
-        mid_x = overlay.track_left + 0.5 * overlay.track_width
-        drag_x = overlay.track_left + 0.8 * overlay.track_width
-        self.assertTrue(tl.handle_mouse_press(np.array([mid_x, overlay.bar_y, 0.0])))
-        self.assertTrue(tl.is_scrubbing)
+        self.assertTrue(tl.handle_overlay_action("toggle_play"))
         self.assertFalse(tl.is_playing)
-        self.assertAlmostEqual(tl.current_time, 1.25, delta=0.1)
 
-        self.assertTrue(tl.handle_mouse_drag(np.array([drag_x, overlay.bar_y, 0.0])))
-        self.assertAlmostEqual(tl.current_time, 2.0, delta=0.1)
-        self.assertTrue(tl.handle_mouse_release())
-        self.assertFalse(tl.is_scrubbing)
+        tl.seek(1.5)
+        self.assertTrue(tl.handle_overlay_action("rewind"))
+        self.assertAlmostEqual(tl.current_time, 0.0, places=5)
 
-        # Click outside bar is ignored
-        self.assertFalse(tl.handle_mouse_press(np.array([0.0, 0.0, 0.0])))
-
-    def test_scrubbing_seeks_without_audio_sync_per_drag(self):
-        scene = self._build_demo_scene()
-        tl = scene.timeline
-        overlay = tl.overlay
-        mid_x = overlay.track_left + 0.5 * overlay.track_width
         with patch.object(tl, "_sync_audio") as sync_audio:
-            self.assertTrue(tl.handle_mouse_press(
-                np.array([mid_x, overlay.bar_y, 0.0]),
-            ))
-            # Starting the scrub pauses playback once.
-            self.assertEqual(sync_audio.call_count, 1)
-            sync_audio.reset_mock()
-            for fraction in (0.2, 0.4, 0.6):
-                x = overlay.track_left + fraction * overlay.track_width
-                self.assertTrue(tl.handle_mouse_drag(
-                    np.array([x, overlay.bar_y, 0.0]),
-                ))
+            self.assertTrue(tl.handle_overlay_action("seek", 0.5))
+            self.assertTrue(tl.is_scrubbing)
+            self.assertFalse(tl.is_playing)
+            self.assertAlmostEqual(tl.current_time, 1.25, delta=0.1)
             sync_audio.assert_not_called()
-            self.assertTrue(tl.handle_mouse_release())
+            self.assertTrue(tl.handle_overlay_action("seek", 0.8))
+            self.assertAlmostEqual(tl.current_time, 2.0, delta=0.1)
+            self.assertTrue(tl.handle_overlay_action("seek_released"))
+            self.assertFalse(tl.is_scrubbing)
             sync_audio.assert_called_once_with(playing=False)
 
-            sync_audio.reset_mock()
-            tl.seek(0.5)
-            sync_audio.assert_called_once_with()
-            sync_audio.reset_mock()
-            tl.seek_fraction(0.0, sync_audio=False)
-            tl.seek_fraction(1.0, sync_audio=False)
-            tl.seek_fraction(0.5, sync_audio=False)
-            sync_audio.assert_not_called()
+        self.assertFalse(tl.handle_overlay_action("unknown"))
 
     def test_decimal_number_updates_only_changed_digits_in_place(self):
         number = DecimalNumber(
@@ -330,142 +296,6 @@ class TimelineTests(unittest.TestCase):
             expected.get_bounding_box(),
             atol=1e-5,
         )
-
-    def test_overlay_labels_update_incrementally_and_are_throttled(self):
-        overlay = TimelineOverlay()
-        timeline = _OverlayTimeline(99.9)
-        timeline.current_time = 20.0
-        now = [0.0]
-
-        def clock() -> float:
-            return now[0]
-
-        with patch("phanimlib.scene.timeline.time.time", side_effect=clock):
-            overlay.update(timeline)
-        self.assertEqual(overlay.curr_label.get_tex(), "20.0")
-        self.assertEqual(overlay.total_label.get_tex(), "99.9")
-        curr_glyphs = list(overlay.curr_label.submobjects)
-        curr_right = overlay.curr_label.get_right().copy()
-        total_left = overlay.total_label.get_left().copy()
-        self.assertAlmostEqual(
-            curr_right[0],
-            overlay.slash_line.get_left()[0] - 0.07,
-            places=6,
-        )
-        self.assertAlmostEqual(
-            total_left[0],
-            overlay.slash_line.get_right()[0] + 0.07,
-            places=6,
-        )
-
-        curr_set_value = overlay.curr_label.set_value
-        total_set_value = overlay.total_label.set_value
-        with patch("phanimlib.scene.timeline.time.time", side_effect=clock), \
-                patch.object(overlay, "_layout_time_labels") as relayout, \
-                patch.object(
-                    overlay.curr_label, "set_value", wraps=curr_set_value,
-                ) as curr_set, \
-                patch.object(
-                    overlay.total_label, "set_value", wraps=total_set_value,
-                ) as total_set:
-            for step in range(1, 61):
-                timeline.current_time = 20.0 + step / 60.0
-                now[0] = step / 60.0
-                overlay.update(timeline)
-
-            # 60 fps over one second refreshes the label at most four times.
-            self.assertGreaterEqual(curr_set.call_count, 1)
-            self.assertLessEqual(curr_set.call_count, 4)
-            total_set.assert_not_called()
-            relayout.assert_not_called()
-            self.assertEqual(overlay.curr_label.get_tex(), "21.0")
-            self.assertEqual(len(overlay.curr_label.submobjects), len(curr_glyphs))
-            for before, after in zip(curr_glyphs, overlay.curr_label.submobjects):
-                self.assertIs(before, after)
-            np.testing.assert_allclose(
-                overlay.curr_label.get_right(), curr_right, atol=1e-6,
-            )
-            np.testing.assert_allclose(
-                overlay.total_label.get_left(), total_left, atol=1e-6,
-            )
-
-            # A pending tenth waits for the interval, then catches up.
-            updates = curr_set.call_count
-            timeline.current_time = 22.0
-            now[0] = 1.01
-            overlay.update(timeline)
-            self.assertEqual(curr_set.call_count, updates)
-            self.assertEqual(overlay.curr_label.get_tex(), "21.0")
-            now[0] = 1.26
-            overlay.update(timeline)
-            self.assertEqual(curr_set.call_count, updates + 1)
-            self.assertEqual(overlay.curr_label.get_tex(), "22.0")
-            total_set.assert_not_called()
-
-        for label in (overlay.curr_label, overlay.total_label):
-            self.assertTrue(label.is_fixed_in_frame())
-            for mob in label.get_family():
-                self.assertFalse(mob.depth_test)
-                self.assertEqual(mob.z_index, 1000)
-
-    def test_overlay_labels_keep_anchor_when_text_grows(self):
-        overlay = TimelineOverlay()
-        timeline = _OverlayTimeline(99.9)
-        now = [0.0]
-
-        def clock() -> float:
-            return now[0]
-
-        with patch("phanimlib.scene.timeline.time.time", side_effect=clock):
-            overlay.update(timeline)
-            self.assertEqual(overlay.curr_label.get_tex(), "0.0")
-            self.assertEqual(overlay.total_label.get_tex(), "99.9")
-            curr_right = overlay.curr_label.get_right().copy()
-            total_left = overlay.total_label.get_left().copy()
-            with patch.object(overlay, "_layout_time_labels") as relayout:
-                timeline.current_time = 9.9
-                now[0] = 1.0
-                overlay.update(timeline)
-                self.assertEqual(overlay.curr_label.get_tex(), "9.9")
-                self.assertEqual(len(overlay.curr_label.submobjects), 3)
-                np.testing.assert_allclose(
-                    overlay.curr_label.get_right(), curr_right, atol=1e-6,
-                )
-
-                timeline.current_time = 10.0
-                now[0] = 2.0
-                overlay.update(timeline)
-                self.assertEqual(overlay.curr_label.get_tex(), "10.0")
-                self.assertEqual(len(overlay.curr_label.submobjects), 4)
-                np.testing.assert_allclose(
-                    overlay.curr_label.get_right(), curr_right, atol=1e-6,
-                )
-
-                timeline.duration = 100.0
-                now[0] = 3.0
-                overlay.update(timeline)
-                self.assertEqual(overlay.total_label.get_tex(), "100.0")
-                self.assertEqual(len(overlay.total_label.submobjects), 5)
-                np.testing.assert_allclose(
-                    overlay.total_label.get_left(), total_left, atol=1e-6,
-                )
-                relayout.assert_not_called()
-
-        self.assertAlmostEqual(
-            curr_right[0],
-            overlay.slash_line.get_left()[0] - 0.07,
-            places=6,
-        )
-        self.assertAlmostEqual(
-            total_left[0],
-            overlay.slash_line.get_right()[0] + 0.07,
-            places=6,
-        )
-        for label in (overlay.curr_label, overlay.total_label):
-            self.assertTrue(label.is_fixed_in_frame())
-            for mob in label.get_family():
-                self.assertFalse(mob.depth_test)
-                self.assertEqual(mob.z_index, 1000)
 
     def test_zone_add_and_remove_are_idempotent(self):
         zone = Zone("main", RIGHT * 2)

@@ -638,10 +638,7 @@ class InteractiveScene(Scene):
         self.crosshair.move_to(self.camera.get_preview_frame().to_fixed_frame_point(point))
 
     def on_mouse_release(self, point: Vect3, button: int, mods: int) -> None:
-        captured_by_timeline = self.timeline.capturing_pointer
         super().on_mouse_release(point, button, mods)
-        if captured_by_timeline:
-            return
         if self.color_palette in self.mobjects:
             self.choose_color(point)
         else:

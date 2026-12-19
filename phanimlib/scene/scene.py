@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections import OrderedDict, deque
+from collections import OrderedDict
 import math
 import os
 import platform
@@ -18,7 +18,7 @@ from phanimlib.animation.animation import prepare_animation
 from phanimlib.camera.camera import Camera
 from phanimlib.camera.camera_frame import CameraFrame
 from phanimlib.camera.keyframes import CameraKeyframe, CameraKeyframeTrack
-from phanimlib.constants import ORIGIN, OUT, RIGHT, UL, BLACK, WHITE
+from phanimlib.constants import ORIGIN, OUT, RIGHT, BLACK
 from phanimlib.config import manim_config
 from phanimlib.event_handler import EVENT_DISPATCHER
 from phanimlib.event_handler.event_type import EventType
@@ -29,9 +29,7 @@ from phanimlib.mobject.mobject import _AnimationBuilder
 from phanimlib.mobject.mobject import Group
 from phanimlib.mobject.mobject import Mobject
 from phanimlib.mobject.mobject import Point
-from phanimlib.mobject.numbers import Integer
 from phanimlib.mobject.shape_matchers import BackgroundRectangle
-from phanimlib.mobject.svg.text_mobject import Text
 from phanimlib.mobject.style import Theme
 from phanimlib.mobject.types.vectorized_mobject import VGroup
 from phanimlib.mobject.types.vectorized_mobject import VMobject
@@ -193,11 +191,6 @@ class Scene(object):
         self._reload_state: dict | None = None
         self._end_scene_requested = False
         self.theme: Theme | None = None
-        self._preview_fps_overlay: VGroup | None = None
-        self._preview_fps_value: Integer | None = None
-        self._preview_fps_timestamps: deque[float] = deque(maxlen=60)
-        self._preview_fps_last_frame_time: float | None = None
-        self._preview_fps_last_update = 0.0
 
         if self.start_at_animation_number is not None:
             self.skip_animations = True
@@ -498,10 +491,7 @@ class Scene(object):
         mobjects = self.mobjects
         if self.window:
             mobjects = list(self.mobjects)
-            if self.timeline.should_show_overlay():
-                mobjects.extend(self.timeline.get_overlay_mobjects())
-            self._update_preview_fps()
-            mobjects.append(self._get_preview_fps_overlay())
+            self.window.set_overlay_state(self.timeline.overlay_state())
         self.camera.animation_time = self.time
         self.camera.capture(*mobjects)
 
@@ -509,42 +499,6 @@ class Scene(object):
             vt = self.time - self.virtual_animation_start_time
             rt = time.time() - self.real_animation_start_time
             time.sleep(max(vt - rt, 0))
-
-    def _get_preview_fps_overlay(self) -> VGroup:
-        """Build the HUD once; it is passed only to live-window captures."""
-        if self._preview_fps_overlay is None:
-            label = Text("FPS", font_size=15, color=WHITE)
-            self._preview_fps_value = Integer(
-                0,
-                color=WHITE,
-                font_size=15,
-                group_with_commas=False,
-            )
-            content = VGroup(label, self._preview_fps_value).arrange(RIGHT, buff=0.1)
-            self._preview_fps_overlay = content
-            self._preview_fps_overlay.to_corner(UL, buff=0.18)
-            self._preview_fps_overlay.fix_in_frame()
-            self._preview_fps_overlay.set_z_index(10000)
-        return self._preview_fps_overlay
-
-    def _update_preview_fps(self) -> None:
-        """Update a rolling preview frame rate twice per second."""
-        now = time.perf_counter()
-        if self._preview_fps_last_frame_time is not None:
-            self._preview_fps_timestamps.append(now)
-        self._preview_fps_last_frame_time = now
-
-        if self._preview_fps_last_update == 0.0:
-            self._preview_fps_last_update = now
-            return
-        if now - self._preview_fps_last_update < 0.5:
-            return
-        if len(self._preview_fps_timestamps) >= 2:
-            elapsed = self._preview_fps_timestamps[-1] - self._preview_fps_timestamps[0]
-            if elapsed > 0 and self._preview_fps_value is not None:
-                fps = (len(self._preview_fps_timestamps) - 1) / elapsed
-                self._preview_fps_value.set_value(round(fps))
-        self._preview_fps_last_update = now
 
     def emit_frame(self) -> None:
         if not self.skip_animations:
@@ -1278,8 +1232,6 @@ class Scene(object):
     ) -> None:
         self.mouse_drag_point.move_to(point)
         frame = self.camera.get_preview_frame()
-        if self.timeline.handle_mouse_drag(frame.to_fixed_frame_point(point)):
-            return
         if self.drag_to_pan:
             frame.shift(-d_point)
             self.camera.update_preview_view_offset(frame)
@@ -1296,10 +1248,6 @@ class Scene(object):
         mods: int
     ) -> None:
         self.mouse_drag_point.move_to(point)
-        if self.timeline.handle_mouse_press(
-            self.camera.get_preview_frame().to_fixed_frame_point(point)
-        ):
-            return
         event_data = {"point": point, "button": button, "mods": mods}
         propagate_event = EVENT_DISPATCHER.dispatch(EventType.MousePressEvent, **event_data)
         if propagate_event is not None and propagate_event is False:
@@ -1311,12 +1259,14 @@ class Scene(object):
         button: int,
         mods: int
     ) -> None:
-        if self.timeline.handle_mouse_release():
-            return
         event_data = {"point": point, "button": button, "mods": mods}
         propagate_event = EVENT_DISPATCHER.dispatch(EventType.MouseReleaseEvent, **event_data)
         if propagate_event is not None and propagate_event is False:
             return
+
+    def on_overlay_action(self, action: str, value: float = 0.0) -> None:
+        """Handle an intent produced by a Rust ``InteractiveOverlay`` widget."""
+        self.timeline.handle_overlay_action(action, value)
 
     def on_mouse_scroll(
         self,
