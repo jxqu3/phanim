@@ -103,16 +103,6 @@ by more than a pixel.
 
 ## 3. Structure and design debt
 
-### S-01 — `Gpu` has four jobs
-**File:** `phanimlib/renderer/gpu.py`
-**Problem:** it creates the device, owns eight caches, hands out shared buffers, and also
-records and submits render passes and bundles. The file is the place where three different
-kinds of change meet, so every renderer change touches it.
-**Fix:** split into a device holder (device, queue, frame uniforms), a cache object
-(modules, pipelines, layouts, textures, samplers, buffers), and a recorder (passes and
-bundles). No behaviour change.
-**Size:** M. | **Severity:** 0/10 (stale — `gpu.py` removed in Phase 6).
-
 ### S-02 — Presenting is split between the camera and the window
 **File:** `phanimlib/camera/camera.py` (`capture`), `phanimlib/window.py` (`show`,
 `present`)
@@ -123,32 +113,6 @@ the window knows about frames; neither can be tested alone.
 by the window.
 **Size:** M. | **Severity:** 3/10.
 
-### S-03 — Post-processing effects are built inside Python strings
-**File:** `phanimlib/renderer/postprocess.py`
-**Problem:** every other shader is a `.wgsl` file with `#INSERT` support; the bloom shaders
-are f-strings in Python, and each effect instance compiles its own modules with no cache,
-so two `Bloom()` objects mean two pipelines with identical code.
-**Fix:** move the three bloom shaders to `shaders/postprocess/`, and cache modules and
-pipelines by code on the `Gpu`, as the rest of the renderer does.
-**Size:** M. | **Severity:** 0/10 (stale — bloom shaders moved to `.wgsl` in Rust).
-
-### S-04 — `Material.get_code` takes a mobject but only reads its dtypes
-**File:** `phanimlib/renderer/material.py`
-**Problem:** the signature suggests per-mobject work, but only `mobject.data.dtype` and
-`mobject.uniforms.dtype` are used. Also `get_shader_code` returns `None` when a file is
-missing, and that `None` goes to `create_shader_module`, which fails with a message about
-a null module rather than about the missing file.
-**Fix:** pass the two dtypes, and raise a clear error naming the file when it is missing.
-**Size:** S. | **Severity:** 0/10 (stale — `material.py` removed in Phase 6).
-
-### S-05 — `lru_cache` on an instance method
-**File:** `phanimlib/renderer/pipeline.py`, `PipelineState.resolved`
-**Problem:** `@lru_cache` on a method keyed on `self` keeps every `PipelineState` alive for
-the life of the process. The states are declared as module constants today, so the leak is
-bounded, but it becomes unbounded as soon as a state is built per mobject.
-**Fix:** use a module-level dict keyed on `(state, depth_test)` instead.
-**Size:** S. | **Severity:** 0/10 (stale — `pipeline.py` removed in Phase 6).
-
 ### S-06 — Two copies of the preview playback loop
 **File:** `phanimlib/scene/timeline.py`, `handle_live_playback` and `step_interact`
 **Problem:** the two loops share about forty lines of the same pacing, seeking and
@@ -156,15 +120,6 @@ EndScene handling, written twice and already slightly different (one breaks at t
 the other stops playing).
 **Fix:** one helper that runs a single step, called by both.
 **Size:** S. | **Severity:** 3/10.
-
-### S-07 — `Window` depends on private rendercanvas members
-**File:** `phanimlib/window.py`, `glfw_window` property and `poll_events`
-**Problem:** `self.canvas._window` and `self.canvas._process_events()` are private, and
-`RenderCanvas` also has `force_draw` / `get_context("wgpu")` in a fast-moving API. A
-rendercanvas update can break the preview with an `AttributeError` inside a frame.
-**Fix:** pin the dependency in `pyproject.toml`, and put the two private uses behind a small
-compatibility layer with a version check.
-**Size:** S. | **Severity:** 0/10 (stale — `rendercanvas` removed in Phase 5).
 
 ### S-09 — Style application is tracked in an ad-hoc attribute
 **File:** `phanimlib/mobject/style.py`, `StyleModifier._signature` and `_apply_members`
@@ -199,16 +154,6 @@ object; no API change.
 ---
 
 ## 4. Portability and fragile assumptions
-
-### R-01 — Render bundles have no fallback
-**File:** `phanimlib/renderer/gpu.py`, `bundle`; `phanimlib/renderer/renderer.py`,
-`Bundling.take`
-**Problem:** `create_render_bundle_encoder` is optional in wgpu and not supported on every
-backend. When it fails, the exception happens inside a frame, so the preview stops rather
-than running slower. `Renderer(bundle=...)` is the only switch, and it is set from config,
-not from a failure.
-**Fix:** catch the error once, log it, and set `bundling.allowed = False`.
-**Size:** S. | **Severity:** 0/10 (stale — `gpu.py`/`renderer.py` removed in Phase 6).
 
 ### R-02 — The present path assumes a non-sRGB surface format
 **File:** `phanimlib/window.py`, `configure`
