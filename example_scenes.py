@@ -1038,83 +1038,96 @@ class VertexShaderStyleExample(ThreeDScene):
         self.wait(8)
 
 class FieldLinesExample(Scene):
-    """Draw the field lines of an electric dipole, colored by field strength."""
+    """Show animated electrostatic and gravitational field lines."""
     def construct(self):
         self.add(SpaceSkybox())
         axes = Axes(x_range=(-6, 6, 1), y_range=(-4, 4, 1))
 
-        offset = ValueTracker(1.5)
-        def dipole(coords):
-            x = coords[:, 0] - offset.get_value()
-            y = coords[:, 1]
-            x2 = coords[:, 0] + offset.get_value()
-            # The small term keeps the field finite on the two charges
-            r1 = np.hypot(x, y) ** 3 + 1e-6
-            r2 = np.hypot(x2, y) ** 3 + 1e-6
-            return np.stack([
-                x / r1 - x2 / r2,
-                y / r1 - y / r2,
-            ], axis=-1)
-
-        # Seeds at equal angles around the positive charge follow it as it
-        # moves. One angle lies on the axis, so there is a straight line
-        # between the charges, and nearby angles no longer trace the same
-        # curve twice.
-        seed_radius = 0.5
-        seed_count = 16
-
-        def dipole_seeds():
-            angles = np.linspace(0.0, TAU, seed_count, endpoint=False)
-            center = offset.get_value()
-            return np.stack([
-                center + seed_radius * np.cos(angles),
-                seed_radius * np.sin(angles),
-            ], axis=-1)
-
-        field_lines = FieldLines(
-            dipole,
-            axes,
-            seeds=dipole_seeds,
-            step_size=0.2,
-            max_points_per_line=240,
-            color_by_magnitude=True,
-            arrow_spacing=1.4,
-            arrow_size=0.16,
-            arrow_thickness=2.0,
-            stroke_width=2.0,
-        )
-        field_lines.add_updater(lambda mob: mob.refresh())
-
-        # The two charges: a red circle with + and a blue circle with -
-        def charge(sign, color):
+        def particle(label, color, point, radius=0.26):
             disk = Circle(
-                radius=0.26,
+                radius=radius,
                 stroke_color=color,
                 stroke_width=3.0,
                 fill_color=color,
                 fill_opacity=0.35,
             )
-            label = Text(sign, font_size=32, color=color)
-            return VGroup(disk, label).move_to(ORIGIN)
+            text = Text(label, font_size=32, color=color)
+            return VGroup(disk, text).move_to(point)
 
-        positive = charge("+", RED)
-        negative = charge("−", BLUE)
+        # Electric dipole: red + charge on the right, blue - charge on the left
+        offset = ValueTracker(1.6)
+        electric = ElectrostaticFieldLines(
+            [((-1.6, 0), -1.0), ((1.6, 0), 1.0)],
+            axes,
+            softening=0.05,
+            seeds_per_source=16,
+            color_by_magnitude=True,
+            arrow_spacing=1.4,
+            arrow_size=0.16,
+            arrow_thickness=2.0,
+            stroke_width=2.0,
+            max_points_per_line=240,
+        )
+        positive = particle("+", RED, axes.c2p(offset.get_value(), 0))
+        negative = particle("−", BLUE, axes.c2p(-offset.get_value(), 0))
+        charges = VGroup(positive, negative)
+        electric.add_updater(
+            lambda mob: mob.set_source_positions([
+                (-offset.get_value(), 0), (offset.get_value(), 0),
+            ]).refresh()
+        )
         positive.add_updater(
             lambda mob: mob.move_to(axes.c2p(offset.get_value(), 0))
         )
         negative.add_updater(
             lambda mob: mob.move_to(axes.c2p(-offset.get_value(), 0))
         )
-        positive.update()
-        negative.update()
-        particles = VGroup(positive, negative)
+
+        # Gravitational field of two masses that orbit their common center
+        orbit = ValueTracker(0.0)
+        heavy_orbit = 1.6
+        light_orbit = 2.2
+
+        def mass_points():
+            angle = orbit.get_value()
+            return [
+                (-heavy_orbit * np.cos(angle), -heavy_orbit * np.sin(angle)),
+                (light_orbit * np.cos(angle), light_orbit * np.sin(angle)),
+            ]
+
+        gravity = GravitationalFieldLines(
+            [(mass_points()[0], 1.0), (mass_points()[1], 0.7)],
+            axes,
+            softening=0.05,
+            seeds_per_source=16,
+            color_by_magnitude=True,
+            arrow_spacing=1.4,
+            arrow_size=0.16,
+            arrow_thickness=2.0,
+            stroke_width=2.0,
+            max_points_per_line=240,
+        )
+        heavy = particle("m", YELLOW, axes.c2p(*mass_points()[0]), radius=0.34)
+        light = particle("m", ORANGE, axes.c2p(*mass_points()[1]), radius=0.27)
+        masses = VGroup(heavy, light)
+        heavy.add_updater(
+            lambda mob: mob.move_to(axes.c2p(*mass_points()[0]))
+        )
+        light.add_updater(
+            lambda mob: mob.move_to(axes.c2p(*mass_points()[1]))
+        )
+        gravity.add_updater(
+            lambda mob: mob.set_source_positions(mass_points()).refresh()
+        )
 
         self.add(axes)
-        self.play(
-            ShowCreation(field_lines), FadeIn(particles), run_time=1
-        )
+        self.play(ShowCreation(electric), FadeIn(charges), run_time=1.2)
         self.play(offset.animate.set_value(3.0), run_time=4)
-        self.wait(2)
+        self.wait(1.5)
+        self.play(FadeOut(electric), FadeOut(charges), run_time=1.0)
+        self.play(ShowCreation(gravity), FadeIn(masses), run_time=1.2)
+        self.play(orbit.animate.set_value(TAU), run_time=5)
+        self.wait(1.5)
 
 
 class CameraKeyframeExample(ThreeDScene):

@@ -9,6 +9,8 @@ from phanimlib.config import manim_config
 from phanimlib.constants import RED
 from phanimlib.mobject.coordinate_systems import CoordinateSystem
 from phanimlib.mobject.vector_field import FieldLines
+from phanimlib.mobject.vector_field import ElectrostaticFieldLines
+from phanimlib.mobject.vector_field import GravitationalFieldLines
 from phanimlib.mobject.vector_field import get_vectorized_rgb_gradient_function
 from phanimlib.utils.color import color_to_rgba
 
@@ -82,6 +84,64 @@ dipole_args = dict(
 
 
 class FieldLinesTests(unittest.TestCase):
+    def test_electrostatic_template_dipole_has_axial_line(self):
+        lines = ElectrostaticFieldLines(
+            [((-1.5, 0.0), -1.0), ((1.5, 0.0), 1.0)],
+            make_system(x_range=(-6.0, 6.0, 1.0), y_range=(-4.0, 4.0, 1.0)),
+            seeds_per_source=16,
+            step_size=0.05,
+            arrow_spacing=None,
+        )
+        self.assertIsNotNone(lines._lowered_field)
+        self.assertEqual(len(lines.paths), 16)
+        axial = lines.paths[8]
+        self.assertLess(np.abs(axial[:, 1]).max(), 1e-4)
+        self.assertLess(axial[:, 0].min(), -1.3)
+        self.assertGreater(axial[:, 0].max(), 1.4)
+        right_of_positive = lines.func(np.array([[2.5, 0.0]]))
+        self.assertGreater(right_of_positive[0, 0], 0.0)
+        between = lines.func(np.array([[0.0, 0.0]]))
+        self.assertLess(between[0, 0], 0.0)
+
+    def test_gravitational_template_pulls_field_inward(self):
+        lines = GravitationalFieldLines(
+            [((-2.0, 0.0), 1.0), ((2.0, 0.0), 0.6)],
+            make_system(x_range=(-6.0, 6.0, 1.0), y_range=(-4.0, 4.0, 1.0)),
+            seeds_per_source=12,
+            arrow_spacing=None,
+        )
+        self.assertIsNotNone(lines._lowered_field)
+        self.assertEqual(len(lines.paths), 24)
+        right_of_mass = lines.func(np.array([[2.5, 0.0]]))
+        self.assertLess(right_of_mass[0, 0], 0.0)
+
+    def test_source_template_moves_sources_and_default_seeds(self):
+        lines = ElectrostaticFieldLines(
+            [((-1.6, 0.0), -1.0), ((1.6, 0.0), 1.0)],
+            make_system(x_range=(-6.0, 6.0, 1.0), y_range=(-4.0, 4.0, 1.0)),
+            seeds_per_source=8,
+            arrow_spacing=None,
+        )
+        seed_before = lines.seed_points.copy()
+        lines.set_source_positions(
+            [(-2.6, 0.0), (2.6, 0.0)],
+        ).refresh()
+        np.testing.assert_allclose(
+            lines.source_positions, [[-2.6, 0.0], [2.6, 0.0]],
+        )
+        np.testing.assert_allclose(
+            lines.seed_points[:, 0], seed_before[:, 0] + 1.0, atol=1e-9,
+        )
+        self.assertGreater(lines.func(np.array([[3.1, 0.0]]))[0, 0], 0.0)
+        with self.assertRaises(ValueError):
+            lines.set_source_positions([(0.0, 0.0)])
+
+    def test_source_templates_reject_bad_sources(self):
+        with self.assertRaises(ValueError):
+            ElectrostaticFieldLines([], make_system())
+        with self.assertRaises(ValueError):
+            GravitationalFieldLines([((1.0, 2.0, 3.0), 1.0)], make_system())
+
     def test_curves_follow_a_rotation_field_on_circles(self):
         seeds = np.array([[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]])
         lines = FieldLines(

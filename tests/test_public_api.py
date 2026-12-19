@@ -61,7 +61,9 @@ class PublicApiFixtureTests(unittest.TestCase):
         for section in ("package", "modules", "classes", "constants", "example_scenes"):
             self.assertIn(section, self.current)
         self.assertIn("phanimlib.scene.scene.Scene", self.current["classes"])
-        self.assertIn("FieldLines", self.current["example_scenes"]["public_names_used"])
+        used = self.current["example_scenes"]["public_names_used"]
+        self.assertIn("ElectrostaticFieldLines", used)
+        self.assertIn("GravitationalFieldLines", used)
 
 
 if __name__ == "__main__":

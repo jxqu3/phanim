@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import itertools as it
+import linecache
 import math
 
 import numpy as np
@@ -1914,6 +1915,331 @@ class FieldLines(VGroup):
             uniforms_array["fill_rgba_end"][0, 3] = 0.0
             arrow.uniforms.note_change()
             visibility[i] = False
+
+
+_SOURCE_FIELD_COUNTER = 0
+
+
+class _SourceValue:
+    """Mutable number read by lowered field bindings on each refresh."""
+
+    __slots__ = ("value",)
+
+    def __init__(self, value):
+        self.value = float(value)
+
+    def get_value(self):
+        return self.value
+
+
+def _make_point_source_field(position_values, strength_values, softening, toward):
+    """Build a field function for point sources that the expression IR lowers.
+
+    The generated function has only simple local assignments and a final
+    `np.stack`, so `FieldLines` uses the fast compiled Rust evaluator. Source
+    positions and strengths are read through mutable carriers, so
+    `set_source_positions` only needs a `refresh()`, not a rebuild.
+    """
+    global _SOURCE_FIELD_COUNTER
+    _SOURCE_FIELD_COUNTER += 1
+    dim = len(position_values[0])
+    axes_names = ("x", "y", "z")
+    soft2 = float(softening) * float(softening)
+    source = ["def field(coords):"]
+    for axis in range(dim):
+        source.append(f"    {axes_names[axis]} = coords[:, {axis}]")
+    namespace = {"np": np, "__name__": __name__}
+    for i, (row, strength) in enumerate(zip(position_values, strength_values)):
+        parts = []
+        for axis in range(dim):
+            name = f"pos_{i}_{axis}"
+            namespace[name] = row[axis]
+            if toward:
+                source.append(
+                    f"    d{i}{axes_names[axis]} = {name}.get_value() - {axes_names[axis]}"
+                )
+            else:
+                source.append(
+                    f"    d{i}{axes_names[axis]} = {axes_names[axis]} - {name}.get_value()"
+                )
+            parts.append(f"d{i}{axes_names[axis]} * d{i}{axes_names[axis]}")
+        source.append(f"    r2_{i} = " + " + ".join(parts) + f" + {soft2!r}")
+        source.append(f"    inv_{i} = 1.0 / (r2_{i} * np.sqrt(r2_{i}))")
+        strength_name = f"str_{i}"
+        namespace[strength_name] = strength
+        for axis in range(dim):
+            source.append(
+                f"    f{i}{axes_names[axis]} = {strength_name}.get_value() "
+                f"* d{i}{axes_names[axis]} * inv_{i}"
+            )
+    components = []
+    for axis in range(dim):
+        term = f"f0{axes_names[axis]}"
+        for i in range(1, len(strength_values)):
+            term += f" + f{i}{axes_names[axis]}"
+        components.append(term)
+    source.append(
+        "    return np.stack([" + ", ".join(components) + "], axis=-1)"
+    )
+    source_text = "\n".join(source) + "\n"
+    filename = f"<phanim-point-source-{_SOURCE_FIELD_COUNTER}>"
+    linecache.cache[filename] = (
+        len(source_text), None, source_text.splitlines(True), filename,
+    )
+    exec(compile(source_text, filename, "exec"), namespace)
+    return namespace["field"]
+
+
+def _parse_sources(sources, dim, kind):
+    rows = []
+    for entry in sources:
+        try:
+            position, strength = entry
+        except (TypeError, ValueError) as error:
+            raise ValueError(
+                f"Each {kind} must be a (position, strength) pair"
+            ) from error
+        coords = np.asarray(position, dtype=float).ravel()
+        if coords.shape != (dim,):
+            raise ValueError(
+                f"Each {kind} position must have {dim} coordinates, "
+                f"got {coords.shape[0]}"
+            )
+        rows.append((coords, float(strength)))
+    if not rows:
+        raise ValueError(f"At least one {kind} is needed")
+    centers = np.array([row[0] for row in rows], dtype=float)
+    strengths = np.array([row[1] for row in rows], dtype=float)
+    return centers, strengths
+
+
+def _source_seeds(centers, dim, ranges, count, radius):
+    if int(count) < 1:
+        raise ValueError("seeds_per_source must be at least 1")
+    n = int(count)
+    if radius is None:
+        spans = [abs(high - low) for low, high, _step in ranges]
+        positive_spans = [span for span in spans if span > 0]
+        radius = 0.06 * min(positive_spans) if positive_spans else 0.5
+        if len(centers) > 1:
+            delta = centers[:, np.newaxis, :] - centers[np.newaxis, :, :]
+            distance = np.linalg.norm(delta, axis=-1)
+            np.fill_diagonal(distance, np.inf)
+            nearest = float(distance.min())
+            if nearest > 0:
+                radius = min(radius, 0.25 * nearest)
+        radius = max(radius, 1e-6)
+    else:
+        radius = float(radius)
+        if radius <= 0:
+            raise ValueError("seed_radius must be positive")
+
+    if dim == 2:
+        angles = np.linspace(0.0, math.tau, n, endpoint=False)
+        offsets = np.stack([np.cos(angles), np.sin(angles)], axis=-1) * radius
+    elif dim == 3:
+        index = np.arange(n, dtype=float) + 0.5
+        z = 1.0 - 2.0 * index / n
+        r = np.sqrt(np.maximum(0.0, 1.0 - z * z))
+        theta = math.pi * (3.0 - math.sqrt(5.0)) * index
+        offsets = np.stack(
+            [r * np.cos(theta), r * np.sin(theta), z], axis=-1,
+        ) * radius
+    elif dim == 1:
+        side = np.where(np.arange(n) % 2 == 0, 1.0, -1.0)
+        offsets = (side * radius).reshape(-1, 1)
+    else:
+        raise ValueError("FieldLines templates support 1 to 3 dimensions")
+    return (
+        centers[:, np.newaxis, :] + offsets[np.newaxis, :, :]
+    ).reshape(-1, dim)
+
+
+class _PointSourceFieldLines(FieldLines):
+    """Shared point source field logic for the public template classes."""
+
+    def __init__(
+        self,
+        sources,
+        coordinate_system,
+        *,
+        kind,
+        toward,
+        emitting_sign,
+        softening=0.05,
+        seeds_per_source=16,
+        seed_radius=None,
+        **kwargs,
+    ):
+        ranges = coordinate_system.get_all_ranges()
+        if len(ranges) == 0:
+            raise ValueError(
+                f"{type(self).__name__} needs a coordinate system with ranges"
+            )
+        if len(ranges) > 3:
+            raise ValueError(
+                f"{type(self).__name__} supports at most 3 dimensions"
+            )
+        if float(softening) <= 0:
+            raise ValueError("softening must be positive")
+        dim = len(ranges)
+        centers, strengths = _parse_sources(sources, dim, kind)
+        self._source_dim = dim
+        self._position_values = [
+            [_SourceValue(value) for value in row] for row in centers
+        ]
+        self._strength_values = [_SourceValue(value) for value in strengths]
+        field = _make_point_source_field(
+            self._position_values,
+            self._strength_values,
+            softening=softening,
+            toward=toward,
+        )
+        if kwargs.get("seeds") is None:
+            emit = strengths * emitting_sign > 0
+            if not emit.any():
+                emit = strengths * emitting_sign < 0
+            if not emit.any():
+                raise ValueError(f"At least one nonzero {kind} is needed")
+            emit_indices = np.flatnonzero(emit)
+
+            def source_seeds():
+                current = np.array(
+                    [[value.value for value in row] for row in self._position_values],
+                    dtype=float,
+                )
+                return _source_seeds(
+                    current[emit_indices], dim, ranges,
+                    seeds_per_source, seed_radius,
+                )
+
+            kwargs["seeds"] = source_seeds
+        super().__init__(field, coordinate_system, **kwargs)
+
+    @property
+    def source_positions(self) -> np.ndarray:
+        """Current source positions in coordinate-system coordinates."""
+        return np.array(
+            [[value.value for value in row] for row in self._position_values],
+            dtype=float,
+        )
+
+    def set_source_positions(self, positions) -> "_PointSourceFieldLines":
+        """Move the sources to new positions, then call `refresh()` to retrace.
+
+        The number and order of sources stay the same. Default seeds follow
+        the moving sources on the next `refresh()`.
+        """
+        array = np.asarray(positions, dtype=float)
+        if array.shape != (len(self._position_values), self._source_dim):
+            raise ValueError(
+                f"positions must have shape ({len(self._position_values)}, "
+                f"{self._source_dim}), got {array.shape}"
+            )
+        for row, new_row in zip(self._position_values, array):
+            for value, new_value in zip(row, new_row):
+                value.value = float(new_value)
+        return self
+
+
+class ElectrostaticFieldLines(_PointSourceFieldLines):
+    """Field lines for a set of point charges.
+
+    Parameters
+    ----------
+    charges
+        Sequence of `(position, charge)` pairs. A position has one value per
+        axis of `coordinate_system`, in its coordinates. Positive charges push
+        field lines out; negative charges pull them in.
+    coordinate_system
+        The system the field lives in, for example `Axes` or `ThreeDAxes`.
+    softening
+        Small length that keeps the field finite at each charge (default 0.05).
+    seeds_per_source
+        Number of seed curves around each source charge (default 16). In 2D
+        they sit at equal angles on a circle, so one curve lies on the axis
+        between two opposite charges. In 3D they are spread on a sphere.
+    seed_radius
+        Radius of the seed circle or sphere in coordinate units. `None` picks
+        a radius from the coordinate ranges and the distance between sources.
+    **kwargs
+        Passed to `FieldLines`, such as `color_by_magnitude`, `arrow_spacing`,
+        `stroke_width`, `quality`, or `seeds` to use your own seeds.
+
+    The field is the sum of `charge * (r - position) / |r - position|^3`.
+    """
+
+    def __init__(
+        self,
+        charges,
+        coordinate_system,
+        *,
+        softening: float = 0.05,
+        seeds_per_source: int = 16,
+        seed_radius: Optional[float] = None,
+        **kwargs,
+    ):
+        super().__init__(
+            charges,
+            coordinate_system,
+            kind="charge",
+            toward=False,
+            emitting_sign=1.0,
+            softening=softening,
+            seeds_per_source=seeds_per_source,
+            seed_radius=seed_radius,
+            **kwargs,
+        )
+
+
+class GravitationalFieldLines(_PointSourceFieldLines):
+    """Field lines for a set of point masses.
+
+    Parameters
+    ----------
+    masses
+        Sequence of `(position, mass)` pairs. A position has one value per axis
+        of `coordinate_system`, in its coordinates. A positive mass pulls field
+        lines toward it; a negative mass pushes them away.
+    coordinate_system
+        The system the field lives in, for example `Axes` or `ThreeDAxes`.
+    softening
+        Small length that keeps the field finite at each mass (default 0.05).
+    seeds_per_source
+        Number of seed curves around each source mass (default 16). In 2D
+        they sit at equal angles on a circle; in 3D they are spread on a
+        sphere.
+    seed_radius
+        Radius of the seed circle or sphere in coordinate units. `None` picks
+        a radius from the coordinate ranges and the distance between sources.
+    **kwargs
+        Passed to `FieldLines`, such as `color_by_magnitude`, `arrow_spacing`,
+        `stroke_width`, `quality`, or `seeds` to use your own seeds.
+
+    The field is the sum of `mass * (position - r) / |r - position|^3`.
+    """
+
+    def __init__(
+        self,
+        masses,
+        coordinate_system,
+        *,
+        softening: float = 0.05,
+        seeds_per_source: int = 16,
+        seed_radius: Optional[float] = None,
+        **kwargs,
+    ):
+        super().__init__(
+            masses,
+            coordinate_system,
+            kind="mass",
+            toward=True,
+            emitting_sign=-1.0,
+            softening=softening,
+            seeds_per_source=seeds_per_source,
+            seed_radius=seed_radius,
+            **kwargs,
+        )
 
 
 class AnimatedStreamLines(VGroup):

@@ -629,6 +629,66 @@ Main options:
 A curve stops at the edge of the coordinate ranges, so give the system ranges
 that are large enough for the picture you want.
 
+### Point charge and point mass templates
+
+`ElectrostaticFieldLines` and `GravitationalFieldLines` build the field function
+and the default seeds for you. Give them a list of `(position, strength)` pairs
+in coordinate-system coordinates:
+
+```python
+from phanimlib import *
+
+axes = Axes(x_range=(-6, 6, 1), y_range=(-4, 4, 1))
+
+# Red + charge on the right, blue - charge on the left
+electric = ElectrostaticFieldLines(
+    [((-1.5, 0), -1.0), ((1.5, 0), 1.0)],
+    axes,
+    softening=0.05,
+    seeds_per_source=16,
+    arrow_spacing=1.4,
+    stroke_width=2.0,
+)
+
+# Two attracting masses
+gravity = GravitationalFieldLines(
+    [((-2.0, 0), 1.0), ((2.0, 0), 0.6)],
+    axes,
+    arrow_spacing=1.5,
+)
+```
+
+- `ElectrostaticFieldLines(charges, coordinate_system)` sums
+  `charge * (r - position) / |r - position|^3`. Positive charges push lines out,
+  to negative charges or infinity.
+- `GravitationalFieldLines(masses, coordinate_system)` sums
+  `mass * (position - r) / |r - position|^3`. Positive masses pull lines in.
+- `softening` keeps the field finite at each source (default `0.05`).
+- `seeds_per_source` places that many seeds at equal angles on a circle around
+  each source in 2D (or on a sphere in 3D). In 2D one seed lies on the axis
+  between two opposite charges, giving a straight line between them. Only the
+  pushing sources are seeded when both signs are present; if there are none,
+  the pulling sources are seeded. Set `seeds` to override the default seeds.
+- `seed_radius` sets the seed circle or sphere radius. `None` picks a radius
+  from the coordinate ranges and the distance between sources.
+- All other keyword arguments go to `FieldLines`. The generated field function
+  lowers to the same fast Rust evaluator as a hand-written field function.
+- `set_source_positions(positions)` moves the sources in place, in the same
+  order and count. Call `refresh()` after it, for example from an updater, to
+  retrace the field. The default seeds follow the moving sources.
+
+```python
+offset = ValueTracker(1.5)
+electric = ElectrostaticFieldLines(
+    [((-1.5, 0), -1.0), ((1.5, 0), 1.0)], axes,
+)
+electric.add_updater(
+    lambda mob: mob.set_source_positions(
+        [(-offset.get_value(), 0), (offset.get_value(), 0)]
+    ).refresh()
+)
+```
+
 ### Updating field lines in place
 
 When the field changes over time, call `refresh()` from an updater instead of
