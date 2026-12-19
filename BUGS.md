@@ -179,7 +179,7 @@ A pass over the Rust crates (`crates/phanim-*`), the Python engine bridge
 **Files:** `phanimlib/_engine/storage.py` (`_child_refs`, `_parent_refs`, `refresh_links`, `_release_handle`)
 **Problem:** `_registry` is a `WeakValueDictionary` and `weakref.finalize(obj, _release_handle, handle)` only fires when `obj` has zero strong references. However, `_child_refs` and `_parent_refs` are module-level global `dict[int, dict[int, object]]` maps holding strong references to both children and parents. Any parent-child link creates a reference cycle anchored in module globals that Python's cyclic GC cannot collect unless `remove()`/`clear()` is explicitly called on every link before dropping the mobjects. Both the Python `Mobject`s and their Rust `MobjectStore` entries and `Buffer`s leak for the life of the process.
 **Fix:** Store strong child references on the parent `Mobject` (or its `_TreeProxy`) instead of module-level dicts, or use weak references in `_child_refs`/`_parent_refs` so unreachable trees can be collected by Python's cyclic GC.
-**Complexity:** M. | **Severity:** 9/10.
+**Complexity:** M. | **Severity:** 9/10. **Status:** fixed — strong child and parent references now live on each mobject's `_TreeProxy` (`submobjects` and `parents`), so unreachable trees are ordinary Python cycles that cyclic GC collects; their finalizers release the Rust handles and buffers.
 
 #### C-02 — Evicted textures render blank when re-shown
 **Files:** `phanimlib/renderer/rust_backend.py` (`_texture_inputs`, `_textures_sent`); `crates/phanim-render/src/renderer.rs` (`render_frame`); `crates/phanim-render/src/resources.rs` (`upload_texture`)

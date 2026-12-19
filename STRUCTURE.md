@@ -88,7 +88,7 @@ surfaces inside `construct()` can briefly delay preview generation.
 | `phanimlib/_engine/import_engine.py` | Wrappers for the Rust Typst/LaTeX/SVG import pipeline: compiled documents/SVGs, structured shape records, raw path cache, SVG simplification and TeX template parsing. |
 | `phanimlib/_engine/layout.py` | Builds structured-array layout descriptors from NumPy dtypes and generates WGSL data-layout constants and uniform-block members through `LayoutSpec` when Rust is enabled. |
 | `phanimlib/_engine/snapshot.py` | Phase 4 timeline snapshots: captures `data`/`uniforms` buffers into the Rust snapshot store, builds compact metadata shells with read-only `SnapshotArray` views, and restores blobs directly into live mobject arrays. |
-| `phanimlib/_engine/storage.py` | Phase 6 bridge to `MobjectStore`: NumPy views over Rust-owned `data`/`uniforms` buffers with buffer owners, handle registry, list-compatible tree proxies and strong child/parent references for the Rust tree links. |
+| `phanimlib/_engine/storage.py` | Phase 6 bridge to `MobjectStore`: NumPy views over Rust-owned `data`/`uniforms` buffers with buffer owners, handle registry, and list-compatible tree proxies that hold the strong child/parent references inside the Python mobject graph. |
 
 #### `phanimlib/scene/`: scene lifecycle and timeline
 

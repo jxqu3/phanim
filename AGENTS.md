@@ -113,7 +113,7 @@ suite on three OSes, and the wheel matrix.
 uv run python -m unittest discover -s tests
 ```
 
-186 tests, about one to two minutes on a development machine; golden render and
+189 tests, about one to two minutes on a development machine; golden render and
 Rust renderer feature tests run only when a GPU adapter, recorded PNGs, and
 optional external tools (LaTeX) are present. Typst is built in. Sources:
 
@@ -123,6 +123,7 @@ optional external tools (LaTeX) are present. Typst is built in. Sources:
 - `tests/test_coordinate_systems.py`
 - `tests/test_field_lines.py`
 - `tests/test_physics.py`
+- `tests/test_engine_storage.py`
 - `tests/test_camera_keyframes.py`
 - `tests/test_camera_follow.py`
 - `tests/test_implicit_surface.py`
@@ -278,9 +279,11 @@ When new behaviour that is important to keep in mind for future changes is intro
   mobject handle for changed data/uniforms, and the Rust renderer reads bytes
   from the store; the Python display-list cache is keyed on the Rust tree
   revision (`storage_tree_revision`), bumped on tree changes and
-  `note_changed_family`. Trees hold strong Python child/parent references in
-  `_engine/storage.py` while Rust owns link order; breaking those links drops
-  the references. `family` changing from an instance attribute to a property
+  `note_changed_family`. Strong Python child/parent references live on each mobject's
+  `submobjects` and `parents` `_TreeProxy` objects, not in module-level maps, so
+  unreachable trees are ordinary Python cycles that cyclic GC collects. Rust
+  owns link order; handle finalizers detach links and release buffers when the
+  tree is collected. `family` changing from an instance attribute to a property
   and tree proxies not being exact `list` instances are the only public-shape
   adjustments and are listed in `USAGE.md`.
 

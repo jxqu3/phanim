@@ -183,8 +183,6 @@ def field_bytes(target) -> bytes:
 # Registry and tree-link ownership ------------------------------------------
 
 _registry: weakref.WeakValueDictionary[int, object] = weakref.WeakValueDictionary()
-_child_refs: dict[int, dict[int, object]] = {}
-_parent_refs: dict[int, dict[int, object]] = {}
 
 
 def _release_handle(handle: int) -> None:
@@ -192,14 +190,6 @@ def _release_handle(handle: int) -> None:
         core().storage_release_handle(handle)
     except Exception:
         pass
-    _child_refs.pop(handle, None)
-    _parent_refs.pop(handle, None)
-    for mapping in (_child_refs, _parent_refs):
-        for holder, refs in list(mapping.items()):
-            if handle in refs:
-                del refs[handle]
-                if not refs:
-                    mapping.pop(holder, None)
     _registry.pop(handle, None)
 
 
@@ -219,59 +209,81 @@ def resolve(handle: int):
     return _registry.get(int(handle))
 
 
-def refresh_links(handle: int, known: dict[int, object] | None = None) -> None:
-    handle = int(handle)
-    known = known or {}
+def _link_proxy(owner, children: bool):
+    if owner is None:
+        return None
+    attrs = getattr(owner, "__dict__", None)
+    if attrs is None:
+        return None
+    proxy = attrs.get("submobjects" if children else "parents")
+    return proxy if isinstance(proxy, _TreeProxy) else None
 
-    def lookup(other: int):
+
+def _resolve_link_refs(
+    ids: list[int],
+    known: dict[int, object],
+    old_refs: dict[int, object],
+) -> dict[int, object]:
+    refs: dict[int, object] = {}
+    for other in ids:
         obj = known.get(other)
         if obj is None:
             obj = _registry.get(other)
-        return obj
-
-    owner = lookup(handle)
-    children = list(core().storage_children(handle) or ())
-    parents = list(core().storage_parents(handle) or ())
-
-    old_children = _child_refs.get(handle, {})
-    new_children: dict[int, object] = {}
-    for cid in children:
-        obj = lookup(cid)
+        if obj is None:
+            obj = old_refs.get(other)
         if obj is not None:
-            new_children[cid] = obj
-            if owner is not None:
-                _parent_refs.setdefault(cid, {})[handle] = owner
-    for cid in old_children:
-        if cid not in new_children:
-            refs = _parent_refs.get(cid)
-            if refs is not None:
-                refs.pop(handle, None)
-                if not refs:
-                    _parent_refs.pop(cid, None)
-    if new_children:
-        _child_refs[handle] = new_children
-    else:
-        _child_refs.pop(handle, None)
+            refs[other] = obj
+    return refs
 
-    old_parents = _parent_refs.get(handle, {})
-    new_parents: dict[int, object] = {}
-    for pid in parents:
-        obj = lookup(pid)
-        if obj is not None:
-            new_parents[pid] = obj
-            if owner is not None:
-                _child_refs.setdefault(pid, {})[handle] = owner
-    for pid in old_parents:
-        if pid not in new_parents:
-            refs = _child_refs.get(pid)
-            if refs is not None:
-                refs.pop(handle, None)
-                if not refs:
-                    _child_refs.pop(pid, None)
-    if new_parents:
-        _parent_refs[handle] = new_parents
-    else:
-        _parent_refs.pop(handle, None)
+
+def refresh_links(handle: int, known: dict[int, object] | None = None) -> None:
+    """Sync the proxies' strong refs with the engine's tree links.
+
+    Strong child refs live on the parent's `submobjects` proxy and strong
+    parent refs live on the child's `parents` proxy. Both sit inside the Python
+    mobject graph, so unreachable trees can be collected by cyclic GC.
+    """
+    handle = int(handle)
+    known = known or {}
+    owner = known.get(handle)
+    if owner is None:
+        owner = _registry.get(handle)
+    children_ids = list(core().storage_children(handle) or ())
+    parents_ids = list(core().storage_parents(handle) or ())
+
+    children_proxy = _link_proxy(owner, True)
+    parents_proxy = _link_proxy(owner, False)
+    old_children = dict(children_proxy._refs) if children_proxy is not None else {}
+    old_parents = dict(parents_proxy._refs) if parents_proxy is not None else {}
+    new_children = _resolve_link_refs(children_ids, known, old_children)
+    new_parents = _resolve_link_refs(parents_ids, known, old_parents)
+
+    if children_proxy is not None:
+        children_proxy._refs = new_children
+    if parents_proxy is not None:
+        parents_proxy._refs = new_parents
+
+    for child_handle, child in new_children.items():
+        child_parents = _link_proxy(child, False)
+        if child_parents is not None and owner is not None:
+            child_parents._refs[handle] = owner
+    for child_handle, old_child in old_children.items():
+        if child_handle in new_children:
+            continue
+        old_child_parents = _link_proxy(old_child, False)
+        if old_child_parents is not None:
+            old_child_parents._refs.pop(handle, None)
+
+    for parent_handle, parent in new_parents.items():
+        parent_children = _link_proxy(parent, True)
+        if parent_children is not None and owner is not None:
+            parent_children._refs[handle] = owner
+    for parent_handle, old_parent in old_parents.items():
+        if parent_handle in new_parents:
+            continue
+        old_parent_children = _link_proxy(old_parent, True)
+        if old_parent_children is not None:
+            old_parent_children._refs.pop(handle, None)
 
 
 def handle_of(obj) -> int:
@@ -284,20 +296,27 @@ def handle_of(obj) -> int:
 class _TreeProxy:
     """List-compatible facade over a mobject's Rust `children`/`parents` links."""
 
-    __slots__ = ("_handle", "_children", "__weakref__")
+    __slots__ = ("_handle", "_children", "_refs", "__weakref__")
 
     def __init__(self, handle: int, children: bool):
         self._handle = int(handle)
         self._children = bool(children)
+        self._refs: dict[int, object] = {}
 
     def _ids(self) -> list[int]:
         getter = core().storage_children if self._children else core().storage_parents
         return list(getter(self._handle) or ())
 
+    def _object(self, handle: int):
+        obj = self._refs.get(handle)
+        if obj is None:
+            obj = _registry.get(handle)
+        return obj
+
     def _objects(self) -> list:
         result = []
         for handle in self._ids():
-            obj = _registry.get(handle)
+            obj = self._object(handle)
             if obj is not None:
                 result.append(obj)
         return result
@@ -342,7 +361,7 @@ class _TreeProxy:
         if isinstance(index, slice):
             objects = []
             for handle in ids[index]:
-                obj = _registry.get(handle)
+                obj = self._object(handle)
                 if obj is not None:
                     objects.append(obj)
             return objects
@@ -350,7 +369,7 @@ class _TreeProxy:
             handle = ids[index]
         except IndexError:
             raise IndexError("list index out of range") from None
-        obj = _registry.get(handle)
+        obj = self._object(handle)
         if obj is not None:
             return obj
         # A missing registry entry is skipped by _objects(), so fall back to

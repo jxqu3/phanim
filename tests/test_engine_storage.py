@@ -1,0 +1,76 @@
+import gc
+import unittest
+import weakref
+
+from phanimlib import _phanim
+from phanimlib.mobject.geometry import Square
+from phanimlib.mobject.types.vectorized_mobject import VMobject
+
+
+class EngineStorageTests(unittest.TestCase):
+    def tearDown(self):
+        gc.collect()
+
+    def build_tree(self):
+        parent = VMobject()
+        children = [Square(side_length=0.2) for _ in range(3)]
+        parent.add(*children)
+        handles = [parent._engine_handle] + [
+            child._engine_handle for child in children
+        ]
+        buffer_ids = [
+            array._engine_buffer_id
+            for node in [parent, *children]
+            for array in (node.data, node.uniforms)
+        ]
+        return parent, children, handles, buffer_ids
+
+    def test_unreachable_tree_releases_engine_handles(self):
+        parent, children, handles, buffer_ids = self.build_tree()
+        for handle in handles:
+            self.assertTrue(_phanim.storage_handle_exists(handle))
+        for buffer_id in buffer_ids:
+            self.assertIsNotNone(_phanim.storage_buffer_len(buffer_id))
+        del parent, children
+        gc.collect()
+        gc.collect()
+        for handle in handles:
+            self.assertFalse(_phanim.storage_handle_exists(handle))
+        for buffer_id in buffer_ids:
+            self.assertIsNone(_phanim.storage_buffer_len(buffer_id))
+
+    def test_parent_keeps_children_alive_and_removal_releases_them(self):
+        parent, children, handles, _buffer_ids = self.build_tree()
+        child = children[1]
+        child_handle = handles[2]
+        child_ref = weakref.ref(child)
+        del children, child
+        gc.collect()
+        self.assertIsNotNone(child_ref())
+        self.assertTrue(_phanim.storage_handle_exists(child_handle))
+        self.assertEqual(list(parent.submobjects)[1]._engine_handle, child_handle)
+
+        parent.remove(parent.submobjects[1])
+        gc.collect()
+        gc.collect()
+        self.assertIsNone(child_ref())
+        self.assertFalse(_phanim.storage_handle_exists(child_handle))
+
+    def test_child_keeps_parent_links_until_tree_is_collected(self):
+        parent, children, handles, _buffer_ids = self.build_tree()
+        parent_ref = weakref.ref(parent)
+        child = children[0]
+        del parent, children
+        gc.collect()
+        self.assertIsNotNone(parent_ref())
+        self.assertEqual(list(child.parents)[0]._engine_handle, handles[0])
+        del child
+        gc.collect()
+        gc.collect()
+        self.assertIsNone(parent_ref())
+        for handle in handles:
+            self.assertFalse(_phanim.storage_handle_exists(handle))
+
+
+if __name__ == "__main__":
+    unittest.main()
