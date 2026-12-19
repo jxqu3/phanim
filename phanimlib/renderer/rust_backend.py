@@ -318,7 +318,7 @@ class RustEngineRenderer:
         resolved = self._resolve(mobjects)
         active: list[tuple[Mobject, type, int, bool]] = []
         ascending = True
-        previous_z = 0.0
+        previous_z = float("-inf")
         for entry in resolved:
             mob = entry[0]
             if not entry[3] or len(mob.data) == 0:

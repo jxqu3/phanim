@@ -3,8 +3,30 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use phanim_core::error::CoreError;
+
+static NEXT_WORKING_ID: AtomicU64 = AtomicU64::new(0);
+
+fn unique_working_paths(temp_dir: &Path, dvi_ext: &str) -> (PathBuf, PathBuf) {
+    let call_id = NEXT_WORKING_ID.fetch_add(1, Ordering::Relaxed);
+    let stem = format!("working-{}-{call_id}", std::process::id());
+    (
+        temp_dir.join(format!("{stem}.tex")),
+        temp_dir.join(format!("{stem}{dvi_ext}")),
+    )
+}
+
+struct TempFiles(Vec<PathBuf>);
+
+impl Drop for TempFiles {
+    fn drop(&mut self) {
+        for path in &self.0 {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
 
 fn normalize_template_name(name: &str) -> String {
     name.replace(' ', "_").to_ascii_lowercase()
@@ -148,8 +170,14 @@ pub fn full_tex_to_svg(
     fs::create_dir_all(&temp_dir).map_err(|e| {
         CoreError::runtime_error(format!("cannot create LaTeX cache directory: {e}"))
     })?;
-    let tex_path = temp_dir.join("working.tex");
-    let dvi_path = temp_dir.join(format!("working{dvi_ext}"));
+    let (tex_path, dvi_path) = unique_working_paths(&temp_dir, dvi_ext);
+    let _cleanup = TempFiles(vec![
+        tex_path.clone(),
+        dvi_path.clone(),
+        tex_path.with_extension("log"),
+        tex_path.with_extension("aux"),
+        tex_path.with_extension("out"),
+    ]);
     fs::write(&tex_path, full_tex)
         .map_err(|e| CoreError::runtime_error(format!("cannot write LaTeX source: {e}")))?;
     let _ = fs::remove_file(&dvi_path);
@@ -217,5 +245,41 @@ mod tests {
         assert_eq!(preamble, "");
         let (compiler, _) = read_tex_template(yaml, "missing").unwrap();
         assert_eq!(compiler, "latex");
+    }
+
+    #[test]
+    fn working_paths_are_unique() {
+        let temp_dir = Path::new("cache");
+        let (first_tex, first_dvi) = unique_working_paths(temp_dir, ".dvi");
+        let (second_tex, second_dvi) = unique_working_paths(temp_dir, ".dvi");
+        assert_ne!(first_tex, second_tex);
+        assert_ne!(first_dvi, second_dvi);
+        assert_eq!(first_tex.parent(), Some(temp_dir));
+        assert_eq!(
+            first_tex.extension().and_then(|ext| ext.to_str()),
+            Some("tex")
+        );
+        assert_eq!(
+            first_dvi.extension().and_then(|ext| ext.to_str()),
+            Some("dvi")
+        );
+    }
+
+    #[test]
+    fn temporary_files_are_removed() {
+        let id = NEXT_WORKING_ID.fetch_add(1, Ordering::Relaxed);
+        let temp_dir =
+            std::env::temp_dir().join(format!("phanim-latex-test-{}-{id}", std::process::id()));
+        fs::create_dir_all(&temp_dir).unwrap();
+        let tex_path = temp_dir.join("working.tex");
+        let dvi_path = temp_dir.join("working.dvi");
+        fs::write(&tex_path, "x").unwrap();
+        fs::write(&dvi_path, "x").unwrap();
+        {
+            let _cleanup = TempFiles(vec![tex_path.clone(), dvi_path.clone()]);
+        }
+        assert!(!tex_path.exists());
+        assert!(!dvi_path.exists());
+        let _ = fs::remove_dir(&temp_dir);
     }
 }

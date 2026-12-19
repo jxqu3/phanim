@@ -203,13 +203,13 @@ A pass over the Rust crates (`crates/phanim-*`), the Python engine bridge
 **Files:** `crates/phanim-render/src/renderer.rs` (`render_frame`); `phanimlib/renderer/rust_backend.py` (`draw`)
 **Problem:** Both `render_frame` and `RustEngineRenderer.draw` initialize `prev_z = 0.0` instead of `-inf` when checking if `draws` is already sorted ascending by `z_index`, triggering unnecessary sorts whenever the first drawing has `z_index < 0`.
 **Fix:** Initialize `prev_z = f64::NEG_INFINITY` in Rust and `float("-inf")` in Python.
-**Complexity:** S. | **Severity:** 2/10.
+**Complexity:** S. | **Severity:** 2/10. **Status:** fixed — both sorted checks start from `-inf` (`f64::NEG_INFINITY` / `float("-inf")`), so a first drawing with negative `z_index` takes the fast path.
 
 #### C-06 — Fixed `working.tex` filename in `full_tex_to_svg` is unsafe under concurrency
 **Files:** `crates/phanim-import/src/latex.rs` (`full_tex_to_svg`)
 **Problem:** `full_tex_to_svg` always writes to `cache_dir/working.tex` and `working.dvi`/`working.xdv`. Concurrent LaTeX compilations in the same `cache_dir` will overwrite each other's source and intermediate files.
 **Fix:** Use a per-call unique or content-hashed filename inside `cache_dir` and clean up intermediate files afterward.
-**Complexity:** S. | **Severity:** 3/10.
+**Complexity:** S. | **Severity:** 3/10. **Status:** fixed — each compilation now uses unique `working-<pid>-<id>.tex`/DVI names in `cache_dir`, and the source, DVI/XDV, log, aux and out files are removed when the call ends.
 
 ---
 

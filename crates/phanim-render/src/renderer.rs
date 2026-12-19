@@ -470,7 +470,7 @@ impl Renderer {
         // Stable order by z_index (only sorting when the input is not ascending).
         let mut order: Vec<usize> = (0..frame.draws.len()).collect();
         let mut ascending = true;
-        let mut prev_z = 0.0f64;
+        let mut prev_z = f64::NEG_INFINITY;
         for input in &frame.draws {
             if input.z_index < prev_z {
                 ascending = false;
