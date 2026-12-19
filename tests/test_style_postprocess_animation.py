@@ -20,6 +20,23 @@ from phanimlib.renderer.postprocess import (
 
 
 class StyleParameterTests(unittest.TestCase):
+    def test_style_identity_is_value_based_and_replaced_on_update(self):
+        style = ShaderStyle("color = vec4f(1.0);")
+        shape = Circle(fill_opacity=1)
+        style.apply(shape)
+        applied = list(shape._applied_style_modifiers)
+        self.assertEqual(len(applied), 1)
+
+        # The same modifier, and an equal one, are not applied twice.
+        style.apply(shape)
+        ShaderStyle("color = vec4f(1.0);").apply(shape)
+        self.assertEqual(shape._applied_style_modifiers, applied)
+
+        # A parameter change replaces the identity rather than piling up.
+        style.set_params((1.0, 2.0, 3.0, 4.0))
+        self.assertEqual(len(shape._applied_style_modifiers), 1)
+        self.assertNotEqual(shape._applied_style_modifiers, applied)
+
     def test_shader_style_params_update_every_applied_mobject(self):
         style = ShaderStyle(
             "color = vec4f(mob.style_params.rgb, color.a);",

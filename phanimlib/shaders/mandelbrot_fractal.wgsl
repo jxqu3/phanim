@@ -21,8 +21,9 @@ Drawn by MandelbrotFractal and JuliaFractal, whose uniform_dtype says what mob h
 
 // How far an orbit has to get before it is taken to be on its way to infinity
 const OUTER_BOUND: f32 = 2.0;
-// How many colors an escape time is spread across, which is how many mob.colors holds
-const N_COLORS: u32 = 9u;
+// How many colors an escape time is spread across, which is how many mob.colors holds.
+// The count is declared once, in finalize_color.wgsl.
+const N_COLORS: u32 = COLORMAP_STOPS;
 
 struct VertexOutput {
     @builtin(position) position: vec4f,

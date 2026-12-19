@@ -403,6 +403,19 @@ When new behaviour that is important to keep in mind for future changes is intro
   `timeline.is_live` is true, slides mode skips preview drawing and pacing in
   `draw_frame`, so `construct()` records the timeline quickly and the preview
   enters presentation directly in `Scene.interact()`.
+- The camera presents finished frames through the small `Presenter` protocol in
+  `phanimlib/_presenter.py` (`show(FrameView)` and `get_size()`), which
+  `Window` implements; `Window.show` forwards to `_show_rgba`. Camera code
+  should depend on that protocol, not on the `Window` class.
+- Stroke vertex counts and colormap stops are owned by the shaders: the Rust
+  renderer reads `MAX_STEPS` from `stroke.wgsl`, and
+  `shader_source.COLORMAP_STOPS` (aliased as `N_MANDELBROT_COLORS`) is read
+  from the `COLORMAP_STOPS` declaration in `inserts/finalize_color.wgsl`.
+  Change the WGSL declaration rather than a Python or Rust copy.
+- Style modifiers identify themselves through `_identity()`, a tuple of their
+  public attribute values frozen to stable hashable forms (ndarrays included),
+  kept in `_applied_style_modifiers` lists on each mobject. `identity_attributes`
+  can leave out an attribute which is not part of the identity.
 - Preview HUD: the transport bar, FPS counter and debug panel are drawn by the
   Rust `InteractiveOverlay` in `phanim-window` with egui, not as scene
   mobjects. Before each capture, `Scene.draw_frame` pushes

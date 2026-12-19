@@ -95,7 +95,7 @@ surfaces inside `construct()` can briefly delay preview generation.
 | File | Purpose |
 | --- | --- |
 | `scene/scene.py` | Core `Scene` class and public thin delegates: construct/play/wait/play_bg, add/remove mobjects, camera helpers, zones, slides, reload handling, sound placement, themes, and per-frame updates. Internals live in `scene/controllers.py`; start here for public behavior or in the controller for its details. |
-| `scene/controllers.py` | Small Scene controllers: `SceneRuntime` (background animations and play/wait/play_bg), `TimelineController` (transport and slides), `CameraController` (moves, follow handles, keyframes), `ZoneManager` (zones/subzones) and `SoundTrack`. |
+| `scene/controllers.py` | Small Scene controllers: `SceneRuntime` (background animations and play/wait/play_bg), `TimelineController` (transport and slides), `CameraGestures` (mouse/key navigation of the preview camera), `CameraController` (moves, follow handles, keyframes), `ZoneManager` (zones/subzones) and `SoundTrack`. |
 | `scene/interactive_scene.py` | Interactive scene subclass and controls for camera and user interaction. |
 | `scene/timeline.py` | Timeline frames, segments and slide markers, state snapshots, seeking, playback transport, live preview catch-up, synchronization with preview audio, and the `OverlayState` snapshot handed to the Rust HUD. |
 | `scene/zone.py` | Zone and Subzone groups, their `play()` shorthand, nested subzone creation and placement, and camera-facing direction behavior. |
@@ -261,6 +261,7 @@ with the Python-side bind groups.
 
 | File | Purpose |
 | --- | --- |
+| `phanimlib/_presenter.py` | The small `Presenter` protocol a camera shows frames through (`show(frame_view)` and `get_size()`), and the `FrameView` RGBA frame it carries. The preview window implements it. |
 | `phanimlib/window.py` | Window facade, event dispatch, key/mouse handling, coordinate helpers and presentation through the phase 5 `_phanim.RustWindow` host. It forwards timeline HUD state to the Rust overlay and routes its actions back to the scene. The old GLFW/rendercanvas path is removed; legacy public methods remain as compatibility shims. |
 | `event_handler/event_dispatcher.py` | Registers and dispatches events to listeners. |
 | `event_handler/event_listner.py` | Event-listener abstractions (the filename uses the existing spelling `listner`). |

@@ -18,16 +18,45 @@ from phanimlib.utils.color import color_to_rgb
 from phanimlib.utils.color import rgb_to_hex
 
 
+def _freeze_identity(value):
+    """A hashable value which compares equal exactly when ``value`` does."""
+    if isinstance(value, np.ndarray):
+        return (value.dtype.str, value.shape, value.tobytes())
+    if isinstance(value, dict):
+        return tuple(
+            (_freeze_identity(key), _freeze_identity(item))
+            for key, item in value.items()
+        )
+    if isinstance(value, (list, tuple)):
+        return tuple(_freeze_identity(item) for item in value)
+    if isinstance(value, (set, frozenset)):
+        return frozenset(_freeze_identity(item) for item in value)
+    if isinstance(value, (str, bytes, int, float, bool, type(None))):
+        return value
+    # Last resort for an object with no declared identity: its repr at least
+    # distinguishes instances, though it may change when the object mutates.
+    return repr(value)
+
+
 class StyleModifier(ABC):
     """Base class for a reusable, idempotent mobject appearance modifier."""
 
-    def _signature(self) -> str:
-        options = tuple(sorted(
-            (key, repr(value))
-            for key, value in vars(self).items()
-            if not key.startswith("_")
-        ))
-        return f"{type(self).__module__}.{type(self).__qualname__}:{options!r}"
+    # The public attributes which make two modifiers interchangeable. None
+    # means every public attribute, compared by value. Subclasses with a
+    # non-identity attribute (a cache, say) can leave it out here.
+    identity_attributes: tuple[str, ...] | None = None
+
+    def _identity(self) -> tuple:
+        names = self.identity_attributes
+        if names is None:
+            names = tuple(sorted(
+                name for name in vars(self) if not name.startswith("_")
+            ))
+        return (
+            type(self).__module__,
+            type(self).__qualname__,
+            tuple((name, _freeze_identity(getattr(self, name))) for name in names),
+        )
 
     def apply(self, mobject: Mobject) -> Mobject:
         """Apply this modifier to every vector path in ``mobject``."""
@@ -35,19 +64,21 @@ class StyleModifier(ABC):
         return mobject
 
     def _apply_members(self, members: list[Mobject]) -> None:
-        signature = self._signature()
+        identity = self._identity()
         for member in members:
             if not self.supports_member(member):
                 continue
             if getattr(member, "_is_style_decoration", False):
                 continue
-            applied = set(getattr(member, "_applied_style_modifiers", ()))
-            if signature in applied:
+            applied = getattr(member, "_applied_style_modifiers", None)
+            if applied is None:
+                applied = []
+                member._applied_style_modifiers = applied
+            if identity in applied:
                 continue
             self.apply_to_vmobject(member)
-            applied.add(signature)
-            member._applied_style_modifiers = applied
-            self._remember_target(member, signature)
+            applied.append(identity)
+            self._remember_target(member, identity)
 
     def set_params(self, **params) -> StyleModifier:
         """Change stored parameters and update every applied target.
@@ -79,27 +110,29 @@ class StyleModifier(ABC):
     def _applied_targets(self) -> weakref.WeakKeyDictionary:
         return self.__dict__.setdefault("_targets", weakref.WeakKeyDictionary())
 
-    def _remember_target(self, member: Mobject, signature: str) -> None:
-        self._applied_targets()[member] = signature
+    def _remember_target(self, member: Mobject, identity: tuple) -> None:
+        self._applied_targets()[member] = identity
 
-    def _iter_targets(self) -> list[tuple[Mobject, str]]:
+    def _iter_targets(self) -> list[tuple[Mobject, tuple]]:
         return list(self.__dict__.get("_targets", {}).items())
 
     def _is_applied_target(self, mobject: Mobject) -> bool:
         targets = self.__dict__.get("_targets")
         return targets is not None and mobject in targets
 
-    def _replace_target_signature(
+    def _replace_target_identity(
         self,
         member: Mobject,
-        old_signature: str,
-        new_signature: str,
+        old_identity: tuple,
+        new_identity: tuple,
     ) -> None:
-        applied = set(getattr(member, "_applied_style_modifiers", ()))
-        applied.discard(old_signature)
-        applied.add(new_signature)
-        member._applied_style_modifiers = applied
-        self._applied_targets()[member] = new_signature
+        applied = getattr(member, "_applied_style_modifiers", None)
+        if applied is not None:
+            if old_identity in applied:
+                applied.remove(old_identity)
+            if new_identity not in applied:
+                applied.append(new_identity)
+        self._applied_targets()[member] = new_identity
 
     def _remove_decorations(self, mobject: VMobject) -> None:
         owned = []
@@ -118,10 +151,11 @@ class StyleModifier(ABC):
         targets = self._iter_targets()
         if not targets:
             return
-        for member, old_signature in targets:
+        identity = self._identity()
+        for member, old_identity in targets:
             self._remove_decorations(member)
             self.apply_to_vmobject(member)
-            self._replace_target_signature(member, old_signature, self._signature())
+            self._replace_target_identity(member, old_identity, identity)
     @abstractmethod
     def apply_to_vmobject(self, mobject: VMobject) -> None:
         """Modify one vector path. Implementations should be repeat-safe."""
@@ -270,11 +304,11 @@ class ShaderStyle(StyleModifier):
             used.add(slot)
 
     def _after_parameter_update(self) -> None:
-        new_signature = self._signature()
+        new_identity = self._identity()
         slots = self._member_slots()
-        for member, old_signature in self._iter_targets():
+        for member, old_identity in self._iter_targets():
             self._set_member_params(member, slots.get(member, 0))
-            self._replace_target_signature(member, old_signature, new_signature)
+            self._replace_target_identity(member, old_identity, new_identity)
 
     def apply_to_vmobject(self, mobject: VMobject) -> None:
         placeholder = self._placeholder(mobject)

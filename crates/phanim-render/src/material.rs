@@ -74,6 +74,8 @@ pub struct Material {
     pub pipeline_layout: PipelineLayout,
     /// Module name -> full WGSL source.
     pub module_sources: HashMap<String, String>,
+    /// Vertices one stroke curve is drawn with, read from the stroke shader.
+    pub stroke_verts_per_curve: Option<u32>,
     /// Byte offsets of the fill alpha values in the uniform block.
     pub fill_alpha_offsets: Vec<usize>,
     pub point_offset: Option<usize>,
@@ -117,6 +119,20 @@ impl Material {
             )?;
             module_sources.insert(spec.name.clone(), source);
         }
+        // The stroke shader decides how many vertices a curve takes, so the draw
+        // count is read from it rather than kept as a second constant here.
+        let stroke_verts_per_curve = match module_sources.get("stroke") {
+            Some(source) => {
+                let steps = crate::shader::int_constant(source, "MAX_STEPS").ok_or_else(|| {
+                    "stroke.wgsl no longer declares MAX_STEPS, which the renderer needs to \
+                     count stroke vertices"
+                        .to_string()
+                })?;
+                Some(6 * steps.saturating_sub(1))
+            }
+            None => None,
+        };
+
         // Compile eagerly like the Python Material did.
         for source in module_sources.values() {
             let _ = caches.module(device, source)?;
@@ -147,6 +163,7 @@ impl Material {
             resource_layout,
             pipeline_layout,
             module_sources,
+            stroke_verts_per_curve,
             fill_alpha_offsets,
             point_offset,
             data_alpha_offset,

@@ -556,6 +556,66 @@ class SceneTimeline:
         self.scene.virtual_animation_start_time = self.scene.time
         self.scene.real_animation_start_time = time.time()
 
+    def _frame_dt(self) -> float:
+        return 1.0 / max(1, self.scene.camera.fps)
+
+    def _pace_frame(self, loop_start: float, frame_dt: float) -> None:
+        time.sleep(max(frame_dt - (time.time() - loop_start), 0.0))
+
+    def _draw_idle_frame(self) -> None:
+        self.scene.update_mobjects(0)
+        self.scene.draw_frame(dt=0)
+
+    def _playback_limit(self) -> tuple[float, int]:
+        """Time and frame where the current play stretch ends."""
+        limit_time = self.end_time
+        limit_index = len(self.frames) - 1
+        if self.scene.slides_mode and self.slides:
+            if self.current_slide < 0:
+                self.current_slide = self._slide_index_for_time(
+                    self._play_anchor_time,
+                )
+            slide = self.slides[self.current_slide]
+            limit_time = min(limit_time, slide.end_time)
+            limit_index = min(slide.end_frame, len(self.frames) - 1)
+        return limit_time, limit_index
+
+    def _playback_step(
+        self,
+        limit_time: float,
+        limit_index: int,
+        *,
+        loop_at_limit: bool = False,
+        pause_at_limit: bool = False,
+    ) -> bool:
+        """Advance the playhead one frame toward the wall-clock target and draw it.
+
+        Returns True once the playhead reaches ``limit_time``. There it rests on
+        ``limit_index``, pausing when ``pause_at_limit`` is set, or wraps back to
+        the start when ``loop_at_limit`` is set.
+        """
+        elapsed = (time.time() - self._play_wall_start) * self.playback_speed
+        target_time = self._play_anchor_time + elapsed
+        reached = target_time >= limit_time
+        if not reached:
+            self.seek(
+                target_time,
+                sync_audio=False,
+                reset_play_clock=False,
+            )
+        elif loop_at_limit:
+            self.seek_frame(0)
+            self._reset_play_clock()
+            if self.scene.slides_mode and self.slides:
+                self.current_slide = 0
+        else:
+            self.seek_frame(limit_index, reset_play_clock=False)
+            if pause_at_limit:
+                self.is_playing = False
+                self._sync_audio(playing=False)
+        self.scene.draw_frame(dt=0, force_draw=True)
+        return reached
+
     def handle_live_playback(self) -> None:
         """Handles pause, rewind, and catch-up playback while construct() is running."""
         if not self.enabled or self.scene.window is None or not self.frames:
@@ -565,8 +625,7 @@ class SceneTimeline:
 
         from phanimlib.scene.scene import EndScene
 
-        fps = max(1, self.scene.camera.fps)
-        frame_dt = 1.0 / fps
+        frame_dt = self._frame_dt()
         self._reset_play_clock()
 
         while not (self.is_playing and self.at_end):
@@ -579,75 +638,33 @@ class SceneTimeline:
 
             loop_start = time.time()
             if self.is_playing:
-                elapsed = (loop_start - self._play_wall_start) * self.playback_speed
-                target_time = self._play_anchor_time + elapsed
-                if target_time >= self.end_time:
-                    self.seek_frame(
-                        len(self.frames) - 1,
-                        reset_play_clock=False,
-                    )
-                    self.scene.draw_frame(dt=0, force_draw=True)
+                if self._playback_step(self.end_time, len(self.frames) - 1):
                     break
-                self.seek(
-                    target_time,
-                    sync_audio=False,
-                    reset_play_clock=False,
-                )
-                self.scene.draw_frame(dt=0, force_draw=True)
             else:
-                self.scene.update_mobjects(0)
-                self.scene.draw_frame(dt=0)
-
-            spent = time.time() - loop_start
-            time.sleep(max(frame_dt - spent, 0.0))
+                self._draw_idle_frame()
+            self._pace_frame(loop_start, frame_dt)
 
         self._sync_live_frontier_clock()
 
     def step_interact(self) -> None:
         """Runs one iteration of Scene.interact()."""
         self.scene.check_for_source_reload()
-        fps = max(1, self.scene.camera.fps)
-        frame_dt = 1.0 / fps
+        frame_dt = self._frame_dt()
         loop_start = time.time()
 
         if self.is_playing and self.frames:
-            elapsed = (loop_start - self._play_wall_start) * self.playback_speed
-            target_time = self._play_anchor_time + elapsed
-            limit_time = self.end_time
-            limit_index = len(self.frames) - 1
-            if self.scene.slides_mode and self.slides:
-                if self.current_slide < 0:
-                    self.current_slide = self._slide_index_for_time(
-                        self._play_anchor_time,
-                    )
-                slide = self.slides[self.current_slide]
-                limit_time = min(limit_time, slide.end_time)
-                limit_index = min(slide.end_frame, len(self.frames) - 1)
-            if target_time >= limit_time:
-                if limit_time < self.end_time - 1e-9:
-                    # Slides mode pauses when the current slide finishes.
-                    self.seek_frame(limit_index, reset_play_clock=False)
-                    self.is_playing = False
-                    self._sync_audio(playing=False)
-                elif self.loop and len(self.frames) > 1:
-                    self.seek_frame(0)
-                    self._reset_play_clock()
-                    if self.scene.slides_mode and self.slides:
-                        self.current_slide = 0
-                else:
-                    self.seek_frame(
-                        len(self.frames) - 1,
-                        reset_play_clock=False,
-                    )
-                    self.is_playing = False
-                    self._sync_audio(playing=False)
-            else:
-                self.seek(
-                    target_time,
-                    sync_audio=False,
-                    reset_play_clock=False,
-                )
-            self.scene.draw_frame(dt=0, force_draw=True)
+            limit_time, limit_index = self._playback_limit()
+            loop_at_limit = (
+                self.loop
+                and len(self.frames) > 1
+                and limit_time >= self.end_time - 1e-9
+            )
+            self._playback_step(
+                limit_time,
+                limit_index,
+                loop_at_limit=loop_at_limit,
+                pause_at_limit=not loop_at_limit,
+            )
         elif (
             len(self.frames) <= 1
             and not self.manually_paused
@@ -656,11 +673,9 @@ class SceneTimeline:
             self.scene.update_frame(frame_dt)
             return
         else:
-            self.scene.update_mobjects(0)
-            self.scene.draw_frame(dt=0)
+            self._draw_idle_frame()
 
-        spent = time.time() - loop_start
-        time.sleep(max(frame_dt - spent, 0.0))
+        self._pace_frame(loop_start, frame_dt)
 
     # Overlay interaction
 

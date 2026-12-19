@@ -34,6 +34,7 @@ from phanimlib.mobject.style import Theme
 from phanimlib.mobject.types.vectorized_mobject import VGroup
 from phanimlib.mobject.types.vectorized_mobject import VMobject
 from phanimlib.scene.controllers import CameraController as _CameraController
+from phanimlib.scene.controllers import CameraGestures as _CameraGestures
 from phanimlib.scene.controllers import SceneRuntime as _SceneRuntime
 from phanimlib.scene.controllers import SoundTrack as _SoundTrack
 from phanimlib.scene.controllers import TimelineController as _TimelineController
@@ -181,6 +182,7 @@ class Scene(object):
         self.runtime = _SceneRuntime(self)
         self.timeline_controller = _TimelineController(self)
         self.camera_controller = _CameraController(self)
+        self.camera_gestures = _CameraGestures(self)
         self.zone_manager = _ZoneManager(self)
         self.sound_track = _SoundTrack(self)
         self._watched_file: str | None = None
@@ -1210,18 +1212,8 @@ class Scene(object):
         if propagate_event is not None and propagate_event is False:
             return
 
-        frame = self.camera.get_preview_frame()
-        # Handle perspective changes
-        if self.window.is_key_pressed(ord(manim_config.key_bindings.pan_3d)):
-            ff_d_point = frame.to_fixed_frame_point(d_point, relative=True)
-            ff_d_point *= self.pan_sensitivity
-            frame.increment_theta(ff_d_point[0])
-            frame.increment_phi(-ff_d_point[1])
-            self.camera.update_preview_view_offset(frame)
-        # Handle frame movements
-        elif self.window.is_key_pressed(ord(manim_config.key_bindings.pan)):
-            frame.shift(-d_point)
-            self.camera.update_preview_view_offset(frame)
+        # Handle perspective changes and frame movements
+        self.camera_gestures.on_mouse_motion(d_point)
 
     def on_mouse_drag(
         self,
@@ -1231,10 +1223,7 @@ class Scene(object):
         modifiers: int
     ) -> None:
         self.mouse_drag_point.move_to(point)
-        frame = self.camera.get_preview_frame()
-        if self.drag_to_pan:
-            frame.shift(-d_point)
-            self.camera.update_preview_view_offset(frame)
+        self.camera_gestures.on_mouse_drag(d_point)
 
         event_data = {"point": point, "d_point": d_point, "buttons": buttons, "modifiers": modifiers}
         propagate_event = EVENT_DISPATCHER.dispatch(EventType.MouseDragEvent, **event_data)
@@ -1280,15 +1269,7 @@ class Scene(object):
         if propagate_event is not None and propagate_event is False:
             return
 
-        rel_offset = -y_pixel_offset / self.camera.get_pixel_height()
-        if self.invert_zoom_scroll:
-            rel_offset *= -1
-        frame = self.camera.get_preview_frame()
-        frame.scale(
-            1 - self.scroll_sensitivity * rel_offset,
-            about_point=point
-        )
-        self.camera.update_preview_view_offset(frame)
+        self.camera_gestures.on_mouse_scroll(point, y_pixel_offset)
 
     def on_key_release(
         self,
@@ -1319,10 +1300,8 @@ class Scene(object):
         if symbol == Keys.F5 and not (modifiers & Mods.ANY):
             self._force_source_reload = True
         elif char == manim_config.key_bindings.reset:
-            # Only the live view is reset. The camera frame belongs to the scene, and the
-            # timeline records it every frame, so moving it here would be recorded and
-            # would change what the scene plays back, see get_preview_frame.
-            self.camera.reset_preview_view()
+            # Only the live view is reset, see CameraGestures.reset.
+            self.camera_gestures.reset()
         elif char == "z" and (modifiers & Mods.CTRL_OR_CMD):
             self.undo()
         elif char == "z" and (modifiers & (Mods.CTRL_OR_CMD | Mods.SHIFT)):

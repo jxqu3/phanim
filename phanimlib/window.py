@@ -6,6 +6,7 @@ from phanimlib.constants import ASPECT_RATIO
 from phanimlib.constants import FRAME_SHAPE
 from phanimlib.event_keys import Keys
 from phanimlib.event_keys import Mods
+from phanimlib._presenter import FrameView as _FrameView
 from phanimlib.renderer.shader_source import read_shader_file
 
 from typing import TYPE_CHECKING
@@ -172,9 +173,10 @@ class Window(object):
         """How many pixels there are to draw, which is not the size in screen coordinates"""
         return self._rust.physical_size()
 
-    def show(self, frame_view) -> None:
-        """Compatibility no-op; finished RGBA frames go through ``_show_rgba``."""
+    def show(self, frame_view: _FrameView) -> None:
+        """Show one finished frame, as the camera's Presenter interface asks."""
         self.frame_view = frame_view
+        self._show_rgba(frame_view.width, frame_view.height, frame_view.rgba)
 
     def _show_rgba(self, width: int, height: int, rgba) -> None:
         """Present one finished RGBA frame through the Rust window host."""

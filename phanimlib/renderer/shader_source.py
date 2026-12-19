@@ -126,9 +126,25 @@ def read_shader_file(filename: str) -> str | None:
     return result
 
 
+def _shader_int_constant(source: str | None, name: str) -> int:
+    """The value of a ``const NAME: u32 = N;`` declaration in WGSL source."""
+    match = re.search(
+        rf"const\s+{re.escape(name)}\s*:\s*(?:u32|i32)\s*=\s*(\d+)\s*[ui]?\s*;",
+        source or "",
+    )
+    if match is None:
+        raise RuntimeError(
+            f"The shader source does not declare {name}, which Python reads from it"
+        )
+    return int(match.group(1))
+
+
 # How many colors a colormap is sampled at, which is the length of the shader array the
-# generated snippet declares, see inserts/finalize_color.wgsl
-COLORMAP_STOPS = 9
+# generated snippet declares. The shader declares it, so the two cannot disagree.
+COLORMAP_STOPS = _shader_int_constant(
+    read_shader_file(os.path.join("inserts", "finalize_color.wgsl")),
+    "COLORMAP_STOPS",
+)
 
 
 def get_colormap_code(rgb_list: Sequence[float]) -> str:

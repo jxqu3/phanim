@@ -6,6 +6,7 @@ from phanimlib.constants import BLACK
 from phanimlib.constants import DL, DR, UL, UR
 from phanimlib.mobject.mobject import Mobject
 from phanimlib.utils.color import color_to_rgba
+from phanimlib.renderer.shader_source import COLORMAP_STOPS as N_MANDELBROT_COLORS
 from phanimlib.renderer.uniform_block import COMMON_UNIFORMS
 from phanimlib.renderer.uniform_block import uniform_block_dtype
 
@@ -17,8 +18,6 @@ if TYPE_CHECKING:
     from phanimlib.typing import ManimColor, Self, Vect3
 
 
-# How many colors the escape time of a point is spread across, see float_to_color
-N_MANDELBROT_COLORS = 9
 MANDELBROT_COLORS = [
     "#00065c", "#061e7e", "#0c37a0", "#205abc", "#4287d3",
     "#D9EDE4", "#F0F9E4", "#BA9F6A", "#573706",

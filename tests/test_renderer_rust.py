@@ -191,6 +191,25 @@ class RustRendererTests(unittest.TestCase):
             ok, report = parity.frames_close(bundled, image, max_tolerance=4 / 255.0)
             self.assertTrue(ok, f"{name} differs: {report}")
 
+    def test_camera_presents_through_the_presenter_interface(self):
+        class RecordingPresenter:
+            def __init__(self):
+                self.frames = []
+
+            def get_size(self):
+                return (64, 48)
+
+            def show(self, frame_view):
+                self.frames.append(frame_view)
+
+        presenter = RecordingPresenter()
+        camera = Camera(window=presenter, resolution=(64, 48))
+        camera.capture(Square(fill_color=RED, fill_opacity=1))
+        self.assertEqual(len(presenter.frames), 1)
+        shown = presenter.frames[0]
+        self.assertEqual((shown.width, shown.height), (64, 48))
+        self.assertEqual(len(shown.rgba), 64 * 48 * 4)
+
     def test_msaa_samples(self):
         shape = Circle(radius=1.4, fill_color=BLUE, fill_opacity=1, stroke_width=0)
         single = frame(Camera(resolution=(64, 64), samples=1), shape)

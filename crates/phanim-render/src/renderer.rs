@@ -1158,7 +1158,10 @@ impl Renderer {
                 DrawingKind::Vector => {
                     let curves = records as u32 / 2;
                     let fill_vertices = 6 * curves;
-                    let stroke_verts_per_curve = 6 * (32 - 1);
+                    let stroke_verts_per_curve =
+                        material.stroke_verts_per_curve.ok_or_else(|| {
+                            "a vector material is missing its stroke shader".to_string()
+                        })?;
                     let stroke_vertices = stroke_verts_per_curve * curves;
                     let border_vertices = stroke_verts_per_curve * (curves + 1);
                     if stroke_behind {

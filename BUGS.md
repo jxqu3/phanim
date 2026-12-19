@@ -50,53 +50,7 @@ a change to how `record_frame` is called, not to `SceneState` itself.
 
 ## 3. Structure and design debt
 
-### S-02 — Presenting is split between the camera and the window
-**File:** `phanimlib/camera/camera.py` (`capture`), `phanimlib/window.py` (`show`,
-`present`)
-**Problem:** `capture` decides when to show (`if self.window is not None: self.window.show(...)`),
-and `Window` owns the device and the present pipeline. The camera knows about windows and
-the window knows about frames; neither can be tested alone.
-**Fix:** give the camera a small `Presenter` interface (`show(frame_view)`), implemented
-by the window.
-**Size:** M. | **Severity:** 3/10.
-
-### S-06 — Two copies of the preview playback loop
-**File:** `phanimlib/scene/timeline.py`, `handle_live_playback` and `step_interact`
-**Problem:** the two loops share about forty lines of the same pacing, seeking and
-EndScene handling, written twice and already slightly different (one breaks at the end,
-the other stops playing).
-**Fix:** one helper that runs a single step, called by both.
-**Size:** S. | **Severity:** 3/10.
-
-### S-09 — Style application is tracked in an ad-hoc attribute
-**File:** `phanimlib/mobject/style.py`, `StyleModifier._signature` and `_apply_members`
-**Problem:** "already applied" is a `set` of strings built from `repr(vars(self))` on a
-plain attribute. A style whose attribute has an unstable repr (an array, an object) gets a
-new signature each call and is applied again; the set also grows without bound and is
-copied in `become`.
-**Fix:** compare the modifier object itself (or a tuple of its values) against a list, and
-declare which attributes make up the identity.
-**Size:** S. | **Severity:** 4/10.
-
-### S-10 — Shader/Python constants duplicated by hand
-**Files:** `phanimlib/renderer/drawing.py` (`stroke_verts_per_curve = 6 * (32 - 1)`) and
-`phanimlib/shaders/stroke.wgsl` (`MAX_STEPS: i32 = 32`); `float_to_color`'s
-`array<vec3f, 9>` and `N_MANDELBROT_COLORS = 9`.
-**Problem:** two numbers must agree for a stroke to draw correctly, and one of them is
-not checked. `module_specs` already validates the border declaration string; the step
-count is not validated.
-**Fix:** keep the constant in one place, or read it out of the shader source and assert.
-**Size:** S. | **Severity:** 5/10.
-
-### S-11 — `interactive_scene.py` and `scene.py` are too large to change safely
-**Files:** `phanimlib/scene/interactive_scene.py` (667 lines), `phanimlib/scene/scene.py`
-(1405 lines)
-**Problem:** `scene.py` holds lifecycle, timeline glue, zones, themes, sound, reload,
-resolution handling and the FPS overlay. `interactive_scene.py` holds camera gestures,
-selection, text boxes and clipboard. Most regression risk in the fork sits in these two.
-**Fix:** move the FPS overlay to the timeline module and the camera gestures to a helper
-object; no API change.
-**Size:** M each. | **Severity:** 5/10.
+None open.
 
 ---
 
@@ -110,38 +64,6 @@ wgpu values in two places by hand. A new kind means editing both, and a typo is 
 error from a generated shader with no line number to point at.
 **Fix:** one enum with the type name and the wgpu dimension on it.
 **Size:** S. | **Severity:** 3/10.
-
----
-
-## 5. Smaller items, worth a line each
-
-- **`phanimlib/mobject/fractals.py`, `PlaneFractal`:** draws `verts_per_record * records` =
-  24 vertices for four corners, of which the shader uses six and discards the rest. Harmless
-  but it hides the real count; a `vertices` override would say what is meant. (**Size:** S. |
-  **Severity:** 2/10.) **Status:** fixed — `Mobject.vertices` overrides the per-record vertex
-  count through `Drawing.key`, `MaterialDesc::vertex_count` and both renderer draw paths;
-  `PlaneFractal` declares `vertices = 6`.
-- **`phanimlib/scene/zone.py`, `Zone.add`:** shifts every added mobject by the zone offset,
-  so adding the same mobject twice (or re-adding after a `remove`) shifts it twice. (**Size:** S. | **Severity:** 5/10.) **Status:** fixed — `Zone.add` and `Subzone.add` transform only
-  newly attached, deduplicated children, and `remove` applies the inverse transform so
-  re-adding gives the single placement.
-- **`phanimlib/scene/timeline.py`, `_sync_audio`:** called from every `seek_frame` with
-  `sync_audio=True`, which during scrubbing means a device call per mouse move. (**Size:** S. |
-  **Severity:** 4/10.) **Status:** fixed — `seek_fraction` accepts `sync_audio`; scrub press and
-  drag seek with it disabled, and pointer release syncs audio once at the final playhead.
-- **`phanimlib/shaders/true_dot.wgsl`:** repeats the `mob.shading != vec3f(0.0)` test that
-  `add_light` already makes, so the two can drift apart. (**Size:** S. | **Severity:** 2/10.)
-  **Status:** fixed — `true_dot.wgsl` calls `finalize_color` unconditionally and leaves the
-  shading test to `add_light`, matching the other shaders.
-- **`phanimlib/mobject/numbers.py`, `char_to_cahced_mob`:** `lru_cache` on a function with
-  `**text_config`, so an unhashable value there raises `TypeError` instead of a useful
-  message; the name is also misspelled. (**Size:** S. | **Severity:** 2/10.) **Status:** fixed
-  — renamed to `char_to_cached_mob`; the cache is keyed by sorted config items after
-  validation names any unhashable `text_config` entry and its type.
-- **`phanimlib/window.py`, `get_position`:** indexes `POSITION_STEPS` with the raw characters
-  of the config string, so a typo is a `KeyError` at startup. (**Size:** S. | **Severity:** 2/10.)
-  **Status:** fixed — `get_position` validates that `position_string` has two valid characters
-  and raises a clear `ValueError` instead of `KeyError`/`IndexError`.
 
 ---
 
@@ -173,15 +95,4 @@ A pass over the Rust crates (`crates/phanim-*`), the Python engine bridge
 ---
 
 ### 6.3 Structure and design debt
-
-#### S-13 — `RustEngineRenderer._material_by_uid` grows unboundedly
-**Files:** `phanimlib/renderer/rust_backend.py` (`_material_by_uid`)
-**Problem:** `_infos` is pruned when it exceeds 4096 entries, but `_material_by_uid` is never pruned when mobjects leave the scene until `new_generation()`.
-**Fix:** Prune `_material_by_uid` alongside `_infos` when pruning inactive UIDs.
-**Complexity:** S. | **Severity:** 4/10. **Status:** fixed — pruning runs when either table exceeds 4096 entries and removes inactive UIDs from both `_infos` and `_material_by_uid`.
-
-#### S-14 — Dead `_views` helper and misleading `len` argument in `MobjectStore`
-**Files:** `phanimlib/_engine/storage.py` (`_views`); `crates/phanim-core/src/storage.rs` (`resize_field`)
-**Problem:** `_views` in `storage.py` is unused dead code; `resize_field` passes `new_len` (row count) as `len` to `alloc_buffer(new_len, Some(&new_bytes))`, which is only harmless because `Some(...)` ignores the `len` parameter.
-**Fix:** Remove `_views` and pass `0` (or `new_bytes.len()`) in `resize_field`.
-**Complexity:** S. | **Severity:** 1/10. **Status:** fixed — removed the dead `_views` helper and `resize_field` now passes `0` to `alloc_buffer` alongside `Some(&new_bytes)`.
+---

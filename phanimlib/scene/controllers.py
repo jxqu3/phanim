@@ -13,6 +13,7 @@ import numpy as np
 
 from phanimlib.animation.animation import Animation, prepare_animation
 from phanimlib.camera.keyframes import CameraKeyframe
+from phanimlib.config import manim_config
 from phanimlib.constants import OUT, RIGHT, ORIGIN
 from phanimlib.logger import log
 from phanimlib.mobject.mobject import Mobject
@@ -194,6 +195,57 @@ class TimelineController:
 
     def previous_slide(self, play: bool = False) -> bool:
         return self.timeline.previous_slide(play=play)
+
+
+class CameraGestures:
+    """Mouse and key navigation of the preview camera.
+
+    The scene routes events here, and this moves only the preview frame: the
+    canonical camera frame belongs to the scene and is recorded every frame,
+    so moving it here would change what the scene plays back.
+    """
+
+    def __init__(self, scene: Scene):
+        self.scene = scene
+
+    def _commit(self, frame) -> None:
+        self.scene.camera.update_preview_view_offset(frame)
+
+    def on_mouse_motion(self, d_point: np.ndarray) -> None:
+        window = self.scene.window
+        if window is None:
+            return
+        frame = self.scene.camera.get_preview_frame()
+        if window.is_key_pressed(ord(manim_config.key_bindings.pan_3d)):
+            ff_d_point = frame.to_fixed_frame_point(d_point, relative=True)
+            ff_d_point *= self.scene.pan_sensitivity
+            frame.increment_theta(ff_d_point[0])
+            frame.increment_phi(-ff_d_point[1])
+            self._commit(frame)
+        elif window.is_key_pressed(ord(manim_config.key_bindings.pan)):
+            frame.shift(-d_point)
+            self._commit(frame)
+
+    def on_mouse_drag(self, d_point: np.ndarray) -> None:
+        if not self.scene.drag_to_pan:
+            return
+        frame = self.scene.camera.get_preview_frame()
+        frame.shift(-d_point)
+        self._commit(frame)
+
+    def on_mouse_scroll(self, point: np.ndarray, y_pixel_offset: float) -> None:
+        rel_offset = -y_pixel_offset / self.scene.camera.get_pixel_height()
+        if self.scene.invert_zoom_scroll:
+            rel_offset *= -1
+        frame = self.scene.camera.get_preview_frame()
+        frame.scale(
+            1 - self.scene.scroll_sensitivity * rel_offset,
+            about_point=point,
+        )
+        self._commit(frame)
+
+    def reset(self) -> None:
+        self.scene.camera.reset_preview_view()
 
 
 class CameraController:

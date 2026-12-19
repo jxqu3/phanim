@@ -962,7 +962,7 @@ class Mobject(object):
                 del sm1.shader_code_target
             sm1._needs_new_bounding_box = sm2._needs_new_bounding_box
             if hasattr(sm2, "_applied_style_modifiers"):
-                sm1._applied_style_modifiers = set(sm2._applied_style_modifiers)
+                sm1._applied_style_modifiers = list(sm2._applied_style_modifiers)
             if hasattr(sm2, "_shader_style_slots"):
                 sm1._shader_style_slots = set(sm2._shader_style_slots)
             elif hasattr(sm1, "_shader_style_slots"):

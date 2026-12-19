@@ -93,6 +93,30 @@ fn read_shader_file_inner(
     Ok(out)
 }
 
+/// The integer value of a `const NAME: u32 = N;` (or `i32`) declaration in WGSL source.
+///
+/// Constants shared between a shader and the code which draws it are read from the
+/// shader this way, so there is one place to change them.
+pub fn int_constant(source: &str, name: &str) -> Option<u32> {
+    for line in source.lines() {
+        let line = line.trim();
+        let Some(rest) = line.strip_prefix("const ") else {
+            continue;
+        };
+        let Some((declaration, value)) = rest.split_once('=') else {
+            continue;
+        };
+        let mut parts = declaration.split(':');
+        if parts.next().map(str::trim) != Some(name) {
+            continue;
+        }
+        let value = value.trim().trim_end_matches(';').trim();
+        let value = value.trim_end_matches(['u', 'i']);
+        return value.parse::<u32>().ok();
+    }
+    None
+}
+
 /// Compile a shader source with inserted layout descriptors and replacements.
 pub fn build_shader_source(
     filename: &str,
@@ -405,5 +429,13 @@ mod tests {
     fn placeholder_descriptor_is_unused() {
         // Keeps the helper referenced if fields change.
         let _ = descriptor(&[]);
+    }
+
+    #[test]
+    fn int_constant_reads_declarations() {
+        let source = "// comment\nconst MAX_STEPS: i32 = 32;\nconst VERTS: u32 = 6u;\n";
+        assert_eq!(int_constant(source, "MAX_STEPS"), Some(32));
+        assert_eq!(int_constant(source, "VERTS"), Some(6));
+        assert_eq!(int_constant(source, "MISSING"), None);
     }
 }

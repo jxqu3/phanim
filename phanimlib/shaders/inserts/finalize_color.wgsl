@@ -1,10 +1,15 @@
-fn float_to_color(value: f32, min_val: f32, max_val: f32, colormap_data: array<vec3f, 9>) -> vec3f {
+// How many colors a colormap holds. Python reads this declaration as COLORMAP_STOPS,
+// and every shader which builds a colormap uses it, so this is the only place it is set.
+const COLORMAP_STOPS: u32 = 9u;
+
+fn float_to_color(value: f32, min_val: f32, max_val: f32, colormap_data: array<vec3f, COLORMAP_STOPS>) -> vec3f {
     // A constant function has an empty range, and dividing by it would give NaN colors
     let span = max(max_val - min_val, 1e-6);
     let alpha = clamp((value - min_val) / span, 0.0, 1.0);
-    let disc_alpha = min(i32(alpha * 8.0), 7);
+    let last = i32(COLORMAP_STOPS) - 1;
+    let disc_alpha = min(i32(alpha * f32(last)), last - 1);
     var map = colormap_data;
-    return mix(map[disc_alpha], map[disc_alpha + 1], 8.0 * alpha - f32(disc_alpha));
+    return mix(map[disc_alpha], map[disc_alpha + 1], f32(last) * alpha - f32(disc_alpha));
 }
 
 fn safe_normalize(direction: vec3f, fallback: vec3f) -> vec3f {

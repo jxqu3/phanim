@@ -13,6 +13,7 @@ from phanimlib.constants import FRAME_HEIGHT
 from phanimlib.constants import FRAME_WIDTH
 from phanimlib.mobject.mobject import Mobject
 from phanimlib.mobject.mobject import Point
+from phanimlib._presenter import FrameView as _FrameView
 from phanimlib.renderer.lighting import Light
 from phanimlib.renderer.postprocess import Bloom, PostProcessingEffect
 from phanimlib.renderer.uniform_block import Uniforms, uniform_block_dtype
@@ -23,7 +24,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from typing import Optional
     from phanimlib.typing import ManimColor, Vect3
-    from phanimlib.window import Window
+    from phanimlib._presenter import Presenter
 
 
 # The camera's uniforms travel as one block for the whole frame, read by every shader from the
@@ -112,7 +113,7 @@ class FrameStream(object):
 class Camera(object):
     def __init__(
         self,
-        window: Optional[Window] = None,
+        window: Optional[Presenter] = None,
         frame_config: dict = dict(),
         # Note: frame height and width will be resized to match this resolution aspect ratio
         resolution=DEFAULT_RESOLUTION,
@@ -405,12 +406,12 @@ class Camera(object):
         self.frame.set_width(frame_width, stretch=True)
 
     def _present_rust_frame(self) -> None:
-        """Present the Rust renderer's finished frame through the window host."""
+        """Present the Rust renderer's finished frame through the presenter."""
         if self.window is None:
             return
         width, height = self.pixel_shape
         frame = self._rust_renderer.get_frame_bytes()
-        self.window._show_rgba(width, height, frame)
+        self.window.show(_FrameView(width, height, frame))
 
     # Rendering
     def capture(self, *mobjects: Mobject) -> None:
