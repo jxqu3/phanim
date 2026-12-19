@@ -118,18 +118,16 @@ impl ResourceStore {
         pixels: Option<&[u8]>,
     ) -> Result<&GpuTexture, String> {
         let needed = upload.width as usize * upload.height as usize * upload.layers as usize * 4;
-        let exists = self.textures.get(&upload.key);
-        let replace = match exists {
+        let recreate = match self.textures.get(&upload.key) {
             Some(tex) => {
                 tex.kind != upload.kind
                     || tex.width != upload.width
                     || tex.height != upload.height
                     || tex.layers != upload.layers
-                    || tex.version != upload.version
             }
             None => true,
         };
-        if replace {
+        if recreate {
             let texture = device.create_texture(&TextureDescriptor {
                 label: Some("phanim texture"),
                 size: Extent3d {
@@ -166,6 +164,12 @@ impl ResourceStore {
             .textures
             .get_mut(&upload.key)
             .ok_or_else(|| "texture disappeared".to_string())?;
+        // A new version for the same shape reuses the GPU texture and view and
+        // only rewrites the pixels, so bind groups that hold the view stay valid.
+        let version_changed = entry.version != upload.version;
+        if recreate || version_changed {
+            entry.version = upload.version;
+        }
         if let Some(bytes) = pixels {
             if bytes.len() != needed {
                 return Err(format!(
@@ -177,26 +181,28 @@ impl ResourceStore {
                     upload.layers
                 ));
             }
-            queue.write_texture(
-                TexelCopyTextureInfo {
-                    texture: &entry.texture,
-                    mip_level: 0,
-                    origin: Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                bytes,
-                TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(4 * upload.width),
-                    rows_per_image: Some(upload.height),
-                },
-                Extent3d {
-                    width: upload.width,
-                    height: upload.height,
-                    depth_or_array_layers: upload.layers,
-                },
-            );
-            entry.pixels_len = bytes.len();
+            if recreate || version_changed || entry.pixels_len == 0 {
+                queue.write_texture(
+                    TexelCopyTextureInfo {
+                        texture: &entry.texture,
+                        mip_level: 0,
+                        origin: Origin3d::ZERO,
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    bytes,
+                    TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(4 * upload.width),
+                        rows_per_image: Some(upload.height),
+                    },
+                    Extent3d {
+                        width: upload.width,
+                        height: upload.height,
+                        depth_or_array_layers: upload.layers,
+                    },
+                );
+                entry.pixels_len = bytes.len();
+            }
         } else if entry.pixels_len == 0 {
             return Err(format!(
                 "texture '{}' was not given pixels on its first upload",

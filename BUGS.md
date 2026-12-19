@@ -200,7 +200,7 @@ A pass over the Rust crates (`crates/phanim-*`), the Python engine bridge
 **Files:** `crates/phanim-render/src/resources.rs` (`ResourceStore::upload_texture`)
 **Problem:** `replace` is true whenever `tex.version != upload.version`. For `VideoMobject` or animated `LayeredPixels` whose dimensions and format stay identical across frames, `upload_texture` destroys and reallocates the GPU `Texture` and `TextureView` on every frame instead of updating in place with `queue.write_texture`.
 **Fix:** Only recreate the `Texture` when `kind`, `width`, `height`, or `layers` changes; when only `version` changes, update `tex.version` and write pixels into the existing texture.
-**Complexity:** S. | **Severity:** 6/10.
+**Complexity:** S. | **Severity:** 6/10. **Status:** fixed — `upload_texture` recreates the texture and view only when kind, width, height or layers change; a new version for the same shape updates `version` and writes pixels into the existing texture. Pixels are written when the texture is new, the version changed, or it has no pixels yet.
 
 #### P-14 — Preview presentation performs a full GPU→CPU→GPU roundtrip across two `wgpu::Device`s
 **Files:** `crates/phanim-render/src/readback.rs` (`read_output_rgba`); `crates/phanim-window/src/presenter.rs` (`WgpuPresenter`); `phanimlib/camera/camera.py` (`_present_rust_frame`)
