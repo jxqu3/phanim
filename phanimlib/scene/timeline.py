@@ -60,6 +60,7 @@ class TimelineOverlay:
     time_center_x: float = (FRAME_WIDTH - 0.5) / 2 - 1.05
     button_hit_radius: float = 0.24
     track_hit_half_height: float = 0.22
+    label_update_interval: float = 0.25
 
     def __init__(self):
         self._built: bool = False
@@ -67,6 +68,7 @@ class TimelineOverlay:
         self._last_segment_signature: tuple[int, float] | None = None
         self._last_curr_tenth: int | None = None
         self._last_total_tenth: int | None = None
+        self._last_label_update_time: float | None = None
 
     @staticmethod
     def _configure_hud_mobject(mob: Mobject) -> Mobject:
@@ -169,7 +171,13 @@ class TimelineOverlay:
         )
 
         self.curr_label = self._configure_hud_mobject(
-            DecimalNumber(0.0, num_decimal_places=1, font_size=22, color=WHITE)
+            DecimalNumber(
+                0.0,
+                num_decimal_places=1,
+                font_size=22,
+                color=WHITE,
+                edge_to_fix=RIGHT,
+            )
         )
         self.slash_line = self._configure_hud_mobject(
             Line(
@@ -243,12 +251,23 @@ class TimelineOverlay:
         total_rel = timeline.duration
         curr_tenth = int(round(curr_rel * 10))
         total_tenth = int(round(total_rel * 10))
-        if curr_tenth != self._last_curr_tenth or total_tenth != self._last_total_tenth:
+        curr_changed = curr_tenth != self._last_curr_tenth
+        total_changed = total_tenth != self._last_total_tenth
+        if not (curr_changed or total_changed):
+            return
+        now = time.time()
+        last = self._last_label_update_time
+        if last is not None and now - last < self.label_update_interval:
+            return
+        if curr_changed:
             self._last_curr_tenth = curr_tenth
-            self._last_total_tenth = total_tenth
             self.curr_label.set_value(curr_tenth / 10.0)
+            self._configure_hud_mobject(self.curr_label)
+        if total_changed:
+            self._last_total_tenth = total_tenth
             self.total_label.set_value(total_tenth / 10.0)
-            self._layout_time_labels()
+            self._configure_hud_mobject(self.total_label)
+        self._last_label_update_time = now
 
     def get_mobjects(self, timeline: SceneTimeline) -> list[Mobject]:
         self.update(timeline)

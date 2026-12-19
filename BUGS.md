@@ -55,7 +55,10 @@ then `arrange`), and `_layout_time_labels` re-positions the labels, twice per te
 second, forever. The digit glyphs come from a cache, but the layout and copies do not.
 **Fix:** update the digits in place (only the ones that changed), and update at most four
 times a second; the label is 0.1 s resolution anyway.
-**Size:** S. | **Severity:** 4/10.
+**Size:** S. | **Severity:** 4/10. **Status:** fixed — `DecimalNumber.set_value` updates only
+changed glyphs in place for equal-length strings and falls back to rebuilding on length
+changes; `TimelineOverlay` anchors the labels instead of relaying them out and throttles label
+refreshes to 0.25 s, while the playhead and ticks still update every frame.
 
 ### P-07 — The timeline's transport HUD is drawn as ordinary mobjects every frame
 **File:** `phanimlib/scene/scene.py`, `draw_frame` and the overlay in
@@ -68,6 +71,8 @@ playhead moves.
 **Fix:** keep the HUD in its own small bundle, or update it only when the playhead moved
 by more than a pixel.
 **Size:** S. | **Severity:** 3/10.
+
+(note from jxqu3: I want to actually fix this by changing the hud from mobjects into egui. I want to have a egui interface which will also help when and it I ever add an editor. This can also help make a nice debug info overlay)
 
 ---
 

@@ -123,7 +123,13 @@ class DecimalNumber(VMobject):
                 for smt in submob_templates
             ])
 
-        digit_buff = self.digit_buff_per_font_unit * font_size
+        self._layout_submobjects()
+
+        if self.include_background_rectangle:
+            self.add_background_rectangle()
+
+    def _layout_submobjects(self) -> None:
+        digit_buff = self.digit_buff_per_font_unit * self.get_font_size()
         self.arrange(RIGHT, buff=digit_buff, aligned_edge=DOWN)
 
         # Handle alignment of special characters
@@ -135,9 +141,6 @@ class DecimalNumber(VMobject):
                 self[i].shift(self[i].get_height() * DOWN / 2)
         if self.unit and self.unit.startswith("^"):
             self[-1].align_to(self, UP)
-
-        if self.include_background_rectangle:
-            self.add_background_rectangle()
 
     def get_num_string(self, number: float | complex) -> str:
         if isinstance(number, complex):
@@ -223,14 +226,125 @@ class DecimalNumber(VMobject):
     def get_tex(self):
         return self.num_string
 
+    def _update_digits_in_place(
+        self,
+        number: float | complex,
+        new_num_string: str,
+    ) -> list[Mobject] | None:
+        old_num_string = self.num_string
+        if (
+            len(new_num_string) != len(old_num_string)
+            or len(self.submobjects) < len(old_num_string)
+            or self.include_background_rectangle
+        ):
+            return None
+
+        self.number = number
+        self.num_string = new_num_string
+        font_size = self.get_font_size()
+        changed: list[Mobject] = []
+        for i, (old_char, new_char) in enumerate(zip(old_num_string, new_num_string)):
+            if old_char == new_char:
+                continue
+            sm = self.submobjects[i]
+            template = self.char_to_mob(new_char)
+            flags = [(m.depth_test, m.z_index) for m in sm.get_family()]
+            sm.become(template)
+            sm.scale(font_size / template.font_size)
+            for m, (depth_test, z_index) in zip(sm.get_family(), flags):
+                m.depth_test = depth_test
+                m.z_index = z_index
+            changed.append(sm)
+        return changed
+
+    def _layout_number_in_place(self, anchor_point: Vect3) -> None:
+        """Place every glyph as arrange() and move_to() would, moving only glyphs that change."""
+        submobjects = self.submobjects
+        count = len(submobjects)
+        if count == 0:
+            return
+
+        widths = [sm.get_width() for sm in submobjects]
+        heights = [sm.get_height() for sm in submobjects]
+        digit_buff = self.digit_buff_per_font_unit * self.get_font_size()
+        lefts: list[float] = []
+        cursor = 0.0
+        for width in widths:
+            lefts.append(cursor)
+            cursor += width + digit_buff
+        total_width = cursor - digit_buff
+        max_height = max(heights)
+
+        x_centers = [
+            left + 0.5 * width - 0.5 * total_width
+            for left, width in zip(lefts, widths)
+        ]
+        y_centers = [
+            -0.5 * max_height + 0.5 * height
+            for height in heights
+        ]
+
+        # Match the manual alignment of special characters in _layout_submobjects.
+        num_len = len(self.num_string)
+        for i, char in enumerate(self.num_string):
+            if i >= count:
+                break
+            if char == "–" and num_len > i + 1:
+                y_centers[i] = y_centers[i + 1] - 0.5 * heights[i]
+            elif char == ",":
+                y_centers[i] -= 0.5 * heights[i]
+        if self.unit and self.unit.startswith("^") and count > num_len:
+            top = max(y + 0.5 * height for y, height in zip(y_centers, heights))
+            y_centers[-1] = top - 0.5 * heights[-1]
+
+        min_x = min(x - 0.5 * width for x, width in zip(x_centers, widths))
+        max_x = max(x + 0.5 * width for x, width in zip(x_centers, widths))
+        min_y = min(y - 0.5 * height for y, height in zip(y_centers, heights))
+        max_y = max(y + 0.5 * height for y, height in zip(y_centers, heights))
+
+        def edge_coord(sign: float, low: float, high: float) -> float:
+            if sign < 0:
+                return low
+            if sign > 0:
+                return high
+            return 0.5 * (low + high)
+
+        dx = anchor_point[0] - edge_coord(float(self.edge_to_fix[0]), min_x, max_x)
+        dy = anchor_point[1] - edge_coord(float(self.edge_to_fix[1]), min_y, max_y)
+        target_z = anchor_point[2]
+
+        for sm, x, y in zip(submobjects, x_centers, y_centers):
+            center = sm.get_center()
+            delta = np.array([
+                x + dx - center[0],
+                y + dy - center[1],
+                target_z - center[2],
+            ])
+            if np.any(np.abs(delta) > 1e-12):
+                sm.shift(delta)
+
     def set_value(self, number: float | complex) -> Self:
         move_to_point = self.get_edge_center(self.edge_to_fix)
+        new_num_string = self.get_num_string(number)
+        if new_num_string == self.num_string:
+            self.number = number
+            return self
+
         style = self.family_members_with_points()[0].get_style()
-        self.set_submobjects_from_number(number)
-        self.move_to(move_to_point, self.edge_to_fix)
-        self.set_style(**style)
-        for submob in self.get_family():
-            submob.uniforms.update(self.uniforms)
+        changed = self._update_digits_in_place(number, new_num_string)
+        if changed is None:
+            self.set_submobjects_from_number(number)
+            self.move_to(move_to_point, self.edge_to_fix)
+            self.set_style(**style)
+            for submob in self.get_family():
+                submob.uniforms.update(self.uniforms)
+        else:
+            self._layout_number_in_place(move_to_point)
+            self.set_style(**style, recurse=False)
+            for sm in changed:
+                sm.set_style(**style)
+                for submob in sm.get_family():
+                    submob.uniforms.update(self.uniforms)
         # Digits are laid out in a row a buff apart, so they usually share a draw
         self.draw_fills_together_if_disjoint()
         return self
