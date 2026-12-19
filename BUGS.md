@@ -174,43 +174,6 @@ A pass over the Rust crates (`crates/phanim-*`), the Python engine bridge
 `phanimlib/window.py` after the Phase 1–6 Rust rewrite.
 
 ### 6.1 Correctness bugs
-
-#### C-01 — Global `_child_refs`/`_parent_refs` leak every parent-child mobject tree
-**Files:** `phanimlib/_engine/storage.py` (`_child_refs`, `_parent_refs`, `refresh_links`, `_release_handle`)
-**Problem:** `_registry` is a `WeakValueDictionary` and `weakref.finalize(obj, _release_handle, handle)` only fires when `obj` has zero strong references. However, `_child_refs` and `_parent_refs` are module-level global `dict[int, dict[int, object]]` maps holding strong references to both children and parents. Any parent-child link creates a reference cycle anchored in module globals that Python's cyclic GC cannot collect unless `remove()`/`clear()` is explicitly called on every link before dropping the mobjects. Both the Python `Mobject`s and their Rust `MobjectStore` entries and `Buffer`s leak for the life of the process.
-**Fix:** Store strong child references on the parent `Mobject` (or its `_TreeProxy`) instead of module-level dicts, or use weak references in `_child_refs`/`_parent_refs` so unreachable trees can be collected by Python's cyclic GC.
-**Complexity:** M. | **Severity:** 9/10. **Status:** fixed — strong child and parent references now live on each mobject's `_TreeProxy` (`submobjects` and `parents`), so unreachable trees are ordinary Python cycles that cyclic GC collects; their finalizers release the Rust handles and buffers.
-
-#### C-02 — Evicted textures render blank when re-shown
-**Files:** `phanimlib/renderer/rust_backend.py` (`_texture_inputs`, `_textures_sent`); `crates/phanim-render/src/renderer.rs` (`render_frame`); `crates/phanim-render/src/resources.rs` (`upload_texture`)
-**Problem:** `Renderer::render_frame` calls `self.resources.remove_unused(&active_texture_keys)` at the end of texture realization, dropping any texture absent from the current frame. However, `RustEngineRenderer._textures_sent` still retains `(version, width, height, layers)` for that key. When the textured mobject is later re-added or shown again (e.g. after being hidden or on a timeline seek) with the same version, `_texture_inputs` sees `last == signature` and passes `payload = None`. `ResourceStore::upload_texture` allocates a fresh zeroed GPU texture and never uploads pixels, rendering blank/black.
-**Fix:** Either return evicted texture keys from `render_frame` so Python removes them from `_textures_sent`, or retain textures in `ResourceStore` up to an LRU/memory budget rather than evicting on a single absent frame.
-**Complexity:** S. | **Severity:** 8/10. **Status:** fixed — `ResourceStore::remove_unused` returns evicted keys, `Renderer::render_frame` clears affected texture bind-group state and returns the keys, and `RustEngineRenderer.draw` removes them from `_textures_sent` so the next frame uploads the pixels again.
-
-#### C-03 — Window swapchain configured to rendered frame size instead of window inner size
-**Files:** `crates/phanim-window/src/presenter.rs` (`WgpuPresenter::present_rgba`)
-**Problem:** `present_rgba(width, height, rgba)` calls `self.resize(width, height)` using the rendered frame's pixel dimensions (`camera.pixel_shape`) rather than the window's physical `inner_size()`. Whenever the camera's render resolution differs from the window's physical size (e.g. `at_output_resolution` or DPI scaling mismatch), the swapchain is reconfigured to the wrong dimensions, causing stretching or `Suboptimal`/`Outdated` surface errors.
-**Fix:** Remove `self.resize(width, height)` from `present_rgba`; keep swapchain resizing in `WindowEvent::Resized` and `ScaleFactorChanged`, and let `present.wgsl` sample `frame_texture` (`width x height`) onto the swapchain's actual size.
-**Complexity:** S. | **Severity:** 7/10. **Status:** fixed — `present_rgba` no longer resizes the swapchain; the swapchain follows window `Resized` and `ScaleFactorChanged` events, and `present.wgsl` scales the rendered frame to the surface size.
-
-#### C-04 — Zero-division in `Window.pixel_coords_to_space_coords` when minimized
-**Files:** `phanimlib/window.py` (`Window.pixel_coords_to_space_coords`)
-**Problem:** `(fixed_frame_shape / pixel_shape)` divides by `self._logical_size()`. When the window is minimized or not yet sized (`(0, 0)`), this divides by zero and produces `inf`/`nan` coordinates in pointer handlers.
-**Fix:** Guard `if min(pixel_shape) <= 0: return np.zeros(3)`.
-**Complexity:** S. | **Severity:** 6/10. **Status:** fixed — `pixel_coords_to_space_coords` returns `np.zeros(3)` when the logical window size has a zero dimension.
-
-#### C-05 — Z-index fast-path check fails when first drawing has negative `z_index`
-**Files:** `crates/phanim-render/src/renderer.rs` (`render_frame`); `phanimlib/renderer/rust_backend.py` (`draw`)
-**Problem:** Both `render_frame` and `RustEngineRenderer.draw` initialize `prev_z = 0.0` instead of `-inf` when checking if `draws` is already sorted ascending by `z_index`, triggering unnecessary sorts whenever the first drawing has `z_index < 0`.
-**Fix:** Initialize `prev_z = f64::NEG_INFINITY` in Rust and `float("-inf")` in Python.
-**Complexity:** S. | **Severity:** 2/10. **Status:** fixed — both sorted checks start from `-inf` (`f64::NEG_INFINITY` / `float("-inf")`), so a first drawing with negative `z_index` takes the fast path.
-
-#### C-06 — Fixed `working.tex` filename in `full_tex_to_svg` is unsafe under concurrency
-**Files:** `crates/phanim-import/src/latex.rs` (`full_tex_to_svg`)
-**Problem:** `full_tex_to_svg` always writes to `cache_dir/working.tex` and `working.dvi`/`working.xdv`. Concurrent LaTeX compilations in the same `cache_dir` will overwrite each other's source and intermediate files.
-**Fix:** Use a per-call unique or content-hashed filename inside `cache_dir` and clean up intermediate files afterward.
-**Complexity:** S. | **Severity:** 3/10. **Status:** fixed — each compilation now uses unique `working-<pid>-<id>.tex`/DVI names in `cache_dir`, and the source, DVI/XDV, log, aux and out files are removed when the call ends.
-
 ---
 
 ### 6.2 Performance bottlenecks
@@ -219,13 +182,13 @@ A pass over the Rust crates (`crates/phanim-*`), the Python engine bridge
 **Files:** `phanimlib/_engine/storage.py` (`_TreeProxy._assign`, `append`, `extend`, `insert`, `remove`, `pop`); `crates/phanim-core/src/storage.rs` (`set_children`, `release_handle`)
 **Problem:** Although `phanim-core` and `phanim-python` expose `storage_append_child`, `storage_insert_child`, and `storage_remove_child_at`, `_TreeProxy` never calls them. Every `append`/`insert`/`remove` materializes the full child list (`_objects()`), sends all IDs to `storage_set_children` (which diffs `old` vs `children` in O(N²)), and calls `refresh_links` on the parent and every child in `ids`. Adding N mobjects one by one is O(N²)–O(N³). Additionally, `MobjectStore::release_handle` scans every live `Entry` in `self.entries` instead of visiting only the removed handle's `children` and `parents`.
 **Fix:** Wire `_TreeProxy` single-item mutations to the incremental Rust functions and refresh only the affected child; in `MobjectStore::release_handle`, iterate only `removed.children` and `removed.parents`.
-**Complexity:** M. | **Severity:** 8/10.
+**Complexity:** M. | **Severity:** 8/10. **Status:** fixed — `_TreeProxy` single-item mutations use the incremental Rust link calls and refresh only the changed neighbor, membership checks use the proxy refs, and `release_handle` visits only the removed handle's direct links.
 
 #### P-09 — Full `state.data` and `state.uniforms` cloned per `Surface` per frame
 **Files:** `crates/phanim-render/src/renderer.rs` (`render_frame`); `crates/phanim-render/src/surface.rs` (`order_surface`)
 **Problem:** Every frame, for every `DrawingKind::Surface`, `render_frame` clones `state.uniforms` and `state.data` `Vec<u8>` before calling `order_surface`, even when neither `data_version` nor `camera` changed. Inside `order_surface`, `material.is_opaque` scans all vertex alphas before checking the `(data_version, camera)` cache, and `order_indices.sort_by` recomputes `distance(a)` and `distance(b)` on every comparison instead of precomputing distances once.
 **Fix:** Check the `(data_version, camera)` cache (and cache `is_opaque` per `data_version`) before scanning or sorting; borrow `&state.data`/`&state.uniforms` without cloning; precompute `distances: Vec<f32>` before sorting.
-**Complexity:** S. | **Severity:** 7/10.
+**Complexity:** S. | **Severity:** 7/10. **Status:** fixed — `order_surface` caches opacity per `data_version`, checks the `(data_version, camera)` cache before any scan, and sorts over precomputed squared distances; `render_frame` passes `&state.data` and `&state.uniforms` without cloning.
 
 #### P-10 — O(N²) linear scans over `frame.draws` during run grouping and upload
 **Files:** `crates/phanim-render/src/renderer.rs` (`render_frame`, `can_follow`)

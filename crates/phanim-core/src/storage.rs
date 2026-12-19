@@ -6,7 +6,7 @@
 //! cached family order). Python exposes views over the same bytes rather than
 //! keeping a second copy.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
@@ -157,20 +157,30 @@ impl MobjectStore {
         self.entries.contains_key(&handle)
     }
 
-    /// Drop a handle and detach it from every tree link that still mentions it.
+    /// Drop a handle and detach it from its direct tree links.
     pub fn release_handle(&mut self, handle: u64) -> bool {
-        let removed = self.entries.remove(&handle);
-        if removed.is_none() {
+        let Some(removed) = self.entries.remove(&handle) else {
             return false;
-        }
+        };
         let mut changed = Vec::new();
-        for (id, entry) in self.entries.iter_mut() {
-            let before = (entry.children.len(), entry.parents.len());
-            entry.children.retain(|child| *child != handle);
-            entry.parents.retain(|parent| *parent != handle);
-            if entry.children.len() != before.0 || entry.parents.len() != before.1 {
-                entry.family = None;
-                changed.push(*id);
+        for child in &removed.children {
+            if let Some(entry) = self.entries.get_mut(child) {
+                let before = entry.parents.len();
+                entry.parents.retain(|parent| *parent != handle);
+                if entry.parents.len() != before {
+                    entry.family = None;
+                    changed.push(*child);
+                }
+            }
+        }
+        for parent in &removed.parents {
+            if let Some(entry) = self.entries.get_mut(parent) {
+                let before = entry.children.len();
+                entry.children.retain(|child| *child != handle);
+                if entry.children.len() != before {
+                    entry.family = None;
+                    changed.push(*parent);
+                }
             }
         }
         for id in changed {
@@ -357,7 +367,7 @@ impl MobjectStore {
 
     pub fn invalidate_ancestors(&mut self, handle: u64) {
         let mut stack = vec![handle];
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
         while let Some(current) = stack.pop() {
             if !seen.insert(current) {
                 continue;
@@ -390,8 +400,9 @@ impl MobjectStore {
             .get(&parent)
             .map(|entry| entry.children.clone())
             .unwrap_or_default();
+        let wanted: HashSet<u64> = children.iter().copied().collect();
         for child in &old {
-            if !children.contains(child)
+            if !wanted.contains(child)
                 && let Some(entry) = self.entries.get_mut(child)
             {
                 entry.parents.retain(|candidate| *candidate != parent);
@@ -419,18 +430,16 @@ impl MobjectStore {
         if !self.entries.contains_key(&parent) || !self.entries.contains_key(&child) {
             return false;
         }
-        if !self.has_child(parent, child) {
+        if !self.has_parent(child, parent) {
             if let Some(entry) = self.entries.get_mut(&parent) {
                 entry.children.push(child);
                 entry.family = None;
             }
-            self.invalidate_ancestors(parent);
-        }
-        if !self.has_parent(child, parent) {
             if let Some(entry) = self.entries.get_mut(&child) {
                 entry.parents.push(parent);
                 entry.family = None;
             }
+            self.invalidate_ancestors(parent);
             self.invalidate_ancestors(child);
         }
         self.touch_tree();
@@ -442,20 +451,45 @@ impl MobjectStore {
             return false;
         };
         let index = index.min(entry.children.len());
-        let mut children = entry.children.clone();
-        children.insert(index, child);
-        self.set_children(parent, children)
+        if let Some(entry) = self.entries.get_mut(&parent) {
+            entry.children.insert(index, child);
+            entry.family = None;
+        }
+        if !self.has_parent(child, parent) {
+            if let Some(entry) = self.entries.get_mut(&child) {
+                entry.parents.push(parent);
+                entry.family = None;
+            }
+            self.invalidate_ancestors(child);
+        }
+        self.invalidate_ancestors(parent);
+        self.touch_tree();
+        true
     }
 
     pub fn remove_child_at(&mut self, parent: u64, index: usize) -> Option<u64> {
-        let children = self.entries.get(&parent)?.children.clone();
-        if index >= children.len() {
-            return None;
+        let (removed, still_linked) = {
+            let entry = self.entries.get_mut(&parent)?;
+            if index >= entry.children.len() {
+                return None;
+            }
+            let removed = entry.children.remove(index);
+            let still_linked = entry.children.contains(&removed);
+            entry.family = None;
+            (removed, still_linked)
+        };
+        if !still_linked {
+            if let Some(child) = self.entries.get_mut(&removed) {
+                let before = child.parents.len();
+                child.parents.retain(|candidate| *candidate != parent);
+                if child.parents.len() != before {
+                    child.family = None;
+                }
+            }
+            self.invalidate_ancestors(removed);
         }
-        let removed = children[index];
-        let mut new_children = children;
-        new_children.remove(index);
-        self.set_children(parent, new_children);
+        self.invalidate_ancestors(parent);
+        self.touch_tree();
         Some(removed)
     }
 
@@ -466,9 +500,38 @@ impl MobjectStore {
         if index >= entry.children.len() {
             return false;
         }
-        let mut children = entry.children.clone();
-        children[index] = child;
-        self.set_children(parent, children)
+        let old = entry.children[index];
+        let new_already_has_parent = self.has_parent(child, parent);
+        if let Some(entry) = self.entries.get_mut(&parent) {
+            entry.children[index] = child;
+            entry.family = None;
+        }
+        if old != child {
+            let old_still_linked = self
+                .entries
+                .get(&parent)
+                .is_some_and(|entry| entry.children.contains(&old));
+            if !old_still_linked {
+                if let Some(old_entry) = self.entries.get_mut(&old) {
+                    let before = old_entry.parents.len();
+                    old_entry.parents.retain(|candidate| *candidate != parent);
+                    if old_entry.parents.len() != before {
+                        old_entry.family = None;
+                    }
+                }
+                self.invalidate_ancestors(old);
+            }
+        }
+        if !new_already_has_parent {
+            if let Some(new_entry) = self.entries.get_mut(&child) {
+                new_entry.parents.push(parent);
+                new_entry.family = None;
+            }
+            self.invalidate_ancestors(child);
+        }
+        self.invalidate_ancestors(parent);
+        self.touch_tree();
+        true
     }
 
     pub fn set_parents(&mut self, child: u64, parents: Vec<u64>) -> bool {
@@ -742,5 +805,40 @@ mod tests {
         assert_eq!(store.children(root), Some(&[][..]));
         assert_eq!(store.parents(root), Some(&[][..]));
         assert!(!store.release_handle(child));
+
+        let grand = store.create_handle();
+        let middle = store.create_handle();
+        let leaf = store.create_handle();
+        store.append_child(grand, middle);
+        store.append_child(middle, leaf);
+        assert_eq!(store.family(grand, true), Some(vec![grand, middle, leaf]));
+        assert!(store.release_handle(middle));
+        assert_eq!(store.children(grand), Some(&[][..]));
+        assert_eq!(store.parents(leaf), Some(&[][..]));
+        assert_eq!(store.family(grand, true), Some(vec![grand]));
+        assert_eq!(store.family(leaf, true), Some(vec![leaf]));
+    }
+
+    #[test]
+    fn incremental_child_mutations_keep_links() {
+        let mut store = MobjectStore::new();
+        let parent = store.create_handle();
+        let a = store.create_handle();
+        let b = store.create_handle();
+        let c = store.create_handle();
+        let d = store.create_handle();
+        assert!(store.append_child(parent, a));
+        assert!(store.append_child(parent, b));
+        assert!(store.insert_child(parent, 1, c));
+        assert_eq!(store.children(parent), Some(&[a, c, b][..]));
+        assert_eq!(store.parents(c), Some(&[parent][..]));
+        assert!(store.replace_child(parent, 2, d));
+        assert_eq!(store.children(parent), Some(&[a, c, d][..]));
+        assert_eq!(store.parents(b), Some(&[][..]));
+        assert_eq!(store.parents(d), Some(&[parent][..]));
+        assert_eq!(store.remove_child_at(parent, 1), Some(c));
+        assert_eq!(store.children(parent), Some(&[a, d][..]));
+        assert_eq!(store.parents(c), Some(&[][..]));
+        assert_eq!(store.family(parent, true), Some(vec![parent, a, d]));
     }
 }

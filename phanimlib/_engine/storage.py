@@ -340,6 +340,9 @@ class _TreeProxy:
         for other in ids:
             refresh_links(other, known_map)
 
+    def _refresh_link(self, other_id: int, *objects) -> None:
+        refresh_links(other_id, self._mutation_known(list(objects)))
+
     def _mutation_known(self, objects: list, extra: dict[int, object] | None = None):
         known: dict[int, object] = dict(extra or {})
         owner = _registry.get(self._handle)
@@ -377,6 +380,21 @@ class _TreeProxy:
         return self._objects()[index]
 
     def __setitem__(self, index, value) -> None:
+        if self._children and not isinstance(index, slice):
+            ids = self._ids()
+            try:
+                old_id = ids[index]
+            except IndexError:
+                raise IndexError("list assignment index out of range") from None
+            old_obj = self._object(old_id)
+            new_id = handle_of(value)
+            position = index if index >= 0 else len(ids) + index
+            core().storage_replace_child(self._handle, position, new_id)
+            known = self._mutation_known([old_obj, value])
+            refresh_links(old_id, known)
+            if new_id != old_id:
+                refresh_links(new_id, known)
+            return
         objects = self._objects()
         if isinstance(index, slice):
             values = list(value)
@@ -387,13 +405,31 @@ class _TreeProxy:
             self._assign(objects, self._mutation_known([value]))
 
     def __delitem__(self, index) -> None:
+        if not isinstance(index, slice):
+            ids = self._ids()
+            try:
+                other_id = ids[index]
+            except IndexError:
+                raise IndexError("list assignment index out of range") from None
+            obj = self._object(other_id)
+            if self._children:
+                position = index if index >= 0 else len(ids) + index
+                core().storage_remove_child_at(self._handle, position)
+            else:
+                core().storage_remove_parent(self._handle, other_id)
+            self._refresh_link(other_id, obj)
+            return
         objects = self._objects()
-        cover = objects[index] if isinstance(index, slice) else [objects[index]]
+        cover = objects[index]
         del objects[index]
         self._assign(objects, self._mutation_known([], {handle_of(x): x for x in cover if x is not None}))
 
     def __contains__(self, item) -> bool:
-        return item in self._objects()
+        try:
+            other_id = handle_of(item)
+        except ValueError:
+            return False
+        return self._refs.get(other_id) is item
 
     def __eq__(self, other) -> bool:
         if isinstance(other, _TreeProxy):
@@ -420,32 +456,60 @@ class _TreeProxy:
         return self
 
     def append(self, obj) -> None:
-        objects = self._objects()
         if isinstance(obj, list):
             raise TypeError("append expects a mobject")
-        objects.append(obj)
-        self._assign(objects, self._mutation_known([obj]))
+        other_id = handle_of(obj)
+        if self._children:
+            core().storage_append_child(self._handle, other_id)
+        else:
+            core().storage_append_parent(self._handle, other_id)
+        self._refresh_link(other_id, obj)
 
     def extend(self, values) -> None:
-        values = list(values)
-        objects = self._objects()
-        objects.extend(values)
-        self._assign(objects, self._mutation_known(values))
+        for obj in list(values):
+            self.append(obj)
 
     def insert(self, index: int, obj) -> None:
-        objects = self._objects()
-        objects.insert(index, obj)
-        self._assign(objects, self._mutation_known([obj]))
+        if not self._children:
+            objects = self._objects()
+            objects.insert(index, obj)
+            self._assign(objects, self._mutation_known([obj]))
+            return
+        other_id = handle_of(obj)
+        ids = self._ids()
+        length = len(ids)
+        position = max(0, length + index) if index < 0 else min(index, length)
+        core().storage_insert_child(self._handle, position, other_id)
+        self._refresh_link(other_id, obj)
 
     def remove(self, obj) -> None:
-        objects = self._objects()
-        objects.remove(obj)
-        self._assign(objects, self._mutation_known([], {handle_of(obj): obj}))
+        other_id = handle_of(obj)
+        ids = self._ids()
+        try:
+            position = ids.index(other_id)
+        except ValueError:
+            raise ValueError("list.remove(x): x not in list") from None
+        if self._children:
+            core().storage_remove_child_at(self._handle, position)
+        else:
+            core().storage_remove_parent(self._handle, other_id)
+        self._refresh_link(other_id, obj)
 
     def pop(self, index: int = -1):
-        objects = self._objects()
-        obj = objects.pop(index)
-        self._assign(objects, self._mutation_known([], {handle_of(obj): obj}))
+        ids = self._ids()
+        if not ids:
+            raise IndexError("pop from empty list")
+        try:
+            other_id = ids[index]
+        except IndexError:
+            raise IndexError("pop index out of range") from None
+        obj = self._object(other_id)
+        if self._children:
+            position = index if index >= 0 else len(ids) + index
+            core().storage_remove_child_at(self._handle, position)
+        else:
+            core().storage_remove_parent(self._handle, other_id)
+        self._refresh_link(other_id, obj)
         return obj
 
     def clear(self) -> None:

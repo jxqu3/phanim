@@ -56,6 +56,43 @@ class EngineStorageTests(unittest.TestCase):
         self.assertIsNone(child_ref())
         self.assertFalse(_phanim.storage_handle_exists(child_handle))
 
+    def test_tree_proxy_mutations_keep_links_in_order(self):
+        parent = VMobject()
+        children = [Square(side_length=0.2) for _ in range(4)]
+        parent.submobjects.extend(children)
+        self.assertEqual(list(parent.submobjects), children)
+        for child in children:
+            self.assertEqual(list(child.parents), [parent])
+            self.assertIn(child, parent.submobjects)
+
+        inserted = VMobject()
+        parent.submobjects.insert(1, inserted)
+        self.assertEqual(
+            list(parent.submobjects),
+            [children[0], inserted, children[1], children[2], children[3]],
+        )
+        self.assertEqual(list(inserted.parents), [parent])
+
+        replacement = VMobject()
+        parent.submobjects[2] = replacement
+        self.assertEqual(list(children[1].parents), [])
+        self.assertEqual(list(replacement.parents), [parent])
+        self.assertIs(parent.submobjects.pop(0), children[0])
+        self.assertEqual(list(children[0].parents), [])
+        parent.submobjects.remove(children[3])
+        self.assertEqual(list(children[3].parents), [])
+        self.assertEqual(list(parent.submobjects), [inserted, replacement, children[2]])
+
+        other_parent = VMobject()
+        inserted.parents.append(other_parent)
+        self.assertIn(inserted, other_parent.submobjects)
+        inserted.parents.remove(other_parent)
+        self.assertNotIn(inserted, other_parent.submobjects)
+
+        parent.submobjects.clear()
+        for child in (inserted, replacement, children[2]):
+            self.assertEqual(list(child.parents), [])
+
     def test_child_keeps_parent_links_until_tree_is_collected(self):
         parent, children, handles, _buffer_ids = self.build_tree()
         parent_ref = weakref.ref(parent)

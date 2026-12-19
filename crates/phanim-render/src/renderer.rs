@@ -528,7 +528,6 @@ impl Renderer {
             }
             self.ensure_buffer(BufferKey::Uniform(uniform_size as u32))?;
 
-            let data_for_surface;
             {
                 let state = self.draws.get_mut(&input.id).unwrap();
                 state.invalidated = input.depth_test != state.depth_test;
@@ -552,20 +551,16 @@ impl Renderer {
                 if version_changed {
                     regroup = true;
                 }
-                data_for_surface = match material_desc.kind {
-                    DrawingKind::Surface => Some((state.uniforms.clone(), state.data.clone())),
-                    _ => None,
-                };
-                if let Some((uniforms, data)) = data_for_surface.as_ref() {
+                if material_desc.kind == DrawingKind::Surface {
                     let camera = camera_position(&self.frame_uniforms);
                     let material = self.materials.get(material_key).unwrap();
                     let (ordered, count) = order_surface(
                         &self.device,
                         &self.queue,
                         material,
-                        data,
+                        &state.data,
                         state.data_version,
-                        uniforms,
+                        &state.uniforms,
                         state.sort_to_camera,
                         camera,
                         &mut state.surface_order,

@@ -8,6 +8,8 @@ pub struct SurfaceOrder {
     pub buffer: Option<wgpu::Buffer>,
     pub count: u32,
     pub ordered: bool,
+    opacity_version: u64,
+    opaque: bool,
 }
 
 impl Default for SurfaceOrder {
@@ -24,6 +26,8 @@ impl SurfaceOrder {
             buffer: None,
             count: 0,
             ordered: false,
+            opacity_version: u64::MAX,
+            opaque: false,
         }
     }
 
@@ -31,6 +35,7 @@ impl SurfaceOrder {
         self.version = u64::MAX;
         self.ordered = false;
         self.count = 0;
+        self.opacity_version = u64::MAX;
     }
 }
 
@@ -48,8 +53,12 @@ pub fn order_surface(
     camera: [f32; 3],
     order: &mut SurfaceOrder,
 ) -> (bool, u32) {
-    let is_opaque = material.is_opaque(data, material.desc.record_size as usize);
-    let should_sort = sort_to_camera || !is_opaque;
+    // The opacity scan walks every vertex, so reuse its result until the data changes.
+    if order.opacity_version != data_version {
+        order.opaque = material.is_opaque(data, material.desc.record_size as usize);
+        order.opacity_version = data_version;
+    }
+    let should_sort = sort_to_camera || !order.opaque;
     if !should_sort {
         order.ordered = false;
         order.count = 0;
@@ -83,8 +92,14 @@ pub fn order_surface(
 
     let (nu, nv) = material.resolution(uniforms);
     let has_grid = nu > 1 && nv > 1 && point_count == nu * nv;
+    let distance_sq = |point: [f32; 3]| -> f32 {
+        let dx = point[0] - camera[0];
+        let dy = point[1] - camera[1];
+        let dz = point[2] - camera[2];
+        dx * dx + dy * dy + dz * dz
+    };
     let mut firsts: Vec<u32> = Vec::new();
-    let mut middles: Vec<[f32; 3]> = Vec::new();
+    let mut distances: Vec<f32> = Vec::new();
     if has_grid {
         let squares_u = nu - 1;
         let squares_v = nv - 1;
@@ -100,38 +115,38 @@ pub fn order_surface(
                 let b = point((i + 1) * nv + j);
                 let c = point(i * nv + j + 1);
                 let d = point((i + 1) * nv + j + 1);
-                middle_a.push([
+                middle_a.push(distance_sq([
                     (a[0] + b[0] + c[0]) / 3.0,
                     (a[1] + b[1] + c[1]) / 3.0,
                     (a[2] + b[2] + c[2]) / 3.0,
-                ]);
-                middle_b.push([
+                ]));
+                middle_b.push(distance_sq([
                     (c[0] + b[0] + d[0]) / 3.0,
                     (c[1] + b[1] + d[1]) / 3.0,
                     (c[2] + b[2] + d[2]) / 3.0,
-                ]);
+                ]));
                 first_a.push(6 * base);
                 first_b.push(6 * base + 3);
             }
         }
         firsts.extend(first_a);
         firsts.extend(first_b);
-        middles.extend(middle_a);
-        middles.extend(middle_b);
+        distances.extend(middle_a);
+        distances.extend(middle_b);
     } else {
         let triangles = point_count / 3;
         firsts.reserve(triangles);
-        middles.reserve(triangles);
+        distances.reserve(triangles);
         for tri in 0..triangles {
             let a = point(3 * tri);
             let b = point(3 * tri + 1);
             let c = point(3 * tri + 2);
             firsts.push((3 * tri) as u32);
-            middles.push([
+            distances.push(distance_sq([
                 (a[0] + b[0] + c[0]) / 3.0,
                 (a[1] + b[1] + c[1]) / 3.0,
                 (a[2] + b[2] + c[2]) / 3.0,
-            ]);
+            ]));
         }
     }
     if firsts.is_empty() {
@@ -141,14 +156,11 @@ pub fn order_surface(
     }
 
     let mut order_indices: Vec<usize> = (0..firsts.len()).collect();
-    let distance = |index: usize| -> f32 {
-        let m = middles[index];
-        let dx = m[0] - camera[0];
-        let dy = m[1] - camera[1];
-        let dz = m[2] - camera[2];
-        dx * dx + dy * dy + dz * dz
-    };
-    order_indices.sort_by(|&a, &b| distance(b).total_cmp(&distance(a)).then_with(|| a.cmp(&b)));
+    order_indices.sort_by(|&a, &b| {
+        distances[b]
+            .total_cmp(&distances[a])
+            .then_with(|| a.cmp(&b))
+    });
     let mut indices = Vec::with_capacity(order_indices.len() * 3);
     for index in order_indices {
         let first = firsts[index];

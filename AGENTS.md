@@ -113,7 +113,7 @@ suite on three OSes, and the wheel matrix.
 uv run python -m unittest discover -s tests
 ```
 
-191 tests, about one to two minutes on a development machine; golden render and
+192 tests, about one to two minutes on a development machine; golden render and
 Rust renderer feature tests run only when a GPU adapter, recorded PNGs, and
 optional external tools (LaTeX) are present. Typst is built in. Sources:
 
@@ -286,8 +286,10 @@ When new behaviour that is important to keep in mind for future changes is intro
   `note_changed_family`. Strong Python child/parent references live on each mobject's
   `submobjects` and `parents` `_TreeProxy` objects, not in module-level maps, so
   unreachable trees are ordinary Python cycles that cyclic GC collects. Rust
-  owns link order; handle finalizers detach links and release buffers when the
-  tree is collected. `family` changing from an instance attribute to a property
+  owns link order; single-item proxy mutations call the incremental Rust link
+  functions and refresh only the changed neighbor, while membership checks use
+  the proxy references. Handle finalizers detach only the removed handle's
+  direct links and release its buffers when the tree is collected. `family` changing from an instance attribute to a property
   and tree proxies not being exact `list` instances are the only public-shape
   adjustments and are listed in `USAGE.md`.
 
