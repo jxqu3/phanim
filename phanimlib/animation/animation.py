@@ -80,6 +80,11 @@ class Animation(object):
             self.mobject.suspend_updating()
         self.families = list(self.get_all_families_zipped())
         self.prepare_interpolation()
+        # Copies made as animation references keep copied updaters, but a
+        # content-rebuilding updater must not undo the target state (for
+        # example zero opacity in FadeOut).
+        for mob in self.get_reference_mobjects():
+            mob._is_animation_reference = True
         self.interpolate(0)
 
     def prepare_interpolation(self) -> None:
@@ -106,6 +111,8 @@ class Animation(object):
         return None
 
     def finish(self) -> None:
+        for mob in self.get_reference_mobjects():
+            mob._is_animation_reference = False
         self.interpolate(self.final_alpha_value)
         self.mobject.turn_off_interpolation_skip()
         self.mobject.set_animating_status(False)

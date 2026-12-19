@@ -1125,6 +1125,7 @@ class FieldLinesExample(Scene):
         self.play(offset.animate.set_value(3.0), run_time=4)
         self.wait(1.5)
         self.play(FadeOut(electric), FadeOut(charges), run_time=1.0)
+        self.wait(0.2)
         self.play(ShowCreation(gravity), FadeIn(masses), run_time=1.2)
         self.play(orbit.animate.set_value(TAU), run_time=5)
         self.wait(1.5)

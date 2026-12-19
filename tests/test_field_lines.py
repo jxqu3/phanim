@@ -136,6 +136,42 @@ class FieldLinesTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             lines.set_source_positions([(0.0, 0.0)])
 
+    def test_refresh_does_not_overwrite_animations(self):
+        from phanimlib.animation.fading import FadeIn
+        from phanimlib.animation.creation import ShowCreation
+
+        lines = ElectrostaticFieldLines(
+            [((-1.6, 0.0), -1.0), ((1.6, 0.0), 1.0)],
+            make_system(x_range=(-6.0, 6.0, 1.0), y_range=(-4.0, 4.0, 1.0)),
+            seeds_per_source=8,
+            arrow_spacing=1.4,
+        )
+        lines.add_updater(lambda mob: mob.refresh())
+        line = lines._batched_line
+        fade = FadeIn(lines)
+        fade.begin()
+        fade.interpolate(0.5)
+        lines.update(0)
+        self.assertAlmostEqual(float(line.data["stroke_rgba"][0, 3]), 0.5)
+        fade.finish()
+        lines.update(0)
+        self.assertAlmostEqual(float(line.data["stroke_rgba"][0, 3]), 1.0)
+        from phanimlib.animation.fading import FadeOut
+
+        fade_out = FadeOut(lines)
+        fade_out.begin()
+        fade_out.interpolate(0.5)
+        fade_out.update_reference_mobjects(0.0)
+        fade_out.interpolate(0.5)
+        lines.update(0)
+        self.assertAlmostEqual(float(line.data["stroke_rgba"][0, 3]), 0.5)
+        fade_out.finish()
+        create = ShowCreation(lines)
+        create.begin()
+        create.interpolate(0.5)
+        partial = line.data["point"].copy()
+        lines.update(0)
+        np.testing.assert_allclose(line.data["point"], partial)
     def test_source_templates_reject_bad_sources(self):
         with self.assertRaises(ValueError):
             ElectrostaticFieldLines([], make_system())

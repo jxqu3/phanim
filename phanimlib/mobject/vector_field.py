@@ -1149,6 +1149,12 @@ class FieldLines(VGroup):
 
     def refresh(self) -> "FieldLines":
         """Retrace the field and update the existing lines and arrows in place."""
+        # Transform animations (ShowCreation, FadeIn, FadeOut and others)
+        # blend points and opacity of the field mobjects. Writing the traced
+        # field here would overwrite them and make the animation jump to the
+        # end state.
+        if self._is_animating or getattr(self, "_is_animation_reference", False):
+            return self
         if not self._sync_dynamic_seeds():
             self.draw_lines()
             return self
