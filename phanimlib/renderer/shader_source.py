@@ -69,12 +69,32 @@ def data_layout_code(dtype: np.dtype) -> str:
     return _layout_code(dtype)
 
 
+def _texture_kinds() -> dict[str, tuple[str, str]]:
+    """The texture-kind table, read from the Rust side that owns it."""
+    from phanimlib import _phanim
+
+    return {
+        name: (wgsl_type, view_dimension)
+        for name, wgsl_type, view_dimension in _phanim.texture_kinds()
+    }
+
+
 # What an image is declared as in a shader, and how its view is bound, see
-# renderer.texture.TextureSource.kind
-TEXTURE_KINDS = {
-    "2d": ("texture_2d<f32>", "2d"),
-    "2d-array": ("texture_2d_array<f32>", "2d-array"),
-}
+# renderer.texture.TextureSource.kind. Rust owns the table
+# (phanim_render::resources::TEXTURE_KINDS) and hands it over, so a new kind is
+# added there once.
+TEXTURE_KINDS = _texture_kinds()
+
+
+def _texture_wgsl_type(kind: str) -> str:
+    """The WGSL declaration for a kind name, or a clear error when the table has none."""
+    try:
+        return TEXTURE_KINDS[kind][0]
+    except KeyError:
+        raise ValueError(
+            f"Unknown texture kind {kind!r}, "
+            f"expected one of {', '.join(map(repr, TEXTURE_KINDS))}"
+        ) from None
 
 
 def texture_binding_code(
@@ -92,7 +112,7 @@ def texture_binding_code(
              f"var image_sampler: sampler;"]
     lines += [
         f"@group({RESOURCE_GROUP}) @binding({FIRST_TEXTURE_BINDING + index}) "
-        f"var {name}: {TEXTURE_KINDS[kind][0]};"
+        f"var {name}: {_texture_wgsl_type(kind)};"
         for index, (name, kind) in enumerate(zip(texture_names, kinds))
     ]
     return "\n".join(lines)

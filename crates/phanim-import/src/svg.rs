@@ -803,7 +803,9 @@ fn arc_points(
     let mut rx = rx_in.abs();
     let mut ry = ry_in.abs();
     if rx == 0.0 || ry == 0.0 || (current.x == end.x && current.y == end.y) {
-        return vec![end];
+        // Nothing to draw: the caller falls back to a line to the endpoint, which
+        // keeps the point count of the path odd, as the quadratic chunks require.
+        return Vec::new();
     }
     let phi = x_axis_rotation_deg.to_radians();
     let (sin_phi, cos_phi) = phi.sin_cos();
@@ -1776,6 +1778,14 @@ mod tests {
         let points = svg_path_to_points("M0 0 L10 0 L10 10 Z").unwrap();
         assert_eq!(points.len(), 3 * 7);
         assert_eq!(&points[points.len() - 3..], &[0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn degenerate_arc_falls_back_to_a_line() {
+        // Zero radius: the arc adds no points of its own, so the line to its end
+        // keeps the path a whole number of quadratic chunks (2n+1 points).
+        let points = svg_path_to_points("M0 0 A 0 5 0 0 1 10 0 L 20 0").unwrap();
+        assert_eq!(points.len(), 3 * 5);
     }
 
     #[test]

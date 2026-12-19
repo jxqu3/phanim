@@ -162,6 +162,15 @@ fn parse_effects(list: &Bound<'_, PyAny>) -> PyResult<Vec<EffectDesc>> {
     Ok(effects)
 }
 
+/// The shared texture-kind table: (name, WGSL type, view dimension).
+#[pyfunction]
+pub fn texture_kinds() -> Vec<(&'static str, &'static str, &'static str)> {
+    phanim_render::resources::TEXTURE_KINDS
+        .iter()
+        .map(|spec| (spec.name, spec.wgsl_type, spec.view_dimension))
+        .collect()
+}
+
 #[pyclass(module = "phanimlib._phanim", name = "RustRenderer")]
 pub struct RustRenderer {
     inner: InnerRenderer,

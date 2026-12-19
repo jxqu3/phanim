@@ -5,6 +5,7 @@ import math
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+from phanimlib._engine import core as _core
 from phanimlib.constants import DOWN, OUT, RIGHT, UP
 from phanimlib.constants import PI, TAU
 from phanimlib.utils.iterables import adjacent_pairs
@@ -15,14 +16,6 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from typing import Callable, Sequence, List, Tuple
     from phanimlib.typing import Vect2, Vect3, Vect4, VectN, Matrix3x3, Vect3Array, Vect2Array
-
-
-def _core():
-    from phanimlib import _engine
-    if not _engine.core_enabled():
-        return None
-    from phanimlib import _phanim
-    return _phanim
 
 
 def _f64_1d(value):

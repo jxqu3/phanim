@@ -37,6 +37,8 @@ from phanimlib import (  # noqa: E402
     Square,
     Star,
     Surface,
+    TexturedGeometry,
+    TexturedSurface,
     Torus,
     VideoMobject,
 )
@@ -146,6 +148,55 @@ class FractalDescriptorTests(unittest.TestCase):
         self.assertEqual(len(fractal.data), 4)
         self.assertEqual(Drawing.key(fractal)[-1], 6)
         self.assertNotEqual(Drawing.key(fractal), Drawing.key(FewerVertices(plane)))
+
+
+class TexturedSurfaceTests(unittest.TestCase):
+    def make_texture(self, directory: Path) -> str:
+        path = directory / "texture.png"
+        pixels = np.zeros((4, 4, 3), dtype=np.uint8)
+        pixels[..., 0] = 180
+        Image.fromarray(pixels).save(path)
+        return str(path)
+
+    def test_textured_geometry_constructs_from_a_mesh(self):
+        import trimesh
+
+        with tempfile.TemporaryDirectory() as temporary:
+            texture = self.make_texture(Path(temporary))
+            mesh = trimesh.Trimesh(
+                vertices=[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+                faces=[[0, 1, 2]],
+            )
+            mesh.visual = trimesh.visual.TextureVisuals(
+                uv=np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]])
+            )
+            geometry = TexturedGeometry(mesh, texture)
+
+        self.assertEqual(geometry.get_resolution(), (0, 0))
+        self.assertEqual(geometry.closed_axes, (False, False))
+        self.assertEqual(len(geometry.data), 3)
+        np.testing.assert_allclose(
+            geometry.data["im_coords"],
+            [[0.0, 1.0], [1.0, 1.0], [0.0, 0.0]],
+        )
+
+    def test_textured_surface_partial_updates_image_coords(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            texture = self.make_texture(Path(temporary))
+            surface = Surface(resolution=(9, 7))
+            textured = TexturedSurface(surface, texture)
+            partial = textured.copy()
+            partial.pointwise_become_partial(textured, 0.25, 0.75, axis=0)
+            whole = textured.copy()
+            whole.pointwise_become_partial(textured, 0.0, 1.0, axis=0)
+
+        self.assertEqual(len(partial.data), len(textured.data))
+        self.assertFalse(
+            np.allclose(partial.data["im_coords"], textured.data["im_coords"])
+        )
+        np.testing.assert_allclose(
+            whole.data["im_coords"], textured.data["im_coords"]
+        )
 
 
 def frame(camera: Camera, *mobjects: Mobject) -> np.ndarray:
@@ -412,7 +463,9 @@ class RustRendererTests(unittest.TestCase):
             camera.capture(dot)
             expected.append(bytes(camera.get_frame_bytes()))
             stream.send()
-        stream.drain()
+        stream.close()
+        # Closing again is a no-op, and the ring is gone.
+        stream.close()
         self.assertEqual(len(sink.frames), 3)
         for index, (actual, wanted) in enumerate(zip(sink.frames, expected)):
             self.assertEqual(actual, wanted, f"frame {index} changed in readback")

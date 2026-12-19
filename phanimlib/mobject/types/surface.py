@@ -506,12 +506,11 @@ class TexturedSurface(Surface):
         super().pointwise_become_partial(tsmobject, a, b, axis)
         with self.data.being_written() as data:
             data["im_coords"][:] = tsmobject.data["im_coords"]
-        if a <= 0 and b >= 1:
-            return self
-        nu, nv = tsmobject.get_resolution()
-        im_coords[:] = self.get_partial_points_array(
-            im_coords, a, b, (nu, nv, 2), axis
-        )
+            if a > 0 or b < 1:
+                nu, nv = tsmobject.get_resolution()
+                data["im_coords"][:] = self.get_partial_points_array(
+                    data["im_coords"], a, b, (nu, nv, 2), axis
+                )
         return self
 
 
@@ -528,11 +527,15 @@ class TexturedGeometry(TexturedSurface):
         self.num_textures = 1
         self.geometry = geometry
         self.texture_file = texture_file
-        # Not a grid, which is what the vertex shader goes by, see surface_mesh.wgsl
-        self.initial_resolution = (0, 0)
-        Mobject.__init__(
+        # Not a grid of samples, which is what the vertex shader goes by: a resolution of
+        # zero is what tells it to read the records as triangle corners, see
+        # surface_mesh.wgsl, and there are no parameter axes to close.
+        Surface.__init__(
             self,
-            textures={"LightTexture": ImageFile(get_full_raster_image_path(texture_file))}
+            resolution=(0, 0),
+            closed_axes=(False, False),
+            textures={"LightTexture": ImageFile(get_full_raster_image_path(texture_file))},
+            **kwargs,
         )
 
     def init_points(self):

@@ -27,8 +27,9 @@ FULL_TURN = 360.0
 
 # Order of the channels in the interpolation loop: angles first, then placement
 CHANNELS = ("theta", "phi", "gamma", "center", "height")
-# The polar angle has no turn around the axis, so it does not wrap
-NON_WRAPPING_CHANNELS = ("phi",)
+# Only angles which turn around an axis wrap: the polar angle (phi) does not,
+# and placement channels (center, height) interpolate directly.
+WRAPPING_CHANNELS = ("theta", "gamma")
 
 
 @dataclass
@@ -126,7 +127,7 @@ class CameraKeyframeTrack:
             scalar = True
         else:
             scalar = False
-        if channel not in NON_WRAPPING_CHANNELS:
+        if channel in WRAPPING_CHANNELS:
             # Take the shorter way around, so 350 to 10 degrees turns 20 degrees
             end = self._nearest_turn(start, end)
         value = (1 - alpha) * start + alpha * end

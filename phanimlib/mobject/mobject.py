@@ -850,11 +850,16 @@ class Mobject(object):
                 if hasattr(self, attr):
                     value = getattr(self, attr)
                     stash[attr] = value
-                    null_value = [] if isinstance(value, list) else None
-                    setattr(self, attr, null_value)
-            result = func(self, *args, **kwargs)
-            self.__dict__.update(stash)
-            return result
+                    # parents is a tree proxy backed by the engine, not a list: it is
+                    # replaced in the instance dict so that neither __setattr__ nor a
+                    # slice assignment touches the real parent links.
+                    null_value = [] if attr == "parents" else None
+                    object.__setattr__(self, attr, null_value)
+            try:
+                return func(self, *args, **kwargs)
+            finally:
+                for attr, value in stash.items():
+                    object.__setattr__(self, attr, value)
         return wrapper
 
     @stash_mobject_pointers
@@ -892,11 +897,9 @@ class Mobject(object):
 
         # Instead of adding using result.add, which does some checks for updating
         # updater statues and bounding box, just directly modify the family-related
-        # lists
+        # lists. Setting submobjects already links each child's parents and the
+        # family list in the engine store, so neither is redone here.
         result.submobjects = [sm.copy() for sm in self.submobjects]
-        for sm in result.submobjects:
-            sm.parents = [result]
-        result.family = [result, *it.chain(*(sm.get_family() for sm in result.submobjects))]
 
         # Similarly, instead of calling match_updaters, since we know the status
         # won't have changed, just directly match.

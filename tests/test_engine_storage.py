@@ -93,6 +93,23 @@ class EngineStorageTests(unittest.TestCase):
         for child in (inserted, replacement, children[2]):
             self.assertEqual(list(child.parents), [])
 
+    def test_deepcopy_and_serialize_keep_tree_links(self):
+        parent = VMobject()
+        children = [Square(side_length=0.2) for _ in range(2)]
+        parent.add(*children)
+
+        copied = parent.deepcopy()
+        self.assertEqual(len(copied.submobjects), 2)
+        for child in copied.submobjects:
+            self.assertEqual(list(child.parents), [copied])
+        for child in children:
+            self.assertEqual(list(child.parents), [parent])
+
+        blob = parent.serialize()
+        self.assertIsInstance(blob, bytes)
+        restored = VMobject().deserialize(blob)
+        self.assertEqual(len(restored.data), len(parent.data))
+
     def test_child_keeps_parent_links_until_tree_is_collected(self):
         parent, children, handles, _buffer_ids = self.build_tree()
         parent_ref = weakref.ref(parent)

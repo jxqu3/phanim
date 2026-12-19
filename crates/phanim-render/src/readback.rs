@@ -5,8 +5,8 @@ use std::sync::mpsc::{Receiver, channel};
 
 use wgpu::{
     Buffer, BufferAsyncError, BufferDescriptor, BufferUsages, CommandEncoderDescriptor, Device,
-    Extent3d, MapMode, Origin3d, PollType, Queue, TexelCopyBufferInfo, TexelCopyBufferLayout,
-    TexelCopyTextureInfo, Texture,
+    Extent3d, MapMode, Origin3d, PollType, Queue, SubmissionIndex, TexelCopyBufferInfo,
+    TexelCopyBufferLayout, TexelCopyTextureInfo, Texture,
 };
 
 use crate::targets::RenderTargets;
@@ -120,6 +120,16 @@ struct RingEntry {
 
 type MapReceiver = Mutex<Receiver<Result<(), BufferAsyncError>>>;
 
+/// One frame copied off the gpu, waiting to be mapped back.
+struct PendingFrame {
+    buffer_index: usize,
+    receiver: Option<MapReceiver>,
+    /// The submission that carries this frame's copy, waited on instead of the
+    /// newest one so that later frames keep copying while this is read. None
+    /// when the backend cannot name a submission, as on WebGPU.
+    submission: Option<SubmissionIndex>,
+}
+
 pub struct ReadbackRing {
     pub width: u32,
     pub height: u32,
@@ -127,8 +137,7 @@ pub struct ReadbackRing {
     pub padded_row: u32,
     pub behind: usize,
     buffers: Vec<RingEntry>,
-    waiting: Vec<usize>,
-    receivers: Vec<Option<MapReceiver>>,
+    waiting: Vec<PendingFrame>,
     asked: usize,
 }
 
@@ -155,7 +164,6 @@ impl ReadbackRing {
             behind,
             buffers,
             waiting: Vec::new(),
-            receivers: Vec::new(),
             asked: 0,
         }
     }
@@ -195,14 +203,17 @@ impl ReadbackRing {
                 depth_or_array_layers: 1,
             },
         );
-        queue.submit([encoder.finish()]);
+        let submission = queue.submit([encoder.finish()]);
         let slice = buffer.slice(..);
         let (sender, receiver) = channel();
         slice.map_async(MapMode::Read, move |result| {
             let _ = sender.send(result);
         });
-        self.waiting.push(index);
-        self.receivers.push(Some(Mutex::new(receiver)));
+        self.waiting.push(PendingFrame {
+            buffer_index: index,
+            receiver: Some(Mutex::new(receiver)),
+            submission,
+        });
         if self.waiting.len() > self.behind {
             Ok(Some(self.write_oldest(device)?))
         } else {
@@ -219,18 +230,27 @@ impl ReadbackRing {
     }
 
     fn write_oldest(&mut self, device: &Device) -> Result<Vec<u8>, String> {
-        let index = self
+        let pending = self
             .waiting
-            .first()
-            .copied()
-            .ok_or_else(|| "no frame waiting".to_string())?;
-        let receiver = self
-            .receivers
             .first_mut()
-            .and_then(Option::take)
+            .ok_or_else(|| "no frame waiting".to_string())?;
+        let index = pending.buffer_index;
+        let submission = pending.submission.clone();
+        let receiver = pending
+            .receiver
+            .take()
             .ok_or_else(|| "missing readback receiver".to_string())?;
+        // Wait for this frame's copy, not for the latest submission, so the
+        // copies of the frames after it keep running on the gpu meanwhile.
+        let poll = match submission {
+            Some(index) => PollType::Wait {
+                submission_index: Some(index),
+                timeout: None,
+            },
+            None => PollType::wait_indefinitely(),
+        };
         device
-            .poll(PollType::wait_indefinitely())
+            .poll(poll)
             .map_err(|e| format!("device poll failed: {e}"))?;
         receiver
             .lock()
@@ -239,7 +259,6 @@ impl ReadbackRing {
             .map_err(|e| format!("readback channel failed: {e}"))?
             .map_err(|e| format!("buffer map failed: {e}"))?;
         self.waiting.remove(0);
-        self.receivers.remove(0);
         let buffer = &self.buffers[index].buffer;
         let slice = buffer.slice(..);
         let data = slice

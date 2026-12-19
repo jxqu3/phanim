@@ -6,6 +6,8 @@ anymore; ``engine_info()`` remains as a diagnostic helper used by tooling.
 
 from __future__ import annotations
 
+from functools import lru_cache
+
 from phanimlib import __version__
 
 SUBSYSTEMS = (
@@ -23,6 +25,7 @@ VALID_ENGINES = ("auto", "python", "rust")
 RUST_CAPABILITIES: dict[str, bool] = {name: True for name in SUBSYSTEMS}
 
 
+@lru_cache(maxsize=None)
 def _extension():
     try:
         from phanimlib import _phanim
@@ -31,10 +34,17 @@ def _extension():
     return _phanim
 
 
+@lru_cache(maxsize=None)
 def extension_available() -> bool:
     """Whether the compiled Rust extension module can be imported."""
     module = _extension()
     return module is not None and bool(module.backend_available())
+
+
+@lru_cache(maxsize=None)
+def core():
+    """The compiled extension the core math wrappers call, or None."""
+    return _extension() if extension_available() else None
 
 
 def extension_version() -> str | None:
@@ -66,7 +76,7 @@ def subsystem_engine(subsystem: str) -> str:
 
 def core_enabled() -> bool:
     """Whether the Rust core math/bezier/color/layout wrappers are active."""
-    return extension_available()
+    return core() is not None
 
 
 def engine_info() -> dict:

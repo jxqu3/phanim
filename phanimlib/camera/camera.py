@@ -79,7 +79,8 @@ class FrameStream(object):
     frame before it, whose copy has had a whole frame's drawing to finish.
 
     Frames still go to the same place in the same order. Whoever is writing them has only to
-    drain what is in flight before closing, see SceneFileWriter.close_movie_pipe.
+    close the stream, which drains what is in flight before releasing the ring's gpu
+    buffers, see SceneFileWriter.close_movie_pipe.
     """
 
     def __init__(self, camera: Camera, sink, behind: int = 1):
@@ -100,14 +101,26 @@ class FrameStream(object):
 
     def send(self) -> None:
         """Asks for the frame as it stands, and writes whichever one is ready"""
+        if self._rust_ring is None:
+            return
         frame = self._rust_engine.readback_send(self._rust_ring)
         if frame is not None:
             self.sink.write(frame)
 
     def drain(self) -> None:
         """Writes every frame still in flight."""
+        if self._rust_ring is None:
+            return
         for frame in self._rust_engine.readback_drain(self._rust_ring):
             self.sink.write(frame)
+
+    def close(self) -> None:
+        """Writes every frame still in flight, then releases the ring's gpu buffers."""
+        if self._rust_ring is None:
+            return
+        self.drain()
+        self._rust_engine.drop_readback_ring(self._rust_ring)
+        self._rust_ring = None
 
 
 class Camera(object):

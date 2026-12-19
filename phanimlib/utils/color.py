@@ -6,6 +6,7 @@ from colour import rgb2hex
 import numpy as np
 import random
 
+from phanimlib._engine import core as _core
 from phanimlib.constants import COLORMAP_3B1B
 from phanimlib.constants import WHITE
 from phanimlib.utils.bezier import interpolate
@@ -16,14 +17,6 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from typing import Iterable, Sequence, Callable
     from phanimlib.typing import ManimColor, Vect3, Vect4, Vect3Array, Vect4Array, NDArray
-
-
-def _core():
-    from phanimlib import _engine
-    if not _engine.core_enabled():
-        return None
-    from phanimlib import _phanim
-    return _phanim
 
 
 def color_to_rgb(color: ManimColor) -> Vect3:

@@ -301,8 +301,9 @@ class SceneFileWriter(object):
                 self.progress_display.update()
 
     def close_movie_pipe(self) -> None:
-        # Whatever is still on its way off the gpu, before there is nowhere to put it
-        self.frames.drain()
+        # Whatever is still on its way off the gpu, before there is nowhere to put it,
+        # and then the ring's gpu buffers are released
+        self.frames.close()
         self.writing_process.stdin.close()
         self.writing_process.wait()
         self.writing_process.terminate()

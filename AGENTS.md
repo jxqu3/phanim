@@ -412,6 +412,10 @@ When new behaviour that is important to keep in mind for future changes is intro
   `shader_source.COLORMAP_STOPS` (aliased as `N_MANDELBROT_COLORS`) is read
   from the `COLORMAP_STOPS` declaration in `inserts/finalize_color.wgsl`.
   Change the WGSL declaration rather than a Python or Rust copy.
+- Texture kind names, WGSL types and view dimensions are defined once in
+  `crates/phanim-render/src/resources.rs` (`TEXTURE_KINDS`). Python builds
+  `shader_source.TEXTURE_KINDS` from `_phanim.texture_kinds()` instead of
+  keeping its own copy, so a new kind is added there once.
 - Style modifiers identify themselves through `_identity()`, a tuple of their
   public attribute values frozen to stable hashable forms (ndarrays included),
   kept in `_applied_style_modifiers` lists on each mobject. `identity_attributes`

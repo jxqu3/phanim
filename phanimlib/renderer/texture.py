@@ -35,7 +35,7 @@ class TextureSource(object):
         raise NotImplementedError
 
     def kind(self) -> str:
-        """How the image is declared and bound."""
+        """How the image is declared and bound, one of shader_source.TEXTURE_KINDS."""
         return "2d"
 
     def copy(self) -> TextureSource:

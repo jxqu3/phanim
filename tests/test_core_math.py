@@ -10,7 +10,12 @@ from colour import hex2rgb, rgb2hex
 from scipy.spatial.transform import Rotation
 
 from phanimlib import _engine, _phanim
-from phanimlib.renderer.shader_source import data_layout_code, resample_colors
+from phanimlib.renderer.shader_source import (
+    TEXTURE_KINDS,
+    data_layout_code,
+    resample_colors,
+    texture_binding_code,
+)
 from phanimlib.renderer.uniform_block import (
     uniform_block_code,
     uniform_block_dtype,
@@ -470,6 +475,26 @@ class CoreLayoutAndBridgeTests(unittest.TestCase):
             _phanim.test_panic()
         self.assertIn("internal Rust panic", str(ctx.exception))
         self.assertEqual(_phanim.ping(), "pong")
+
+    def test_texture_kind_table_is_shared_with_python(self):
+        # The table lives in Rust (phanim_render::resources::TEXTURE_KINDS); Python
+        # reads it through the extension instead of keeping a second copy.
+        self.assertEqual(
+            TEXTURE_KINDS,
+            {
+                "2d": ("texture_2d<f32>", "2d"),
+                "2d-array": ("texture_2d_array<f32>", "2d-array"),
+            },
+        )
+        self.assertEqual(
+            list(_phanim.texture_kinds()),
+            [(name, *kinds) for name, kinds in TEXTURE_KINDS.items()],
+        )
+        code = texture_binding_code(("A", "B"), ("2d", "2d-array"))
+        self.assertIn("var A: texture_2d<f32>;", code)
+        self.assertIn("var B: texture_2d_array<f32>;", code)
+        with self.assertRaises(ValueError):
+            texture_binding_code(("C",), ("cube",))
 
     def test_core_enabled_and_library_wrappers(self):
         self.assertTrue(_engine.core_enabled())

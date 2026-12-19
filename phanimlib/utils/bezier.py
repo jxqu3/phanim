@@ -4,6 +4,7 @@ import numpy as np
 from scipy import linalg
 from fontTools.cu2qu.cu2qu import curve_to_quadratic
 
+from phanimlib._engine import core as _core
 from phanimlib.logger import log
 from phanimlib.utils.simple_functions import choose
 from phanimlib.utils.space_ops import cross2d
@@ -23,14 +24,6 @@ if TYPE_CHECKING:
 
 
 CLOSED_THRESHOLD = 0.001
-
-
-def _core():
-    from phanimlib import _engine
-    if not _engine.core_enabled():
-        return None
-    from phanimlib import _phanim
-    return _phanim
 
 
 def _point_matrix(points):

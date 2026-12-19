@@ -122,6 +122,16 @@ class CameraKeyframeTrackTests(unittest.TestCase):
         np.testing.assert_allclose(frame.get_center(), [2.0, 1.0, 0.0], atol=1e-6)
         self.assertAlmostEqual(frame.get_height(), 6.0, places=6)
 
+    def test_center_and_height_do_not_wrap_a_full_turn(self):
+        track = CameraKeyframeTrack()
+        track.add(CameraKeyframe(time=0.0, center=[0, 0, 0], height=8.0))
+        track.add(CameraKeyframe(time=2.0, center=[400, 0, 0], height=200.0))
+
+        np.testing.assert_allclose(
+            track.value_at("center", 1.0), [200.0, 0.0, 0.0], atol=1e-6
+        )
+        self.assertAlmostEqual(track.value_at("height", 1.0), 104.0, places=6)
+
     def test_unused_channels_are_not_touched(self):
         frame = make_frame().move_to([1.0, 2.0, 0.0])
         height_before = frame.get_height()

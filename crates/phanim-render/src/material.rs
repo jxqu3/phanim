@@ -253,10 +253,7 @@ mod tests {
 pub fn texture_kinds_key(kinds: &[TextureKind]) -> String {
     kinds
         .iter()
-        .map(|kind| match kind {
-            TextureKind::D2 => "2d",
-            TextureKind::D2Array => "2d-array",
-        })
+        .map(|kind| kind.name())
         .collect::<Vec<_>>()
         .join(",")
 }

@@ -48,14 +48,7 @@ None open.
 
 ## 4. Portability and fragile assumptions
 
-### R-03 — Texture kinds are string tags shared by name
-**Files:** `phanimlib/renderer/shader_source.py` (`TEXTURE_KINDS`),
-`phanimlib/renderer/texture.py` (`kind`)
-**Problem:** the kind is a bare string on both sides ("2d", "2d-array"), mapped to WGSL and
-wgpu values in two places by hand. A new kind means editing both, and a typo is a compile
-error from a generated shader with no line number to point at.
-**Fix:** make one serialized kind table the single source of truth for both sides (Rust already parses the kind string for the WGSL type and wgpu view dimension; Python should read the same table), so a new kind is added once. A Python-only enum leaves the cross-language table to agree by hand.
-**Size:** S. | **Severity:** 3/10.
+None open.
 
 ---
 
@@ -96,73 +89,6 @@ shaders, and the Rust crates (`crates/phanim-*`). Each entry was checked against
 the code it cites. IDs continue the historical numbering (B-19+, P-17+, S-15+).
 
 ### 7.1 Correctness bugs
-
-#### B-19 — `TexturedGeometry` cannot be constructed at all
-**Files:** `phanimlib/mobject/types/surface.py:527-547`, `:104-107`
-**Problem:** `TexturedGeometry.__init__` calls `Mobject.__init__` directly, skipping
-`Surface.__init__`. `Mobject.__init__` runs `init_uniforms`, and `Surface.init_uniforms`
-reads `self.closed_axes`, which only `Surface.__init__` ever sets, so construction raises
-`AttributeError`. `u_range`, `v_range`, `preferred_creation_axis` and `opaque_version` are
-missing too, so a partial animation would fail next.
-**Fix:** call `Surface.__init__` with `resolution=(0, 0)` and `closed_axes=(False, False)`
-instead of `Mobject.__init__`, or set every field `Surface.__init__` would have set first.
-**Size:** S. | **Severity:** 8/10.
-
-#### B-20 — `TexturedSurface` partial paths raise `NameError` and never write the coordinates
-**Files:** `phanimlib/mobject/types/surface.py:497-515`
-**Problem:** `im_coords` is never bound: the `being_written()` view is named `data`, and the
-partial computation at `:512` uses `im_coords`. Any `Create`/`ShowPartial` with `a > 0` or
-`b < 1` crashes after `self.data["point"]` has already been partly rewritten. Even without
-the `NameError`, the computed coordinates would be discarded because the write happens
-outside the `being_written()` block.
-**Fix:** `data["im_coords"][:] = self.get_partial_points_array(data["im_coords"], a, b, (nu, nv, 2), axis)`
-inside the block.
-**Size:** S. | **Severity:** 7/10.
-
-#### B-21 — Camera keyframes wrap `center` and `height` modulo 360
-**Files:** `phanimlib/camera/keyframes.py:29-31`, `:129-133`, `:142-146`
-**Problem:** `_nearest_turn` is meant for angles but runs for every channel except `phi`,
-including `center` (a 3D position) and `height` (a zoom scalar). A centre move of 0 to 400
-interpolates through 20 and only reaches 400 by snapping at the keyframe; a height of
-8 to 200 collapses through ~0 and then jumps.
-**Fix:** wrap only the angle channels (`theta`, `gamma`) and interpolate `center`/`height`
-directly.
-**Size:** S. | **Severity:** 7/10.
-
-#### B-22 — `stash_mobject_pointers` assumes `parents` is a list, so deep copy and serialize always raise
-**Files:** `phanimlib/mobject/mobject.py:843-858`, `:166-190`, `:860-874`, `:919-921`
-**Problem:** `parents` is a `_TreeProxy`, not a list, so the decorator stashes `None` and then
-`setattr(self, "parents", None)` reaches the proxy branch `existing[:] = list(None)`, raising
-`TypeError`. Every `Mobject.deepcopy()`, `copy(deep=True)`, `save_state(use_deepcopy=True)`
-and `serialize()` fails.
-**Fix:** stash through `object.__setattr__` (with a plain `[]` placeholder for `parents`) and
-restore the proxy from the stash, so the engine links are never touched. Treating
-`_TreeProxy` like a list only avoids the `TypeError`: the slice assignment still reaches
-`storage_set_parents` and clears the real parent links, which the stash restore does not put
-back.
-**Size:** S. | **Severity:** 6/10.
-
-#### B-23 — A degenerate SVG arc appends an odd number of points and breaks the quadratic invariant
-**Files:** `crates/phanim-import/src/svg.rs:805-807`, `:1089-1093`;
-`phanimlib/mobject/types/vectorized_mobject.py:1336-1339`
-**Problem:** `arc_points` returns a single point when `rx == 0`, `ry == 0` or the endpoints
-coincide, and the `A` handler pushes that chunk directly. The extra point leaves an even
-total, and `VMobject.set_points` asserts an odd count, so a valid path such as
-`M0 0 A 0 5 0 0 1 10 0 L 20 0` raises `AssertionError`. The caller's `line_to` fallback is
-unreachable.
-**Fix:** return an empty vector for degenerate arcs so the caller's `line_to(end)` handles
-them.
-**Size:** S. | **Severity:** 6/10.
-
-#### B-24 — Stale `repeats_uniforms` can merge draws with different uniforms
-**Files:** `crates/phanim-render/src/renderer.rs:644-678`, `:681-688`, `:1034`
-**Problem:** `repeats_uniforms` is recomputed only when `regroup || created_draw`, but runs
-are regrouped whenever `bundling.stale` (a draw removed or reordered). `can_follow` then
-trusts the stale flag and can merge neighbours whose uniform blocks differ; the whole run is
-drawn with the leader's uniform offset, so merged members get the leader's colors/widths.
-**Fix:** recompute the matching pass whenever runs are regrouped (inside the
-`bundling.stale || regroup` block), or set `regroup` when the order changed.
-**Size:** S. | **Severity:** 6/10.
 
 #### B-25 — Camera orientation quaternions are component-lerped
 **Files:** `phanimlib/camera/camera_frame.py:29-33`, `:48-49`, `:61-66`
@@ -519,31 +445,6 @@ buffer exists.
 **Size:** S. | **Severity:** 2/10.
 
 ### 7.2 Performance bottlenecks
-
-#### P-17 — `Mobject.copy` re-links every child a second time, making copy quadratic
-**Files:** `phanimlib/mobject/mobject.py:896-909`
-**Problem:** `result.submobjects = [...]` already calls `storage_set_children`, which updates every child's `parents` in Rust. The following loop assigns `sm.parents = [result]` again, and each `_assign` refreshes all n children of `result`: O(n²) work plus n FFI calls returning n-element lists. Line 899 also computes every child's family only to discard it, since the `family` setter is a no-op. Measured: copying a 1000-child Group takes ~574 ms, ~377 ms of it the redundant loop.
-**Fix:** delete the loop and the family line; the tree links and family list are already maintained by the store.
-**Size:** S. | **Severity:** 5/10.
-
-#### P-18 — `_core()` re-resolves the extension on every math primitive
-**Files:** `phanimlib/utils/space_ops.py:20-25`; `phanimlib/utils/bezier.py:28`; `phanimlib/utils/color.py:21`; `phanimlib/_engine/__init__.py:26`, `:67`
-**Problem:** Every wrapped primitive calls `_core()`, which imports `_engine`, calls `core_enabled()` (extension import plus the Rust `backend_available()` call) and imports `_phanim`. In hot loops that fixed overhead dwarfs the math: `get_norm` measures 1.75 µs per call versus 0.30 µs for `_phanim.space_norm`.
-**Fix:** resolve the extension once in a module-level cached helper.
-**Size:** S. | **Severity:** 5/10.
-
-#### P-19 — Readback rings are never released
-**Files:** `phanimlib/camera/camera.py:85-110`; `phanimlib/scene/scene_file_writer.py:303-310`;
-`phanimlib/renderer/rust_backend.py:102-112`; `crates/phanim-render/src/renderer.rs:239`, `:1269-1275`, `:1305-1307`
-**Problem:** `FrameStream.__init__` creates a `ReadbackRing` holding `behind + 1` full-frame GPU buffers, and `drop_readback_ring` is exposed to Python but never called; `close_movie_pipe` only drains. With `--subdivide` a new pipe (and ring) opens per `play()`, and every insert opens one too, so rings accumulate for the renderer's lifetime: ~16 MB each at 1080p.
-**Fix:** give `FrameStream` a `close()` that drains and calls `drop_readback_ring`, and call it from `close_movie_pipe`.
-**Size:** S. | **Severity:** 5/10.
-
-#### P-20 — `ReadbackRing` waits for the newest copy, so the one-frame-behind pipeline never overlaps
-**Files:** `crates/phanim-render/src/readback.rs:198`, `:221-240`
-**Problem:** `send` submits the current frame's copy and `write_oldest` then polls `wait_indefinitely`, which waits for the most recent submission, not the oldest frame's copy. The CPU therefore blocks for the copy just submitted every frame, and the ring only avoids reusing a mapped buffer. The `SubmissionIndex` from `queue.submit` is discarded.
-**Fix:** store the submission index per ring entry and poll `Wait { submission_index: Some(index) }` for the oldest entry.
-**Size:** S. | **Severity:** 4/10.
 
 #### P-21 — `TracedPath` rebuilds the whole spline from the full history every frame
 **Files:** `phanimlib/mobject/changing.py:123-143`

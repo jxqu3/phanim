@@ -9,26 +9,79 @@ use wgpu::{
     TextureViewDimension,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum TextureKind {
-    D2,
-    D2Array,
+/// One row of the shared texture-kind table.
+///
+/// The name, the WGSL type a shader declares and the view dimension of every
+/// texture kind live here once. Python reads the same rows through
+/// `_phanim.texture_kinds()` instead of keeping its own copy, so adding a kind
+/// is a single edit in [`TEXTURE_KINDS`].
+pub struct TextureKindSpec {
+    /// The name exchanged with Python and the material store.
+    pub name: &'static str,
+    /// The WGSL type a shader declares for a binding of this kind.
+    pub wgsl_type: &'static str,
+    /// How the texture view is bound, spelled as wgpu names the dimension.
+    pub view_dimension: &'static str,
 }
 
+/// Every texture kind, in the order the shared table is handed to Python.
+///
+/// The first row is the default for a shader binding that names no kind.
+pub const TEXTURE_KINDS: &[TextureKindSpec] = &[
+    TextureKindSpec {
+        name: "2d",
+        wgsl_type: "texture_2d<f32>",
+        view_dimension: "2d",
+    },
+    TextureKindSpec {
+        name: "2d-array",
+        wgsl_type: "texture_2d_array<f32>",
+        view_dimension: "2d-array",
+    },
+];
+
+/// A texture kind, identified by its row in [`TEXTURE_KINDS`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct TextureKind(usize);
+
 impl TextureKind {
-    pub fn parse(name: &str) -> Result<Self, String> {
-        match name {
-            "2d" => Ok(Self::D2),
-            "2d-array" => Ok(Self::D2Array),
-            other => Err(format!("unknown texture kind '{other}'")),
-        }
+    /// The row describing this kind.
+    pub fn spec(self) -> &'static TextureKindSpec {
+        &TEXTURE_KINDS[self.0]
     }
 
+    /// Look a kind up by the name exchanged with Python and the material store.
+    pub fn parse(name: &str) -> Result<Self, String> {
+        TEXTURE_KINDS
+            .iter()
+            .position(|spec| spec.name == name)
+            .map(Self)
+            .ok_or_else(|| format!("unknown texture kind '{name}'"))
+    }
+
+    /// The name this kind is exchanged under.
+    pub fn name(self) -> &'static str {
+        self.spec().name
+    }
+
+    /// The WGSL type a shader declares for a binding of this kind.
+    pub fn wgsl_type(self) -> &'static str {
+        self.spec().wgsl_type
+    }
+
+    /// The wgpu view dimension the texture binding uses.
     pub fn view_dimension(self) -> TextureViewDimension {
-        match self {
-            Self::D2 => TextureViewDimension::D2,
-            Self::D2Array => TextureViewDimension::D2Array,
+        match self.spec().view_dimension {
+            "2d-array" => TextureViewDimension::D2Array,
+            _ => TextureViewDimension::D2,
         }
+    }
+}
+
+impl Default for TextureKind {
+    /// The kind a shader binding gets when none is named.
+    fn default() -> Self {
+        Self(0)
     }
 }
 
@@ -227,5 +280,32 @@ impl ResourceStore {
         }
         evicted.sort();
         evicted
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn texture_kinds_are_unique_and_round_trip() {
+        let mut names = std::collections::HashSet::new();
+        for (index, spec) in TEXTURE_KINDS.iter().enumerate() {
+            assert!(
+                names.insert(spec.name),
+                "duplicate texture kind {}",
+                spec.name
+            );
+            let kind = TextureKind::parse(spec.name).unwrap();
+            assert_eq!(kind.0, index);
+            assert_eq!(kind.name(), spec.name);
+            assert_eq!(kind.wgsl_type(), spec.wgsl_type);
+        }
+        assert!(TextureKind::parse("not-a-kind").is_err());
+    }
+
+    #[test]
+    fn default_texture_kind_is_the_first_row() {
+        assert_eq!(TEXTURE_KINDS[TextureKind::default().0].name, "2d");
     }
 }

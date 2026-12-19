@@ -439,12 +439,11 @@ impl Renderer {
         }
 
         // Update cached arrays for active drawings.
-        let mut created_draw = false;
         for input in &frame.draws {
-            let state = self.draws.entry(input.id).or_insert_with(|| {
-                created_draw = true;
-                DrawState::new(input)
-            });
+            let state = self
+                .draws
+                .entry(input.id)
+                .or_insert_with(|| DrawState::new(input));
             if state.material_key != input.material_key {
                 state.material_key.clear();
                 state.material_key.push_str(input.material_key);
@@ -641,44 +640,10 @@ impl Renderer {
             }
         }
 
-        // Compare uniforms across adjacent claims only when claims may have moved.
-        if regroup || created_draw {
-            let mut matching: HashMap<u32, Vec<bool>> = HashMap::new();
-            let mut repeats_updates: Vec<(u64, bool)> = Vec::with_capacity(order.len());
-            for &index in &order {
-                let input = &frame.draws[index];
-                let uniform_size = self
-                    .materials
-                    .get(input.material_key)
-                    .map(|m| m.desc.uniform_size)
-                    .ok_or_else(|| {
-                        format!("material '{}' is not registered", input.material_key)
-                    })?;
-                let claims = matching.entry(uniform_size).or_insert_with(|| {
-                    self.shared_buffers
-                        .get(&BufferKey::Uniform(uniform_size))
-                        .map(SharedBuffer::matching_claims)
-                        .unwrap_or_default()
-                });
-                let state = self.draws.get(&input.id).unwrap();
-                let buffer = self
-                    .shared_buffers
-                    .get(&BufferKey::Uniform(uniform_size))
-                    .unwrap();
-                let window = buffer.window.max(1);
-                let claim_index = (state.uniform_offset / window) as usize;
-                let repeats = claims.get(claim_index).copied().unwrap_or(false);
-                repeats_updates.push((input.id, repeats));
-            }
-            for (id, repeats) in repeats_updates {
-                if let Some(state) = self.draws.get_mut(&id) {
-                    state.repeats_uniforms = repeats;
-                }
-            }
-        }
-
-        // Group runs when needed.
+        // Group runs when needed. A run merges neighbours only while their uniforms
+        // repeat, so the comparison is refreshed before every rebuild of the runs.
         if self.bundling.stale || regroup {
+            self.update_repeats(frame, &order)?;
             self.group_draws(frame, &order)?;
             let lengths: Vec<usize> = self.runs.iter().map(Vec::len).collect();
             if lengths != self.run_lengths {
@@ -976,6 +941,42 @@ impl Renderer {
         let active_inputs: HashSet<u64> = frame.draws.iter().map(|i| i.id).collect();
         self.draws.retain(|id, _| active_inputs.contains(id));
         Ok(evicted_textures)
+    }
+
+    /// Whether each draw's uniform block is shared with its neighbour in the buffer,
+    /// which is what lets a run draw several records with one uniform offset.
+    fn update_repeats(&mut self, frame: &FrameInput, order: &[usize]) -> Result<(), String> {
+        let mut matching: HashMap<u32, Vec<bool>> = HashMap::new();
+        let mut repeats_updates: Vec<(u64, bool)> = Vec::with_capacity(order.len());
+        for &index in order {
+            let input = &frame.draws[index];
+            let uniform_size = self
+                .materials
+                .get(input.material_key)
+                .map(|m| m.desc.uniform_size)
+                .ok_or_else(|| format!("material '{}' is not registered", input.material_key))?;
+            let claims = matching.entry(uniform_size).or_insert_with(|| {
+                self.shared_buffers
+                    .get(&BufferKey::Uniform(uniform_size))
+                    .map(SharedBuffer::matching_claims)
+                    .unwrap_or_default()
+            });
+            let state = self.draws.get(&input.id).unwrap();
+            let buffer = self
+                .shared_buffers
+                .get(&BufferKey::Uniform(uniform_size))
+                .unwrap();
+            let window = buffer.window.max(1);
+            let claim_index = (state.uniform_offset / window) as usize;
+            let repeats = claims.get(claim_index).copied().unwrap_or(false);
+            repeats_updates.push((input.id, repeats));
+        }
+        for (id, repeats) in repeats_updates {
+            if let Some(state) = self.draws.get_mut(&id) {
+                state.repeats_uniforms = repeats;
+            }
+        }
+        Ok(())
     }
 
     fn group_draws(&mut self, frame: &FrameInput, order: &[usize]) -> Result<(), String> {

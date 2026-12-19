@@ -280,6 +280,20 @@ class StructuredArray(object):
 
         self.note_change()
 
+    def __getstate__(self) -> dict:
+        # A pickled array is an ordinary copy of the values. The engine buffer,
+        # the handle and the owner keeping it alive are process-local, and
+        # restoring the mobject writes the values back into a live buffer.
+        state = self.__dict__.copy()
+        for key in (
+            "_engine_handle",
+            "_engine_field",
+            "_engine_buffer_id",
+            "_owner",
+        ):
+            state[key] = None
+        return state
+
     def copy(self) -> Self:
         result = copy.copy(self)
         result._engine_handle = None

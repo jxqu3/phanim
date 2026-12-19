@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 
 use phanim_core::layout::LayoutSpec;
 
+use crate::resources::TextureKind;
+
 /// A layout descriptor plus its validated generated WGSL fragments.
 #[derive(Clone, Debug)]
 pub struct ShaderLayout {
@@ -148,14 +150,14 @@ pub fn texture_binding_code(names: &[String], kinds: &[String]) -> String {
     }
     let mut lines = vec!["@group(2) @binding(1) var image_sampler: sampler;".to_string()];
     for (index, name) in names.iter().enumerate() {
-        let kind = kinds.get(index).map(String::as_str).unwrap_or("2d");
-        let ty = match kind {
-            "2d-array" => "texture_2d_array<f32>",
-            _ => "texture_2d<f32>",
-        };
+        let kind = kinds
+            .get(index)
+            .and_then(|kind| TextureKind::parse(kind).ok())
+            .unwrap_or_default();
         lines.push(format!(
-            "@group(2) @binding({}) var {name}: {ty};",
-            index + 2
+            "@group(2) @binding({}) var {name}: {};",
+            index + 2,
+            kind.wgsl_type()
         ));
     }
     lines.join("\n")
