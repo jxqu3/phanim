@@ -6,6 +6,7 @@ import hashlib
 
 import numpy as np
 import validators
+import urllib.parse
 import urllib.request
 
 import phanimlib.utils.directories
@@ -31,7 +32,11 @@ def find_file(
     # Check if this is a file online first, and if so, download
     # it to the configured downloads directory
     if validators.url(file_name):
-        suffix = Path(file_name).suffix
+        suffix = Path(urllib.parse.urlsplit(file_name).path).suffix
+        if not suffix.isascii() or not all(
+            char.isalnum() or char == "." for char in suffix
+        ):
+            suffix = ""
         file_hash = hash_string(file_name)
         folder = phanimlib.utils.directories.get_downloads_dir()
         path = Path(folder, file_hash).with_suffix(suffix)

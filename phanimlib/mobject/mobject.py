@@ -894,6 +894,8 @@ class Mobject(object):
             result._shader_style_slots = set(self._shader_style_slots)
         if hasattr(self, "_shader_style_owners"):
             result._shader_style_owners = dict(self._shader_style_owners)
+        if hasattr(self, "_applied_style_modifiers"):
+            result._applied_style_modifiers = list(self._applied_style_modifiers)
 
         # Instead of adding using result.add, which does some checks for updating
         # updater statues and bounding box, just directly modify the family-related
@@ -1077,7 +1079,7 @@ class Mobject(object):
         if height is not None:
             grid.set_height(height)
         if width is not None:
-            grid.set_height(width)
+            grid.set_width(width)
 
         group_class = self.get_group_class()
         if group_by_rows:

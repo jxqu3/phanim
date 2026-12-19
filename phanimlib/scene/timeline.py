@@ -349,6 +349,28 @@ class SceneTimeline:
                 segment.start_frame = min(segment.start_frame, segment.end_frame)
                 kept.append(segment)
             self.segments = kept
+            # Slides recorded past the branch point into the deleted future too,
+            # including their end states, so drop or clamp them to the new end.
+            kept_slides = []
+            for slide in self.slides:
+                if slide.start_time > t + 1e-9:
+                    continue
+                if slide.end_time > t + 1e-9:
+                    slide.end_time = t
+                    slide.end_frame = last
+                    slide.end_state = self.frames[last].state
+                slide.end_frame = min(slide.end_frame, last)
+                slide.start_frame = min(slide.start_frame, slide.end_frame)
+                slide.index = len(kept_slides)
+                kept_slides.append(slide)
+            self.slides = kept_slides
+            self._active_slide = self.slides[-1] if self.slides else None
+            if (
+                self._active_segment_start_time is not None
+                and self._active_segment_start_time > t
+            ):
+                self._active_segment_start_time = t
+                self._active_segment_start_frame = last
             self.current_index = last
             return
 
@@ -571,11 +593,17 @@ class SceneTimeline:
         limit_time = self.end_time
         limit_index = len(self.frames) - 1
         if self.scene.slides_mode and self.slides:
-            if self.current_slide < 0:
-                self.current_slide = self._slide_index_for_time(
-                    self._play_anchor_time,
-                )
-            slide = self.slides[self.current_slide]
+            # Derive the slide from the playhead rather than trusting a cached
+            # index: a seek or scrub moves the playhead without touching it.
+            current = self.current_time
+            slide = next(
+                (
+                    candidate for candidate in self.slides
+                    if candidate.end_time > current + 1e-9
+                ),
+                self.slides[-1],
+            )
+            self.current_slide = slide.index
             limit_time = min(limit_time, slide.end_time)
             limit_index = min(slide.end_frame, len(self.frames) - 1)
         return limit_time, limit_index

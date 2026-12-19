@@ -62,6 +62,9 @@ pub fn order_surface(
     if !should_sort {
         order.ordered = false;
         order.count = 0;
+        // The index buffer may still be valid, but this answer is not the one a
+        // later sorted request should get from the cache.
+        order.version = u64::MAX;
         return (false, 0);
     }
     if order.buffer.is_some() && order.version == data_version && order.camera == camera {

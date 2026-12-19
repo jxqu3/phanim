@@ -720,6 +720,7 @@ class FieldLines(VGroup):
         from phanimlib._engine.expr import try_lower_function
 
         self._rust_state = None
+        self._lowered_for = func
         self._lowered_field = try_lower_function(func, expected_arity=1)
 
         self._paths_cache: list[np.ndarray] | None = []
@@ -902,6 +903,7 @@ class FieldLines(VGroup):
         )
 
     def _trace_slot_paths(self) -> tuple[list[int], list[np.ndarray], list[np.ndarray]]:
+        self._ensure_lowered_field()
         n_seeds = len(self.seed_points)
         if n_seeds == 0:
             return [], [], []
@@ -1019,6 +1021,7 @@ class FieldLines(VGroup):
 
     def draw_lines(self) -> None:
         """Build the line slots, arrow pool and arrows from the current field."""
+        self._ensure_lowered_field()
         self._update_field_scale()
         self.lines.clear()
         self.arrows.clear()
@@ -1147,8 +1150,18 @@ class FieldLines(VGroup):
         self.seed_points = points
         return same_count
 
+    def _ensure_lowered_field(self) -> None:
+        """Re-lower after ``func`` was replaced, as ImplicitSurface does."""
+        if self._lowered_for is self.func:
+            return
+        from phanimlib._engine.expr import try_lower_function
+
+        self._lowered_for = self.func
+        self._lowered_field = try_lower_function(self.func, expected_arity=1)
+
     def refresh(self) -> "FieldLines":
         """Retrace the field and update the existing lines and arrows in place."""
+        self._ensure_lowered_field()
         # Transform animations (ShowCreation, FadeIn, FadeOut and others)
         # blend points and opacity of the field mobjects. Writing the traced
         # field here would overwrite them and make the animation jump to the
@@ -1177,6 +1190,24 @@ class FieldLines(VGroup):
             self._update_rust(slots, paths, magnitudes)
         self._mark_boxes_dirty()
         return self
+
+    def copy(self, deep: bool = False) -> "FieldLines":
+        result = super().copy(deep)
+        family = self.get_family()
+        copied_family = result.get_family()
+
+        def remap(items):
+            return [
+                copied_family[family.index(item)] if item in family else item
+                for item in items
+            ]
+
+        result._line_slots = remap(self._line_slots)
+        result._arrow_slots = remap(self._arrow_slots)
+        result._arrow_visible = list(self._arrow_visible)
+        result._line_visible = list(self._line_visible)
+        result._line_width_len = list(self._line_width_len)
+        return result
 
     def _field_callback(self):
         func = self.func

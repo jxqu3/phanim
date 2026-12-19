@@ -297,7 +297,8 @@ class Slider(VGroup):
         dec_string = f"{{:.{num_decimal_places}f}}".format(0)
         lhs = f"{var_name} = " if var_name is not None else ""
         label = Tex(lhs + dec_string, font_size=font_size)
-        label[var_name].set_fill(arrow_color)
+        if var_name is not None:
+            label[var_name].set_fill(arrow_color)
         decimal = label.make_number_changeable(dec_string)
         decimal.add_updater(lambda m: m.set_value(get_value()))
         label.add_updater(lambda m: m.next_to(tip, label_direction, label_buff))

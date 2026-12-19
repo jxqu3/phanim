@@ -127,7 +127,11 @@ impl LayoutSpec {
                 }
                 None => Vec::new(),
             };
-            let scalar_count: usize = shape.iter().product::<usize>().max(1);
+            let scalar_count: usize = shape
+                .iter()
+                .try_fold(1usize, |product, &dimension| product.checked_mul(dimension))
+                .ok_or_else(|| CoreError::value_error("field shape overflows"))?
+                .max(1);
             let expected_size = scalar_count
                 .checked_mul(kind.size_bytes())
                 .ok_or_else(|| CoreError::value_error("field size overflows"))?;
@@ -136,10 +140,12 @@ impl LayoutSpec {
                     "field '{name}' has size {size}, expected {expected_size} from shape and kind"
                 )));
             }
-            if offset + size > record_size {
+            let end = offset
+                .checked_add(size)
+                .ok_or_else(|| CoreError::value_error("field end overflows"))?;
+            if end > record_size {
                 return Err(CoreError::value_error(format!(
-                    "field '{name}' ends at {}, past record_size {record_size}",
-                    offset + size
+                    "field '{name}' ends at {end}, past record_size {record_size}"
                 )));
             }
             fields.push(FieldSpec {

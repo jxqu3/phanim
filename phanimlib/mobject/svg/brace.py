@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import math
-import copy
 
 import numpy as np
 
@@ -143,7 +142,7 @@ class BraceLabel(VMobject):
 
     def shift_brace(self, obj: VMobject | list[VMobject], **kwargs):
         if isinstance(obj, list):
-            obj = VMobject(*obj)
+            obj = VGroup(*obj)
         self.brace = Brace(obj, self.brace_direction, **kwargs)
         self.brace.put_at_tip(self.label)
         self.submobjects[0] = self.brace
@@ -163,12 +162,14 @@ class BraceLabel(VMobject):
         self.change_label(*text)
         return self
 
-    def copy(self):
-        copy_mobject = copy.copy(self)
-        copy_mobject.brace = self.brace.copy()
-        copy_mobject.label = self.label.copy()
-        copy_mobject.set_submobjects([copy_mobject.brace, copy_mobject.label])
-
+    def copy(self, deep: bool = False):
+        copy_mobject = super().copy(deep)
+        family = self.get_family()
+        copied_family = copy_mobject.get_family()
+        for name in ("brace", "label"):
+            member = getattr(self, name, None)
+            if member in family:
+                setattr(copy_mobject, name, copied_family[family.index(member)])
         return copy_mobject
 
 

@@ -829,6 +829,7 @@ class Scene(object):
     def progress_through_animations(self, animations: Iterable[Animation]) -> None:
         last_t = 0
         for t in self.get_animation_time_progression(animations):
+            self.check_for_source_reload()
             dt = t - last_t
             last_t = t
             # The clock moves before anything else in the frame, so that time
@@ -1302,10 +1303,10 @@ class Scene(object):
         elif char == manim_config.key_bindings.reset:
             # Only the live view is reset, see CameraGestures.reset.
             self.camera_gestures.reset()
+        elif char == "z" and (modifiers & (Mods.CTRL_OR_CMD | Mods.SHIFT)) == (Mods.CTRL_OR_CMD | Mods.SHIFT):
+            self.redo()
         elif char == "z" and (modifiers & Mods.CTRL_OR_CMD):
             self.undo()
-        elif char == "z" and (modifiers & (Mods.CTRL_OR_CMD | Mods.SHIFT)):
-            self.redo()
         # command + q
         elif char == manim_config.key_bindings.quit and (modifiers & Mods.CTRL_OR_CMD):
             self.quit_interaction = True

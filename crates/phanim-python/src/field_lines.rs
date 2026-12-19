@@ -1864,12 +1864,23 @@ fn apply_field_lines_batched(
     let mut overflow = None;
     if let Some(ah) = arrow_handle {
         let row_bytes = layout.item_floats * 4;
-        let capacity = guard
-            .field_bytes_mut(ah, Field::Data)
-            .map(|b| b.len() / row_bytes)
-            .unwrap_or(0);
+        if row_bytes == 0 {
+            drop(guard);
+            return Err(pyo3::exceptions::PyRuntimeError::new_err(
+                "invalid VMobject data layout",
+            ));
+        }
+        let capacity = match guard.field_bytes_mut(ah, Field::Data) {
+            Some(buffer) => buffer.len() / row_bytes,
+            None => 0,
+        };
         if capacity >= needed_arrow_rows {
-            let bytes = guard.field_bytes_mut(ah, Field::Data).unwrap();
+            let Some(bytes) = guard.field_bytes_mut(ah, Field::Data) else {
+                drop(guard);
+                return Err(pyo3::exceptions::PyRuntimeError::new_err(
+                    "batched arrow data buffer is missing",
+                ));
+            };
             write_batched_arrows_to_bytes(
                 bytes,
                 layout,
@@ -2014,6 +2025,26 @@ pub fn field_lines_write_batched_arrows(
     };
     let pts_shape = points_flat.as_array();
     let fills_shape = fills.as_array();
+    if pts_shape.ncols() < 3 || fills_shape.ncols() < 4 {
+        return Err(pyo3::exceptions::PyValueError::new_err(
+            "arrow points need 3 columns and fills need 4",
+        ));
+    }
+    if arrow_count > 0 && arrow_points > 0 {
+        let needed_points = arrow_count * arrow_points;
+        if pts_shape.nrows() < needed_points {
+            return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                "arrow points array has {} rows, expected at least {needed_points}",
+                pts_shape.nrows(),
+            )));
+        }
+        if fills_shape.nrows() < arrow_count {
+            return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                "arrow fills array has {} rows, expected at least {arrow_count}",
+                fills_shape.nrows(),
+            )));
+        }
+    }
     let pts: Vec<[f32; 3]> = pts_shape
         .rows()
         .into_iter()

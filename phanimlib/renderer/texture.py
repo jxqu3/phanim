@@ -74,4 +74,6 @@ class LayeredPixels(TextureSource):
     def copy(self) -> LayeredPixels:
         if self.key is not None:
             return self
-        return LayeredPixels(self.layers)
+        result = LayeredPixels(self.layers)
+        result.version = self.version
+        return result

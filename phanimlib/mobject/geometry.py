@@ -121,11 +121,25 @@ class TipableVMobject(VMobject):
 
         if at_start:
             start = tip.get_base()
-            end = self.get_end()
+            end = VMobject.get_end(self)
         else:
-            start = self.get_start()
+            start = VMobject.get_start(self)
             end = tip.get_base()
+        # The opposite tip is part of the family and would be carried along by
+        # put_start_and_end_on, moving it one tip length outward. Detach it
+        # while the base path is reset, reposition it against the raw
+        # endpoint, then put it back.
+        other_tip = None
+        if at_start and self.has_tip():
+            other_tip = self.tip
+        elif not at_start and self.has_start_tip():
+            other_tip = self.start_tip
+        if other_tip is not None:
+            self.remove(other_tip)
         self.put_start_and_end_on(start, end)
+        if other_tip is not None:
+            self.position_tip(other_tip, at_start=not at_start)
+            self.add(other_tip)
         return self
 
     def asign_tip_attr(self, tip: ArrowTip, at_start: bool) -> Self:
@@ -1076,7 +1090,7 @@ class Arrow(Line):
     def __init__(
         self,
         start: Vect3 | Mobject = LEFT,
-        end: Vect3 | Mobject = LEFT,
+        end: Vect3 | Mobject = RIGHT,
         buff: float = MED_SMALL_BUFF,
         path_arc: float = 0,
         fill_color: ManimColor = DEFAULT_LIGHT_COLOR,

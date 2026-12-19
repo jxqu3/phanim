@@ -432,13 +432,13 @@ class TexturedSurface(Surface):
 
         self.uv_surface = uv_surface
         self.uv_func = uv_surface.uv_func
-        self.u_range: Tuple[float, float] = uv_surface.u_range
-        self.v_range: Tuple[float, float] = uv_surface.v_range
-        self.initial_resolution: Tuple[int, int] = uv_surface.get_resolution()
-        self.closed_axes = uv_surface.closed_axes
         super().__init__(
             textures=textures,
             shading=tuple(uv_surface.shading),
+            u_range=uv_surface.u_range,
+            v_range=uv_surface.v_range,
+            resolution=uv_surface.get_resolution(),
+            closed_axes=uv_surface.closed_axes,
             **kwargs
         )
 

@@ -117,6 +117,7 @@ class EnableDisableButton(ControlMobject):
 
         self.box = Rectangle(**self.rect_kwargs)
         super().__init__(value, self.box, **kwargs)
+        self.set_value_anim(value)
         self.add_mouse_press_listner(self.on_mouse_press)
 
     def assert_value(self, value: bool) -> None:

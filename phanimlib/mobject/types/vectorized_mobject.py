@@ -218,9 +218,15 @@ class VMobject(Mobject):
         if len(originals) != len(copies):
             return result
         matching = {id(mob): copies[index] for index, mob in enumerate(originals)}
-        for mob in copies:
-            if mob.fill_group is not None:
-                mob.fill_group = matching.get(id(mob.fill_group))
+        # Read the promise from the originals: a child's own recursive copy already
+        # resolved what it could within the child's family and dropped the rest, but
+        # the parent copy can still map the whole family. Anything which resolves
+        # outside the finished family is stale and cleared.
+        for original, mob in zip(originals, copies):
+            if not hasattr(mob, "fill_group"):
+                continue
+            group = getattr(original, "fill_group", None)
+            mob.fill_group = None if group is None else matching.get(id(group))
         return result
 
     def get_group_class(self):
@@ -1064,6 +1070,8 @@ class VMobject(Mobject):
         if self.get_num_points() == 0:
             return self.get_center()
         index, residue = self.curve_and_prop_of_partial_point(alpha)
+        if index >= self.get_num_curves():
+            return self.get_start()
         return self.get_nth_curve_function(index)(residue)
 
     def get_anchors_and_handles(self) -> list[Vect3]:

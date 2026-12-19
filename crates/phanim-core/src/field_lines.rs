@@ -100,7 +100,8 @@ fn inside_ranges(coords: &[f64], row: usize, config: &FieldTraceConfig) -> bool 
     let base = row * dim;
     for d in 0..dim {
         let value = coords[base + d];
-        if value < config.range_low[d] - 1e-9 || value > config.range_high[d] + 1e-9 {
+        // Positive predicates: a NaN coordinate is not inside.
+        if !(value >= config.range_low[d] - 1e-9 && value <= config.range_high[d] + 1e-9) {
             return false;
         }
     }
@@ -406,7 +407,10 @@ fn trace_accurate(
             if !inside_ranges(&ws.coords, local, config) {
                 continue;
             }
-            if ws.speeds[local] <= config.min_magnitude {
+            if !(ws.speeds[local].is_finite() && ws.speeds[local] > config.min_magnitude) {
+                continue;
+            }
+            if !ws.new_points[local].iter().all(|value| value.is_finite()) {
                 continue;
             }
             if let Some(max_length) = config.max_length
@@ -499,7 +503,9 @@ fn trace_adaptive(
                 + k1[local][2] * ws.units[local][2];
             let turn = dot.clamp(-1.0, 1.0).acos();
             let in_range = inside_ranges(&ws.coords, local, config)
+                && ws.speeds[local].is_finite()
                 && ws.speeds[local] > config.min_magnitude
+                && ws.new_points[local].iter().all(|value| value.is_finite())
                 && proposed_len <= budget + 1e-12
                 && steps[local] < config.max_steps;
             if !in_range {
@@ -735,8 +741,8 @@ pub fn smooth_path_points(anchors: &[[f64; 3]]) -> Vec<[f64; 3]> {
         } else {
             (0.5 * seg_len[i], 0.5 * seg_len[i])
         };
-        let a = a.clamp(0.0, seg_len[i]);
-        let b = b.clamp(0.0, seg_len[i]);
+        let a = a.clamp(0.0, seg_len[i].max(0.0));
+        let b = b.clamp(0.0, seg_len[i].max(0.0));
         let handle = [
             0.5 * ((p0[0] + a * t0[0]) + (p1[0] - b * t1[0])),
             0.5 * ((p0[1] + a * t0[1]) + (p1[1] - b * t1[1])),

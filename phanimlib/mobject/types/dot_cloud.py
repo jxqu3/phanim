@@ -148,7 +148,12 @@ class DotCloud(PMobject):
     ) -> Self:
         super().scale(scale_factor, **kwargs)
         if scale_radii:
-            self.set_radii(scale_factor * self.get_radii())
+            factor = np.asarray(scale_factor, dtype=float)
+            if factor.ndim > 0:
+                # A single radius cannot follow each axis, so reduce a vector
+                # factor to the average one (uniform factors keep their value).
+                factor = float(np.mean(factor))
+            self.set_radii(factor * self.get_radii())
         return self
 
     def make_3d(

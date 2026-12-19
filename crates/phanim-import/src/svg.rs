@@ -397,19 +397,20 @@ fn named_color(name: &str) -> Option<&'static str> {
 fn normalize_hex(hex: &str) -> Option<String> {
     let digits = hex.trim();
     let chars: Vec<char> = digits.chars().collect();
-    let hex_only: String = if chars.len() == 3 {
-        chars.iter().flat_map(|c| [*c, *c]).collect()
-    } else if chars.len() == 6 {
-        digits.to_string()
-    } else if chars.len() == 8 {
-        digits[..6].to_string()
-    } else {
-        return None;
+    // 3 and 4 digits are one hex digit per channel, the fourth being alpha,
+    // which is dropped like the eighth digit of an 8-digit color.
+    let rgb: Vec<char> = match chars.len() {
+        3 | 4 => chars[..3].iter().flat_map(|c| [*c, *c]).collect(),
+        6 | 8 => chars[..6].to_vec(),
+        _ => return None,
     };
-    if !hex_only.chars().all(|c| c.is_ascii_hexdigit()) {
+    if !rgb.iter().all(|c| c.is_ascii_hexdigit()) {
         return None;
     }
-    Some(format!("#{}", hex_only.to_ascii_lowercase()))
+    Some(format!(
+        "#{}",
+        rgb.iter().collect::<String>().to_ascii_lowercase()
+    ))
 }
 
 fn parse_color(value: &str) -> Option<String> {
@@ -449,31 +450,44 @@ fn parse_color(value: &str) -> Option<String> {
 }
 
 fn parse_float_prefix(value: &str) -> Option<f64> {
+    let trimmed = value.trim();
+    let bytes = trimmed.as_bytes();
     let mut end = 0;
-    let bytes = value.trim().as_bytes();
-    let mut saw = false;
-    while end < bytes.len() {
-        let c = bytes[end] as char;
-        if c.is_ascii_digit()
-            || c == '+'
-            || c == '-'
-            || c == '.'
-            || (!saw && (c == 'e' || c == 'E'))
-        {
-            if c == 'e' || c == 'E' {
-                end += 1;
-                if end < bytes.len() && (bytes[end] == b'+' || bytes[end] == b'-') {
-                    end += 1;
-                }
-                continue;
-            }
-            saw = true;
+    if end < bytes.len() && (bytes[end] == b'+' || bytes[end] == b'-') {
+        end += 1;
+    }
+    let mut saw_digit = false;
+    while end < bytes.len() && bytes[end].is_ascii_digit() {
+        end += 1;
+        saw_digit = true;
+    }
+    if end < bytes.len() && bytes[end] == b'.' {
+        end += 1;
+        while end < bytes.len() && bytes[end].is_ascii_digit() {
             end += 1;
-        } else {
-            break;
+            saw_digit = true;
         }
     }
-    value.trim()[..end].parse::<f64>().ok()
+    if !saw_digit {
+        return None;
+    }
+    // One exponent after the mantissa, with an optional sign and at least one digit.
+    if end < bytes.len() && (bytes[end] == b'e' || bytes[end] == b'E') {
+        let mut exponent_end = end + 1;
+        if exponent_end < bytes.len()
+            && (bytes[exponent_end] == b'+' || bytes[exponent_end] == b'-')
+        {
+            exponent_end += 1;
+        }
+        let digits_start = exponent_end;
+        while exponent_end < bytes.len() && bytes[exponent_end].is_ascii_digit() {
+            exponent_end += 1;
+        }
+        if exponent_end > digits_start {
+            end = exponent_end;
+        }
+    }
+    trimmed[..end].parse::<f64>().ok()
 }
 
 fn parse_opacity(value: &str) -> Option<f64> {
@@ -1651,9 +1665,11 @@ fn expand_uses(node: &mut Node, symbols: &HashMap<String, Node>, depth: usize) {
                 .and_then(|h| h.strip_prefix('#'))
                 .map(|s| s.to_string());
             let mut replacement = Vec::new();
+            let mut found_symbol = false;
             if let Some(id) = href
                 && let Some(symbol) = symbols.get(&id)
             {
+                found_symbol = true;
                 let x = use_node
                     .get("x")
                     .and_then(parse_float_prefix)
@@ -1662,11 +1678,21 @@ fn expand_uses(node: &mut Node, symbols: &HashMap<String, Node>, depth: usize) {
                     .get("y")
                     .and_then(parse_float_prefix)
                     .unwrap_or(0.0);
+                // walk_node composes the use's own transform, then its x/y
+                // translate, then the child's transform; do the same here.
+                let mut prefix = String::new();
+                if let Some(transform) = use_node.get("transform") {
+                    prefix.push_str(transform);
+                    prefix.push(' ');
+                }
+                if x != 0.0 || y != 0.0 {
+                    prefix.push_str(&format!("translate({x} {y}) "));
+                }
                 for child in &symbol.children {
                     let mut clone = child.clone();
-                    if x != 0.0 || y != 0.0 {
+                    if !prefix.is_empty() {
                         let existing = clone.get("transform").unwrap_or("").to_string();
-                        clone.set("transform", format!("translate({x} {y}) {existing}"));
+                        clone.set("transform", format!("{prefix}{existing}"));
                     }
                     for (key, value) in &use_node.attrs {
                         if key == "href"
@@ -1683,7 +1709,10 @@ fn expand_uses(node: &mut Node, symbols: &HashMap<String, Node>, depth: usize) {
                     replacement.push(clone);
                 }
             }
-            if replacement.is_empty() {
+            if !found_symbol {
+                // Not a symbol reference: keep the use for the record parser.
+                index += 1;
+            } else if replacement.is_empty() {
                 node.children.remove(index);
             } else {
                 let count = replacement.len();

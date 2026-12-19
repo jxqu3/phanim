@@ -12,18 +12,25 @@ pub fn hex_to_rgb(hex_code: &str) -> Result<[f64; 3], CoreError> {
     let Some(rest) = hex_code.strip_prefix('#') else {
         return Err(invalid());
     };
-    let (r, g, b) = if rest.len() == 6 {
-        (&rest[0..2], &rest[2..4], &rest[4..6])
-    } else if rest.len() == 3 {
-        (&rest[0..1], &rest[1..2], &rest[2..3])
+    // Work on bytes: a multibyte string of the right byte length must be
+    // rejected as invalid, not sliced apart and panicked on.
+    let bytes = rest.as_bytes();
+    let (r, g, b) = if bytes.len() == 6 {
+        (&bytes[0..2], &bytes[2..4], &bytes[4..6])
+    } else if bytes.len() == 3 {
+        (&bytes[0..1], &bytes[1..2], &bytes[2..3])
     } else {
         return Err(invalid());
     };
-    let expand = |text: &str| -> Result<f64, CoreError> {
+    let expand = |text: &[u8]| -> Result<f64, CoreError> {
+        if !text.iter().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(invalid());
+        }
         let value = if text.len() == 1 {
-            format!("{text}{text}")
+            let digit = (text[0] as char).to_digit(16).unwrap_or(0);
+            format!("{digit:x}{digit:x}")
         } else {
-            text.to_string()
+            String::from_utf8_lossy(text).into_owned()
         };
         u8::from_str_radix(&value, 16)
             .map(|v| v as f64 / 255.0)

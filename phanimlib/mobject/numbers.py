@@ -155,7 +155,7 @@ class DecimalNumber(VMobject):
         else:
             formatter = self.get_formatter()
         if self.num_decimal_places == 0 and isinstance(number, float):
-            number = int(number)
+            number = int(np.round(number))
         num_string = formatter.format(number)
 
         rounded_num = np.round(number, self.num_decimal_places)

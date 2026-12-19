@@ -302,7 +302,7 @@ class RustEngineRenderer:
             families.append(family)
             for mob in family:
                 drawing_class = mob.drawing_class
-                uid = held.get(mob)
+                uid = self._ids.get(mob, held.get(mob))
                 if uid is None:
                     uid = self._next_id
                     self._next_id += 1

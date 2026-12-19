@@ -200,6 +200,9 @@ impl MobjectStore {
         version: u64,
         bytes: Option<&[u8]>,
     ) -> Option<(u64, usize, usize)> {
+        if !self.entries.contains_key(&handle) {
+            return None;
+        }
         let byte_len = bytes.map_or(0, <[u8]>::len);
         let len = byte_len / itemsize.max(1);
         let (buffer_id, address) = self.alloc_buffer(byte_len, bytes);
@@ -223,6 +226,9 @@ impl MobjectStore {
         version: u64,
         bytes: &[u8],
     ) -> Option<(u64, usize)> {
+        if !self.entries.contains_key(&handle) {
+            return None;
+        }
         let (buffer_id, address) = self.alloc_buffer(0, Some(bytes));
         let entry = self.entries.get_mut(&handle)?;
         let state = &mut entry.fields[field.index()];
@@ -447,6 +453,9 @@ impl MobjectStore {
     }
 
     pub fn insert_child(&mut self, parent: u64, index: usize, child: u64) -> bool {
+        if !self.entries.contains_key(&parent) || !self.entries.contains_key(&child) {
+            return false;
+        }
         let Some(entry) = self.entries.get(&parent) else {
             return false;
         };

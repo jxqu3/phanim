@@ -455,8 +455,12 @@ class Axes(VGroup, CoordinateSystem):
         unit_size: float = 1.0,
         **kwargs
     ):
-        CoordinateSystem.__init__(self, x_range, y_range, **kwargs)
-        kwargs.pop("num_sampled_graph_points_per_tick", None)
+        num_sampled_graph_points_per_tick = kwargs.pop(
+            "num_sampled_graph_points_per_tick", 5
+        )
+        CoordinateSystem.__init__(
+            self, x_range, y_range, num_sampled_graph_points_per_tick
+        )
         VGroup.__init__(self, **kwargs)
 
         axis_config = dict(**axis_config, unit_size=unit_size)
@@ -714,8 +718,8 @@ class NumberPlane(Axes):
     def get_x_unit_size(self) -> float:
         return self.get_x_axis().get_unit_size()
 
-    def get_y_unit_size(self) -> list:
-        return self.get_x_axis().get_unit_size()
+    def get_y_unit_size(self) -> float:
+        return self.get_y_axis().get_unit_size()
 
     def get_axes(self) -> VGroup:
         return self.axes
@@ -772,14 +776,17 @@ class ComplexPlane(NumberPlane):
         self.coordinate_labels = VGroup()
         for number in numbers:
             z = complex(number)
+            label_kwargs = dict(kwargs)
             if abs(z.imag) > abs(z.real):
                 axis = self.get_y_axis()
                 value = z.imag
-                kwargs["unit_tex"] = "i"
+                label_kwargs["unit_tex"] = "i"
             else:
                 axis = self.get_x_axis()
                 value = z.real
-            number_mob = axis.get_number_mobject(value, font_size=font_size, **kwargs)
+            number_mob = axis.get_number_mobject(
+                value, font_size=font_size, **label_kwargs
+            )
             self.coordinate_labels.add(number_mob)
         # Confirm they can be safely drawn together
         self.coordinate_labels.draw_fills_together_if_disjoint()

@@ -201,6 +201,11 @@ class Zone(Group):
                     self._scene.remove(mobject)
                     self.add(mobject)
                     members.update(mobject.get_family())
+                    # The animation target was generated before placement, so
+                    # place it too or the animation ends outside the zone.
+                    target = getattr(mobject, "target", None)
+                    if isinstance(target, Mobject):
+                        self._place_child(target)
         return self._scene.play(*animations, **kwargs)
 
 

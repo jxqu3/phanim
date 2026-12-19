@@ -246,6 +246,11 @@ class NewtonFractal(PlaneFractal):
         return self
 
     def set_roots(self, roots: Sequence[complex], reset_coefs: bool = True) -> Self:
+        if len(roots) > MAX_DEGREE:
+            raise ValueError(
+                f"NewtonFractal supports at most {MAX_DEGREE} roots, "
+                f"got {len(roots)}"
+            )
         self.roots = list(roots)
         self.set_uniform(
             roots=as_complex_pairs(self.roots, MAX_DEGREE),
@@ -307,6 +312,11 @@ class MetaNewtonFractal(NewtonFractal):
         self.set_fixed_roots(fixed_roots)
 
     def set_fixed_roots(self, roots: Sequence[complex]) -> Self:
+        if len(roots) != 2:
+            raise ValueError(
+                "MetaNewtonFractal needs exactly two fixed roots; "
+                "the pixel stands for the third"
+            )
         super().set_roots(roots, reset_coefs=False)
         # The pixel stands for the third root, which no uniform holds
         self.set_uniform(n_roots=3.0)

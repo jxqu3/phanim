@@ -192,40 +192,31 @@ impl Expr {
                 }
             }
             "stack" => {
-                let mut cols = Vec::with_capacity(self.args.len());
-                let mut expected: Option<usize> = None;
+                let mut values = Vec::with_capacity(self.args.len());
+                let mut expected = 0usize;
                 for item in &self.args {
-                    match item.eval(env, bindings)? {
-                        Value::Vector(values) => {
-                            if let Some(n) = expected {
-                                if n != values.len() {
-                                    return Err("stack items must have the same length".to_string());
-                                }
-                            } else {
-                                expected = Some(values.len());
-                            }
-                            cols.push(values);
-                        }
-                        Value::Scalar(v) => {
-                            // A scalar item broadcasts to the other item lengths.
-                            if expected.is_none() {
-                                expected = Some(0);
-                            }
-                            cols.push(vec![v; 1]);
-                        }
+                    let value = item.eval(env, bindings)?;
+                    match &value {
+                        Value::Vector(vector) => expected = expected.max(vector.len()),
+                        Value::Scalar(_) => {}
                         Value::Columns(_) => {
                             return Err("stack on a column matrix is not supported".to_string());
                         }
                     }
+                    values.push(value);
                 }
-                if let Some(n) = expected
-                    && n != 0
-                {
-                    for col in cols.iter_mut() {
-                        if col.len() == 1 && n != 1 {
-                            let v = col[0];
-                            *col = vec![v; n];
+                let mut cols = Vec::with_capacity(values.len());
+                for value in values {
+                    match value {
+                        Value::Vector(vector) => {
+                            if vector.len() != expected {
+                                return Err("stack items must have the same length".to_string());
+                            }
+                            cols.push(vector);
                         }
+                        // A scalar item broadcasts to the other item lengths.
+                        Value::Scalar(v) => cols.push(vec![v; expected.max(1)]),
+                        Value::Columns(_) => unreachable!(),
                     }
                 }
                 Ok(Value::Columns(cols))

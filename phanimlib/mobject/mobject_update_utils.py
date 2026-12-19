@@ -54,7 +54,7 @@ def f_always(method, *arg_generators, **kwargs):
 
 def always_redraw(func: Callable[..., Mobject], *args, **kwargs) -> Mobject:
     mob = func(*args, **kwargs)
-    mob.add_updater(lambda m: mob.become(func(*args, **kwargs)))
+    mob.add_updater(lambda m: m.become(func(*args, **kwargs)))
     return mob
 
 
