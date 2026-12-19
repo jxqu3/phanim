@@ -197,7 +197,7 @@ A pass over the Rust crates (`crates/phanim-*`), the Python engine bridge
 **Files:** `phanimlib/window.py` (`Window.pixel_coords_to_space_coords`)
 **Problem:** `(fixed_frame_shape / pixel_shape)` divides by `self._logical_size()`. When the window is minimized or not yet sized (`(0, 0)`), this divides by zero and produces `inf`/`nan` coordinates in pointer handlers.
 **Fix:** Guard `if min(pixel_shape) <= 0: return np.zeros(3)`.
-**Complexity:** S. | **Severity:** 6/10.
+**Complexity:** S. | **Severity:** 6/10. **Status:** fixed — `pixel_coords_to_space_coords` returns `np.zeros(3)` when the logical window size has a zero dimension.
 
 #### C-05 — Z-index fast-path check fails when first drawing has negative `z_index`
 **Files:** `crates/phanim-render/src/renderer.rs` (`render_frame`); `phanimlib/renderer/rust_backend.py` (`draw`)

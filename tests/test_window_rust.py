@@ -59,6 +59,17 @@ class WindowRustTests(unittest.TestCase):
         self.assertEqual(fn("a", "A"), "A")
         self.assertIsNone(fn(""))
 
+    def test_pixel_coords_guard_zero_logical_size(self):
+        from types import SimpleNamespace
+
+        from phanimlib.window import Window
+
+        window = object.__new__(Window)
+        window._rust = SimpleNamespace(logical_size=lambda: (0, 0))
+        window.scene = SimpleNamespace(frame=object())
+        result = window.pixel_coords_to_space_coords(10.0, 20.0)
+        self.assertEqual(result.tolist(), [0.0, 0.0, 0.0])
+
     def test_surface_format_selection_prefers_non_srgb(self):
         fn = self._phanim.window_select_surface_format
         self.assertEqual(

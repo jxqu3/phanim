@@ -279,6 +279,8 @@ class Window(object):
             return np.zeros(3)
 
         pixel_shape = np.array(self._logical_size())
+        if min(pixel_shape) <= 0:
+            return np.zeros(3)
         fixed_frame_shape = np.array(FRAME_SHAPE)
         frame = self.scene.camera.get_preview_frame()
 

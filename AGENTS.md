@@ -113,7 +113,7 @@ suite on three OSes, and the wheel matrix.
 uv run python -m unittest discover -s tests
 ```
 
-190 tests, about one to two minutes on a development machine; golden render and
+191 tests, about one to two minutes on a development machine; golden render and
 Rust renderer feature tests run only when a GPU adapter, recorded PNGs, and
 optional external tools (LaTeX) are present. Typst is built in. Sources:
 
@@ -248,7 +248,8 @@ When new behaviour that is important to keep in mind for future changes is intro
   Python `wgpu` dependency are removed. The swapchain size follows the window's
   physical inner size (`Resized` and `ScaleFactorChanged`); presenting a frame
   never resizes the swapchain, and `present.wgsl` scales the frame texture to
-  the surface. With the default `monitor_index: 0`,
+  the surface. Pointer coordinate conversion returns the origin while the
+  logical window size has a zero dimension (for example, when minimized). With the default `monitor_index: 0`,
   the window picks the monitor under the mouse cursor and falls back to the
   primary monitor; it is centered on that monitor in physical pixels. Wheel
   events use the old canvas sign convention (positive `dy` scrolls down), and
