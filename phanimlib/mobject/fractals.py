@@ -74,8 +74,10 @@ class PlaneFractal(Mobject):
         ('point', np.float32, (3,)),
     ])
     # The four corners are expanded into the two triangles covering them by the vertex
-    # shader, six of the vertices drawn doing that and the rest collapsing
+    # shader. Drawing six vertices in total, rather than six per record, says directly
+    # how many the shader actually uses.
     verts_per_record: int = 6
+    vertices: int = 6
 
     def __init__(self, plane: CoordinateSystem, **kwargs):
         super().__init__(**kwargs)

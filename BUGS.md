@@ -140,22 +140,31 @@ error from a generated shader with no line number to point at.
 
 - **`phanimlib/mobject/fractals.py`, `PlaneFractal`:** draws `verts_per_record * records` =
   24 vertices for four corners, of which the shader uses six and discards the rest. Harmless
-  but it hides the real count; a `vertices` override would say what is meant. (**Size:** S. | **Severity:** 2/10.)
+  but it hides the real count; a `vertices` override would say what is meant. (**Size:** S. |
+  **Severity:** 2/10.) **Status:** fixed — `Mobject.vertices` overrides the per-record vertex
+  count through `Drawing.key`, `MaterialDesc::vertex_count` and both renderer draw paths;
+  `PlaneFractal` declares `vertices = 6`.
 - **`phanimlib/scene/zone.py`, `Zone.add`:** shifts every added mobject by the zone offset,
-  so adding the same mobject twice (or re-adding after a `remove`) shifts it twice. (**Size:** S. | **Severity:** 5/10.)
+  so adding the same mobject twice (or re-adding after a `remove`) shifts it twice. (**Size:** S. | **Severity:** 5/10.) **Status:** fixed — `Zone.add` and `Subzone.add` transform only
+  newly attached, deduplicated children, and `remove` applies the inverse transform so
+  re-adding gives the single placement.
 - **`phanimlib/scene/timeline.py`, `_sync_audio`:** called from every `seek_frame` with
-  `sync_audio=True`, which during scrubbing means a device call per mouse move. (**Size:** S. | **Severity:** 4/10.)
-- **`phanimlib/renderer/gpu.py`, `render_pass`:** submits in `finally`, so an exception in
-  the middle of a frame submits a half-recorded pass. (**Size:** S. | **Severity:** 0/10 — stale, `gpu.py` removed in Phase 6.)
+  `sync_audio=True`, which during scrubbing means a device call per mouse move. (**Size:** S. |
+  **Severity:** 4/10.) **Status:** fixed — `seek_fraction` accepts `sync_audio`; scrub press and
+  drag seek with it disabled, and pointer release syncs audio once at the final playhead.
 - **`phanimlib/shaders/true_dot.wgsl`:** repeats the `mob.shading != vec3f(0.0)` test that
   `add_light` already makes, so the two can drift apart. (**Size:** S. | **Severity:** 2/10.)
+  **Status:** fixed — `true_dot.wgsl` calls `finalize_color` unconditionally and leaves the
+  shading test to `add_light`, matching the other shaders.
 - **`phanimlib/mobject/numbers.py`, `char_to_cahced_mob`:** `lru_cache` on a function with
   `**text_config`, so an unhashable value there raises `TypeError` instead of a useful
-  message; the name is also misspelled. (**Size:** S. | **Severity:** 2/10.)
+  message; the name is also misspelled. (**Size:** S. | **Severity:** 2/10.) **Status:** fixed
+  — renamed to `char_to_cached_mob`; the cache is keyed by sorted config items after
+  validation names any unhashable `text_config` entry and its type.
 - **`phanimlib/window.py`, `get_position`:** indexes `POSITION_STEPS` with the raw characters
   of the config string, so a typo is a `KeyError` at startup. (**Size:** S. | **Severity:** 2/10.)
-- **`phanimlib/scene/scene.py`, `get_top_level_mobjects`:** O(n²) family membership; unused
-  by the fork's own code but public. (**Size:** S. | **Severity:** 2/10.)
+  **Status:** fixed — `get_position` validates that `position_string` has two valid characters
+  and raises a clear `ValueError` instead of `KeyError`/`IndexError`.
 
 ---
 
@@ -184,36 +193,18 @@ A pass over the Rust crates (`crates/phanim-*`), the Python engine bridge
 **Fix:** Cache the staging buffer in `read_output_rgba` and cache `BindGroup` on `WgpuPresenter.frame_texture` (S); longer term, share a single `wgpu::Instance`/`Device` or surface target between `phanim-render` and `phanim-window` when previewing (L).
 **Complexity:** L (S for staging buffer + bind group caching). | **Severity:** 6/10. **Status:** staging buffer and presenter bind-group caching fixed in FieldLines plan Phase D; shared preview `wgpu::Instance`/surface deferred.
 
-#### P-15 — `SnapshotStore` O(N) free-slot scan and stale `by_hash` accumulation
-**Files:** `crates/phanim-core/src/snapshot.rs` (`SnapshotStore::intern`, `release_snapshot`)
-**Problem:** `intern` searches for free blob slots with `self.blobs.iter().position(|slot| slot.is_none())`, which is O(total blobs) per allocation. `release_snapshot` clears `self.blobs[id] = None` when `refs[id] == 0` but never removes `id` from `self.by_hash[self.hashes[id]]`, leaving stale and reused IDs in `by_hash` buckets.
-**Fix:** Maintain a `free_ids: Vec<usize>` stack and remove `id` from `self.by_hash` when its refcount reaches 0.
-**Complexity:** S. | **Severity:** 5/10. **Status:** fixed — `SnapshotStore` maintains a `free_ids` stack for reusing blob slots and removes a released blob ID from its `by_hash` bucket when its reference count reaches zero.
-
-#### P-16 — Typst `Library::default()` rebuilt on every cache miss
-**Files:** `crates/phanim-import/src/typst.rs` (`TypstWorld::new`)
-**Problem:** Every uncached Typst compilation constructs a fresh `LazyHash::new(Library::default())`, rebuilding the entire Typst standard library.
-**Fix:** Cache a `static LIBRARY: OnceLock<LazyHash<Library>>` (like `FONTS`) and clone it into `TypstWorld`.
-**Complexity:** S. | **Severity:** 4/10. **Status:** fixed — a static `OnceLock<LazyHash<Library>>` is initialized once and cloned into each `TypstWorld` instead of rebuilding `Library::default()` on every cache miss.
-
 ---
 
 ### 6.3 Structure and design debt
-
-#### S-12 — `BUGS.md` sections 1–5 reference removed Python renderer/window modules
-**Files:** `BUGS.md`
-**Problem:** Entries P-03, P-04, P-06, S-01 through S-07, and R-01 through R-03 still refer to `phanimlib/renderer/gpu.py`, `renderer.py`, `pipeline.py`, `shared_buffer.py`, `RenderCanvas`, and `SkiaPath.contains`, which were deleted or replaced in Phases 5–6.
-**Fix:** Triage and remove/archive resolved pre-Rust items so `BUGS.md` only tracks active issues.
-**Complexity:** S. | **Severity:** 3/10.
 
 #### S-13 — `RustEngineRenderer._material_by_uid` grows unboundedly
 **Files:** `phanimlib/renderer/rust_backend.py` (`_material_by_uid`)
 **Problem:** `_infos` is pruned when it exceeds 4096 entries, but `_material_by_uid` is never pruned when mobjects leave the scene until `new_generation()`.
 **Fix:** Prune `_material_by_uid` alongside `_infos` when pruning inactive UIDs.
-**Complexity:** S. | **Severity:** 4/10.
+**Complexity:** S. | **Severity:** 4/10. **Status:** fixed — pruning runs when either table exceeds 4096 entries and removes inactive UIDs from both `_infos` and `_material_by_uid`.
 
 #### S-14 — Dead `_views` helper and misleading `len` argument in `MobjectStore`
 **Files:** `phanimlib/_engine/storage.py` (`_views`); `crates/phanim-core/src/storage.rs` (`resize_field`)
 **Problem:** `_views` in `storage.py` is unused dead code; `resize_field` passes `new_len` (row count) as `len` to `alloc_buffer(new_len, Some(&new_bytes))`, which is only harmless because `Some(...)` ignores the `len` parameter.
 **Fix:** Remove `_views` and pass `0` (or `new_bytes.len()`) in `resize_field`.
-**Complexity:** S. | **Severity:** 1/10.
+**Complexity:** S. | **Severity:** 1/10. **Status:** fixed — removed the dead `_views` helper and `resize_field` now passes `0` to `alloc_buffer` alongside `Some(&new_bytes)`.

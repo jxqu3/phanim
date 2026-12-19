@@ -131,6 +131,23 @@ class UniqueImage(ImageMobject):
         return UniquePixels(pixels)
 
 
+class FractalDescriptorTests(unittest.TestCase):
+    def test_plane_fractal_declares_total_vertex_count(self):
+        from phanimlib import ComplexPlane, MandelbrotFractal
+        from phanimlib.renderer.drawing import Drawing
+
+        class FewerVertices(MandelbrotFractal):
+            vertices = 3
+
+        plane = ComplexPlane(x_range=(-1, 1, 1), y_range=(-1, 1, 1))
+        fractal = MandelbrotFractal(plane)
+        self.assertEqual(fractal.verts_per_record, 6)
+        self.assertEqual(fractal.vertices, 6)
+        self.assertEqual(len(fractal.data), 4)
+        self.assertEqual(Drawing.key(fractal)[-1], 6)
+        self.assertNotEqual(Drawing.key(fractal), Drawing.key(FewerVertices(plane)))
+
+
 def frame(camera: Camera, *mobjects: Mobject) -> np.ndarray:
     camera.capture(*mobjects)
     return np.asarray(camera.get_image().convert("RGB"), dtype=np.int16).copy()
@@ -211,6 +228,30 @@ class RustRendererTests(unittest.TestCase):
         self.assertLess(int(center[1]), 100)
         self.assertLess(int(center[2]), 100)
         self.assertEqual(image[0, 0].tolist(), [0, 0, 0])
+
+    def test_plane_fractal_renders_with_total_vertex_count(self):
+        from phanimlib import ComplexPlane, MandelbrotFractal
+
+        plane = ComplexPlane(x_range=(-2, 2, 1), y_range=(-1.5, 1.5, 1))
+        fractal = MandelbrotFractal(plane, n_steps=60)
+        image = frame(Camera(resolution=(48, 48)), fractal)
+        self.assertGreater(float(image.std()), 1.0)
+
+    def test_flat_true_dot_receives_ambient_light(self):
+        from phanimlib import TrueDot
+        from phanimlib.constants import GREY_C
+
+        def center_pixel(ambient_intensity: float) -> list[int]:
+            camera = Camera(resolution=(32, 32), samples=1)
+            camera.set_lighting(ambient_intensity=ambient_intensity)
+            dot = TrueDot(color=GREY_C, radius=1.0)
+            return frame(camera, dot)[16, 16].tolist()
+
+        unlit = center_pixel(0.0)
+        lit = center_pixel(0.5)
+        self.assertGreater(int(lit[0]), int(unlit[0]))
+        self.assertGreater(int(lit[1]), int(unlit[1]))
+        self.assertGreater(int(lit[2]), int(unlit[2]))
 
     def test_style_snippet_applies_and_can_change(self):
         circle = Circle(radius=1.6, fill_color=BLUE, fill_opacity=1, stroke_width=0)

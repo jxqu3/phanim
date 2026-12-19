@@ -159,6 +159,7 @@ class RustEngineRenderer:
             material_key,
             self._drawing_kind(drawing_class),
             int(mobject.verts_per_record),
+            None if mobject.vertices is None else int(mobject.vertices),
             int(mobject.data.dtype.itemsize),
             int(mobject.uniforms.dtype.itemsize),
             json.dumps(data_descriptor, separators=(",", ":")),
@@ -419,7 +420,12 @@ class RustEngineRenderer:
                 if key in active_keys
             }
         self.drawings = active_mobs
-        if len(self._infos) > 4096:
+        if len(self._infos) > 4096 or len(self._material_by_uid) > 4096:
             self._infos = {
                 uid: info for uid, info in self._infos.items() if uid in pending_states
+            }
+            self._material_by_uid = {
+                uid: material
+                for uid, material in self._material_by_uid.items()
+                if uid in pending_states
             }

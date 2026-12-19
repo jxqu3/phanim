@@ -37,6 +37,7 @@ class Drawing(object):
             tuple((name, source.kind()) for name, source in mobject.textures.items()),
             tuple(mobject.shader_code_replacements.items()),
             mobject.verts_per_record,
+            mobject.vertices,
         )
 
     @classmethod

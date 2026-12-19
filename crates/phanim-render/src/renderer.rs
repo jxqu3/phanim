@@ -1112,7 +1112,7 @@ impl Renderer {
                 .ok_or_else(|| "leader material missing".to_string())?;
             match material.desc.kind {
                 DrawingKind::Generic => {
-                    let vertices = material.desc.verts_per_record * records as u32;
+                    let vertices = material.desc.vertex_count(records as u32);
                     add_pass(
                         &mut self.caches,
                         &self.device,
@@ -1142,7 +1142,7 @@ impl Renderer {
                             }
                         }
                     } else {
-                        let vertices = material.desc.verts_per_record * records as u32;
+                        let vertices = material.desc.vertex_count(records as u32);
                         add_pass(
                             &mut self.caches,
                             &self.device,

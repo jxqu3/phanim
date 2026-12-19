@@ -253,11 +253,16 @@ class Window(object):
         Which corner of the monitor to open in, named by a pair of characters as in UR for
         upper right or OO for the middle, see the window section of default_config.yml.
         """
+        if not isinstance(position_string, str) or len(position_string) != 2:
+            raise ValueError("position_string must have two characters")
+        if any(character not in POSITION_STEPS for character in position_string):
+            raise ValueError(f"invalid position_string '{position_string}'")
         left, top, width, height = self.get_monitor_area(monitor)
         size = self._logical_size()
+        vertical, horizontal = position_string
         return (
-            int(left + POSITION_STEPS[position_string[1]] * (width - size[0])),
-            int(top + POSITION_STEPS[position_string[0]] * (height - size[1])),
+            int(left + POSITION_STEPS[horizontal] * (width - size[0])),
+            int(top + POSITION_STEPS[vertical] * (height - size[1])),
         )
 
     # Events, translated and handed to the scene

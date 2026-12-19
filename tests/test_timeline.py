@@ -5,12 +5,13 @@ from unittest.mock import patch
 import numpy as np
 
 from phanimlib.animation.fading import FadeIn, FadeOut
-from phanimlib.constants import LEFT, ORIGIN, OUT, RIGHT, UP
+from phanimlib.constants import DOWN, LEFT, ORIGIN, OUT, RIGHT, UP
 from phanimlib.event_keys import Keys, Mods
 from phanimlib.mobject.geometry import Circle, Dot, Square
 from phanimlib.mobject.types.vectorized_mobject import VGroup
 from phanimlib.mobject.value_tracker import ValueTracker
 from phanimlib.scene.scene import Scene
+from phanimlib.scene.zone import Subzone, Zone
 from phanimlib.utils.rate_functions import linear
 
 
@@ -202,6 +203,78 @@ class TimelineTests(unittest.TestCase):
 
         # Click outside bar is ignored
         self.assertFalse(tl.handle_mouse_press(np.array([0.0, 0.0, 0.0])))
+
+    def test_scrubbing_seeks_without_audio_sync_per_drag(self):
+        scene = self._build_demo_scene()
+        tl = scene.timeline
+        overlay = tl.overlay
+        mid_x = overlay.track_left + 0.5 * overlay.track_width
+        with patch.object(tl, "_sync_audio") as sync_audio:
+            self.assertTrue(tl.handle_mouse_press(
+                np.array([mid_x, overlay.bar_y, 0.0]),
+            ))
+            # Starting the scrub pauses playback once.
+            self.assertEqual(sync_audio.call_count, 1)
+            sync_audio.reset_mock()
+            for fraction in (0.2, 0.4, 0.6):
+                x = overlay.track_left + fraction * overlay.track_width
+                self.assertTrue(tl.handle_mouse_drag(
+                    np.array([x, overlay.bar_y, 0.0]),
+                ))
+            sync_audio.assert_not_called()
+            self.assertTrue(tl.handle_mouse_release())
+            sync_audio.assert_called_once_with(playing=False)
+
+            sync_audio.reset_mock()
+            tl.seek(0.5)
+            sync_audio.assert_called_once_with()
+            sync_audio.reset_mock()
+            tl.seek_fraction(0.0, sync_audio=False)
+            tl.seek_fraction(1.0, sync_audio=False)
+            tl.seek_fraction(0.5, sync_audio=False)
+            sync_audio.assert_not_called()
+
+    def test_zone_add_and_remove_are_idempotent(self):
+        zone = Zone("main", RIGHT * 2)
+        square = Square()
+        zone.add(square)
+        np.testing.assert_allclose(square.get_center(), [2.0, 0.0, 0.0])
+        self.assertEqual(zone.submobjects, [square])
+
+        zone.add(square)
+        np.testing.assert_allclose(square.get_center(), [2.0, 0.0, 0.0])
+        self.assertEqual(zone.submobjects, [square])
+
+        a = Square().shift(UP)
+        b = Square().shift(DOWN)
+        zone.add(a, a, b)
+        self.assertEqual(zone.submobjects, [square, a, b])
+        np.testing.assert_allclose(a.get_center(), [2.0, 1.0, 0.0])
+        np.testing.assert_allclose(b.get_center(), [2.0, -1.0, 0.0])
+
+        zone.remove(square)
+        np.testing.assert_allclose(square.get_center(), [0.0, 0.0, 0.0])
+        self.assertNotIn(square, zone.submobjects)
+        zone.add(square)
+        np.testing.assert_allclose(square.get_center(), [2.0, 0.0, 0.0])
+        self.assertIn(square, zone.submobjects)
+
+        subzone = Subzone("close", RIGHT * 2, scale=2.0, parent=zone)
+        dot = Square(side_length=2.0)
+        subzone.add(dot)
+        np.testing.assert_allclose(dot.get_center(), [2.0, 0.0, 0.0])
+        self.assertAlmostEqual(dot.get_width(), 1.0, places=6)
+        subzone.add(dot)
+        np.testing.assert_allclose(dot.get_center(), [2.0, 0.0, 0.0])
+        self.assertAlmostEqual(dot.get_width(), 1.0, places=6)
+        self.assertEqual(subzone.submobjects, [dot])
+
+        subzone.remove(dot)
+        np.testing.assert_allclose(dot.get_center(), [0.0, 0.0, 0.0])
+        self.assertAlmostEqual(dot.get_width(), 2.0, places=6)
+        subzone.add(dot)
+        np.testing.assert_allclose(dot.get_center(), [2.0, 0.0, 0.0])
+        self.assertAlmostEqual(dot.get_width(), 1.0, places=6)
 
     def test_keyboard_shortcuts_control_timeline(self):
         scene = self._build_demo_scene()

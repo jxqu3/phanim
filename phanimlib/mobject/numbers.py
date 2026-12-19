@@ -22,13 +22,31 @@ if TYPE_CHECKING:
 
 
 @lru_cache()
-def char_to_cahced_mob(char: str, **text_config):
+def _char_to_cached_mob(char: str, config_items: tuple):
+    return _make_char_to_mob(char, dict(config_items))
+
+
+def _make_char_to_mob(char: str, text_config: dict):
     if "\\" in char or char == "i":
         # This is for when the "character" is a LaTeX command
         # like ^\circ or \dots
         return Tex(char, **text_config)
     else:
         return Text(char, **text_config)
+
+
+def char_to_cached_mob(char: str, **text_config):
+    items = []
+    for key, value in text_config.items():
+        try:
+            hash(value)
+        except TypeError as error:
+            raise TypeError(
+                f"char_to_cached_mob() text_config[{key!r}] must be hashable, "
+                f"got {type(value).__name__}"
+            ) from error
+        items.append((key, value))
+    return _char_to_cached_mob(char, tuple(sorted(items)))
 
 
 class DecimalNumber(VMobject):
@@ -147,7 +165,7 @@ class DecimalNumber(VMobject):
         return num_string
 
     def char_to_mob(self, char: str) -> Text:
-        return char_to_cahced_mob(char, **self.text_config)
+        return char_to_cached_mob(char, **self.text_config)
 
     def interpolate(
         self,

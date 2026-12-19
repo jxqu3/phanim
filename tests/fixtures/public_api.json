@@ -7871,7 +7871,7 @@
         "UP",
         "VMobject",
         "annotations",
-        "char_to_cahced_mob",
+        "char_to_cached_mob",
         "interpolate",
         "lru_cache",
         "straight_path"
@@ -9568,7 +9568,7 @@
       "cartesian_product",
       "cdist",
       "center_of_mass",
-      "char_to_cahced_mob",
+      "char_to_cached_mob",
       "check_texture_filter",
       "choose",
       "clear_cache",

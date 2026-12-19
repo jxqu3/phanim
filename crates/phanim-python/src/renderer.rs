@@ -186,7 +186,7 @@ impl RustRenderer {
 
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
     #[pyo3(signature = (
-        key, kind, verts_per_record, record_size, uniform_size,
+        key, kind, verts_per_record, vertices, record_size, uniform_size,
         data_layout_json, uniform_layout_json,
         texture_names, texture_kinds, merges, records_between, modules
     ))]
@@ -195,6 +195,7 @@ impl RustRenderer {
         key: String,
         kind: String,
         verts_per_record: u32,
+        vertices: Option<u32>,
         record_size: u32,
         uniform_size: u32,
         data_layout_json: String,
@@ -217,6 +218,7 @@ impl RustRenderer {
         let desc = MaterialDesc {
             key,
             verts_per_record,
+            vertices,
             record_size,
             uniform_size,
             data_layout_json,

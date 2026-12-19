@@ -91,6 +91,9 @@ class Mobject(object):
     # No shader is handed vertex attributes. Each reads the records of the buffer they
     # are gathered in itself, see inserts/read_data.wgsl.
     verts_per_record: int = 0
+    # Total vertices to draw for one drawing when that is not verts_per_record times the
+    # record count, as for a shader that expands several records into fewer vertices.
+    vertices: int | None = None
     # The offsets a shader indexes its records by are generated from this,
     # so the two cannot disagree. See shader_source.data_layout_code, 
     data_dtype: np.dtype = np.dtype([

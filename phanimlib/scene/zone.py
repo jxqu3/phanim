@@ -22,10 +22,44 @@ class Zone(Group):
         self.view_height: float | None = None
         super().__init__()
 
+    def _place_child(self, mobject: Mobject) -> None:
+        mobject.shift(self.offset)
+
+    def _unplace_child(self, mobject: Mobject) -> None:
+        mobject.shift(-self.offset)
+
     def add(self, *mobjects: Mobject) -> Zone:
+        new_mobjects = []
         for mobject in mobjects:
-            mobject.shift(self.offset)
+            if (
+                mobject is self
+                or mobject in self.submobjects
+                or mobject in new_mobjects
+            ):
+                continue
+            new_mobjects.append(mobject)
+        for mobject in new_mobjects:
+            self._place_child(mobject)
         super().add(*mobjects)
+        return self
+
+    def remove(
+        self,
+        *to_remove: Mobject,
+        reassemble: bool = True,
+        recurse: bool = True,
+    ) -> Zone:
+        removed = []
+        for mobject in to_remove:
+            if mobject in self.submobjects and mobject not in removed:
+                removed.append(mobject)
+        super().remove(
+            *to_remove,
+            reassemble=reassemble,
+            recurse=recurse,
+        )
+        for mobject in removed:
+            self._unplace_child(mobject)
         return self
 
     def shift(self, vector: np.ndarray) -> Zone:
@@ -194,12 +228,13 @@ class Subzone(Zone):
             ancestor = ancestor.parent
         return total
 
-    def add(self, *mobjects: Mobject) -> Subzone:
-        inverse_scale = 1.0 / self._total_scale()
-        for mobject in mobjects:
-            mobject.scale(inverse_scale, about_point=ORIGIN)
-        super().add(*mobjects)
-        return self
+    def _place_child(self, mobject: Mobject) -> None:
+        mobject.scale(1.0 / self._total_scale(), about_point=ORIGIN)
+        super()._place_child(mobject)
+
+    def _unplace_child(self, mobject: Mobject) -> None:
+        super()._unplace_child(mobject)
+        mobject.scale(self._total_scale(), about_point=ORIGIN)
 
 
 def _normalize_direction(direction: np.ndarray) -> np.ndarray:

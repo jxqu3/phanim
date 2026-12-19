@@ -70,6 +70,23 @@ class WindowRustTests(unittest.TestCase):
         result = window.pixel_coords_to_space_coords(10.0, 20.0)
         self.assertEqual(result.tolist(), [0.0, 0.0, 0.0])
 
+    def test_get_position_validates_config_string(self):
+        from types import SimpleNamespace
+
+        from phanimlib.window import Window
+
+        window = object.__new__(Window)
+        window._rust = SimpleNamespace(logical_size=lambda: (960, 540))
+        monitor = (100, 50, 1920, 1080)
+        self.assertEqual(window.get_position(monitor, "UL"), (100, 50))
+        self.assertEqual(window.get_position(monitor, "UR"), (1060, 50))
+        self.assertEqual(window.get_position(monitor, "DL"), (100, 590))
+        self.assertEqual(window.get_position(monitor, "OO"), (580, 320))
+        for position_string in ("", "U", "URR", "XX", "UX", "U1", None):
+            with self.subTest(position_string=position_string):
+                with self.assertRaises(ValueError):
+                    window.get_position(monitor, position_string)
+
     def test_surface_format_selection_prefers_non_srgb(self):
         fn = self._phanim.window_select_surface_format
         self.assertEqual(

@@ -681,18 +681,18 @@ class SceneTimeline:
         if self.frames:
             self.seek_frame(len(self.frames) - 1)
 
-    def seek_fraction(self, fraction: float) -> None:
+    def seek_fraction(self, fraction: float, sync_audio: bool = True) -> None:
         if not self.frames:
             return
         clamped = float(np.clip(fraction, 0.0, 1.0))
         if clamped <= 0.0:
-            self.seek_frame(0)
+            self.seek_frame(0, sync_audio=sync_audio)
             return
         if clamped >= 1.0:
-            self.seek_to_end()
+            self.seek_frame(len(self.frames) - 1, sync_audio=sync_audio)
             return
         target_time = self.start_time + clamped * self.duration
-        self.seek(target_time)
+        self.seek(target_time, sync_audio=sync_audio)
 
     def seek(
         self,
@@ -916,19 +916,28 @@ class SceneTimeline:
         elif self.overlay.hit_track(fixed_point):
             self.pause()
             self.is_scrubbing = True
-            self.seek_fraction(self.overlay.track_fraction_for_x(float(fixed_point[0])))
+            self.seek_fraction(
+                self.overlay.track_fraction_for_x(float(fixed_point[0])),
+                sync_audio=False,
+            )
         return True
 
     def handle_mouse_drag(self, fixed_point: np.ndarray) -> bool:
         if not self.capturing_pointer:
             return False
         if self.is_scrubbing:
-            self.seek_fraction(self.overlay.track_fraction_for_x(float(fixed_point[0])))
+            self.seek_fraction(
+                self.overlay.track_fraction_for_x(float(fixed_point[0])),
+                sync_audio=False,
+            )
         return True
 
     def handle_mouse_release(self) -> bool:
         if not self.capturing_pointer and not self.is_scrubbing:
             return False
+        was_scrubbing = self.is_scrubbing
         self.is_scrubbing = False
         self.capturing_pointer = False
+        if was_scrubbing:
+            self._sync_audio(playing=False)
         return True

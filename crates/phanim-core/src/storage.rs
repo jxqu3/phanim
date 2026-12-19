@@ -326,7 +326,7 @@ impl MobjectStore {
         let old_bytes = old.bytes();
         let old_len = old_bytes.len().checked_div(itemsize).unwrap_or(0);
         let new_bytes = resize_bytes(old_bytes, old_len, itemsize, new_len, mode);
-        let (buffer_id, address) = self.alloc_buffer(new_len, Some(&new_bytes));
+        let (buffer_id, address) = self.alloc_buffer(0, Some(&new_bytes));
         let entry = self.entries.get_mut(&handle)?;
         let state = &mut entry.fields[field.index()];
         state.buffer_id = buffer_id;

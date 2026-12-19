@@ -42,6 +42,9 @@ pub struct ModuleSpec {
 pub struct MaterialDesc {
     pub key: String,
     pub verts_per_record: u32,
+    /// Overrides `verts_per_record * records` when one drawing's vertex count is not
+    /// derived that way, such as a quad expanded from four corner records.
+    pub vertices: Option<u32>,
     pub record_size: u32,
     pub uniform_size: u32,
     pub data_layout_json: String,
@@ -52,6 +55,13 @@ pub struct MaterialDesc {
     pub merges: bool,
     pub records_between: u32,
     pub modules: Vec<ModuleSpec>,
+}
+
+impl MaterialDesc {
+    pub fn vertex_count(&self, records: u32) -> u32 {
+        self.vertices
+            .unwrap_or_else(|| self.verts_per_record * records)
+    }
 }
 
 pub struct Material {
@@ -190,6 +200,36 @@ impl Material {
         let u = f32::from_le_bytes(uniforms[offset..offset + 4].try_into().unwrap());
         let v = f32::from_le_bytes(uniforms[offset + 4..offset + 8].try_into().unwrap());
         (u as usize, v as usize)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn desc(verts_per_record: u32, vertices: Option<u32>) -> MaterialDesc {
+        MaterialDesc {
+            key: "test".to_string(),
+            verts_per_record,
+            vertices,
+            record_size: 0,
+            uniform_size: 0,
+            data_layout_json: "{}".to_string(),
+            uniform_layout_json: "{}".to_string(),
+            texture_names: Vec::new(),
+            texture_kinds: Vec::new(),
+            kind: DrawingKind::Generic,
+            merges: false,
+            records_between: 0,
+            modules: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn vertex_count_uses_override_when_given() {
+        let records = 4;
+        assert_eq!(desc(6, None).vertex_count(records), 24);
+        assert_eq!(desc(6, Some(6)).vertex_count(records), 6);
     }
 }
 

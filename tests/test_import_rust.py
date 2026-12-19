@@ -167,6 +167,18 @@ class ImportKernelTests(unittest.TestCase):
             np.testing.assert_allclose(a.get_points(), b.get_points(), atol=1e-5)
             np.testing.assert_allclose(a.get_center(), b.get_center(), atol=1e-5)
 
+    def test_number_character_cache_and_unhashable_config(self):
+        from phanimlib.mobject.numbers import char_to_cached_mob
+
+        first = char_to_cached_mob("1", font_size=24, weight="BOLD")
+        second = char_to_cached_mob("1", weight="BOLD", font_size=24)
+        self.assertIs(first, second)
+        with self.assertRaisesRegex(
+            TypeError,
+            r"text_config\['t2c'\] must be hashable, got dict",
+        ):
+            char_to_cached_mob("1", t2c={"1": "red"})
+
     def test_latex_differential_and_error(self):
         if not HAS_LATEX:
             self.skipTest("latex or dvisvgm not found")

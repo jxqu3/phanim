@@ -45,15 +45,6 @@ class _RustBufferOwner:
             pass
 
 
-def _views(address: int, nbytes: int, dtype: np.dtype):
-    owner = _RustBufferOwner(0, address, nbytes)
-    raw = np.ctypeslib.as_array(owner.buf)[:nbytes]
-    owner.buffer_id = 0  # set by caller after construction
-    array_view = raw.view(dtype)
-    floats_view = raw.view(np.float32)
-    return owner, raw, array_view, floats_view
-
-
 def _install_views(
     target,
     *,
