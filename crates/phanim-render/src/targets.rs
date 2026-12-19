@@ -1,5 +1,7 @@
 //! Render target and attachment management.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use wgpu::{
     Device, Extent3d, Texture, TextureDescriptor, TextureDimension, TextureFormat, TextureUsages,
     TextureView, TextureViewDescriptor,
@@ -7,7 +9,10 @@ use wgpu::{
 
 use crate::pipeline::{COLOR_FORMAT, DEPTH_STENCIL_FORMAT};
 
+static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
+
 pub struct RenderTargets {
+    pub generation: u64,
     pub width: u32,
     pub height: u32,
     pub samples: u32,
@@ -106,6 +111,7 @@ impl RenderTargets {
         });
         let depth_view = view(device, &depth_texture);
         Self {
+            generation: NEXT_GENERATION.fetch_add(1, Ordering::Relaxed),
             width,
             height,
             samples,

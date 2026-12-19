@@ -190,23 +190,11 @@ A pass over the Rust crates (`crates/phanim-*`), the Python engine bridge
 **Fix:** Check the `(data_version, camera)` cache (and cache `is_opaque` per `data_version`) before scanning or sorting; borrow `&state.data`/`&state.uniforms` without cloning; precompute `distances: Vec<f32>` before sorting.
 **Complexity:** S. | **Severity:** 7/10. **Status:** fixed — `order_surface` caches opacity per `data_version`, checks the `(data_version, camera)` cache before any scan, and sorts over precomputed squared distances; `render_frame` passes `&state.data` and `&state.uniforms` without cloning.
 
-#### P-10 — O(N²) linear scans over `frame.draws` during run grouping and upload
-**Files:** `crates/phanim-render/src/renderer.rs` (`render_frame`, `can_follow`)
-**Problem:** `can_follow` performs two `frame.draws.iter().find(|input| input.id == ...)` linear scans for every adjacent pair in `order`, and the run-upload loop performs another `frame.draws.iter().find(...)` for every run leader.
-**Fix:** Index `frame.draws` directly via `order[index]` for O(1) lookup.
-**Complexity:** S. | **Severity:** 7/10. **Status:** fixed in FieldLines plan Phase D.
-
-#### P-11 — Per-frame `matching_claims()` scan and global `self.rebinds` bind-group churn
-**Files:** `crates/phanim-render/src/renderer.rs` (`render_frame`); `crates/phanim-render/src/shared_buffer.rs` (`matching_claims`)
-**Problem:** Even when no uniform changed (`regroup == false`), `render_frame` calls `SharedBuffer::matching_claims()` for every uniform size every frame, byte-comparing all adjacent uniform blocks. Furthermore, `texture_signature` includes `Renderer::rebinds`, so any rebind or growth in any unrelated `SharedBuffer` invalidates and recreates the `BindGroup`s of all textured drawings and invalidates `RenderBundle`s.
-**Fix:** Only compute `matching_claims()` when `regroup` is true, and track a per-`SharedBuffer` generation counter instead of global `self.rebinds` in `texture_signature`.
-**Complexity:** M. | **Severity:** 7/10. **Status:** fixed in FieldLines plan Phase D (matching is also needed when a new draw appears).
-
 #### P-12 — Custom post-processing shader reads disk and runs Naga validation every frame
 **Files:** `crates/phanim-render/src/postprocess.rs` (`PostProcessCache::custom_pipeline`, `record`)
 **Problem:** Every frame an `EffectDesc::Shader` is active, `custom_pipeline` reads `postprocess/shader_postprocess.wgsl` from disk, performs string replacement, and runs full `naga` WGSL parsing and validation *before* checking `self.custom_pipelines.get(&source)`. `record` also allocates new `BindGroup`s for every bloom and post-process pass every frame.
 **Fix:** Cache the template shader at `PostProcessCache::new`, check `custom_pipelines` before `validate_wgsl`, and cache per-pass `BindGroup`s keyed on target view generation.
-**Complexity:** S. | **Severity:** 7/10.
+**Complexity:** S. | **Severity:** 7/10. **Status:** fixed — `PostProcessCache::new` caches the custom post-process template, `custom_pipeline` checks `custom_pipelines` before `validate_wgsl`, `RenderTargets` carries a generation counter, and each post-process pass reuses its cached bind groups until the target generation or bloom slot generation changes.
 
 #### P-13 — Video/animated textures recreate GPU `Texture` and `TextureView` every frame
 **Files:** `crates/phanim-render/src/resources.rs` (`ResourceStore::upload_texture`)

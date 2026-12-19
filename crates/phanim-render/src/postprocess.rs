@@ -4,13 +4,14 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use wgpu::{
-    AddressMode, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
-    BindGroupLayoutEntry, BindingResource, BindingType, Buffer, BufferBinding, BufferDescriptor,
-    BufferUsages, Color, CommandEncoder, Device, Extent3d, FilterMode, LoadOp, MipmapFilterMode,
-    Operations, PipelineLayout, PipelineLayoutDescriptor, Queue, RenderPassColorAttachment,
-    RenderPassDescriptor, RenderPipeline, Sampler, SamplerBindingType, SamplerDescriptor,
-    ShaderModuleDescriptor, ShaderSource, ShaderStages, StoreOp, Texture, TextureDescriptor,
-    TextureDimension, TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor,
+    AddressMode, BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout,
+    BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingResource, BindingType, Buffer,
+    BufferBinding, BufferDescriptor, BufferUsages, Color, CommandEncoder, Device, Extent3d,
+    FilterMode, LoadOp, MipmapFilterMode, Operations, PipelineLayout, PipelineLayoutDescriptor,
+    Queue, RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline, Sampler,
+    SamplerBindingType, SamplerDescriptor, ShaderModuleDescriptor, ShaderSource, ShaderStages,
+    StoreOp, Texture, TextureDescriptor, TextureDimension, TextureSampleType, TextureUsages,
+    TextureView, TextureViewDescriptor,
 };
 
 use crate::pipeline::{COLOR_FORMAT, build_postprocess_pipeline};
@@ -33,6 +34,7 @@ pub enum EffectDesc {
 }
 
 struct BloomSlot {
+    generation: u64,
     resolution_scale: u32,
     width: u32,
     height: u32,
@@ -48,6 +50,34 @@ struct PassResources {
     composite_params: Buffer,
 }
 
+struct BloomBindGroups {
+    bright: BindGroup,
+    blur: BindGroup,
+    composite: BindGroup,
+}
+
+/// Bind groups for one effect index. They stay valid while the target views
+/// and the bloom slot views keep the same generation.
+struct PassBindGroups {
+    shader_generation: u64,
+    bloom_target_generation: u64,
+    bloom_slot_generation: u64,
+    bloom: Option<BloomBindGroups>,
+    shader: Option<BindGroup>,
+}
+
+impl PassBindGroups {
+    fn new() -> Self {
+        Self {
+            shader_generation: 0,
+            bloom_target_generation: 0,
+            bloom_slot_generation: 0,
+            bloom: None,
+            shader: None,
+        }
+    }
+}
+
 pub struct PostProcessCache {
     single_layout: BindGroupLayout,
     composite_layout: BindGroupLayout,
@@ -56,9 +86,12 @@ pub struct PostProcessCache {
     bright_pipeline: RenderPipeline,
     blur_pipeline: RenderPipeline,
     composite_pipeline: RenderPipeline,
+    custom_template: String,
     custom_pipelines: HashMap<String, RenderPipeline>,
     bloom_slots: Vec<Option<BloomSlot>>,
+    next_bloom_generation: u64,
     pass_resources: Vec<PassResources>,
+    pass_bind_groups: Vec<PassBindGroups>,
 }
 
 fn uniform_buffer(device: &Device, label: &str) -> Buffer {
@@ -75,6 +108,7 @@ impl PostProcessCache {
         let bright_source = read_shader_file("postprocess/bright.wgsl", shader_dir)?;
         let blur_source = read_shader_file("postprocess/blur.wgsl", shader_dir)?;
         let composite_source = read_shader_file("postprocess/composite.wgsl", shader_dir)?;
+        let custom_template = read_shader_file("postprocess/shader_postprocess.wgsl", shader_dir)?;
         for source in [&bright_source, &blur_source, &composite_source] {
             validate_wgsl(source)?;
         }
@@ -200,9 +234,12 @@ impl PostProcessCache {
             bright_pipeline,
             blur_pipeline,
             composite_pipeline,
+            custom_template,
             custom_pipelines: HashMap::new(),
             bloom_slots: Vec::new(),
+            next_bloom_generation: 0,
             pass_resources: Vec::new(),
+            pass_bind_groups: Vec::new(),
         })
     }
 
@@ -213,6 +250,7 @@ impl PostProcessCache {
                 blur_params: uniform_buffer(device, "phanim bloom blur params"),
                 composite_params: uniform_buffer(device, "phanim bloom composite params"),
             });
+            self.pass_bind_groups.push(PassBindGroups::new());
         }
     }
 
@@ -256,7 +294,9 @@ impl PostProcessCache {
             let blur_texture = make("phanim bloom blur");
             let bright_view = bright_texture.create_view(&TextureViewDescriptor::default());
             let blur_view = blur_texture.create_view(&TextureViewDescriptor::default());
+            self.next_bloom_generation += 1;
             let slot = BloomSlot {
+                generation: self.next_bloom_generation,
                 resolution_scale: scale,
                 width,
                 height,
@@ -277,16 +317,15 @@ impl PostProcessCache {
         device: &Device,
         wgsl_code: &str,
         helpers: &str,
-        shader_dir: &Path,
     ) -> Result<RenderPipeline, String> {
-        let template = read_shader_file("postprocess/shader_postprocess.wgsl", shader_dir)?;
-        let source = template
+        let source = self
+            .custom_template
             .replace("///// INSERT POSTPROCESS FUNCTIONS HERE /////", helpers)
             .replace("///// INSERT POSTPROCESS COLOR HERE /////", wgsl_code);
-        validate_wgsl(&source)?;
         if let Some(pipeline) = self.custom_pipelines.get(&source) {
             return Ok(pipeline.clone());
         }
+        validate_wgsl(&source)?;
         let module = device.create_shader_module(ShaderModuleDescriptor {
             label: Some("phanim postprocess shader"),
             source: ShaderSource::Wgsl(source.clone().into()),
@@ -307,7 +346,6 @@ impl PostProcessCache {
         encoder: &mut CommandEncoder,
         targets: &RenderTargets,
         effects: &[EffectDesc],
-        shader_dir: &Path,
     ) -> Result<(), String> {
         if effects.is_empty() {
             return Ok(());
@@ -341,11 +379,16 @@ impl PostProcessCache {
                     radius,
                     ..
                 } => {
-                    let slot = self.bloom_slots[index]
-                        .as_ref()
-                        .ok_or("bloom slot missing")?;
-                    let bright_view = slot.bright_view.clone();
-                    let blur_view = slot.blur_view.clone();
+                    let (slot_generation, bright_view, blur_view) = {
+                        let slot = self.bloom_slots[index]
+                            .as_ref()
+                            .ok_or("bloom slot missing")?;
+                        (
+                            slot.generation,
+                            slot.bright_view.clone(),
+                            slot.blur_view.clone(),
+                        )
+                    };
                     let resources = &self.pass_resources[index];
                     queue.write_buffer(
                         &resources.params_buffer,
@@ -362,76 +405,90 @@ impl PostProcessCache {
                         0,
                         bytemuck::cast_slice(&[*intensity, *radius, 0.0, 0.0]),
                     );
-                    let bright_bg = device.create_bind_group(&BindGroupDescriptor {
-                        label: Some("phanim bloom bright bg"),
-                        layout: &self.single_layout,
-                        entries: &[
-                            BindGroupEntry {
-                                binding: 0,
-                                resource: BindingResource::TextureView(&source_view),
-                            },
-                            BindGroupEntry {
-                                binding: 1,
-                                resource: BindingResource::Sampler(&self.sampler),
-                            },
-                            BindGroupEntry {
-                                binding: 2,
-                                resource: BindingResource::Buffer(BufferBinding {
-                                    buffer: &resources.params_buffer,
-                                    offset: 0,
-                                    size: None,
-                                }),
-                            },
-                        ],
-                    });
-                    let blur_bg = device.create_bind_group(&BindGroupDescriptor {
-                        label: Some("phanim bloom blur bg"),
-                        layout: &self.single_layout,
-                        entries: &[
-                            BindGroupEntry {
-                                binding: 0,
-                                resource: BindingResource::TextureView(&bright_view),
-                            },
-                            BindGroupEntry {
-                                binding: 1,
-                                resource: BindingResource::Sampler(&self.sampler),
-                            },
-                            BindGroupEntry {
-                                binding: 2,
-                                resource: BindingResource::Buffer(BufferBinding {
-                                    buffer: &resources.blur_params,
-                                    offset: 0,
-                                    size: None,
-                                }),
-                            },
-                        ],
-                    });
-                    let composite_bg = device.create_bind_group(&BindGroupDescriptor {
-                        label: Some("phanim bloom composite bg"),
-                        layout: &self.composite_layout,
-                        entries: &[
-                            BindGroupEntry {
-                                binding: 0,
-                                resource: BindingResource::TextureView(&source_view),
-                            },
-                            BindGroupEntry {
-                                binding: 1,
-                                resource: BindingResource::TextureView(&blur_view),
-                            },
-                            BindGroupEntry {
-                                binding: 2,
-                                resource: BindingResource::Sampler(&self.sampler),
-                            },
-                            BindGroupEntry {
-                                binding: 3,
-                                resource: BindingResource::Buffer(BufferBinding {
-                                    buffer: &resources.composite_params,
-                                    offset: 0,
-                                    size: None,
-                                }),
-                            },
-                        ],
-                    });
+                    let cache = &mut self.pass_bind_groups[index];
+                    if cache.bloom.is_none()
+                        || cache.bloom_target_generation != targets.generation
+                        || cache.bloom_slot_generation != slot_generation
+                    {
+                        let bright_bg = device.create_bind_group(&BindGroupDescriptor {
+                            label: Some("phanim bloom bright bg"),
+                            layout: &self.single_layout,
+                            entries: &[
+                                BindGroupEntry {
+                                    binding: 0,
+                                    resource: BindingResource::TextureView(&source_view),
+                                },
+                                BindGroupEntry {
+                                    binding: 1,
+                                    resource: BindingResource::Sampler(&self.sampler),
+                                },
+                                BindGroupEntry {
+                                    binding: 2,
+                                    resource: BindingResource::Buffer(BufferBinding {
+                                        buffer: &resources.params_buffer,
+                                        offset: 0,
+                                        size: None,
+                                    }),
+                                },
+                            ],
+                        });
+                        let blur_bg = device.create_bind_group(&BindGroupDescriptor {
+                            label: Some("phanim bloom blur bg"),
+                            layout: &self.single_layout,
+                            entries: &[
+                                BindGroupEntry {
+                                    binding: 0,
+                                    resource: BindingResource::TextureView(&bright_view),
+                                },
+                                BindGroupEntry {
+                                    binding: 1,
+                                    resource: BindingResource::Sampler(&self.sampler),
+                                },
+                                BindGroupEntry {
+                                    binding: 2,
+                                    resource: BindingResource::Buffer(BufferBinding {
+                                        buffer: &resources.blur_params,
+                                        offset: 0,
+                                        size: None,
+                                    }),
+                                },
+                            ],
+                        });
+                        let composite_bg = device.create_bind_group(&BindGroupDescriptor {
+                            label: Some("phanim bloom composite bg"),
+                            layout: &self.composite_layout,
+                            entries: &[
+                                BindGroupEntry {
+                                    binding: 0,
+                                    resource: BindingResource::TextureView(&source_view),
+                                },
+                                BindGroupEntry {
+                                    binding: 1,
+                                    resource: BindingResource::TextureView(&blur_view),
+                                },
+                                BindGroupEntry {
+                                    binding: 2,
+                                    resource: BindingResource::Sampler(&self.sampler),
+                                },
+                                BindGroupEntry {
+                                    binding: 3,
+                                    resource: BindingResource::Buffer(BufferBinding {
+                                        buffer: &resources.composite_params,
+                                        offset: 0,
+                                        size: None,
+                                    }),
+                                },
+                            ],
+                        });
+                        cache.bloom = Some(BloomBindGroups {
+                            bright: bright_bg,
+                            blur: blur_bg,
+                            composite: composite_bg,
+                        });
+                        cache.bloom_target_generation = targets.generation;
+                        cache.bloom_slot_generation = slot_generation;
+                    }
+                    let bloom_bgs = cache.bloom.as_ref().unwrap();
                     let mut clear_pass =
                         |view: &TextureView, pipeline: &RenderPipeline, bg: &wgpu::BindGroup| {
                             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
@@ -454,41 +511,46 @@ impl PostProcessCache {
                             pass.set_bind_group(0, bg, &[]);
                             pass.draw(0..3, 0..1);
                         };
-                    clear_pass(&bright_view, &self.bright_pipeline, &bright_bg);
-                    clear_pass(&blur_view, &self.blur_pipeline, &blur_bg);
-                    clear_pass(&output_view, &self.composite_pipeline, &composite_bg);
+                    clear_pass(&bright_view, &self.bright_pipeline, &bloom_bgs.bright);
+                    clear_pass(&blur_view, &self.blur_pipeline, &bloom_bgs.blur);
+                    clear_pass(&output_view, &self.composite_pipeline, &bloom_bgs.composite);
                 }
                 EffectDesc::Shader {
                     wgsl_code,
                     helper_functions,
                     params,
                 } => {
-                    let pipeline =
-                        self.custom_pipeline(device, wgsl_code, helper_functions, shader_dir)?;
+                    let pipeline = self.custom_pipeline(device, wgsl_code, helper_functions)?;
                     let resources = &self.pass_resources[index];
                     queue.write_buffer(&resources.params_buffer, 0, bytemuck::cast_slice(params));
-                    let bind_group = device.create_bind_group(&BindGroupDescriptor {
-                        label: Some("phanim postprocess bg"),
-                        layout: &self.single_layout,
-                        entries: &[
-                            BindGroupEntry {
-                                binding: 0,
-                                resource: BindingResource::TextureView(&source_view),
-                            },
-                            BindGroupEntry {
-                                binding: 1,
-                                resource: BindingResource::Sampler(&self.sampler),
-                            },
-                            BindGroupEntry {
-                                binding: 2,
-                                resource: BindingResource::Buffer(BufferBinding {
-                                    buffer: &resources.params_buffer,
-                                    offset: 0,
-                                    size: None,
-                                }),
-                            },
-                        ],
-                    });
+                    let cache = &mut self.pass_bind_groups[index];
+                    if cache.shader.is_none() || cache.shader_generation != targets.generation {
+                        let bind_group = device.create_bind_group(&BindGroupDescriptor {
+                            label: Some("phanim postprocess bg"),
+                            layout: &self.single_layout,
+                            entries: &[
+                                BindGroupEntry {
+                                    binding: 0,
+                                    resource: BindingResource::TextureView(&source_view),
+                                },
+                                BindGroupEntry {
+                                    binding: 1,
+                                    resource: BindingResource::Sampler(&self.sampler),
+                                },
+                                BindGroupEntry {
+                                    binding: 2,
+                                    resource: BindingResource::Buffer(BufferBinding {
+                                        buffer: &resources.params_buffer,
+                                        offset: 0,
+                                        size: None,
+                                    }),
+                                },
+                            ],
+                        });
+                        cache.shader = Some(bind_group);
+                        cache.shader_generation = targets.generation;
+                    }
+                    let bind_group = cache.shader.as_ref().unwrap();
                     let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                         label: Some("phanim postprocess"),
                         color_attachments: &[Some(RenderPassColorAttachment {
@@ -506,7 +568,7 @@ impl PostProcessCache {
                         multiview_mask: None,
                     });
                     pass.set_pipeline(&pipeline);
-                    pass.set_bind_group(0, &bind_group, &[]);
+                    pass.set_bind_group(0, bind_group, &[]);
                     pass.draw(0..3, 0..1);
                 }
             }

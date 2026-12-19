@@ -968,7 +968,6 @@ impl Renderer {
                 &mut encoder,
                 &self.targets,
                 &frame.effects,
-                &self.shader_dir,
             )?;
         }
         self.queue.submit([encoder.finish()]);
