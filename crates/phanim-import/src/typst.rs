@@ -63,6 +63,11 @@ impl LruCache {
 static DOCUMENT_CACHE: LazyLock<Mutex<LruCache>> = LazyLock::new(|| Mutex::new(LruCache::new(256)));
 
 static FONTS: OnceLock<FontStore> = OnceLock::new();
+static LIBRARY: OnceLock<LazyHash<Library>> = OnceLock::new();
+
+fn library() -> &'static LazyHash<Library> {
+    LIBRARY.get_or_init(|| LazyHash::new(Library::default()))
+}
 
 fn fonts() -> &'static FontStore {
     FONTS.get_or_init(|| {
@@ -86,7 +91,7 @@ impl TypstWorld {
         let main = FileId::new(RootedPath::new(VirtualRoot::Project, vpath));
         let source = Source::new(main, source_text);
         Ok(Self {
-            library: LazyHash::new(Library::default()),
+            library: library().clone(),
             source,
             main,
         })

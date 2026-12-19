@@ -42,6 +42,7 @@ pub struct SnapshotStore {
     blobs: Vec<Option<Arc<Vec<u8>>>>,
     hashes: Vec<u64>,
     refs: Vec<usize>,
+    free_ids: Vec<usize>,
     by_hash: HashMap<u64, Vec<usize>>,
     snapshots: HashMap<u64, Vec<usize>>,
     next_snapshot: u64,
@@ -71,7 +72,7 @@ impl SnapshotStore {
                 }
             }
         }
-        let id = if let Some(free) = self.blobs.iter().position(|slot| slot.is_none()) {
+        let id = if let Some(free) = self.free_ids.pop() {
             free
         } else {
             self.blobs.push(None);
@@ -117,8 +118,19 @@ impl SnapshotStore {
             if self.refs[id] > 0 {
                 self.refs[id] -= 1;
             }
-            if self.refs[id] == 0 {
+            if self.refs[id] == 0 && self.blobs[id].is_some() {
                 self.blobs[id] = None;
+                let hash = self.hashes[id];
+                let remove_bucket = if let Some(candidates) = self.by_hash.get_mut(&hash) {
+                    candidates.retain(|&candidate| candidate != id);
+                    candidates.is_empty()
+                } else {
+                    false
+                };
+                if remove_bucket {
+                    self.by_hash.remove(&hash);
+                }
+                self.free_ids.push(id);
             }
         }
         true
@@ -205,6 +217,42 @@ mod tests {
         assert!(store.blob(second.blob_ids[0]).is_none());
         assert!(!store.release_snapshot(second.snapshot_id));
         assert_eq!(store.stats().live_bytes, 0);
+    }
+
+    #[test]
+    fn reuses_free_ids_and_clears_stale_hash_entries() {
+        let mut store = SnapshotStore::new();
+        let first = store.create_snapshot(&[b"aaa"]);
+        let id = first.blob_ids[0];
+        assert!(store.release_snapshot(first.snapshot_id));
+        assert_eq!(store.free_ids, vec![id]);
+        assert!(store.by_hash.is_empty());
+
+        let second = store.create_snapshot(&[b"bbb"]);
+        assert_eq!(second.blob_ids, vec![id]);
+        assert!(!second.reused[0]);
+        assert!(store.free_ids.is_empty());
+        assert_eq!(store.blobs.len(), 1);
+        assert_eq!(store.by_hash.get(&hash_bytes(b"bbb")), Some(&vec![id]));
+        assert!(!store.by_hash.contains_key(&hash_bytes(b"aaa")));
+    }
+
+    #[test]
+    fn keeps_shared_blob_hashed_until_last_reference_is_released() {
+        let mut store = SnapshotStore::new();
+        let first = store.create_snapshot(&[b"shared"]);
+        let second = store.create_snapshot(&[b"shared"]);
+        let id = first.blob_ids[0];
+        assert_eq!(second.blob_ids[0], id);
+        assert!(store.release_snapshot(first.snapshot_id));
+        assert!(store.blob(id).is_some());
+        assert!(store.free_ids.is_empty());
+        assert_eq!(store.by_hash.get(&hash_bytes(b"shared")), Some(&vec![id]));
+
+        assert!(store.release_snapshot(second.snapshot_id));
+        assert!(store.blob(id).is_none());
+        assert_eq!(store.free_ids, vec![id]);
+        assert!(store.by_hash.is_empty());
     }
 
     #[test]

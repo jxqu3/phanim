@@ -178,30 +178,6 @@ A pass over the Rust crates (`crates/phanim-*`), the Python engine bridge
 
 ### 6.2 Performance bottlenecks
 
-#### P-08 — `_TreeProxy` bypasses incremental Rust link APIs and triggers O(N²) link refreshes
-**Files:** `phanimlib/_engine/storage.py` (`_TreeProxy._assign`, `append`, `extend`, `insert`, `remove`, `pop`); `crates/phanim-core/src/storage.rs` (`set_children`, `release_handle`)
-**Problem:** Although `phanim-core` and `phanim-python` expose `storage_append_child`, `storage_insert_child`, and `storage_remove_child_at`, `_TreeProxy` never calls them. Every `append`/`insert`/`remove` materializes the full child list (`_objects()`), sends all IDs to `storage_set_children` (which diffs `old` vs `children` in O(N²)), and calls `refresh_links` on the parent and every child in `ids`. Adding N mobjects one by one is O(N²)–O(N³). Additionally, `MobjectStore::release_handle` scans every live `Entry` in `self.entries` instead of visiting only the removed handle's `children` and `parents`.
-**Fix:** Wire `_TreeProxy` single-item mutations to the incremental Rust functions and refresh only the affected child; in `MobjectStore::release_handle`, iterate only `removed.children` and `removed.parents`.
-**Complexity:** M. | **Severity:** 8/10. **Status:** fixed — `_TreeProxy` single-item mutations use the incremental Rust link calls and refresh only the changed neighbor, membership checks use the proxy refs, and `release_handle` visits only the removed handle's direct links.
-
-#### P-09 — Full `state.data` and `state.uniforms` cloned per `Surface` per frame
-**Files:** `crates/phanim-render/src/renderer.rs` (`render_frame`); `crates/phanim-render/src/surface.rs` (`order_surface`)
-**Problem:** Every frame, for every `DrawingKind::Surface`, `render_frame` clones `state.uniforms` and `state.data` `Vec<u8>` before calling `order_surface`, even when neither `data_version` nor `camera` changed. Inside `order_surface`, `material.is_opaque` scans all vertex alphas before checking the `(data_version, camera)` cache, and `order_indices.sort_by` recomputes `distance(a)` and `distance(b)` on every comparison instead of precomputing distances once.
-**Fix:** Check the `(data_version, camera)` cache (and cache `is_opaque` per `data_version`) before scanning or sorting; borrow `&state.data`/`&state.uniforms` without cloning; precompute `distances: Vec<f32>` before sorting.
-**Complexity:** S. | **Severity:** 7/10. **Status:** fixed — `order_surface` caches opacity per `data_version`, checks the `(data_version, camera)` cache before any scan, and sorts over precomputed squared distances; `render_frame` passes `&state.data` and `&state.uniforms` without cloning.
-
-#### P-12 — Custom post-processing shader reads disk and runs Naga validation every frame
-**Files:** `crates/phanim-render/src/postprocess.rs` (`PostProcessCache::custom_pipeline`, `record`)
-**Problem:** Every frame an `EffectDesc::Shader` is active, `custom_pipeline` reads `postprocess/shader_postprocess.wgsl` from disk, performs string replacement, and runs full `naga` WGSL parsing and validation *before* checking `self.custom_pipelines.get(&source)`. `record` also allocates new `BindGroup`s for every bloom and post-process pass every frame.
-**Fix:** Cache the template shader at `PostProcessCache::new`, check `custom_pipelines` before `validate_wgsl`, and cache per-pass `BindGroup`s keyed on target view generation.
-**Complexity:** S. | **Severity:** 7/10. **Status:** fixed — `PostProcessCache::new` caches the custom post-process template, `custom_pipeline` checks `custom_pipelines` before `validate_wgsl`, `RenderTargets` carries a generation counter, and each post-process pass reuses its cached bind groups until the target generation or bloom slot generation changes.
-
-#### P-13 — Video/animated textures recreate GPU `Texture` and `TextureView` every frame
-**Files:** `crates/phanim-render/src/resources.rs` (`ResourceStore::upload_texture`)
-**Problem:** `replace` is true whenever `tex.version != upload.version`. For `VideoMobject` or animated `LayeredPixels` whose dimensions and format stay identical across frames, `upload_texture` destroys and reallocates the GPU `Texture` and `TextureView` on every frame instead of updating in place with `queue.write_texture`.
-**Fix:** Only recreate the `Texture` when `kind`, `width`, `height`, or `layers` changes; when only `version` changes, update `tex.version` and write pixels into the existing texture.
-**Complexity:** S. | **Severity:** 6/10. **Status:** fixed — `upload_texture` recreates the texture and view only when kind, width, height or layers change; a new version for the same shape updates `version` and writes pixels into the existing texture. Pixels are written when the texture is new, the version changed, or it has no pixels yet.
-
 #### P-14 — Preview presentation performs a full GPU→CPU→GPU roundtrip across two `wgpu::Device`s
 **Files:** `crates/phanim-render/src/readback.rs` (`read_output_rgba`); `crates/phanim-window/src/presenter.rs` (`WgpuPresenter`); `phanimlib/camera/camera.py` (`_present_rust_frame`)
 **Problem:** `phanim-render` and `phanim-window` each create their own `wgpu::Instance`/`Adapter`/`Device`. Every preview frame blocks on `read_output_rgba` (`device.poll(wait_indefinitely)` with a freshly allocated staging buffer), copies RGBA bytes to Python, copies them again over an `mpsc::channel` to the window thread, and re-uploads them to the window's separate GPU device (`queue.write_texture` + new `BindGroup` per frame).
@@ -212,13 +188,13 @@ A pass over the Rust crates (`crates/phanim-*`), the Python engine bridge
 **Files:** `crates/phanim-core/src/snapshot.rs` (`SnapshotStore::intern`, `release_snapshot`)
 **Problem:** `intern` searches for free blob slots with `self.blobs.iter().position(|slot| slot.is_none())`, which is O(total blobs) per allocation. `release_snapshot` clears `self.blobs[id] = None` when `refs[id] == 0` but never removes `id` from `self.by_hash[self.hashes[id]]`, leaving stale and reused IDs in `by_hash` buckets.
 **Fix:** Maintain a `free_ids: Vec<usize>` stack and remove `id` from `self.by_hash` when its refcount reaches 0.
-**Complexity:** S. | **Severity:** 5/10.
+**Complexity:** S. | **Severity:** 5/10. **Status:** fixed — `SnapshotStore` maintains a `free_ids` stack for reusing blob slots and removes a released blob ID from its `by_hash` bucket when its reference count reaches zero.
 
 #### P-16 — Typst `Library::default()` rebuilt on every cache miss
 **Files:** `crates/phanim-import/src/typst.rs` (`TypstWorld::new`)
 **Problem:** Every uncached Typst compilation constructs a fresh `LazyHash::new(Library::default())`, rebuilding the entire Typst standard library.
 **Fix:** Cache a `static LIBRARY: OnceLock<LazyHash<Library>>` (like `FONTS`) and clone it into `TypstWorld`.
-**Complexity:** S. | **Severity:** 4/10.
+**Complexity:** S. | **Severity:** 4/10. **Status:** fixed — a static `OnceLock<LazyHash<Library>>` is initialized once and cloned into each `TypstWorld` instead of rebuilding `Library::default()` on every cache miss.
 
 ---
 
