@@ -89,8 +89,8 @@ class PlaneFractal(Mobject):
 
     def match_plane(self, plane: CoordinateSystem) -> Self:
         """Covers the plane, and reads a pixel's place on screen as a place on it"""
-        self.set_scale_factor(plane.get_x_unit_size())
-        self.set_offset(plane.n2p(0))
+        self.set_scale_factor(plane.get_axis(0).get_unit_size())
+        self.set_offset(plane.c2p(0, 0))
         self.replace(plane, stretch=True)
         return self
 

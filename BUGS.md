@@ -178,12 +178,6 @@ based.
 **Fix:** keep a bounded trail and re-smooth only the tail, or record anchors at a fixed stride.
 **Size:** M. | **Severity:** 4/10.
 
-#### P-22 — Per-draw `MaterialDesc` and data clones in the frame hot path
-**Files:** `crates/phanim-render/src/renderer.rs:508`, `:740`, `:766`
-**Problem:** Every drawing, every frame, clones the whole `MaterialDesc` (key, both layout JSON strings, texture names/kinds, every `ModuleSpec` with its replacement strings) just to read three scalars. Separately, `state.data.clone()` copies the entire vertex buffer whenever a draw changed or moved, which is every frame for animated mobjects.
-**Fix:** read the needed scalars from the material instead of cloning the descriptor, and `std::mem::take` the data for the `put` call, restoring it afterwards.
-**Size:** S. | **Severity:** 3/10.
-
 #### P-23 — The SVG/path caches grow without bound and survive reload
 **Files:** `phanimlib/mobject/svg/svg_mobject.py:34-36`, `:46-53`, `:160-165`, `:341-351`
 **Problem:** `SVG_HASH_TO_MOB_MAP`, `PATH_TO_POINTS` and `RAW_PATH_TO_POINTS` are module dicts that are only ever inserted into; nothing in the package evicts or clears them. Each distinct text/SVG string keeps a full copied mobject tree alive for the process lifetime, and hot reload does not clear them with the other caches.
@@ -216,50 +210,4 @@ based.
 **Fix:** reject non-affine systems clearly in `__init__` and delete the unreachable path, or implement a real fallback.
 **Size:** M. | **Severity:** 3/10.
 
-#### S-18 — `PlaneFractal` is typed for `CoordinateSystem` but only works with `ComplexPlane`
-**Files:** `phanimlib/mobject/fractals.py:81-95`; `phanimlib/mobject/coordinate_systems.py:714-718`
-**Problem:** `__init__`/`match_plane` accept a `CoordinateSystem`, but `match_plane` calls `plane.get_x_unit_size()` (NumberPlane only) and `plane.n2p(0)` (NumberLine/ComplexPlane only). `MandelbrotFractal(Axes())` raises `AttributeError`, and so does a plain `NumberPlane`.
-**Fix:** use `plane.get_axis(0).get_unit_size()` and `plane.c2p(0, 0)`, or narrow and validate the parameter type.
-**Size:** S. | **Severity:** 3/10.
 
-#### S-19 — Style decorations can never be removed once their style object is collected
-**Files:** `phanimlib/mobject/style.py:137-148`
-**Problem:** Decorations hold only a weak reference to their owning style, and `_remove_decorations` removes a child only when that weakref still resolves to the current style. A temporary style (`CartoonStyle(width=3).apply(square)`) dies immediately, and a later style with a different identity can never remove its outline/hatch, so decorations accumulate permanently.
-**Fix:** record the owner's identity on the decoration instead of relying on a live weakref, and have `_remove_decorations` drop decorations of the same style class whose recorded identity differs from the current one, plus any whose owner is gone; an explicit `detach()` covers the rest. A stable token alone only helps when the identities match, and a strong reference only keeps the old style alive.
-**Size:** S. | **Severity:** 3/10.
-
-#### S-20 — `boxes_are_disjoint`'s Rust sweep is unreachable from its only production caller
-**Files:** `phanimlib/utils/space_ops.py:603-623`; `phanimlib/mobject/types/vectorized_mobject.py:178-183`
-**Problem:** The fast path runs only when both arrays are exactly float64, but `draw_fills_together_if_disjoint` builds the boxes from `mob.get_points()`, which is float32. The Rust function never runs in production and the Python sweep always does.
-**Fix:** cast the box arrays to float64 at the call (cheap next to the sweep), or convert inside the guard.
-**Size:** S. | **Severity:** 3/10.
-
-#### S-21 — Python still has a second, already-drifted shader source assembler
-**Files:** `phanimlib/renderer/shader_source.py:35-58`, `:80-98`; counterpart `crates/phanim-render/src/shader.rs:121-162`
-**Problem:** Real assembly happens in Rust, but `get_shader_code` is kept as a public duplicate that omits the `replacements` step (style snippets, custom color code). `texture_binding_code` zips names with kinds and silently drops trailing names when kinds is shorter, while Rust defaults missing kinds to `"2d"`. Planet/star tests use the Python path, so they can pass while the render path differs.
-**Fix:** delegate the Python helper to the Rust builder, or mirror it exactly (apply replacements, per-index default kind).
-**Size:** S. | **Severity:** 3/10.
-
-#### S-22 — `VMobject` defines `rotate` twice; the first definition is dead
-**Files:** `phanimlib/mobject/types/vectorized_mobject.py:1157-1167`, `:1386-1413`
-**Problem:** Both definitions are in the same class body, so the later one silently replaces the earlier one. The first never runs, and readers see two different implementations of the same method.
-**Fix:** delete the first definition (or merge what it uniquely did into the second).
-**Size:** S. | **Severity:** 2/10.
-
-#### S-23 — `coordinate_systems` accepts options it never uses
-**Files:** `phanimlib/mobject/coordinate_systems.py:375`, `:412`, `:755-760`
-**Problem:** `show_signed_area` is declared and never read (negative rectangles are always recolored), and `skip_first` is threaded through `add_coordinate_labels` but ignored because the tick range is always sliced `[1:]`.
-**Fix:** honor both options or remove them.
-**Size:** S. | **Severity:** 2/10.
-
-#### S-25 — Legacy Python window-positioning math duplicates the Rust host and mixes units
-**Files:** `phanimlib/window.py:263-294`; `crates/phanim-window/src/math.rs:50-62`, `:92-105`
-**Problem:** Placement happens in the Rust host, which converts the work area to logical coordinates first. `window.py` keeps a second implementation fed a physical monitor rectangle and a logical window size; it is used only by `tests/test_window_rust.py`, so the copies can disagree on HiDPI displays.
-**Fix:** delete the Python helpers, or make them take an already-logical monitor area and keep Rust as the single implementation.
-**Size:** S. | **Severity:** 2/10.
-
-#### S-24 — Leftovers from the removed Python renderer still look live
-**Files:** `phanimlib/shaders/postprocess/vertex.wgsl:1-16`; `phanimlib/camera/camera.py:92-95`; `phanimlib/renderer/rust_backend.py:69-74`; `phanimlib/camera/camera_frame.py:110`
-**Problem:** `postprocess/vertex.wgsl` is referenced nowhere (each postprocess shader carries its own `vs_main`); `FrameStream.row`/`padded_row` are computed but unused (the Rust ring pads); `_resolved_families` and `_active_drawing_ids` are stored but never read; `get_view_matrix(refresh=False)` ignores `refresh`. Each reads as if it were wired in.
-**Fix:** delete the dead shader and fields, or wire them to a real consumer.
-**Size:** S. | **Severity:** 1/10.

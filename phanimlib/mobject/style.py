@@ -134,18 +134,48 @@ class StyleModifier(ABC):
                 applied.append(new_identity)
         self._applied_targets()[member] = new_identity
 
-    def _remove_decorations(self, mobject: VMobject) -> None:
-        owned = []
+    def _remove_decorations(self, mobject: VMobject, own_only: bool = False) -> None:
+        identity = self._identity()
+        removed = []
         for child in mobject.submobjects:
-            owner = getattr(child, "_style_modifier_ref", None)
-            if owner is not None and owner() is self:
-                owned.append(child)
-        if owned:
-            mobject.remove(*owned)
+            if not getattr(child, "_is_style_decoration", False):
+                continue
+            owner_ref = getattr(child, "_style_modifier_ref", None)
+            owner = owner_ref() if owner_ref is not None else None
+            recorded = getattr(child, "_style_modifier_identity", None)
+            if owner is self:
+                removed.append(child)
+            elif own_only:
+                continue
+            elif owner is None:
+                # The style which made it is gone, so nothing can ever claim it again.
+                removed.append(child)
+            elif recorded is not None and recorded[:2] == identity[:2]:
+                # Same style class: this style now owns the slot, so a decoration
+                # left by another identity of it (an old parameter set) goes.
+                removed.append(child)
+        if removed:
+            mobject.remove(*removed)
 
     def _mark_decoration(self, decoration: VMobject) -> None:
         decoration._is_style_decoration = True
         decoration._style_modifier_ref = weakref.ref(self)
+        decoration._style_modifier_identity = self._identity()
+
+    def detach(self, mobject: Mobject) -> Mobject:
+        """Remove this modifier's decorations and bookkeeping from ``mobject``."""
+        family = mobject.get_family()
+        targets = self.__dict__.get("_targets")
+        if targets is not None:
+            for member in family:
+                identity = targets.pop(member, None)
+                applied = getattr(member, "_applied_style_modifiers", None)
+                if identity is not None and applied is not None and identity in applied:
+                    applied.remove(identity)
+        for member in family:
+            if isinstance(member, VMobject):
+                self._remove_decorations(member, own_only=True)
+        return mobject
 
     def _refresh_targets(self) -> None:
         targets = self._iter_targets()

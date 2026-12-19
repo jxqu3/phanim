@@ -90,10 +90,6 @@ class FrameStream(object):
         # Settled here rather than read afresh, since whatever is being written was opened
         # expecting frames of one size
         self.width, self.height = camera.get_pixel_shape()
-        self.row = 4 * self.width
-        # A texture copy leaves each row a multiple of 256 bytes from the next, so rows come
-        # back with padding on the end of them unless the width happens to suit
-        self.padded_row = self.row + (-self.row % 256)
         self._rust_engine = camera._rust_renderer
         self._rust_ring = self._rust_engine.create_readback_ring(
             self.width, self.height, behind

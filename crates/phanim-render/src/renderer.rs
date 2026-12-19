@@ -504,11 +504,11 @@ impl Renderer {
         for &index in &order {
             let input = &frame.draws[index];
             let material_key = input.material_key;
-            let Some(material_desc) = self.materials.get(material_key).map(|m| m.desc.clone())
-            else {
+            let Some(material) = self.materials.get(material_key) else {
                 return Err(format!("material '{material_key}' is not registered"));
             };
-            let uniform_size = material_desc.uniform_size as usize;
+            let uniform_size = material.desc.uniform_size as usize;
+            let drawing_kind = material.desc.kind;
             if self
                 .draws
                 .get(&input.id)
@@ -550,7 +550,7 @@ impl Renderer {
                 if version_changed {
                     regroup = true;
                 }
-                if material_desc.kind == DrawingKind::Surface {
+                if drawing_kind == DrawingKind::Surface {
                     let camera = camera_position(&self.frame_uniforms);
                     let material = self.materials.get(material_key).unwrap();
                     let (ordered, count) = order_surface(
@@ -570,7 +570,7 @@ impl Renderer {
                     state.order_count = count;
                 }
             }
-            if material_desc.kind == DrawingKind::Vector {
+            if drawing_kind == DrawingKind::Vector {
                 let state = self.draws.get_mut(&input.id).unwrap();
                 let changed = input.stroke_behind != state.stroke_behind
                     || input.fill_group != state.fill_group;
@@ -658,19 +658,15 @@ impl Renderer {
         for run in runs {
             let leader_id = ordered[run[0]];
             let leader_input = &frame.draws[order[run[0]]];
-            let Some(material_desc) = self
-                .materials
-                .get(leader_input.material_key)
-                .map(|m| m.desc.clone())
-            else {
+            let Some(material) = self.materials.get(leader_input.material_key) else {
                 return Err("leader material missing".to_string());
             };
-            let record_size = material_desc.record_size as usize;
+            let record_size = material.desc.record_size as usize;
+            let records_between = material.desc.records_between as usize;
             if record_size == 0 {
                 continue;
             }
             self.ensure_buffer(BufferKey::Data(record_size as u32))?;
-            let records_between = material_desc.records_between as usize;
             let sizes: Vec<usize> = run
                 .iter()
                 .map(|&member_index| {
@@ -702,12 +698,15 @@ impl Renderer {
                 let state = self.draws.get_mut(&leader_id).unwrap();
                 let moved = offset != state.data_offset || records != state.records;
                 if state.data_version != state.data_version_seen || moved {
-                    let data = state.data.clone();
+                    // Take the bytes for the upload instead of cloning the
+                    // whole vertex buffer, and put them back afterwards.
+                    let data = std::mem::take(&mut state.data);
                     let buffer = self
                         .shared_buffers
                         .get_mut(&BufferKey::Data(record_size as u32))
                         .unwrap();
                     buffer.put(offset, &data, 0, 0);
+                    state.data = data;
                 }
                 state.data_version_seen = state.data_version;
                 state.data_offset = offset;
@@ -728,12 +727,13 @@ impl Renderer {
                         || at != state.data_offset
                         || repeats != state.data_repeats
                     {
-                        let data = state.data.clone();
+                        let data = std::mem::take(&mut state.data);
                         let buffer = self
                             .shared_buffers
                             .get_mut(&BufferKey::Data(record_size as u32))
                             .unwrap();
                         buffer.put(at, &data, record_size, repeats);
+                        state.data = data;
                     }
                     state.data_version_seen = state.data_version;
                     state.data_offset = at;

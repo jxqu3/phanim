@@ -66,12 +66,10 @@ class RustEngineRenderer:
         self._infos: dict[int, _DrawingInfo] = {}
         self._resolved_cache: list[tuple[Mobject, type, int, bool]] | None = None
         self._resolved_tops: tuple[Any, ...] = ()
-        self._resolved_families: list[list[Any]] = []
         self._resolved_revision: int | None = None
         self._textures_sent: dict[str, tuple[int, int, int, int]] = {}
         self._image_cache: dict[str, tuple[int, int, np.ndarray]] = {}
         self.drawings: dict[Any, _DrawingInfo] = {}
-        self._active_drawing_ids: dict[str, int] = {}
 
     # -- lifecycle hooks -------------------------------------------------
 
@@ -296,11 +294,8 @@ class RustEngineRenderer:
         held = self._ids
         self._ids = {}
         resolved: list[tuple[Mobject, type, int, bool]] = []
-        families: list[list[Any]] = []
         for mobject in tops:
-            family = mobject.get_family()
-            families.append(family)
-            for mob in family:
+            for mob in mobject.get_family():
                 drawing_class = mob.drawing_class
                 uid = self._ids.get(mob, held.get(mob))
                 if uid is None:
@@ -310,7 +305,6 @@ class RustEngineRenderer:
                 resolved.append((mob, drawing_class, uid, drawing_class.draws(mob)))
         self._resolved_cache = resolved
         self._resolved_tops = tops
-        self._resolved_families = families
         self._resolved_revision = revision
         return resolved
 

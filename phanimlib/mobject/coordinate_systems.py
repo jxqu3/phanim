@@ -410,7 +410,7 @@ class CoordinateSystem(ABC):
             stroke_behind=stroke_background
         )
         for rect in result:
-            if not rect.positive:
+            if show_signed_area and not rect.positive:
                 rect.set_fill(negative_color)
         return result
 
@@ -758,8 +758,11 @@ class ComplexPlane(NumberPlane):
         self,
         skip_first: bool = True
     ) -> list[complex]:
-        x_numbers = self.get_x_axis().get_tick_range()[1:]
-        y_numbers = self.get_y_axis().get_tick_range()[1:]
+        x_numbers = self.get_x_axis().get_tick_range()
+        y_numbers = self.get_y_axis().get_tick_range()
+        if skip_first:
+            x_numbers = x_numbers[1:]
+            y_numbers = y_numbers[1:]
         y_numbers = [complex(0, y) for y in y_numbers if y != 0]
         return [*x_numbers, *y_numbers]
 

@@ -265,21 +265,25 @@ class Window(object):
         return None
 
     def get_monitor_area(self, monitor) -> tuple[int, int, int, int]:
-        """Where the monitor's usable area is and how big it is, in screen coordinates"""
+        """The monitor's usable area in logical screen coordinates, or a default one"""
         if monitor is None:
             return (0, 0, 1920, 1080)
-        return monitor
+        return tuple(monitor)
 
     def get_default_size(self, monitor, full_screen: bool) -> tuple[int, int]:
-        _, _, width, _ = self.get_monitor_area(monitor)
-        if not full_screen:
-            width //= 2
-        return (width, int(width / ASPECT_RATIO))
+        """The size to open at, worked out by the Rust host from the logical area"""
+        _, _, width, height = self.get_monitor_area(monitor)
+        from phanimlib import _phanim
+
+        return _phanim.window_default_size(width, height, full_screen, ASPECT_RATIO)
 
     def get_position(self, monitor, position_string: str) -> tuple[int, int]:
         """
         Which corner of the monitor to open in, named by a pair of characters as in UR for
         upper right or OO for the middle, see the window section of default_config.yml.
+
+        The area is in logical screen coordinates, as the Rust host keeps it, and the
+        placement itself is the host's own.
         """
         if not isinstance(position_string, str) or len(position_string) != 2:
             raise ValueError("position_string must have two characters")
@@ -287,10 +291,10 @@ class Window(object):
             raise ValueError(f"invalid position_string '{position_string}'")
         left, top, width, height = self.get_monitor_area(monitor)
         size = self._logical_size()
-        vertical, horizontal = position_string
-        return (
-            int(left + POSITION_STEPS[horizontal] * (width - size[0])),
-            int(top + POSITION_STEPS[vertical] * (height - size[1])),
+        from phanimlib import _phanim
+
+        return _phanim.window_position_from_string(
+            left, top, width, height, size[0], size[1], position_string
         )
 
     # Events, translated and handed to the scene

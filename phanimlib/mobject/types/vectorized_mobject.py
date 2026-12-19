@@ -174,11 +174,12 @@ class VMobject(Mobject):
             if mob.has_points() and mob.has_fill()
         ]
         # Each member's own points rather than its bounding box, which for one holding
-        # submobjects covers them too and would have it overlap its own children
+        # submobjects covers them too and would have it overlap its own children.
+        # Float64 so the Rust sweep, which only takes exactly that, is the one that runs.
         boxes = np.array([
             [points.min(0), points.max(0)]
             for points in (mob.get_points() for mob in filled)
-        ]).reshape((len(filled), 2, self.dim))
+        ], dtype=np.float64).reshape((len(filled), 2, self.dim))
         if boxes_are_disjoint(boxes[:, 0], boxes[:, 1]):
             return self.draw_fills_together(True)
         # Nothing to promise here, but one made about some smaller group, a string's
@@ -1160,18 +1161,6 @@ class VMobject(Mobject):
 
     def refresh_unit_normal(self) -> Self:
         self.needs_new_unit_normal = True
-        return self
-
-    def rotate(
-        self,
-        angle: float,
-        axis: Vect3 = OUT,
-        about_point: Vect3 | None = None,
-        **kwargs
-    ) -> Self:
-        super().rotate(angle, axis, about_point, **kwargs)
-        for mob in self.get_family():
-            mob.refresh_unit_normal()
         return self
 
     def ensure_positive_orientation(self, recurse=True) -> Self:

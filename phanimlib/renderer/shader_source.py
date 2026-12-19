@@ -38,6 +38,7 @@ def get_shader_code(
     uniform_dtype: np.dtype,
     texture_names: tuple[str, ...] = (),
     texture_kinds: tuple[str, ...] = (),
+    replacements: tuple[tuple[str, str], ...] = (),
 ) -> str | None:
     """
     Reads a shader from file, filling in what its source depends on about the mobject it will
@@ -50,12 +51,15 @@ def get_shader_code(
     code = read_shader_file(filename)
     if code is None:
         return None
-    return (
+    code = (
         code
         .replace("// DATA_LAYOUT", data_layout_code(data_dtype))
         .replace("// MOBJECT_UNIFORMS", uniform_block_code(uniform_dtype))
         .replace("// TEXTURES", texture_binding_code(texture_names, texture_kinds))
     )
+    for old, new in replacements:
+        code = code.replace(old, new)
+    return code
 
 
 def data_layout_code(dtype: np.dtype) -> str:
@@ -104,17 +108,19 @@ def texture_binding_code(
     How a shader declares the images its kind of mobject named, and the sampler they share,
     each from the binding it was actually put in and as whatever its kind says: one image, or
     a stack the shader picks from.
+
+    A kind left out is a 2d texture, as it is in the Rust builder.
     """
     if not texture_names:
         return ""
-    kinds = texture_kinds or ("2d",) * len(texture_names)
     lines = [f"@group({RESOURCE_GROUP}) @binding({SAMPLER_BINDING}) "
              f"var image_sampler: sampler;"]
-    lines += [
-        f"@group({RESOURCE_GROUP}) @binding({FIRST_TEXTURE_BINDING + index}) "
-        f"var {name}: {_texture_wgsl_type(kind)};"
-        for index, (name, kind) in enumerate(zip(texture_names, kinds))
-    ]
+    for index, name in enumerate(texture_names):
+        kind = texture_kinds[index] if index < len(texture_kinds) else "2d"
+        lines.append(
+            f"@group({RESOURCE_GROUP}) @binding({FIRST_TEXTURE_BINDING + index}) "
+            f"var {name}: {_texture_wgsl_type(kind)};"
+        )
     return "\n".join(lines)
 
 
