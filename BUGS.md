@@ -46,38 +46,6 @@ interpolate on playback; or store only the mobjects that an animation touched. E
 a change to how `record_frame` is called, not to `SceneState` itself.
 **Size:** L. | **Severity:** 6/10.
 
-
-### P-05 — Preview overlay rebuilds number mobjects ten times a second
-**File:** `phanimlib/scene/timeline.py`, `TimelineOverlay.update` with
-`DecimalNumber.set_value`
-**Problem:** `set_value` re-runs `set_submobjects_from_number` (copy or `become` per glyph,
-then `arrange`), and `_layout_time_labels` re-positions the labels, twice per tenth of a
-second, forever. The digit glyphs come from a cache, but the layout and copies do not.
-**Fix:** update the digits in place (only the ones that changed), and update at most four
-times a second; the label is 0.1 s resolution anyway.
-**Size:** S. | **Severity:** 4/10. **Status:** fixed — `DecimalNumber.set_value` updates only
-changed glyphs in place for equal-length strings and falls back to rebuilding on length
-changes; `TimelineOverlay` anchors the labels instead of relaying them out and throttles label
-refreshes to 0.25 s, while the playhead and ticks still update every frame.
-
-### P-07 — The timeline's transport HUD is drawn as ordinary mobjects every frame
-**File:** `phanimlib/scene/scene.py`, `draw_frame` and the overlay in
-`phanimlib/scene/timeline.py`
-**Problem:** the overlay's ten mobjects (backdrop, icons, bar, labels, ticks) join the
-draw list on every captured frame, so they go through resolve, material lookup and draw.
-`track_fill.set_points_as_corners` and `playhead.move_to` also rewrite points every frame.
-That is small per frame but it is constant work for something that changes only when the
-playhead moves.
-**Fix:** keep the HUD in its own small bundle, or update it only when the playhead moved
-by more than a pixel.
-**Size:** S. | **Severity:** 3/10.
-
-**Status:** fixed. The transport bar, FPS counter and debug panel are now an
-egui `InteractiveOverlay` inside `phanim-window` (see
-`crates/phanim-window/src/overlay/`). The Python HUD mobjects were deleted;
-the scene only pushes an `OverlayState` snapshot and handles `OverlayAction`s.
-The FPS counter is toggled with `F11`, the debug panel with `F12`.
-
 ---
 
 ## 3. Structure and design debt
