@@ -46,27 +46,6 @@ interpolate on playback; or store only the mobjects that an animation touched. E
 a change to how `record_frame` is called, not to `SceneState` itself.
 **Size:** L. | **Severity:** 6/10.
 
-### P-03 — Re-gathering runs scans the whole uniform buffer several times a frame
-**File:** `phanimlib/renderer/renderer.py`, `Renderer.compare_uniforms` / `group`;
-`phanimlib/renderer/shared_buffer.py`, `matching_claims`
-**Problem:** whenever any mobject's uniforms changed, the whole used part of each uniform
-buffer is reshaped and compared element by element, then every drawing is re-batched with
-`batch_by_comparison`. A pure movement or camera move does not trigger it, but a fade, a
-colour change, or any new mobject does, so most frames of a scene that is not only moving
-things pay a pass over the whole uniform buffer.
-**Fix:** answer the same question from the uniform versions already recorded per drawing
-(a run continues when the previous drawing's version did not change), which removes the
-buffer scan. Keep the scan as the fallback for the first frame.
-**Size:** M. | **Severity:** 0/10 (stale — `renderer.py`/`shared_buffer.py` removed in Phase 6; superseded by P-11).
-
-### P-04 — `Renderer.resolve` rebuilds the whole draw list every frame
-**File:** `phanimlib/renderer/renderer.py`, `resolve`
-**Problem:** every frame walks `get_family()` for every top-level mobject and rebuilds a
-dict and a list, with a `len(mob.data) == 0` check and a `draws()` call per member. For a
-text-heavy scene that is a few thousand Python calls per frame, before any drawing.
-**Fix:** cache the flattened list of drawing members on the scene's mobject version, and
-only re-walk when a mobject is added, removed, or replaced.
-**Size:** M. | **Severity:** 0/10 (stale — `renderer.py` removed in Phase 6; `rust_backend.py` caches on `storage_tree_revision`).
 
 ### P-05 — Preview overlay rebuilds number mobjects ten times a second
 **File:** `phanimlib/scene/timeline.py`, `TimelineOverlay.update` with
@@ -77,15 +56,6 @@ second, forever. The digit glyphs come from a cache, but the layout and copies d
 **Fix:** update the digits in place (only the ones that changed), and update at most four
 times a second; the label is 0.1 s resolution anyway.
 **Size:** S. | **Severity:** 4/10.
-
-### P-06 — Post-processing submits its own command encoder per pass
-**File:** `phanimlib/renderer/postprocess.py`, `Bloom.apply`,
-`ShaderPostProcessingEffect.apply`, `_render_pass`
-**Problem:** bloom is three separate encoders and three `queue.submit` calls, after the
-scene's own pass has already been submitted. Each submit is a chance for the driver to
-stall, and the same bind groups and pipelines could be recorded into the frame's encoder.
-**Fix:** let the camera hand effects one encoder for the whole frame.
-**Size:** M. | **Severity:** 0/10 (stale — `postprocess.py` GPU passes moved into Rust `PostProcessCache`).
 
 ### P-07 — The timeline's transport HUD is drawn as ordinary mobjects every frame
 **File:** `phanimlib/scene/scene.py`, `draw_frame` and the overlay in
@@ -154,16 +124,6 @@ object; no API change.
 ---
 
 ## 4. Portability and fragile assumptions
-
-### R-02 — The present path assumes a non-sRGB surface format
-**File:** `phanimlib/window.py`, `configure`
-**Problem:** the chosen format is `get_preferred_format(...)` with `-srgb` removed, which
-relies on the surface listing a plain format that matches. On a backend that offers only
-sRGB, the `removesuffix` does nothing and the frame gets gamma-encoded twice, washing it
-out.
-**Fix:** pick a format from `canvas.get_supported_formats(adapter)` explicitly, and
-document the choice next to the shader.
-**Size:** S. | **Severity:** 0/10 (stale — moved to `phanim-window` `select_surface_format`).
 
 ### R-03 — Texture kinds are string tags shared by name
 **Files:** `phanimlib/renderer/shader_source.py` (`TEXTURE_KINDS`),
