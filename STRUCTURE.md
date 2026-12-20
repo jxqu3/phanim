@@ -279,6 +279,7 @@ with the Python-side bind groups.
 | `tests/test_field_lines.py` | `FieldLines` integration, bounds, determinism, batching/draw-count, callback refresh and style checks. |
 | `tests/test_camera_keyframes.py` | Camera keyframe track: holds, interpolation, angle wrapping and unused channels. |
 | `tests/test_camera_follow.py` | `Scene.camera_follow`: approach animation, distance, following, stopping, and timeline restore. |
+| `tests/test_camera_frame.py` | `CameraFrame` orientation interpolation: shortest arc, uniform speed, no zero quaternion, and `animate.reorient`. |
 | `tests/test_implicit_surface.py` | `ImplicitSurface` Rust mesh extraction, winding, watertightness, level changes, empty fields, and mesh cache. |
 | `tests/test_planet.py`, `tests/test_star.py` | Planet and Star uniform animation and shader-state checks. |
 | `tests/test_typst.py` | Typst import, color, cache, height, and SVG importer parity checks. |

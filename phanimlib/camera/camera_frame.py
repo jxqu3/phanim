@@ -11,6 +11,7 @@ from phanimlib.constants import FRAME_SHAPE
 from phanimlib.constants import DOWN, LEFT, ORIGIN, OUT, RIGHT, UP
 from phanimlib.constants import PI
 from phanimlib.mobject.mobject import Mobject
+from phanimlib.utils.paths import straight_path
 from phanimlib.utils.space_ops import normalize
 from phanimlib.utils.simple_functions import clip
 from phanimlib.renderer.uniform_block import COMMON_UNIFORMS
@@ -19,7 +20,36 @@ from phanimlib.renderer.uniform_block import uniform_block_dtype
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from phanimlib.typing import Vect3
+    from typing import Callable
+
+    from phanimlib.typing import Self, Vect3
+
+
+def _slerp_quaternion(quat1: np.ndarray, quat2: np.ndarray, alpha: float) -> np.ndarray:
+    """
+    Blends two quaternions along the shortest arc between the rotations they stand
+    for. A quaternion and its negation are the same rotation, so the second is put
+    on the first's hemisphere before blending. Blending components straight instead
+    can spin the long way round, or through the zero quaternion, which
+    Rotation.from_quat rejects.
+    """
+    q1 = np.asarray(quat1, dtype=float)
+    q2 = np.asarray(quat2, dtype=float)
+    dot = float(np.dot(q1, q2))
+    if dot < 0:
+        q2 = -q2
+        dot = -dot
+    dot = min(dot, 1.0)
+    if dot > 0.9995:
+        # The arc is too short for its sine to divide by, blend and renormalise
+        blended = q1 + alpha * (q2 - q1)
+        return blended / np.linalg.norm(blended)
+    arc = math.acos(dot)
+    theta = alpha * arc
+    return (
+        math.cos(theta) * q1
+        + math.sin(theta) / math.sin(arc) * (q2 - dot * q1)
+    )
 
 
 class CameraFrame(Mobject):
@@ -64,6 +94,24 @@ class CameraFrame(Mobject):
 
     def get_orientation(self):
         return Rotation.from_quat(self.uniforms["orientation"])
+
+    def interpolate(
+        self,
+        mobject1: CameraFrame,
+        mobject2: CameraFrame,
+        alpha: float,
+        path_func: Callable[[np.ndarray, np.ndarray, float], np.ndarray] = straight_path
+    ) -> Self:
+        super().interpolate(mobject1, mobject2, alpha, path_func)
+        # Orientation is a rotation, not four independent numbers, so it is
+        # blended along the shortest arc rather than component by component.
+        if not self.uniforms.skip_interpolation:
+            self.uniforms["orientation"] = _slerp_quaternion(
+                mobject1.uniforms["orientation"],
+                mobject2.uniforms["orientation"],
+                alpha,
+            )
+        return self
 
     def make_orientation_default(self):
         self.default_orientation = self.get_orientation()

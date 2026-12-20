@@ -113,7 +113,7 @@ suite on three OSes, and the wheel matrix.
 uv run python -m unittest discover -s tests
 ```
 
-202 tests, about one to two minutes on a development machine; golden render and
+214 tests, about one to two minutes on a development machine; golden render and
 Rust renderer feature tests run only when a GPU adapter, recorded PNGs, and
 optional external tools (LaTeX) are present. Typst is built in. Sources:
 
@@ -126,6 +126,7 @@ optional external tools (LaTeX) are present. Typst is built in. Sources:
 - `tests/test_engine_storage.py`
 - `tests/test_camera_keyframes.py`
 - `tests/test_camera_follow.py`
+- `tests/test_camera_frame.py`
 - `tests/test_implicit_surface.py`
 - `tests/test_planet.py`, `tests/test_star.py`
 - `tests/test_typst.py`
@@ -394,6 +395,7 @@ When new behaviour that is important to keep in mind for future changes is intro
 - `Planet` is a `Sphere` with `shader_file = "planet.wgsl"`. Its shader derives the local sphere direction from the surface grid indices (`mob.resolution`), not from world `point` or `normal`, so the procedural surface stays attached to the planet when the mobject is rotated or moved. It ignores scene lights and uses its own `sun_direction` uniform. Its extra uniforms live in `Planet.uniform_dtype`, so timeline snapshots restore them with the rest of the mobject uniforms. `Planet.animate` returns a `_PlanetAnimateBuilder`: chains of `set_*` calls build a `_PlanetUniformAnimation` that interpolates only the changed uniform fields (for example `seed` or the color vectors) and leaves points, other uniforms and other active animations alone; this lets a `play_bg` seed animation and foreground color animations run together. Any non-`set_*` method falls back to the standard `_AnimationBuilder`/`MoveToTarget` path.
 - `Star` is a `Sphere` with `shader_file = "star.wgsl"` and the same local-direction-from-grid-indices trick as `Planet`. Its color comes from a blackbody approximation of `temperature` in the shader, blended with `forced_color` by `use_forced_color` (0 or 1), so temperature and forced-color animations stay visible and can blend. `Star.animate` uses the shared `_ParamAnimateBuilder`/`_ParamUniformAnimation` (same as `Planet`) so `set_*` chains only touch their own uniforms. Its extra uniforms live in `Star.uniform_dtype`.
 - `Scene.camera_follow(...)` calls `stop_camera_follow()` first, so starting a follow on a new target automatically stops the previous follow. Tested in `tests/test_camera_follow.py`.
+- `CameraFrame.interpolate` sign-aligns and slerps the `orientation` quaternion instead of the component-wise blend `Mobject.interpolate` gives every other uniform. Keep that override: a plain lerp takes the long way round and can pass through the zero quaternion, where `Rotation.from_quat` raises. Tested in `tests/test_camera_frame.py`.
 - Slides live in `SceneTimeline.slides`. `Scene.add_slide(...)` marks a boundary
   before moving the camera to the given zone. Each `Slide` stores its own
   `end_state` snapshot, so still slides that share one scene time can be shown

@@ -90,18 +90,6 @@ the code it cites. IDs continue the historical numbering (B-19+, P-17+, S-15+).
 
 ### 7.1 Correctness bugs
 
-#### B-25 — Camera orientation quaternions are component-lerped
-**Files:** `phanimlib/camera/camera_frame.py:29-33`, `:48-49`, `:61-66`
-**Problem:** `orientation` is a raw quaternion in the interpolated uniform block. `q` and
-`-q` are the same rotation, so a plain float lerp spins the long way and can pass through
-the zero quaternion, where `Rotation.from_quat` raises. This hits `camera_follow`,
-`go_to_zone`/`add_slide` and `frame.animate.reorient`.
-**Fix:** override `CameraFrame.interpolate` to sign-align (flip when the dot product is
-negative) and slerp the orientation. Sign canonicalisation is not a stopgap: a `w >= 0` rule
-leaves a 180° rotation (`w == 0`) antipodal, and even dot-product alignment only avoids the
-zero quaternion while keeping non-uniform angular speed.
-**Size:** M. | **Severity:** 6/10.
-
 #### B-26 — Lowering accepts column-matrix arithmetic the Rust evaluator rejects
 **Files:** `phanimlib/_engine/expr.py:490-497`; `crates/phanim-expr/src/lib.rs:340-361`, `:364-374`
 **Problem:** `try_lower_function` only forces the IR to parse; it never evaluates it.
