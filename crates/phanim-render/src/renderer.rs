@@ -1172,7 +1172,7 @@ impl Renderer {
                             material,
                             &mut passes,
                             "stroke",
-                            PipelineState::DEFAULT.resolved(depth_test),
+                            PipelineState::STROKE.resolved(depth_test),
                             stroke_vertices,
                             samples,
                         )?;
@@ -1216,7 +1216,7 @@ impl Renderer {
                             material,
                             &mut passes,
                             "stroke",
-                            PipelineState::DEFAULT.resolved(depth_test),
+                            PipelineState::STROKE.resolved(depth_test),
                             stroke_vertices,
                             samples,
                         )?;

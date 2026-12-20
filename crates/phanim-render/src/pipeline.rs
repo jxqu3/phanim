@@ -53,6 +53,10 @@ impl StencilCompare {
 pub struct PipelineState {
     pub depth_test: Option<bool>,
     pub depth_write: bool,
+    /// Constant depth bias, in units of the depth buffer's resolvable step. Negative pulls
+    /// the primitive toward the camera, so a pass with a smaller bias wins over a coplanar
+    /// one drawn earlier.
+    pub depth_bias: i32,
     pub color_write: bool,
     pub stencil_compare: StencilCompare,
     pub front: [StencilOp; 3],
@@ -66,6 +70,7 @@ impl Default for PipelineState {
         Self {
             depth_test: None,
             depth_write: true,
+            depth_bias: 0,
             color_write: true,
             stencil_compare: StencilCompare::Always,
             front: KEEP,
@@ -78,6 +83,7 @@ impl PipelineState {
     pub const DEFAULT: Self = Self {
         depth_test: None,
         depth_write: true,
+        depth_bias: 0,
         color_write: true,
         stencil_compare: StencilCompare::Always,
         front: KEEP,
@@ -87,6 +93,7 @@ impl PipelineState {
     pub const WINDING_COUNT: Self = Self {
         depth_test: Some(false),
         depth_write: false,
+        depth_bias: 0,
         color_write: false,
         stencil_compare: StencilCompare::Always,
         front: [
@@ -104,6 +111,7 @@ impl PipelineState {
     pub const FILL_BORDER: Self = Self {
         depth_test: None,
         depth_write: true,
+        depth_bias: 8,
         color_write: true,
         stencil_compare: StencilCompare::Equal,
         front: KEEP,
@@ -113,10 +121,26 @@ impl PipelineState {
     pub const WINDING_COVER: Self = Self {
         depth_test: None,
         depth_write: true,
+        depth_bias: 0,
         color_write: true,
         stencil_compare: StencilCompare::NotEqual,
         front: [StencilOp::Keep, StencilOp::Zero, StencilOp::Zero],
         back: [StencilOp::Keep, StencilOp::Zero, StencilOp::Zero],
+    };
+
+    /// A stroke sits on top of its own fill and border, and its quads overlap each other at
+    /// every joint. Letting it test against the depth buffer but not write to it keeps it
+    /// behind whatever is genuinely in front, without its own pieces rejecting each other.
+    /// The small bias covers the floating-point gap left between the stroke and the fill it
+    /// was projected onto, see stroke.wgsl.
+    pub const STROKE: Self = Self {
+        depth_test: None,
+        depth_write: false,
+        depth_bias: -8,
+        color_write: true,
+        stencil_compare: StencilCompare::Always,
+        front: KEEP,
+        back: KEEP,
     };
 
     pub fn resolved(self, depth_test: bool) -> Self {
@@ -161,7 +185,7 @@ pub fn depth_stencil_state(state: PipelineState) -> DepthStencilState {
         format: DEPTH_STENCIL_FORMAT,
         depth_write_enabled: Some(state.depth_write),
         depth_compare: Some(if depth_test {
-            CompareFunction::Less
+            CompareFunction::LessEqual
         } else {
             CompareFunction::Always
         }),
@@ -171,7 +195,11 @@ pub fn depth_stencil_state(state: PipelineState) -> DepthStencilState {
             read_mask: 0xFF,
             write_mask: 0xFF,
         },
-        bias: wgpu::DepthBiasState::default(),
+        bias: wgpu::DepthBiasState {
+            constant: state.depth_bias,
+            slope_scale: 0.0,
+            clamp: 0.0,
+        },
     }
 }
 

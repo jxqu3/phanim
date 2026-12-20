@@ -527,4 +527,19 @@ When new behaviour that is important to keep in mind for future changes is intro
   *every* subpath is closed, not just the first: a FieldLines mobject holds
   many separate curves, and `is_closed` on the first one alone painted big
   grey wedges through the field. Open curves stay unfilled.
+- Depth-tested vector strokes are made consistent with their fill in the Rust
+  renderer. A non-flat stroke is a camera-facing ribbon whose corners all sit
+  at the curve's depth, while a planar fill slopes in depth, so the two used to
+  fight in the depth buffer. `stroke.wgsl` now slides each non-flat corner
+  along the camera ray onto the plane through the curve point with
+  `mob.unit_normal`, keeping its screen position but taking the surface's
+  depth (the crossing is clamped near one ray length, and fades back to the
+  ribbon position as the plane turns edge on). Depth-tested
+  passes compare with `LessEqual`, and the stroke pass
+  (`PipelineState::STROKE` in `phanim-render`) tests depth but writes none,
+  with a small bias: its joint fans, miters and AA fringes overlap each other,
+  and any depth write made them reject one another and eat holes out of the
+  stroke. The cost is that a stroke no longer occludes geometry drawn after
+  it (a fill still does); `VMobject.apply_depth_test` therefore leaves
+  `anti_alias_width` alone unless one is passed.
  

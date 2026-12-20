@@ -614,11 +614,16 @@ class VMobject(Mobject):
 
     def apply_depth_test(
         self,
-        anti_alias_width: float = 0,
+        anti_alias_width: float | None = None,
         recurse: bool = True
     ) -> Self:
         super().apply_depth_test(recurse)
-        self.set_anti_alias_width(anti_alias_width)
+        # Depth testing used to force the anti-alias width to zero, since a
+        # translucent fringe would still write depth and hide whatever sat just
+        # behind it. Strokes no longer write depth (see PipelineState::STROKE in
+        # the Rust renderer), so the width is left alone unless asked for.
+        if anti_alias_width is not None:
+            self.set_anti_alias_width(anti_alias_width)
         return self
 
     def deactivate_depth_test(

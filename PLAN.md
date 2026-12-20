@@ -1,258 +1,693 @@
-# Plan: Rewrite the Phanim engine in Rust
+# Plan: PBR materials, optional ray tracing, glTF import and spectral optics
 
-Status: **approved; phase 0 complete; phase 1 complete; phase 2
-complete; phase 3 complete; phase 4 complete; phase 5 complete; phase 6
-complete.**
+Status: **proposed (2026-12-20); awaiting approval.** Nothing in this plan is
+implemented. The previous contents of `PLAN.md` were removed on request; this
+document replaces them.
 
-Phase 0-6 have been completed. This means the engine is officially rust now. Phase 7 is just to implement what is now possible or facilitated thanks to the rewrite.
-Stay tuned ;)
-
-### Phase 7 — Roadmap follow-ups enabled by this rewrite (separate plans)
-
-Do not implement as part of parity unless the user asks. The architecture from
-phases 0-6 must make these straightforward:
-
-- **Deterministic physics layer**: new `crates/phanim-physics` +
-  `phanimlib/physics/`; semi-implicit Euler at fixed 1/240 s inside an
-  accumulator decoupled from render `dt`; bodies, gravity, springs (coiled
-  mobject geometry from Rust), plane/sphere collisions; expression-compiled
-  force functions or Python callbacks; deterministic seeds and snapshot/replay
-  integrated with the Rust timeline store (phase 4) so seeking is deterministic
-  across preview and `-w` renders.
-- **GPU-accelerated mobjects / FieldLines**: lower the `phanim-expr` IR to
-  WGSL compute shaders or add GPU path-line tracing; keep CPU path as fallback.
-  This is why the expression IR is simple and side-effect-free.
-- **Physics-based lighting / PBR**: extend the renderer's generic material
-  system with new WGSL shaders/layouts; glTF model import uses core geometry
-  and material descriptors.
-- **Better interactivity API**: built on the Rust window event host;
-- **Optics / chemistry / astronomy mobjects**: geometry built with core
-  kernels, shaders through the existing material system.
+This plan builds on what the Rust engine already does: one forward render pass,
+procedural geometry generated in shaders from mobject records, a generic
+material system, and a per-frame uniform block. It is written so each phase is
+independently shippable and the default look of existing scenes never changes.
 
 ---
 
-## 8. Testing, parity and benchmarking summary
+## 1. Summary and priority
 
-- **Unit tests**: existing `tests/` suite must keep passing with the Rust
-  backend default. New CPU tests: core math, expression compiler, field lines
-  differential, implicit surface differential, import differential (Typst,
-  LaTeX, SVG), snapshot differential, public API fixture, event mapping.
-- **Rust tests**: `cargo test --workspace` for core/expr/render logic without
-  Python; `naga` shader validation tests; panic/error mapping tests.
-- **GPU golden tests**: skipped when no GPU/optional toolchain; compare frame
-  mean/max difference and bad-pixel fraction against PNG goldens generated
-  before each phase flips; per-feature scene list from phase 0.
-- **Differential tests while migrating**: run both `PHANIM_ENGINE=python` and
-  `PHANIM_ENGINE=rust` on random inputs/scenes and compare with documented
-  tolerances (floating math ~1e-9; rendered images via golden metrics).
-- **Benchmarks**: `benchmarks/` scripts print JSON; keep
-  `benchmarks/baseline_python.json` and update after each phase. Required
-  command for manual checks:
-  `uv run python -m unittest discover -s tests`
-  plus `PHANIM_ENGINE=rust uv run python -m unittest discover -s tests`
-  during migration.
-- **Manual checks** (do not run window scripts in automated chat tests):
-  `tests/preview_window.py`, `tests/render_compare.py`, `tests/readback.py`,
-  `tests/bounding_box.py`, `tests/surface_order.py`, `test.py` showcase scenes.
-- Never modify/delete `test.py`, `test.wav`, `skybox.png` (untracked local
-  scene assets per AGENTS.md).
-
-Performance targets checklist:
-
-| Area | Baseline | Target |
+| Priority | Phase | Result |
 | --- | --- | --- |
-| FieldLines fast (dipole) | ~21 ms | 1-3 ms |
-| FieldLines accurate (dipole) | ~89 ms | 5-10 ms |
-| Moving dipole preview | far below realtime | >= 30 fps end-to-end |
-| ImplicitSurface (compiled expr) | current Python marching cubes | >= 5x extraction/rebuild |
-| Typst/LaTeX/SVG import | Python compile + XML/SVG parsing | compiled in Rust, cached re-import near zero, realtime glyph-heavy scenes |
-| Renderer per-frame Python work | resolve/group/upload in Python | major reduction, P-03/P-04/P-06 fixed |
-| Timeline snapshot record/seek | full Python copies every frame | large CPU and memory reduction; exact seek parity |
-| FieldLines/Physics determinism | deterministic | bit-identical across preview/headless/final renders for same seed/input |
+| P0 | 0 | A PBR showcase scene that defines the target look |
+| P0 | 1 | A real PBR shading path for 3D surfaces, opt-in per mobject |
+| P1 | 2 | `PBRGroup` shading scope plus per-object `PBRMaterial` |
+| P1 | 3 | glTF/GLB import mapped onto the PBR material model |
+| P2 | 4 | Optional hardware ray-query shadows and AO |
+| P3 | 5 | Optional ray-query reflections and refraction |
+| P4 | 6 | HDR target and approximate spectral optics (dispersion, gratings) |
+| P4 | 7 | Documentation, benchmarks, cleanup |
+
+The intended user model is the EEVEE one: **PBR is the base material model;
+ray tracing is an optional quality tier that only turns on when the user asks
+and the GPU supports it.** A machine without RT hardware still gets PBR.
 
 ---
 
-## 9. Risks and mitigations
+## 2. Constraints and non-goals
+
+### 2.1 Non-negotiable constraints
+
+1. **3D only.** PBR and RT affect `Surface`-family drawings (and explicit
+   opt-ins). 2D mobjects, vector fills/strokes, text, images, videos, skyboxes
+   and fixed-in-frame objects keep the legacy lighting path unchanged.
+2. **Depth is independent of shading.** Everything that is depth tested still
+   writes depth and occludes, whether or not it is PBR or RT eligible. A vector
+   square in front of a sphere still hides it.
+3. **Opt-in.** A scene that does not ask for PBR renders exactly as it does
+   today; existing golden renders must not change.
+4. **Graceful fallback.** No RT hardware means PBR still works, with the RT
+   settings ignored (a warning is logged, nothing fails).
+5. **No commits, tags, pushes or publishes.** Implementation happens on the
+   user's request, in the repo, with docs updated as AGENTS.md requires.
+
+### 2.2 Non-goals
+
+- Ray-traced primary visibility (replacing rasterization). The vector/stencil
+  drawing system makes this a rewrite, not a feature.
+- Wave-optics diffraction (double-slit fringes, Airy patterns, speckle) as a
+  ray-tracing result. A separate illustrative layer may come later.
+- Full path tracing, participating media, real-time global illumination.
+- glTF animation, skinning, morph targets, Draco compression, KTX2 textures.
+- Changing the default color pipeline for non-PBR scenes.
+
+---
+
+## 3. Current state the plan builds on
+
+Facts verified in this checkout:
+
+- Lighting is centralized in `phanimlib/shaders/inserts/finalize_color.wgsl`:
+  `finalize_color()` calls `add_light()`, which applies key/fill/rim point
+  lights plus ambient using `mob.shading = (reflectiveness, gloss, shadow)`.
+- `surface.wgsl`, `fill.wgsl` and `stroke.wgsl` call `finalize_color()` in the
+  **vertex** shader. `textured_surface.wgsl` and `true_dot.wgsl` already call it
+  in the fragment shader. `planet.wgsl` and `star.wgsl` do their own lighting
+  and never call it.
+- Light positions and colors are frame-wide uniforms
+  (`phanimlib/camera/camera.py` `FRAME_UNIFORMS`, mirrored by
+  `inserts/frame_uniforms.wgsl`).
+- The color target is `Rgba8Unorm` with straight alpha blending; there is no
+  HDR target, no tone mapping and no sRGB conversion (`crates/phanim-render/src/pipeline.rs`).
+- Mobject kinds select drawing classes: `Surface` uses `SurfaceDrawing`,
+  `VMobject` uses `VDrawing`, everything else (images, videos, dots, fractals,
+  skyboxes) uses the generic `Drawing` (`phanimlib/renderer/drawing.py`).
+  `Cube` faces are `Square3D`, which is a `Surface`, so a room of walls can be
+  PBR; `VCube` is a `VGroup` and cannot.
+- `ImageMobject` and `VideoMobject` are unlit textured quads (`image.wgsl`,
+  `video.wgsl` never call `finalize_color`). `TexturedSurface` is the 3D surface
+  with an image texture.
+- Materials are compiled per (drawing class, shader file, data dtype, uniform
+  dtype, texture kinds, shader code replacements, vertex counts)
+  (`phanimlib/renderer/rust_backend.py` `_material_for`).
+- The Rust renderer has a single color target, a depth/stencil attachment and
+  no compute passes (`crates/phanim-render/src/renderer.rs`).
+- Geometry is generated in shaders from records: `surface_mesh.wgsl` expands
+  a grid, `stroke.wgsl` expands beziers, `fill.wgsl` relies on stencil winding.
+  Pipelines declare no vertex buffers (`crates/phanim-render/src/pipeline.rs`).
+- `wgpu 31.0.1` is the GPU layer. `EXPERIMENTAL_RAY_QUERY` is exposed on
+  Vulkan, DX12 (DXR 1.1 + SM 6.5) and Metal; `EXPERIMENTAL_RAY_TRACING_PIPELINES`
+  is only wired for Vulkan in `wgpu-hal`. `Renderer::new` currently requests
+  default device features.
+- `ThreeDModel` already imports OBJ through `trimesh` + `pywavefront`
+  (`phanimlib/mobject/types/surface.py`), with `TexturedGeometry` as the
+  triangle-list surface. There is no glTF path and no Rust mesh importer.
+
+---
+
+## 4. Architecture
+
+### 4.1 Material model selection
+
+`finalize_color.wgsl` stays the single lighting choke point. Add a per-mobject
+selector:
+
+```
+pbr_params   = (metallic, roughness, specular, model)
+pbr_emission = (r, g, b, strength)
+pbr_options  = (rt_shadows, rt_ao, rt_reflections, sample_seed)
+```
+
+- `model == 0`: the existing `add_light()` path, byte-for-byte unchanged.
+- `model == 1`: the PBR path.
+- The fields live in `COMMON_UNIFORMS` so every shader that includes
+  `finalize_color.wgsl` compiles. The cost is 48 bytes per mobject uniform
+  block. A narrower layout (options only on surface dtypes) was considered and
+  rejected for the first implementation because `Planet`, `Star` and
+  `TexturedSurface` override `uniform_dtype` and would each have to remember it;
+  correctness and simplicity win over 16 bytes.
+
+`PBRGroup` sets these only on eligible members, so vectors and images keep
+`model == 0`.
+
+### 4.2 PBR shading path
+
+New `phanimlib/shaders/inserts/pbr.wgsl` holds a small, physically motivated
+library:
+
+- `pbr_distribution_ggx`
+- `pbr_geometry_smith`
+- `pbr_fresnel_schlick`
+- `pbr_point_light`
+- `pbr_ambient` (hemisphere ambient; IBL comes later)
+- `aces_tonemap` (ACES fitted; AgX can be evaluated later)
+- `pbr_shade(albedo, metallic, roughness, specular, emission, point, normal)`
+
+No new bindings in phase 1: the three existing point lights and ambient are
+reused from `FrameUniforms`. Lights stay distance-independent first, matching
+the existing `Light` contract; a falloff option can come later without
+changing the legacy path.
+
+`finalize_color()` is split into:
+
+1. `apply_color_function(color, point, normal)` containing the existing
+   `///// INSERT COLOR FUNCTION HERE /////` marker, so `set_color_by_code` keeps
+   working;
+2. `finalize_color()` calling that then either `add_light()` or `pbr_shade()`.
+
+For PBR surfaces the lighting moves to the fragment shader:
+
+- `surface.wgsl`: in the vertex shader, output the base color (after the color
+  function) instead of the lit color when `model == 1`; in the fragment shader,
+  run `pbr_shade()` with the interpolated point/normal before the existing
+  fragment style placeholder. Non-PBR surfaces keep the exact current path.
+- `textured_surface.wgsl`: already fragment-shaded; branch in place.
+- `planet.wgsl` / `star.wgsl`: call the shared PBR functions directly (see 4.4).
+- `fill.wgsl` / `stroke.wgsl`: untouched. Their `model` stays 0.
+
+Order inside the fragment shader for PBR: base color function (vertex) →
+PBR shading → style snippet → output. Legacy keeps: color function → legacy
+lighting (vertex) → style snippet → output. Styles stay the last color writer
+in both cases.
+
+Double-sided surfaces need `@builtin(front_facing)` in the fragment input and a
+normal flip for back faces; glTF `doubleSided` will use it.
+
+### 4.3 `PBRGroup` as a shading scope
+
+`PBRGroup(Group)` is a scope, not a single material:
+
+```python
+gallery = PBRGroup(ray_tracing="auto")     # enables PBR for eligible members
+sphere.set_pbr_material(PBRMaterial(metallic=1.0, roughness=0.15))
+gallery.add(sphere, wall)
+```
+
+- `PBRMaterial` is a value object: `metallic`, `roughness`, `specular`,
+  `emission`, `emission_strength`, optional `base_color`, `name`.
+- A member with its own material wins over the group default. A nested group
+  inherits the parent's material unless it sets its own.
+- The group mutates member uniforms on add and restores them on remove. Each
+  member keeps a LIFO stack of bindings in a private attribute so nested and
+  overlapping groups can be undone correctly. The stack must be rebuilt from
+  the restored tree after a timeline seek; it is never the only copy of the
+  state (uniforms are snapshotted by `SceneState`).
+- Eligibility: `issubclass(mob.drawing_class, SurfaceDrawing)`, not
+  `is_fixed_in_frame()`, and `mob.pbr_eligible` is not False. `TexturedSurface`
+  defaults to ineligible (it is image-like); `Surface`, `Sphere`, `Cube`
+  faces, `ImplicitSurface`, `Planet` and `Star` default eligible.
+- `copy`, `_snapshot_finish_shell`, `_snapshot_extra_equal` and `become` follow
+  the `Zone` pattern (`phanimlib/scene/zone.py`), because the group's material
+  and membership are state outside `submobjects`.
+- PBR owns `pbr_params`/`pbr_emission`, not the `style_params` slots, so it
+  coexists with `ShaderStyle`; the plan explicitly does not consume a style
+  slot.
+
+`ray_tracing` is `"auto" | "on" | "off"`. `"auto"` uses RT when the renderer
+reports support. The setting is per group, so a scene can have one RT gallery
+and one plain PBR gallery.
+
+### 4.4 Planet and Star as procedural PBR materials
+
+`pbr.wgsl` exposes a material hook:
+
+```wgsl
+///// INSERT PBR MATERIAL HERE /////
+// may set albedo, metallic, roughness, emission
+let color = pbr_shade(albedo, metallic, roughness, specular, emission, point, normal);
+```
+
+`planet.wgsl` keeps its procedural ocean/land/ice/cloud generation, then
+outputs albedo, low water roughness, high land/ice roughness, and city-light +
+atmosphere emission. `star.wgsl` outputs an emission-dominated material:
+blackbody color and granulation modulate emission, limb darkening stays.
+
+`Planet.sun_direction` stays as an extra directional light passed to
+`pbr_shade` (so existing Planet scenes stay continuous); scene key/fill/rim add
+on top. This is a deliberate choice to revisit if it looks wrong.
+
+### 4.5 Ray tracing as an optional layer
+
+RT is a **separate material variant**, not a runtime branch inside one shader.
+WGSL containing ray-query instructions cannot be compiled on a device without
+the feature, so:
+
+- `pbr.wgsl` contains a marker `///// INSERT PBR RAY TRACING /////` which is a
+  comment when RT is off.
+- When a group enables RT, its members get a shader code replacement that
+  inserts `pbr_rt.wgsl` (ray-query functions), and the material key changes, so
+  the RT and non-RT variants are cached separately.
+- `Renderer::new` requests `EXPERIMENTAL_RAY_QUERY` only when the adapter
+  reports it; the capability is exposed to Python and reported by
+  `engine_info()`. A request for RT on unsupported hardware logs and falls back
+  to the non-RT variant.
+
+Acceleration structures are built for eligible opaque 3D surfaces only. Vector
+and image mobjects stay in the raster depth buffer but not the AS, exactly as
+the "ignore them for RT, keep their depth" rule asks. The trade-off is that
+they cast no ray-traced shadows or reflections.
+
+---
+
+## 5. Phases
+
+### Phase 0 — PBR showcase scene (the target)
+
+**Goal:** a scene that defines what "good PBR" means before the shading code is
+written, and doubles as the manual acceptance gate.
+
+**Work:**
+
+1. Add `PBRGallery(ThreeDScene)` to `example_scenes.py` (name can be revised).
+2. Room made of `Square3D`/`Surface` walls, floor and ceiling, all matte
+   (metallic 0, roughness ~0.85), so they are PBR-eligible 3D objects.
+3. Three colored `Light`s through `camera.set_lighting`: warm key, cool fill,
+   white rim, plus small emissive spheres as visible light markers.
+4. A row of `Sphere`s with distinct materials:
+   - rough white dielectric;
+   - polished white dielectric;
+   - brushed metal;
+   - mirror metal;
+   - gold metal;
+   - emissive;
+   - glass (kept for phase 5, shown as a placeholder until then);
+   - textured glTF model (kept for phase 3).
+5. A slow camera orbit and one animated light so timeline seeking and
+   snapshots are exercised.
+6. Write the scene against the proposed API (`PBRGroup`, `PBRMaterial`,
+   `set_pbr_material`) even though it cannot run until phase 1 lands. It is the
+   specification.
+
+**Files:** `example_scenes.py`, later `USAGE.md`.
+
+**Acceptance checklist:**
+
+- Renders on non-RT hardware with PBR.
+- Metallic spheres tint reflections; rough spheres have broad highlights;
+  smooth ones have tight ones; Fresnel rim is visible at grazing angles.
+- With `ray_tracing="on"` on supported hardware the same scene gains shadows.
+- No vector/2D element changes appearance.
+
+---
+
+### Phase 1 — PBR material core
+
+**Goal:** a per-mobject PBR shading path for 3D surfaces, opt-in and per
+fragment, with the legacy path untouched.
+
+**Work:**
+
+1. **Uniforms.** Add `pbr_params`, `pbr_emission`, `pbr_options` to
+   `COMMON_UNIFORMS`; defaults `(0, 0.5, 0.5, 0)`, `(0, 0, 0, 0)`, `(0, 0, 0, 0)`.
+   Add `Mobject.set_pbr(...)`, `get_pbr()`, `set_pbr_emission(...)`. Copy/become
+   and snapshots already handle uniforms generically; add tests to prove it.
+2. **Shading library.** Write `inserts/pbr.wgsl` as described in 4.2. Include
+   a `PBR_MATERIAL` hook. Tone map only inside the PBR path for now.
+3. **Branching.** Split `finalize_color` into the color-function wrapper plus
+   legacy/PBR selection. Keep the legacy code order identical.
+4. **Fragment shading.** Move PBR lighting to the fragment stage in
+   `surface.wgsl`; branch in `textured_surface.wgsl`. Add `front_facing`
+   handling. Leave fill/stroke alone.
+5. **Planet/Star.** Refactor their material tails onto the shared hook (4.4).
+6. **Tests.**
+   - naga validation of every generated shader (both model branches).
+   - Python: uniform defaults, set/get, copy, become, snapshot seek.
+   - Golden renders: existing goldens must be identical; add one new PBR
+     sphere golden recorded with `tests/tools/make_goldens.py`.
+   - Manual: `PBRGallery` without RT.
+
+**Gate:** full Python suite, `cargo test --workspace`, clippy and fmt pass;
+existing goldens unchanged; the PBR gallery renders and the legacy branch is
+visually identical on the existing scenes.
+
+**Risks:** fragment cost on surface-heavy scenes (only PBR surfaces pay it);
+uniform block growth touching every material (mitigated by identical-output
+goldens and the public API fixture).
+
+---
+
+### Phase 2 — `PBRGroup` scope and per-object materials
+
+**Goal:** the container API, with correct membership, copy and timeline
+semantics.
+
+**Work:**
+
+1. `PBRMaterial` value object (copy, interpolate, equality, repr).
+2. `PBRGroup(Group)` with `material=None`, `ray_tracing="auto"`; `add`,
+   `remove`, `insert_submobject`, `replace_submobject`, `clear`,
+   `set_submobjects` maintain the member binding stack.
+3. `Mobject.set_pbr_material(material)`, `get_pbr_material()`, and a group
+   default; nested/overlapping groups resolve LIFO.
+4. Eligibility checks and an explicit `pbr_eligible` class attribute;
+   `TexturedSurface` false by default, `Surface` true.
+5. `copy`, `_snapshot_finish_shell`, `_snapshot_extra_equal`, `become` hooks
+   following `Zone`.
+6. Documentation in `USAGE.md`; public API fixture regeneration only if the
+   public surface changes.
+7. Tests: add/remove/nested/multiple parents; copy/deepcopy/become; seek to
+   three timeline times and compare uniform bytes; non-eligible mobjects are
+   byte-identical before and after.
+
+**Gate:** `PBRGallery` uses `PBRGroup` with at least six materials; a timeline
+seek restores the exact material state; no vector mobject's uniforms changed.
+
+---
+
+### Phase 3 — glTF/GLB import
+
+**Why here:** glTF's material model is metallic-roughness PBR, so it maps onto
+phase 1/2 instead of being translated twice. It comes before RT because RT
+needs real triangle meshes and the AS builder benefits from imported geometry.
+
+**Why glTF:** it is the Khronos open standard, has a well-defined PBR material
+model, supports `.glb` single-file assets, and is exported by Blender and most
+tools. OBJ is already supported as a legacy path; FBX is proprietary, USD is
+heavy, STL has no materials or hierarchy.
+
+#### 3A — Rust parser and geometry
+
+1. Add the `gltf` crate to `phanim-import` (features `import`, `names`), plus
+   `serde`/`serde_json` only if the crate's types need converting. Do not add a
+   Rust image decoder: return encoded image bytes and let Python's PIL decode.
+2. New `crates/phanim-import/src/gltf.rs` with plain Rust structs:
+   - `GltfScene { nodes, meshes, materials, textures, images }`
+   - `GltfNode { name, parent, children, transform, mesh }`
+   - `GltfPrimitive { positions, normals, uvs, indices, material, mode }`
+   - `GltfMaterial { name, base_color_factor, metallic, roughness, emissive,
+     alpha_mode, alpha_cutoff, double_sided, texture indices }`
+   - `GltfImage { name, mime_type, bytes }`
+3. Triangles only (`mode == 4`); skip lines/points with a clear log. Handle
+   accessor component types (u8/u16/u32 indices, normalized inputs), byte
+   strides and sparse accessors through the crate.
+4. Keep glTF's Y-up, right-handed coordinates in Rust (spec-faithful); the
+   Python wrapper converts to Phanim's Z-up frame.
+5. Cache parsed scenes by canonical path + modification time, cleared on hot
+   reload, following the Typst cache pattern.
+
+#### 3B — PyO3 bridge
+
+1. Add `import_gltf(path)` to `crates/phanim-python/src/import.rs`.
+2. Return vertex data as NumPy arrays through the existing bridge helpers;
+   materials and node records as small tuples/dicts; images as
+   `(mime_type, bytes)`.
+3. Map errors through the existing error helpers and guard panics.
+
+#### 3C — Python model wrapper
+
+1. Extend `get_full_three_d_model_path` to `[".gltf", ".glb", ""]`.
+2. Add `GLTFModel(Group)` in a new
+   `phanimlib/mobject/types/three_d_model.py`, and make `ThreeDModel` dispatch
+   by suffix so the public entry stays one class.
+3. One `Surface` child per primitive:
+   - a `TriangleMeshSurface` using `resolution=(0, 0)`,
+     `verts_per_record=1`, `SurfaceDrawing`, with data fields `point`,
+     `normal`, `im_coords`, `opacity`, `rgba`;
+   - the shader variant reads the stored normal through a marker replacement
+     in `surface_mesh.wgsl` (`///// INSERT TRIANGLE NORMAL OVERRIDE /////`), so
+     shaders without a normal field never reference `DATA_OFFSET_normal` and
+     `ImplicitSurface`/`TexturedGeometry` keep working unchanged;
+   - if the primitive has no normals, fall back to the existing triangle
+     cross-product path.
+4. Apply the node hierarchy's accumulated transforms to the primitive points
+   (Mobject transforms bake into points anyway); keep node names on the
+   resulting children for later manipulation.
+5. Convert glTF's Y-up convention to Phanim's scene frame (one fixed
+   rotation, verified with an asymmetric fixture so the sign cannot be
+   guessed), then apply `set_height(height)` and `center()` like
+   `ThreeDModel`.
+6. Material mapping: glTF factors -> `pbr_params`/`pbr_emission` and point
+   `rgba`; `base_color_factor` multiplies the texture in the shader;
+   `double_sided` -> the front-facing flag; `alpha_mode` OPAQUE and MASK first
+   (MASK discards), BLEND later because it needs the sorted transparent path.
+7. Embedded images: write decoded bytes to a content-addressed cache file under
+   the existing media/cache directory and reference them with `ImageFile`
+   (PIL validates them). External URIs resolve relative to the model file.
+8. `material_override` argument so a user can force one `PBRMaterial` over the
+   whole model.
+
+#### 3D — Textures and smooth materials
+
+1. Base color and emissive textures.
+2. Metallic-roughness texture (G = roughness, B = metallic, multiplied by the
+   factors).
+3. Normal mapping: use glTF tangents when present, otherwise derive the
+   tangent frame in the fragment shader from screen-space derivatives. This
+   needs the normal-map sampler and a documented tangent convention.
+4. Occlusion texture multiplies ambient only.
+5. Note the current sampler is one shared ClampToEdge filter per material
+   (`crates/phanim-render/src/resources.rs`); glTF repeat/wrap modes are a
+   follow-up, not silently ignored. Document the limitation.
+
+#### 3E — Tests
+
+- Rust: tiny `.gltf` and `.glb` fixtures (a cube and a triangle with material
+  factors), index types, image extraction, invalid input, cache hit.
+- Python: child count, bounding box/height, Y-up conversion, material mapping,
+  texture cache files, copy/become/snapshot, public API.
+- GPU/golden: a simple `.glb` sphere or cube with two materials; recorded only
+  when an adapter exists.
+
+**Gate:** a real exported `.glb` loads in `PBRGallery`, renders with correct
+orientation and scale, and shows distinct metallic/rough textures on non-RT
+hardware.
+
+---
+
+### Phase 4 — RT capability, shadows and AO
+
+**Goal:** optional hardware ray-query shadows (and AO) on top of PBR, with a
+clean fallback.
+
+#### 4A — Capability and device
+
+1. In `Renderer::new`, query `adapter.features()` and request
+   `EXPERIMENTAL_RAY_QUERY` when present. Store `ray_tracing_supported`.
+2. Expose it through `phanim-python` and `phanimlib`; report it from
+   `engine_info()` as `ray_tracing=available|unavailable`.
+3. `PBRGroup(ray_tracing="on")` without support logs and uses the non-RT
+   variant.
+
+#### 4B — Acceleration structures
+
+New `crates/phanim-render/src/acceleration.rs`:
+
+1. For each eligible opaque `SurfaceDrawing` draw, read its records from the
+   `MobjectStore` and expand triangles on the CPU: triangle-list records are
+   copied, grid surfaces use the same `SQUARE_CORNERS` table as
+   `surface_mesh.wgsl` with `mob.resolution`.
+2. Upload vertex (and index) buffers; build one BLAS per mobject.
+3. Cache `BlasEntry { handle, data_version, triangle_count, buffers, blas }`.
+   Rebuild when the data version changes; use `BuildMode::Update`/refit only
+   when topology is unchanged and wgpu supports it.
+4. TLAS: one instance per BLAS with identity transform (points are world-space)
+   and a custom instance index identifying the mobject/material.
+5. Budget: cap triangles/AS memory (proposal: 2M triangles, 128 MB) and
+   disable excess instances with a single log line. Reuse buffers between
+   frames.
+6. No compute pass in this phase. CPU expansion is simple and testable; a
+   compute expansion is a later optimization if profiling demands it.
+
+#### 4C — Bindings and pipeline
+
+1. Add `ray_tracing: bool` to `MaterialDesc`; `make_layouts` adds bind group 3
+   with one `BindingType::AccelerationStructure` entry.
+2. The renderer creates the TLAS bind group each frame after building; the
+   `Recorder` sets group 3 only for RT materials (`set_bind_group(3, ...)`).
+3. `phanim-python` `register_material` gains the flag; `drawing.py`'s key
+   includes it so RT and non-RT materials cache separately.
+4. WGSL: `enable wgpu_ray_query;` in the RT insert; `var tlas:
+   acceleration_structure;` at group 3 binding 0. Validate with naga before
+   writing the full shader.
+
+#### 4D — Rays
+
+1. `pbr_rt.wgsl`: `trace_occlusion(origin, direction, t_max) -> bool` with
+   `rayQuery` (`ACCEPT_FIRST_HIT_AND_END_SEARCH`, cull mask, epsilon).
+2. Shadow rays: one per point light, origin offset along the normal, `t_max`
+   the distance to the light. Hard shadows first; soft shadows need a light
+   radius uniform and multiple samples, which is a follow-up.
+3. AO: cosine-weighted hemisphere, fixed hash from fragment coordinates and
+   `pbr_options.w`, 4-8 rays, applied to ambient only. Noise is acceptable for
+   the first version; a denoise pass is a follow-up.
+4. Seed the hash deterministically so tests are reproducible.
+
+#### 4E — Tests and gate
+
+- Rust: grid expansion counts/positions for a known 3x3 surface; triangle-list
+  passthrough; AS cache invalidation; budget clamp.
+- Naga: PBR and PBR+RT variants both validate.
+- Python: fallback on a device without the feature; RT setting on a group does
+  not touch non-eligible mobjects.
+- GPU: shadowed sphere scene, skipped without an adapter; image metrics with
+  generous tolerance because ray directions are deterministic but geometry is
+  float.
+- Manual: `PBRGallery(ray_tracing="on")` on RT hardware.
+
+**Gate:** on RT-capable hardware the gallery gains visible shadows; on
+non-RT hardware the output is identical to phase 2 and no error is raised.
+
+---
+
+### Phase 5 — RT reflections and refraction
+
+**Goal:** the rest of the secondary-ray features, in increasing cost.
+
+**Work:**
+
+1. `RtScene` buffers: vertices, indices, per-instance material records and
+   per-mobject offsets, so a hit can be shaded. Populate alongside the BLAS
+   build.
+2. Hit shading: interpolate normal (and UV later), fetch the instance's base
+   color/roughness/metallic, evaluate a simplified PBR without further rays.
+3. Reflection rays for metallic or low-roughness surfaces; jitter by roughness
+   (one ray, no temporal accumulation) and blend with the ambient fallback.
+4. Refraction: `transmission`, `ior`, Fresnel; trace one refracted ray through a
+   single interface, with a documented approximation for nested media. This is
+   the prerequisite for spectral dispersion.
+5. Optional denoise: a postprocess pass (the effect system already runs
+   multiple full-screen passes) or a spatial blur weighted by depth/normal.
+6. Tests: hit data mapping, instance lookup, fallback for transparent
+   non-RT mobjects; manual showcase with a mirror and a glass sphere.
+
+**Gate:** mirror sphere reflects the room and neighbouring spheres; glass
+sphere shows a plausible refraction; RT off is unchanged.
+
+---
+
+### Phase 6 — HDR and spectral optics (optional, later)
+
+**Goal:** approximate spectral dispersion for optics demos, not wave optics.
+
+#### 6A — HDR color pipeline
+
+1. Render target `Rgba16Float` for the main pass (or an optional HDR mode).
+2. Tone map in `composite.wgsl`/`present.wgsl`; convert to RGBA8 for readback,
+   video encoding and golden tests.
+3. Update `readback.rs`, the frame writer, and all golden tooling; keep an
+   LDR compatibility mode so existing goldens still pass.
+
+#### 6B — Spectral sampling
+
+1. N wavelength bands per ray (proposal: 8, configurable), stratified.
+2. CIE 1931 color-matching LUT as a small 2D texture (the existing texture
+   binding system carries it), converting spectral radiance to linear RGB.
+3. Wavelength-dependent IOR via Cauchy (`n(λ) = A + B/λ²`) or an Abbe number;
+   wavelength-dependent absorption for colored glass.
+4. Accumulate to linear RGB and tone map once at the end.
+
+#### 6C — Optical materials
+
+1. `DispersionMaterial(ior, abbe, absorption)` for prisms and rainbows.
+2. `GratingMaterial(spacing, orders, efficiency)` that spawns rays into orders
+   from the grating equation `mλ = d(sin θ_i − sin θ_m)`; physically motivated
+   angular spread, explicitly not a wave simulation.
+3. `ThinFilmMaterial(thickness, ior)` with analytic per-wavelength
+   reflectance.
+
+#### 6D — Wave-optics visualization (separate, not RT)
+
+Interference fringes, Airy patterns and double-slit results are analytic or
+solved in a small 2D field simulation and composited as a clearly labeled
+illustrative layer. They are not presented as ray-tracing output.
+
+**Gate:** a prism rainbow and a grating demo look right and are documented as
+approximations; no claim of true diffraction.
+
+---
+
+### Phase 7 — Documentation, benchmarks, cleanup
+
+1. `USAGE.md`: PBR materials, `PBRGroup`, glTF loading, RT settings and
+   fallback, spectral materials.
+2. `STRUCTURE.md`: new files and where common changes go.
+3. `AGENTS.md`: behavioral notes (RT variant selection, AS caching, glTF
+   coordinate conversion, PBR-only-3D rule).
+4. `BUGS.md`: any deferred limitations (e.g., glTF sampler wrap modes,
+   transparent glTF, soft shadows).
+5. Benchmarks: PBR off/on, AS build ms, ray count, glTF load ms; record in
+   `benchmarks/`.
+6. Re-run the whole suite and the manual gallery.
+
+---
+
+## 6. Testing strategy
+
+- **Rust unit tests**: AS expansion, glTF parsing, material layouts, cache
+  keys.
+- **naga validation**: every shader variant (legacy, PBR, PBR+RT) at the
+  source-string level, so ray-query syntax errors surface without a GPU.
+- **Python tests**: uniforms, group membership, copy/become/snapshot, glTF
+  wrapper, public API fixture.
+- **GPU/golden tests**: skipped without an adapter; new PBR and glTF goldens;
+  existing goldens must be bit-identical for non-PBR scenes.
+- **Manual checks**: `PBRGallery` with and without RT; a real `.glb`; a prism
+  after phase 6. Window scripts are not run in automated chat tests.
+
+Required commands per gate:
+
+```sh
+uv run python -m unittest discover -s tests
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --check
+```
+
+---
+
+## 7. Performance budgets and measurement
+
+- Non-PBR scenes: no measurable regression; record frame time before/after.
+- PBR surface shading: record fragment cost; the RT variant is opt-in.
+- AS build: benchmark `Sphere(resolution=(101, 101))`; target under a few ms per
+  changed surface on the dev machine, with cache reuse for static ones.
+- RT rays: one shadow ray per light per PBR pixel first; AO is opt-in because
+  it multiplies ray count.
+- glTF load: cache parsed scenes; benchmark a multi-mesh model.
+- Spectral: 8 bands is 8x the ray work for reflected/refracted paths; keep it
+  offline-render friendly and clearly mark preview costs.
+
+Budgets are recorded rather than promised until measured.
+
+---
+
+## 8. Risks and mitigations
 
 | Risk | Mitigation |
 | --- | --- |
-| FFI/copy overhead cancels Rust gains | Zero-copy buffer protocol, batch calls, version-based uploads, measure crossing cost in benchmarks every phase; avoid per-point Python callbacks via expression compiler + batched fallback |
-| Expression compiler misses real user code | Keep transparent fallback to Python callback; test with example scenes including closure/`ValueTracker` and loop-heavy functions; optionally let users pass precompiled functions later if needed |
-| wgpu-py vs wgpu-rs rendering differences | Same WGSL sources/passes/states; generic material descriptors; golden-image gate per phase; keep old backend behind flag until matched; `naga` validation tests |
-| Custom mobjects/styles break | Dtype/shader descriptors are data-driven, not hardcoded; explicit tests for custom dtype/shader and `ShaderStyle` snippets; grow `data_dtype`/`uniform_dtype` support generically |
-| Typst/LaTeX/SVG import differs from Python | Differential curve/tree/style tests against the old path; pin Typst crate version and fonts; keep simplified-SVG fallback tests; missing LaTeX/dvisvgm skips cleanly as today |
-| Window event-loop/platform issues (winit vs manual GLFW pump, DPI, hot reload) | Keep manual pump facade and old window fallback until manual checklist passes; factor pure event/geometry logic for tests; Windows first (dev machine), then CI/Linux/macOS checks |
-| Timeline restore misses Python-only state | Generic Python attribute hook for custom state; differential tests with subclasses/updaters/effects; keep `SceneState` semantics and reference tests |
-| Build complexity / Rust toolchain friction | Binary wheels for all supported platforms/Python versions; document Rust only for source installs; keep pure-python fallback during migration; simple `uv sync` workflow via maturin |
-| GIL deadlocks / panics crossing FFI | Single bridge crate, strict lock-before-callback rules, `allow_threads` only around pure Rust, `catch_unwind` at every entry, tests for error paths |
-| Performance regressions in unprofiled areas | Record baseline benchmarks before changes; phase gates compare numbers; keep old path toggle until gate passes |
-| Scope creep into roadmap features | Parity gate excludes physics/PBR/GPU/optics; phase 7 lists them separately; do not add new visual features during rewrite |
+| Uniform block growth breaks layouts/snapshots | Layout is generated from dtype; full suite plus public API fixture; existing goldens unchanged |
+| PBR changes default appearance | `model == 0` legacy path preserved; opt-in groups only |
+| Per-fragment cost too high | Only PBR surfaces pay; profile and offer a lower-quality toggle |
+| RT feature unavailable or driver bugs | Adapter query, fallback, RT variant separate from base material; report in `engine_info()` |
+| wgpu ray-query API is experimental and may change | Pin wgpu 31.0.1, isolate ray-query WGSL and AS code, naga validation tests |
+| AS rebuild cost for animated scenes | Cache by data version, budget cap, refit when possible, later compute expansion |
+| glTF edge cases (draco, skinning, sparse, samplers) | Restrict v1, document, fail with clear errors |
+| Textures/samplers differ from glTF | One shared sampler first; list wrap modes as a known limitation |
+| Spectral noise | Multiple bands, denoise, offline-friendly defaults |
+| Scope creep | Phases are gates; no phase starts until the previous gate passes unless the user asks |
 
 ---
 
-## 10. Decisions to confirm with the user
+## 9. Decisions to confirm with the user
 
-Recommended defaults are marked. Confirm or change before implementation
-starts:
-
-1. **Wheel strategy**: per-interpreter wheels for CPython 3.12-3.14 on
-   Windows/Linux/macOS (recommended) vs trying abi3. Source installs require
-   Rust stable; binary wheels do not.
-2. **Window rewrite scope**: include phase 5 (Rust winit window/present/input
-   host) in this rewrite (recommended; keeps the whole engine in Rust,
-   eliminates glfw/rendercanvas), or defer it until after renderer/timeline.
-3. **Old Python engine after completion**: remove fallback code in phase 6
-   (recommended; tests keep golden/differential fixtures), or keep a
-   `PHANIM_ENGINE=python` escape hatch.
-4. **Timeline storage**: keep exact per-frame snapshots with shared/deduped
-   buffers (recommended; no visible behaviour change), rather than reducing
-   recorded frames or interpolating on seek.
-5. **Physics roadmap implementation**: keep as a separate plan after parity
-   (recommended), with phase 2/4 work only exposing the hooks it needs.
+1. **Naming**: `PBRGroup` + `PBRMaterial` (recommended) vs `PBRCollection`.
+2. **Material scope**: group default plus per-object override (recommended) vs
+   one material forced on the whole group.
+3. **glTF parser**: Rust `gltf` crate in `phanim-import` (recommended) vs
+   extending the Python `trimesh` path.
+4. **glTF entry point**: make `ThreeDModel` dispatch by suffix (recommended) vs
+   a separate public `GLTFModel`.
+5. **RT default**: `"auto"` in preview and final renders (recommended), or off
+   unless explicitly enabled.
+6. **Planet lights**: keep `sun_direction` as an extra light (recommended) or
+   make planets use the scene key light only.
+7. **Spectral bands**: 8 (recommended) vs 3 for speed.
+8. **Phase order**: glTF before RT (recommended) or RT before glTF.
 
 ---
 
-## 11. Execution rules for whoever implements this
+## 10. Execution rules
 
-- Start only after user approval of this plan; implement phase by phase, one
-  gate at a time. Do not start phase N+1 by default while phase N's gate is
-  unmet.
-- Do not commit/tag/push/publish unless the user asks. When updating
-  `pyproject.toml`, update `uv.lock` too once commits/changes are requested.
-- Keep changes beside the closest existing feature and preserve naming/style.
-- After each phase: update docs as required by AGENTS.md, run the tests and
-  benchmarks for that gate, and report results and any user-visible changes.
-- If implementation reveals a needed breaking change, stop and ask; add it to
-  an explicit breaking-changes list with migration notes.
-
-# Plan: Finally Achieve realtime FieldLines
-
-Status: **approved (Phase C batched single-`VMobject` default); Phases A, B and C complete; Phase D partial (P-10, P-11 and P-14 caching done; shared preview instance evaluation deferred); Phase E optional.**
-
-## Current status (2026-12-19)
-
-- **Phase A: complete.** `refresh_compiled` / `refresh_callback` and their batched variants fuse field scaling, tracing, bidirectional merge, smoothing, decimation, coloring, arrow sampling and `MobjectStore` writes into one FFI call. Python still sets the lazy `refresh_unit_normal` flag; actual normal refresh remains in the existing lazy path. Gate: full suite passes and `refresh_fast_ms = 0.75 ms` (`< 3.0 ms`).
-- **Phase B: complete.** Compiled fields parallelize independent trajectories with `rayon`; tracing reuses `TraceWorkspace` buffers and output buffers; the compiled expression evaluator uses flat bytecode with reusable scratch and specialized vector operations (including constant-cube and fast normal-range hypot); compiled bidirectional tracing runs in one Rust call. Parallel output against sequential tracing is asserted bit-identical by a Rust test. Gate: `trace_fast_ms = 0.52 ms` (`< 0.6 ms`), `trace_accurate_ms = 1.04 ms` (`< 2.0 ms`), and `cargo test --workspace` + `tests/test_field_lines.py` pass.
-- **Phase C: complete.** `batched=True` is the default: all traced curves live in one `VMobject` using null-curve subpath separators, and all arrowheads live in one `VMobject`. `batched=False` keeps the former per-slot mobjects. `lines`, `arrows`, arrow spacing, taper widths and magnitude colors behave as before. Gate: full suite (177 tests) passes including golden renders and public API fixture; a new test asserts `FieldLines` has at most two active drawing mobjects/DrawInputs.
-- **Phase D: partial.** P-10 (`can_follow`/leader indexed lookups) and P-11 (`matching_claims` only when regrouping/created draw, per-buffer generation in texture signature) are fixed. P-14's small fixes (cached readback staging buffer and cached presenter frame `BindGroup`) are done. Evaluating a shared `wgpu::Instance`/surface between `phanim-render` and `phanim-window` was deferred to avoid a larger present-path redesign; the end-to-end moving-dipole preview 60 fps gate has **not** been measured.
-
-Updated `field_lines` benchmark results are in `benchmarks/final_rust.json` and the `USAGE.md` table:
-
-| Metric | Before | After |
-| --- | ---: | ---: |
-| `trace_fast_ms` | 2.29 | 0.52 |
-| `build_fast_ms` | 50.20 | 4.06 |
-| `refresh_fast_ms` | 7.87 | 0.75 |
-| `trace_accurate_ms` | 8.58 | 1.04 |
-| `build_accurate_ms` | 57.08 | 4.79 |
-| `refresh_accurate_ms` | 15.65 | 1.31 |
-
-## Diagnosis: why Rust `FieldLines` is not yet 60 fps
-
-Measured numbers in `benchmarks/final_rust.json` (54-seed dipole) show that **tracing is not the main bottleneck**:
-
-| Metric | Fast (`54` seeds) | Accurate (`54` seeds) |
-| --- | --- | --- |
-| `trace_*_ms` (Rust RK4) | `2.29 ms` | `8.58 ms` |
-| `refresh_*_ms` (full `FieldLines.refresh()`) | `7.87 ms` | `15.65 ms` |
-| `build_*_ms` (initial construction) | `50.20 ms` | `57.08 ms` |
-
-`refresh_fast` spends **~5.6 ms outside tracing**, and a live moving-dipole preview misses 60 fps (`16.67 ms` total frame budget) for four compounding reasons:
-
-1. **Python↔Rust marshaling & intermediate allocations (`~5.6 ms`):** `FieldLines.refresh()` makes separate FFI calls for `_update_field_scale()`, `trace_compiled()` (which allocates `2 * N` = 108 `PyArray1` objects, converts them in Python, `np.vstack`s/`np.concatenate`s them, then concatenates them *again* in `_update_rust()`), `field_lines_update()`, and then runs a 54-iteration Python `refresh_unit_normal()` loop.
-2. **Single-threaded CPU tracing (`2.29 ms` fast / `8.58 ms` accurate):** `trace_field_lines` in `crates/phanim-core/src/field_lines.rs` steps all trajectories sequentially on 1 thread, allocating staging `Vec`s per step.
-3. **200–350 separate `VMobject`s per `FieldLines`:** 54 line slots + ~150–300 pooled `Arrow` `VMobject`s each have their own `MobjectStore` buffer, `DrawInput`, `SharedBuffer` claim, `can_follow` O(N²) check (`P-10`), and `SceneState` timeline snapshot.
-4. **Preview readback stall (`P-14`):** Every preview frame blocks on `read_output_rgba` (`device.poll(wait_indefinitely)`) and re-uploads RGBA bytes to a second `wgpu::Device` in `phanim-window`.
-
-**Answer on algorithm vs. GPU:** We do **not** need a full algorithm redesign or GPU compute to hit 60+ fps for typical scenes (50–300 lines). Fusing the Python↔Rust boundary, parallelizing CPU RK4 with `rayon`, and collapsing the 200–350 `VMobject`s into batched geometry will put `FieldLines` well under `3–4 ms` total while keeping 100% support for Python callbacks and deterministic timeline snapshots. GPU compute (`phanim-expr` → WGSL) is only needed later if scaling to **thousands** of lines simultaneously.
-
----
-
-## Step-by-step plan
-
-### Phase A — Fused single-call Rust `refresh` (zero intermediate NumPy marshaling)
-- **Goal:** Cut `refresh_fast` from `7.87 ms` to `< 3 ms` with no visual or API change.
-- **Work:**
-  1. Add `FieldLinesState::refresh_compiled(...)` (and `refresh_callback(...)` fallback) in `crates/phanim-python/src/field_lines.rs` that executes `_update_field_scale` + `trace_field_lines` + bidirectional merge + decimation/smoothing/coloring + arrow sampling + `MobjectStore` writes in **one FFI call** without building intermediate `PyArray1`s or concatenating in Python.
-  2. Update `unit_normal` directly in Rust during `field_lines_update` / `refresh_compiled` so Python does not loop over `slot.refresh_unit_normal()`.
-  3. Keep `line_paths()` using the existing `trace_rows_rust` path for callers that explicitly request path arrays.
-- **Gate:** `tests/test_field_lines.py` passes; `benchmarks/run_benchmarks.py` shows `refresh_fast_ms < 3.0`.
-
-### Phase B — Multi-threaded CPU tracing & scratch-buffer reuse (note from jxqu3: this is what I meant with "the rewrite will allow for new improvements after the fact")
-- **Goal:** Cut `trace_fast` from `2.29 ms` to `< 0.6 ms` and `trace_accurate` from `8.58 ms` to `< 2.0 ms`.
-- **Work:**
-  1. Add `rayon` to `phanim-core` (`unsafe_code = "forbid"` compatible) and parallelize independent seed trajectories in `trace_field_lines` when the evaluator is `Sync` (compiled `phanim-expr` programs). Keep the sequential path for Python callbacks.
-  2. Reuse per-worker scratch buffers across RK4 stages instead of allocating new `Vec`s in `rk4_body` / `field_at_points` on every step.
-  3. Pre-allocate / reuse `MobjectStore` buffer writes in `field_lines_update` where sizes are unchanged.
-- **Gate:** `cargo test --workspace` and `tests/test_field_lines.py` pass; deterministic output bit-identical to single-threaded trace; `trace_fast_ms < 0.6`, `trace_accurate_ms < 2.0`.
-
-### Phase C — Batch lines and arrows into 1–2 GPU draws
-- **Goal:** Eliminate the 200–350 separate `VMobject` / `DrawInput` / `SceneState` overhead per frame.
-- **Work:**
-  1. Pack all traced field lines into a single batched `VMobject` (using null-curve subpath separators, which `stroke.wgsl` already supports) — or a dedicated batched stroke buffer — instead of 54+ separate `VMobject` slots.
-  2. Pack all arrowheads into a single batched `VMobject` (or instanced arrow draw) instead of 150–300 separate `Arrow` `VMobject`s, eliminating per-arrow `uniforms.note_change()` and `DrawInput`s.
-  3. Preserve `self.lines` / `self.arrows` public attributes and `taper_stroke_width` / `color_by_magnitude` / `arrow_spacing` behavior.
-- **Gate:** `tests/test_field_lines.py` and `tests/test_golden_renders.py` pass; `FieldLines` emits `<= 2` `DrawInput`s per frame.
-
-### Phase D — End-to-end 60+ fps frame pipeline fixes
-- **Goal:** Remove the remaining renderer and preview-window stalls so end-to-end moving-dipole preview sustains `>= 60 fps` (`<= 16.6 ms`/frame).
-- **Work:**
-  1. Fix `P-10` in `crates/phanim-render/src/renderer.rs` (`can_follow` and run-leader O(N²) `frame.draws.iter().find(...)` scans).
-  2. Fix `P-11` (`matching_claims()` only on `regroup`, per-buffer rebind generation).
-  3. Address `P-14` in `readback.rs` / `presenter.rs` (reuse staging buffer + cached `BindGroup`, and evaluate shared `wgpu::Instance`/surface presentation to avoid blocking `device.poll(wait_indefinitely)` + CPU roundtrip in preview).
-- **Gate:** End-to-end moving-dipole preview benchmark sustains `>= 60 fps` (`<= 16.6 ms` frame time).
-
-### Phase E (Optional / Future) — GPU Compute `FieldLines` (`phanim-expr` → WGSL)
-- **When to do this:** Only if targeting **1,000–5,000+ simultaneous field lines** (e.g. dense 3D vector fields) after Phases A–D are complete.
-- **Design:** Lower `phanim-expr` IR to a WGSL compute shader that runs RK4 integration on GPU directly into a storage buffer read by `stroke.wgsl`, avoiding all GPU↔CPU transfers for compiled fields while keeping Phases A–C as the fallback for Python callbacks and exact timeline snapshots.
-
----
-
-## Questions to confirm before starting
-1. Resolved: batched single-`VMobject` mode is the default (`batched=True`); `batched=False` keeps the old individual-slot layout inside the same `lines` / `arrows` `VGroup`s.
-2. Resolved: implementation ran Phase A through Phase D, with Phase D's shared preview-instance part left as a follow-up.
-
----
-
-# Plan: Move the preview HUD into the Rust engine (egui)
-
-Status: **complete.** The Python HUD mobjects are removed and the egui
-`InteractiveOverlay` is in `phanim-window`. Gates: `cargo test --workspace`,
-`cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check`
-and the Python suite pass (the golden-render background-color mismatches are
-pre-existing and unrelated).
-
-This fixes `BUGS.md` P-07 by deleting the Python HUD mobjects instead of
-optimizing them. The transport bar, FPS counter and debug panel become an
-`InteractiveOverlay` drawn by egui inside `phanim-window`.
-
-## Design
-
-- New module tree `crates/phanim-window/src/overlay/`:
-  - `mod.rs`: `InteractiveOverlay`, `OverlayState`, `OverlayAction`, egui input
-    plumbing and the FPS window.
-  - `ui.rs`: the transport bar, FPS counter and debug panel widgets.
-  - `renderer.rs`: a small egui mesh renderer (font atlas, vertex/index
-    buffers, scissor rectangles) on the same wgpu device as the present pass.
-- Python pushes `OverlayState` (visible, playing, current/total time, progress,
-  segment and slide marks, frame index/count, scene title) to the window. Rust
-  returns `OverlayAction`s (toggle play, rewind, seek, seek release) as window
-  events, so the timeline keeps owning playback.
-- Pointer events are consumed by egui while the HUD wants them, so the scene no
-  longer receives HUD clicks.
-- `F11` toggles the FPS counter and `F12` the debug panel, handled in the window
-  host. `Tab` still toggles the transport bar through the timeline.
-- `TimelineOverlay` and the `_preview_fps_overlay` mobjects are removed from
-  `timeline.py` / `scene.py`; their tests become overlay-state and
-  overlay-action tests.
-
-## Steps
-
-1. Add `egui` and `egui-winit` to `phanim-window` and implement the overlay
-   module.
-2. Wire the host commands/events and the presenter (draw the overlay after the
-   frame in the present pass).
-3. Expose the state/actions through `phanim-python` and `phanimlib/window.py`.
-4. Replace the Python HUD in `timeline.py` / `scene.py`; update tests.
-5. Run `cargo fmt`, `cargo clippy`, `cargo test` and the Python suite.
-6. Update `STRUCTURE.md`, `USAGE.md`, `AGENTS.md` and the `BUGS.md` entry.
+- Start only after the user approves this plan; implement one phase at a time
+  and do not start the next until its gate passes.
+- Update the status line at the top of this file after every phase gate.
+- Keep every change opt-in until its golden tests prove no default change.
+- Do not commit, tag, push or publish unless the user asks.
+- When a phase reveals a needed breaking change, stop and ask, with a migration
+  note.

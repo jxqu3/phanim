@@ -377,7 +377,29 @@ fn vs_main(@builtin(vertex_index) vertex_index: u32) -> VertexOutput {
 
     out.half_width_to_aaw = edge_dist / aaw;
     out.dist_to_aaw = dist_to_curve / aaw;
-    let projection = project_point(point + dist_to_curve * step);
+    /*
+    A stroke that does not lie flat in its mobject's plane is built facing the camera, so
+    every corner of it sits at the depth of the curve itself. Where the mobject is a filled
+    surface seen at an angle, that ribbon cuts through the fill and the two fight over the
+    depth buffer, eating holes out of the stroke. Sliding each corner along the ray from the
+    camera onto the plane through the curve leaves it exactly where it is on screen while
+    giving it the surface's depth. Seen edge on, the plane is nearly parallel to the ray,
+    where this divides out badly, and the fill is invisible anyway, so the corner is left
+    alone.
+    */
+    var corner_point = point + dist_to_curve * step;
+    if (!draw_flat) {
+        let to_corner = corner_point - frame.camera_position;
+        let denom = dot(to_corner, mob.unit_normal);
+        if (abs(denom) > 1e-6) {
+            let facing = abs(denom) / max(length(to_corner), 1e-6);
+            let offset = dot(point - frame.camera_position, mob.unit_normal);
+            let on_plane = frame.camera_position
+                + clamp(offset / denom, 0.0, 2.0) * to_corner;
+            corner_point = mix(corner_point, on_plane, smoothstep(0.05, 0.2, facing));
+        }
+    }
+    let projection = project_point(corner_point);
     out.position = projection.position;
     out.clip_distances = projection.clip_distances;
     out.point = point;
