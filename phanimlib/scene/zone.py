@@ -77,6 +77,15 @@ class Zone(Group):
         super()._snapshot_finish_shell(shell, mapping)
         shell.subzones = dict(self.subzones)
 
+    def _snapshot_extra_equal(self, snapshot_mob: Mobject) -> bool:
+        if not super()._snapshot_extra_equal(snapshot_mob):
+            return False
+        if not isinstance(snapshot_mob, Zone):
+            return False
+        # Registered subzones are part of this zone's state. Without this a
+        # shell taken before a subzone existed would be reused after it did.
+        return self.subzones == snapshot_mob.subzones
+
     def copy(self, deep: bool = False) -> Zone:
         result = super().copy(deep=deep)
         if not deep:
@@ -168,6 +177,10 @@ class Zone(Group):
             self.offset = mobject.offset.copy()
             if self.view_height is not None or mobject.view_height is not None:
                 self.view_height = mobject.view_height
+            # Snapshots keep the subzone registry separately from submobjects,
+            # so a seek back has to restore it too, not leave newer subzones
+            # registered. restore_scene prunes entries no longer in the scene.
+            self.subzones = dict(mobject.subzones)
         if isinstance(self, Subzone) and isinstance(mobject, Subzone):
             self.scale = mobject.scale
             self.parent = mobject.parent

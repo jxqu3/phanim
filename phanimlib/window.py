@@ -3,7 +3,7 @@ from __future__ import annotations
 import numpy as np
 
 from phanimlib.constants import ASPECT_RATIO
-from phanimlib.constants import FRAME_SHAPE
+from phanimlib.constants import FRAME_HEIGHT
 from phanimlib.event_keys import Keys
 from phanimlib.event_keys import Mods
 from phanimlib._presenter import FrameView as _FrameView
@@ -318,7 +318,13 @@ class Window(object):
         pixel_shape = np.array(self._logical_size())
         if min(pixel_shape) <= 0:
             return np.zeros(3)
-        fixed_frame_shape = np.array(FRAME_SHAPE)
+        # The frame follows the window's aspect, so the fixed-frame rectangle
+        # does too: x spans the frame width in canonical units, y stays at the
+        # canonical frame height.
+        fixed_frame_shape = np.array([
+            FRAME_HEIGHT * pixel_shape[0] / pixel_shape[1],
+            FRAME_HEIGHT,
+        ])
         frame = self.scene.camera.get_preview_frame()
 
         coords = np.zeros(3)

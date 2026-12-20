@@ -3,8 +3,10 @@ import unittest
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+from phanimlib.camera.camera import Camera
 from phanimlib.camera.camera_frame import CameraFrame
 from phanimlib.constants import DEG
+from phanimlib.scene.scene import Scene
 
 
 def rotation_of(frame: CameraFrame) -> Rotation:
@@ -78,6 +80,52 @@ class CameraFrameInterpolationTests(unittest.TestCase):
 
         np.testing.assert_allclose(
             rotation_of(frame).as_rotvec() / DEG, [0, 0, -80], atol=1e-4,
+        )
+
+
+class CameraAspectTests(unittest.TestCase):
+    def test_resize_frame_shape_keeps_height_and_matches_pixel_aspect(self):
+        camera = Camera(resolution=(1000, 800))
+        height = camera.get_frame_height()
+
+        camera.resize_frame_shape(fixed_dimension=True)
+
+        self.assertAlmostEqual(camera.get_frame_height(), height, places=6)
+        self.assertAlmostEqual(
+            camera.get_frame_width() / camera.get_frame_height(), 1.25, places=6,
+        )
+
+    def test_x_rescale_maps_the_frame_edge_to_the_clip_edge(self):
+        camera = Camera(resolution=(1000, 800))
+        camera.resize_frame_shape(fixed_dimension=True)
+
+        for height in (8.0, 16.0, 4.0):
+            camera.frame.set_height(height)
+            camera.refresh_uniforms()
+            factors = camera.gpu.frame_uniforms["frame_rescale_factors"]
+            scale = camera.frame.get_scale()
+            view_x = (camera.frame.get_width() / 2) / scale
+            view_y = (camera.frame.get_height() / 2) / scale
+            self.assertAlmostEqual(float(factors[0]) * view_x, 1.0, places=6)
+            self.assertAlmostEqual(float(factors[1]) * view_y, 1.0, places=6)
+
+    def test_scene_resize_updates_the_frame_aspect(self):
+        scene = Scene(
+            camera_config={"fps": 10},
+            file_writer_config={"write_to_movie": False, "quiet": True},
+        )
+        height = scene.frame.get_height()
+
+        scene.on_resize(1000, 800)
+
+        self.assertAlmostEqual(scene.frame.get_height(), height, places=6)
+        self.assertAlmostEqual(
+            scene.frame.get_width() / scene.frame.get_height(), 1.25, places=6,
+        )
+        # A minimized window reports zero and must not divide by zero.
+        scene.on_resize(0, 0)
+        self.assertAlmostEqual(
+            scene.frame.get_width() / scene.frame.get_height(), 1.25, places=6,
         )
 
 

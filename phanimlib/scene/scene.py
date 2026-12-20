@@ -945,9 +945,9 @@ class Scene(object):
 
     def add_bloom(
         self,
-        intensity: float = 2.0,
-        threshold: float = 0.64,
-        radius: float = 5.0,
+        intensity: float = 3.0,
+        threshold: float = 0.5,
+        radius: float = 6.0,
         resolution_scale: int = 2,
     ) -> Bloom:
         """Enable a GPU bloom effect for the whole scene and return its settings."""
@@ -1359,7 +1359,14 @@ class Scene(object):
                     self.timeline.seek(self.timeline.current_time + delta)
 
     def on_resize(self, width: int, height: int) -> None:
-        pass
+        # Keep the camera frame's aspect equal to the drawable's so the preview
+        # is not stretched; the projection rescales x from the frame width.
+        if width <= 0 or height <= 0:
+            return
+        self.camera.resize_frame_shape(
+            fixed_dimension=True,
+            aspect_ratio=width / height,
+        )
 
     def on_show(self) -> None:
         pass
@@ -1449,6 +1456,23 @@ class SceneState():
             mob.become(mob_copy, match_updaters=True)
             restored.append(mob)
         scene.mobjects = restored
+        # Zones are registered by name outside the mobject list, and a zone's
+        # subzones live in its own dict rather than in submobjects. Rebuild both
+        # from what was actually restored so a seek back cannot leave ghosts
+        # that block re-creating a zone by name.
+        restored_set = set(restored)
+        restored_zones: dict[str, Zone] = {}
+        for mob in restored:
+            if not isinstance(mob, Zone):
+                continue
+            mob.subzones = {
+                name: subzone
+                for name, subzone in mob.subzones.items()
+                if subzone in restored_set
+            }
+            if not isinstance(mob, Subzone):
+                restored_zones[mob.name] = mob
+        scene.zones = restored_zones
         for effect, state in self.effect_states:
             effect._restore_timeline_state(state)
 

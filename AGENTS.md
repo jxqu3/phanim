@@ -113,7 +113,7 @@ suite on three OSes, and the wheel matrix.
 uv run python -m unittest discover -s tests
 ```
 
-221 tests, about one to two minutes on a development machine; golden render and
+226 tests, about one to two minutes on a development machine; golden render and
 Rust renderer feature tests run only when a GPU adapter, recorded PNGs, and
 optional external tools (LaTeX) are present. Typst is built in. Sources:
 
@@ -452,4 +452,18 @@ When new behaviour that is important to keep in mind for future changes is intro
   `egui-wgpu` tracks a different wgpu release; do not add `egui-wgpu` unless the
   workspace wgpu version matches. The first egui frame of a new `Area` is an
   invisible sizing pass, so a brand-new HUD element appears one present later.
+- The camera frame follows the drawable's aspect: `Scene.on_resize` calls
+  `Camera.resize_frame_shape(fixed_dimension=True, aspect_ratio=width / height)`
+  and `Camera.__init__` does the same at startup when a window exists. The x
+  entry of `frame_rescale_factors` is the frame width in canonical units
+  (`2 * frame.get_scale() / frame.get_width()`), while y stays
+  `2 / FRAME_HEIGHT`; `Window.pixel_coords_to_space_coords` maps pixels through
+  `FRAME_HEIGHT * window aspect`. Do not reintroduce the fixed `FRAME_WIDTH`
+  there, or a resized preview stretches and mouse picking drifts.
+- Timeline restore rebuilds `Scene.zones` from the restored roots and prunes
+  every restored `Zone.subzones` to entries that are themselves restored.
+  `Zone.become` restores `subzones` from the snapshot, and
+  `Zone._snapshot_extra_equal` compares them so a shell taken before a subzone
+  existed is not reused. Any new zone state that lives outside `submobjects`
+  has to be handled in all three places.
  

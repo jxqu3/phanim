@@ -401,6 +401,11 @@ impl MobjectStore {
         if !self.entries.contains_key(&parent) {
             return false;
         }
+        // A handle is never its own child; a self-link would make the tree cyclic.
+        let children: Vec<u64> = children
+            .into_iter()
+            .filter(|child| *child != parent)
+            .collect();
         let old: Vec<u64> = self
             .entries
             .get(&parent)
@@ -433,6 +438,9 @@ impl MobjectStore {
     }
 
     pub fn append_child(&mut self, parent: u64, child: u64) -> bool {
+        if parent == child {
+            return false;
+        }
         if !self.entries.contains_key(&parent) || !self.entries.contains_key(&child) {
             return false;
         }
@@ -453,6 +461,9 @@ impl MobjectStore {
     }
 
     pub fn insert_child(&mut self, parent: u64, index: usize, child: u64) -> bool {
+        if parent == child {
+            return false;
+        }
         if !self.entries.contains_key(&parent) || !self.entries.contains_key(&child) {
             return false;
         }
@@ -503,6 +514,9 @@ impl MobjectStore {
     }
 
     pub fn replace_child(&mut self, parent: u64, index: usize, child: u64) -> bool {
+        if parent == child {
+            return false;
+        }
         let Some(entry) = self.entries.get(&parent) else {
             return false;
         };
@@ -547,6 +561,11 @@ impl MobjectStore {
         if !self.entries.contains_key(&child) {
             return false;
         }
+        // A handle is never its own parent; a self-link would make the tree cyclic.
+        let parents: Vec<u64> = parents
+            .into_iter()
+            .filter(|parent| *parent != child)
+            .collect();
         let old: Vec<u64> = self
             .entries
             .get(&child)
@@ -580,6 +599,9 @@ impl MobjectStore {
     }
 
     pub fn append_parent(&mut self, child: u64, parent: u64) -> bool {
+        if child == parent {
+            return false;
+        }
         if !self.entries.contains_key(&child) || !self.entries.contains_key(&parent) {
             return false;
         }
@@ -640,11 +662,23 @@ impl MobjectStore {
         if let Some(cached) = &self.entries.get(&handle)?.family {
             return Some(cached.clone());
         }
-        let mut result = vec![handle];
-        let children: Vec<u64> = self.entries.get(&handle)?.children.clone();
-        for child in children {
-            if let Some(sub) = self.family(child, true) {
-                result.extend(sub);
+        // Iterative preorder walk with a visited set: a cyclic tree (A -> B -> A)
+        // must terminate rather than overflow the Rust stack, and a shared
+        // child reached through two parents appears once.
+        let mut result = Vec::new();
+        let mut visited = HashSet::new();
+        let mut stack = vec![handle];
+        while let Some(current) = stack.pop() {
+            if !visited.insert(current) {
+                continue;
+            }
+            result.push(current);
+            if let Some(entry) = self.entries.get(&current) {
+                for child in entry.children.iter().rev() {
+                    if !visited.contains(child) {
+                        stack.push(*child);
+                    }
+                }
             }
         }
         if let Some(entry) = self.entries.get_mut(&handle) {
@@ -773,7 +807,9 @@ mod tests {
         assert!(store.append_child(a, b));
         assert_eq!(store.children(a), Some(&[b][..]));
         assert_eq!(store.parents(b), Some(&[root, a][..]));
-        assert_eq!(store.family(root, true), Some(vec![root, a, b, b]));
+        // b is reachable through root and through a, but a family lists each
+        // member once.
+        assert_eq!(store.family(root, true), Some(vec![root, a, b]));
 
         assert!(store.remove_parent(b, a));
         assert_eq!(store.parents(b), Some(&[root][..]));
@@ -849,5 +885,52 @@ mod tests {
         assert_eq!(store.children(parent), Some(&[a, d][..]));
         assert_eq!(store.parents(c), Some(&[][..]));
         assert_eq!(store.family(parent, true), Some(vec![parent, a, d]));
+    }
+
+    #[test]
+    fn self_links_are_rejected() {
+        let mut store = MobjectStore::new();
+        let a = store.create_handle();
+        let b = store.create_handle();
+
+        assert!(!store.append_child(a, a));
+        assert!(!store.insert_child(a, 0, a));
+        assert!(!store.append_parent(a, a));
+        assert!(store.children(a).unwrap().is_empty());
+        assert!(store.parents(a).unwrap().is_empty());
+
+        assert!(store.set_children(a, vec![a, b]));
+        assert_eq!(store.children(a), Some(&[b][..]));
+        assert_eq!(store.parents(b), Some(&[a][..]));
+
+        assert!(store.set_parents(a, vec![a]));
+        assert!(store.parents(a).unwrap().is_empty());
+
+        assert!(store.replace_child(a, 0, b));
+        assert!(!store.replace_child(a, 0, a));
+        assert_eq!(store.children(a), Some(&[b][..]));
+    }
+
+    #[test]
+    fn family_terminates_on_cycles() {
+        let mut store = MobjectStore::new();
+        let a = store.create_handle();
+        let b = store.create_handle();
+        let c = store.create_handle();
+        store.append_child(a, b);
+        store.append_child(b, a);
+        assert_eq!(store.family(a, true), Some(vec![a, b]));
+        assert_eq!(store.family(b, true), Some(vec![b, a]));
+
+        // A longer cycle through a cached family still terminates.
+        store.append_child(b, c);
+        store.append_child(c, a);
+        assert_eq!(store.family(a, true), Some(vec![a, b, c]));
+        assert_eq!(store.family(c, true), Some(vec![c, a, b]));
+
+        // Breaking the cycle gives the ordinary tree order back.
+        store.remove_parent(a, c);
+        assert_eq!(store.family(a, true), Some(vec![a, b, c]));
+        assert_eq!(store.family(c, true), Some(vec![c]));
     }
 }

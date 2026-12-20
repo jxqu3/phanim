@@ -58,7 +58,7 @@ camera:
   draw_together: True
   resolution: (1920, 1080)
   background_color: "#000000"
-  fps: 30
+  fps: 60
   background_opacity: 1.0
 file_writer:
   # What command to use for ffmpeg
@@ -86,11 +86,11 @@ scene:
   invert_zoom_scroll: False
 vmobject:
   default_stroke_width: 4.0
-  default_stroke_color: "#DDDDDD"     # Default is GREY_A
-  default_fill_color: "#888888"       # Default is GREY_C
+  default_stroke_color: "#E6E6F5"     # Default is GREY_A
+  default_fill_color: "#7A7A96"       # Default is GREY_C
 mobject:
   default_mobject_color: "#FFFFFF"    # Default is WHITE
-  default_light_color: "#BBBBBB"      # Default is GREY_B
+  default_light_color: "#B8B8D0"      # Default is GREY_B
 tex:
   # See tex_templates.yml
   template: "default"
@@ -98,7 +98,7 @@ tex:
   font_size_for_unit_height: 144
 text:
   # font: "Cambria Math"
-  font: "Consolas"
+  font: "Cambria Math"
   alignment: "LEFT"
   # The font size at which Text("0") has a height of 1 manim unit
   font_size_for_unit_height: 144
@@ -141,60 +141,60 @@ key_bindings:
   information: "i"
   cursor: "k"
 colors:
-  blue_e: "#1C758A"
-  blue_d: "#29ABCA"
-  blue_c: "#58C4DD"
-  blue_b: "#9CDCEB"
-  blue_a: "#C7E9F1"
-  teal_e: "#49A88F"
-  teal_d: "#55C1A7"
-  teal_c: "#5CD0B3"
-  teal_b: "#76DDC0"
-  teal_a: "#ACEAD7"
-  green_e: "#699C52"
-  green_d: "#77B05D"
-  green_c: "#83C167"
-  green_b: "#A6CF8C"
-  green_a: "#C9E2AE"
-  yellow_e: "#E8C11C"
-  yellow_d: "#F4D345"
-  yellow_c: "#FFFF00"
-  yellow_b: "#FFEA94"
-  yellow_a: "#FFF1B6"
-  gold_e: "#C78D46"
-  gold_d: "#E1A158"
-  gold_c: "#F0AC5F"
-  gold_b: "#F9B775"
-  gold_a: "#F7C797"
-  red_e: "#CF5044"
-  red_d: "#E65A4C"
-  red_c: "#FC6255"
-  red_b: "#FF8080"
-  red_a: "#F7A1A3"
-  maroon_e: "#94424F"
-  maroon_d: "#A24D61"
-  maroon_c: "#C55F73"
-  maroon_b: "#EC92AB"
-  maroon_a: "#ECABC1"
-  purple_e: "#644172"
-  purple_d: "#715582"
-  purple_c: "#9A72AC"
-  purple_b: "#B189C6"
-  purple_a: "#CAA3E8"
-  grey_e: "#222222"
-  grey_d: "#444444"
-  grey_c: "#888888"
-  grey_b: "#BBBBBB"
-  grey_a: "#DDDDDD"
+  blue_e: "#001F66"
+  blue_d: "#0059B3"
+  blue_c: "#00A8FF"
+  blue_b: "#66CCFF"
+  blue_a: "#B3E6FF"
+  teal_e: "#006652"
+  teal_d: "#00B38F"
+  teal_c: "#00FFC8"
+  teal_b: "#66FFD9"
+  teal_a: "#B3FFEC"
+  green_e: "#0A6600"
+  green_d: "#1FB300"
+  green_c: "#39FF14"
+  green_b: "#85FF66"
+  green_a: "#C6FFB3"
+  yellow_e: "#998F00"
+  yellow_d: "#D9CC00"
+  yellow_c: "#F2FF00"
+  yellow_b: "#F7FF66"
+  yellow_a: "#FBFFB3"
+  gold_e: "#995C00"
+  gold_d: "#D98A00"
+  gold_c: "#FFB300"
+  gold_b: "#FFCC66"
+  gold_a: "#FFE0B3"
+  red_e: "#80000D"
+  red_d: "#CC001A"
+  red_c: "#FF1744"
+  red_b: "#FF6680"
+  red_a: "#FFB3C1"
+  maroon_e: "#66002E"
+  maroon_d: "#B30052"
+  maroon_c: "#FF0080"
+  maroon_b: "#FF66B3"
+  maroon_a: "#FFB3D9"
+  purple_e: "#3D0066"
+  purple_d: "#7A00B3"
+  purple_c: "#BC13FE"
+  purple_b: "#D566FF"
+  purple_a: "#EBB3FF"
+  grey_e: "#12121A"
+  grey_d: "#2A2A38"
+  grey_c: "#7A7A96"
+  grey_b: "#B8B8D0"
+  grey_a: "#E6E6F5"
   white: "#FFFFFF"
   black: "#000000"
-  grey_brown: "#736357"
-  dark_brown: "#8B4513"
-  light_brown: "#CD853F"
-  pink: "#D147BD"
-  light_pink: "#DC75CD"
+  grey_brown: "#B5651D"
+  dark_brown: "#7A3300"
+  light_brown: "#FFA24D"
+  pink: "#FF1493"
+  light_pink: "#FF7AC8"
   green_screen: "#00FF00"
-  orange: "#FF862F"
+  orange: "#FF7A00"
   pure_red: "#FF0000"
   pure_green: "#00FF00"
   pure_blue: "#0000FF"

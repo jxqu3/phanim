@@ -125,6 +125,23 @@ class EngineStorageTests(unittest.TestCase):
         for handle in handles:
             self.assertFalse(_phanim.storage_handle_exists(handle))
 
+    def test_self_links_are_rejected_and_family_handles_cycles(self):
+        parent = VMobject()
+        parent.submobjects.append(parent)
+        parent.parents.append(parent)
+        self.assertNotIn(parent, parent.submobjects)
+        self.assertNotIn(parent, parent.parents)
+        self.assertEqual(parent.get_family(), [parent])
+
+        a = VMobject()
+        b = VMobject()
+        # Link through the proxies: Mobject.add() refreshes ancestors
+        # recursively and is not meant for building a cycle.
+        a.submobjects.append(b)
+        b.submobjects.append(a)
+        self.assertEqual(a.get_family(), [a, b])
+        self.assertEqual(b.get_family(), [b, a])
+
 
 if __name__ == "__main__":
     unittest.main()

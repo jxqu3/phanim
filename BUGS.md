@@ -90,27 +90,7 @@ the code it cites. IDs continue the historical numbering (B-19+, P-17+, S-15+).
 
 ### 7.1 Correctness bugs
 
-#### B-38 — Tree cycles cause unbounded recursion and a process abort in `family`
-**Files:** `crates/phanim-core/src/storage.rs:429-447`, `:624-645`; `phanimlib/_engine/storage.py:449-457`
-**Problem:** Link functions accept `parent == child` and never check cycles, while `family`
-recurses without a visited set. `A.submobjects.append(A)` (or A→B→A) therefore ends in a
-Rust stack overflow that aborts the process; the old Python path raised a catchable
-`RecursionError`.
-**Fix:** reject self-links in the link functions and make `family` iterative or visited-set
-based.
-**Size:** M. | **Severity:** 4/10.
-
-#### B-43 — Live window aspect never reaches the camera frame, so previews stretch
-**Files:** `phanimlib/camera/camera.py:118-119`, `:391-406`, `:486-488`; `phanimlib/scene/scene.py:1360-1361`; `phanimlib/shaders/inserts/project_point.wgsl:25`
-**Problem:** The frame keeps the import-time `FRAME_SHAPE`; `resize_frame_shape` has no callers and `Scene.on_resize` is `pass`, while frames are drawn at the window's pixel size, so a non-16:9 window stretches the picture. Calling the helper alone would crop instead, because `project_point` scales by the fixed `FRAME_WIDTH`/`FRAME_HEIGHT` constants.
-**Fix:** on resize, set the frame to the target aspect and derive the x rescale from the frame's own width (the y factor stays `2 / FRAME_HEIGHT`).
-**Size:** M. | **Severity:** 4/10.
-
-#### B-68 — Timeline restore leaves the zone and subzone registries pointing at discarded mobjects
-**Files:** `phanimlib/scene/scene.py:1435-1449`; `phanimlib/scene/zone.py:76-78`, `:164-174`
-**Problem:** Snapshot shells store `subzones`, but `Zone.become` never reads it, and `restore_scene` never syncs `Scene.zones`. After a seek back, zones/subzones that no longer exist stay registered: name lookups resolve ghosts and re-creating one by name raises "already exists".
-**Fix:** rebuild `Scene.zones` from the restored roots, restore/prune `Zone.subzones`, and include them in `_snapshot_extra_equal` so a reused shell is invalidated.
-**Size:** M. | **Severity:** 4/10.
+None open.
 
 ### 7.2 Performance bottlenecks
 

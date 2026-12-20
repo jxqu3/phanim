@@ -10,7 +10,6 @@ from phanimlib.camera.camera_frame import CameraFrame
 from phanimlib.constants import BLACK
 from phanimlib.constants import DEFAULT_RESOLUTION
 from phanimlib.constants import FRAME_HEIGHT
-from phanimlib.constants import FRAME_WIDTH
 from phanimlib.mobject.mobject import Mobject
 from phanimlib.mobject.mobject import Point
 from phanimlib._presenter import FrameView as _FrameView
@@ -175,6 +174,11 @@ class Camera(object):
         # Kept as a compatibility handle for callers that inspect the former bloom slot.
         self.bloom_effect: Bloom | None = None
         self.init_target()
+        if window is not None:
+            # A window of another aspect would stretch the preview, so match
+            # the frame to it from the start; later resizes arrive through
+            # Scene.on_resize.
+            self.resize_frame_shape(fixed_dimension=True)
         self.init_light_source()
 
     def init_frame(self, **config) -> None:
@@ -397,16 +401,21 @@ class Camera(object):
     def get_location(self) -> tuple[float, float, float]:
         return self.get_preview_frame().get_implied_camera_location()
 
-    def resize_frame_shape(self, fixed_dimension: bool = False) -> None:
+    def resize_frame_shape(
+        self,
+        fixed_dimension: bool = False,
+        aspect_ratio: float | None = None,
+    ) -> None:
         """
         Changes frame_shape to match the aspect ratio
         of the pixels, where fixed_dimension determines
         whether frame_height or frame_width
         remains fixed while the other changes accordingly.
         """
+        if aspect_ratio is None:
+            aspect_ratio = self.get_aspect_ratio()
         frame_height = self.get_frame_height()
         frame_width = self.get_frame_width()
-        aspect_ratio = self.get_aspect_ratio()
         if not fixed_dimension:
             frame_height = frame_width / aspect_ratio
         else:
@@ -493,7 +502,9 @@ class Camera(object):
             view=frame.get_view_matrix().T.flatten(),
             frame_scale=frame.get_scale(),
             frame_rescale_factors=(
-                2.0 / FRAME_WIDTH,
+                # The frame width in canonical units, i.e. after the view
+                # matrix's scale, so x still fills the clip range at any zoom.
+                2.0 * frame.get_scale() / frame.get_width(),
                 2.0 / FRAME_HEIGHT,
                 frame.get_scale() / frame.get_focal_distance(),
             ),

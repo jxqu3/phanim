@@ -745,7 +745,7 @@ class ControlsExample(Scene):
 class PhanimLogo(Scene):
     def construct(self) -> None:
         self.add(SpaceSkybox(star_density=2.0, nebula_strength=1.9, twinkle=0.5))
-        self.add_bloom(threshold=0.6, intensity=2, radius=6)
+        self.add_bloom()
         cartoon = CartoonStyle(width=8, color=RED)
         pencil = ColoredPencilStyle()
         P = Tex("P").shift(LEFT * 1.25).scale(5)
@@ -1040,6 +1040,7 @@ class VertexShaderStyleExample(ThreeDScene):
 class FieldLinesExample(Scene):
     """Show animated electrostatic and gravitational field lines."""
     def construct(self):
+        self.add_bloom()
         self.add(SpaceSkybox())
         axes = Axes(x_range=(-6, 6, 1), y_range=(-4, 4, 1))
 

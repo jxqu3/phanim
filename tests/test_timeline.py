@@ -518,6 +518,47 @@ class TimelineTests(unittest.TestCase):
         target = scene.zones["two"].get_zone_center()
         self.assertAlmostEqual(scene.frame.get_x(), target[0], places=2)
 
+    def test_seek_restores_zone_and_subzone_registries(self):
+        class ZoneSeekScene(Scene):
+            def construct(self):
+                self.zone = self.add_zone("main", move_camera=False)
+                self.wait(0.2)
+                self.sub = self.zone.add_subzone(
+                    2.0, ORIGIN, name="close", move_camera=False,
+                )
+                self.wait(0.2)
+                self.later = self.add_zone("later", move_camera=False)
+                self.wait(0.2)
+
+        scene = ZoneSeekScene(
+            camera_config={"fps": 10},
+            file_writer_config={"write_to_movie": False, "quiet": True},
+        )
+        scene.setup()
+        scene.timeline.begin_recording()
+        scene.construct()
+        scene.timeline.finish_recording()
+
+        self.assertEqual(set(scene.zones), {"main", "later"})
+        self.assertEqual(set(scene.zone.subzones), {"close"})
+
+        scene.seek(0.1)
+        self.assertEqual(set(scene.zones), {"main"})
+        self.assertEqual(scene.zone.subzones, {})
+        with self.assertRaises(KeyError):
+            scene._find_subzone_by_name("close")
+        # Re-creating a zone from before the seek must not say it already exists.
+        scene.add_zone("later", move_camera=False)
+
+        scene.seek(0.3)
+        self.assertEqual(set(scene.zones), {"main"})
+        self.assertIs(scene.zone.subzones["close"], scene.sub)
+        self.assertIs(scene._find_subzone_by_name("close"), scene.sub)
+
+        scene.seek(0.5)
+        self.assertEqual(set(scene.zones), {"main", "later"})
+        self.assertIs(scene.zones["later"], scene.later)
+
     def test_zone_and_subzone_default_view_direction_is_out(self):
         class DefaultDirectionScene(Scene):
             def construct(self):
