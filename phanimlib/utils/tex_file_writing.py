@@ -27,6 +27,11 @@ def get_tex_template_config(template_name: str) -> dict[str, str]:
     return templates_dict[name]
 
 
+def _get_bundled_font_dir() -> str:
+    """The fonts shipped with phanim, as a path TeX can read."""
+    return (Path(__file__).resolve().parent.parent / "fonts").as_posix()
+
+
 @lru_cache
 def get_tex_config(template: str = "") -> tuple[str, str]:
     """
@@ -90,6 +95,7 @@ def latex_to_svg(
 
     compiler, preamble = get_tex_config(template)
 
+    preamble = preamble.replace("{PHANIM_FONT_DIR}", _get_bundled_font_dir())
     preamble = "\n".join([preamble, additional_preamble])
     full_tex = get_full_tex(latex, preamble)
     return full_tex_to_svg(full_tex, compiler, message)

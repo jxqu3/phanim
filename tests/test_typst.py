@@ -119,6 +119,19 @@ class TypstTests(unittest.TestCase):
         self.assertGreater(small, 0.0)
         self.assertAlmostEqual(large, 2 * small, places=4)
 
+    def test_defaults_resolve_to_the_bundled_fonts(self):
+        from phanimlib.mobject.svg.typst_mobject import _typst_layout
+
+        default_text = _typst_layout("Hello")
+        missing_text = _typst_layout('#set text(font: "No Such Font 123")\nHello')
+        self.assertNotEqual(default_text, missing_text)
+
+        default_math = _typst_layout("$x + 1$")
+        missing_math = _typst_layout(
+            '#show math.equation: set text(font: "No Such Font 123")\n$x + 1$'
+        )
+        self.assertNotEqual(default_math, missing_math)
+
 
 if __name__ == "__main__":
     unittest.main()

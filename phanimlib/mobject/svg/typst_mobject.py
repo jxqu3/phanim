@@ -21,9 +21,11 @@ _REFERENCE_SIZE = 144
 
 def _document(content: str, preamble: str = "") -> str:
     # Auto-sized pages avoid importing a full letter/A4 page into the scene.
+    # Keep in step with typst_document_source in crates/phanim-import/src/typst.rs.
     return (
         "#set page(width: auto, height: auto, margin: 0pt)\n"
-        f"#set text(size: {_REFERENCE_SIZE}pt, fill: white)\n"
+        f"#set text(size: {_REFERENCE_SIZE}pt, fill: white, font: \"Fira Sans\")\n"
+        "#show math.equation: set text(font: \"Fira Math\")\n"
         f"{preamble}\n{content}"
     )
 

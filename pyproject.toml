@@ -65,6 +65,7 @@ module-name = "phanimlib._phanim"
 features = ["extension-module"]
 include = [
     "phanimlib/*.yml",
+    "phanimlib/fonts/*",
     "phanimlib/shaders/*.wgsl",
     "phanimlib/shaders/postprocess/*.wgsl",
     "phanimlib/shaders/inserts/*.wgsl",

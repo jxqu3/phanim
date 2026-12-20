@@ -159,5 +159,17 @@ class GeometryKernelTests(unittest.TestCase):
             np.testing.assert_allclose(left, right, atol=1e-4)
 
 
+class GeometryDefaultsTests(unittest.TestCase):
+    def test_circle_color_argument_reaches_the_stroke(self):
+        from phanimlib.constants import BLUE, RED, YELLOW
+
+        self.assertEqual(Circle(radius=1, color=YELLOW).get_stroke_color(), YELLOW)
+        # Red stays the default look of a bare circle.
+        self.assertEqual(Circle(radius=1).get_stroke_color(), RED)
+        self.assertEqual(
+            Circle(radius=1, stroke_color=BLUE).get_stroke_color(), BLUE
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

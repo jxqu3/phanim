@@ -65,6 +65,35 @@ static DOCUMENT_CACHE: LazyLock<Mutex<LruCache>> = LazyLock::new(|| Mutex::new(L
 static FONTS: OnceLock<FontStore> = OnceLock::new();
 static LIBRARY: OnceLock<LazyHash<Library>> = OnceLock::new();
 
+// Bundled so the default typography does not depend on what the machine has
+// installed. Both families are SIL OFL 1.1, see phanimlib/fonts.
+const BUNDLED_FONTS: &[&[u8]] = &[
+    include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../phanimlib/fonts/FiraSans-Regular.ttf"
+    )),
+    include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../phanimlib/fonts/FiraSans-Bold.ttf"
+    )),
+    include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../phanimlib/fonts/FiraSans-Italic.ttf"
+    )),
+    include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../phanimlib/fonts/FiraSans-BoldItalic.ttf"
+    )),
+    include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../phanimlib/fonts/FiraMath-Regular.otf"
+    )),
+    include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../phanimlib/fonts/FiraMath-Bold.otf"
+    )),
+];
+
 fn library() -> &'static LazyHash<Library> {
     LIBRARY.get_or_init(|| LazyHash::new(Library::default()))
 }
@@ -73,6 +102,14 @@ fn fonts() -> &'static FontStore {
     FONTS.get_or_init(|| {
         let mut store = FontStore::new();
         store.extend(embedded());
+        // Ahead of the system fonts so an installed variant cannot change
+        // how the bundled defaults look.
+        for data in BUNDLED_FONTS {
+            store.extend(Font::iter(Bytes::new(*data)).map(|font| {
+                let info = font.info().clone();
+                (font, info)
+            }));
+        }
         store.extend(system());
         store
     })
@@ -166,7 +203,7 @@ fn compile_source(source_text: String) -> Result<String, CoreError> {
 /// Build the same auto-sized document as `typst_mobject._document`.
 pub fn typst_document_source(content: &str, preamble: &str) -> String {
     format!(
-        "#set page(width: auto, height: auto, margin: 0pt)\n#set text(size: {REFERENCE_SIZE}pt, fill: white)\n{preamble}\n{content}"
+        "#set page(width: auto, height: auto, margin: 0pt)\n#set text(size: {REFERENCE_SIZE}pt, fill: white, font: \"Fira Sans\")\n#show math.equation: set text(font: \"Fira Math\")\n{preamble}\n{content}"
     )
 }
 
@@ -195,5 +232,36 @@ pub fn clear_document_cache() {
     if let Ok(mut cache) = DOCUMENT_CACHE.lock() {
         cache.order.clear();
         cache.values.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bundled_fonts_are_in_the_font_book() {
+        let families: Vec<String> = fonts()
+            .book()
+            .families()
+            .map(|(family, _)| family.to_string())
+            .collect();
+        assert!(
+            families
+                .iter()
+                .any(|family| family.eq_ignore_ascii_case("Fira Sans"))
+        );
+        assert!(
+            families
+                .iter()
+                .any(|family| family.eq_ignore_ascii_case("Fira Math"))
+        );
+    }
+
+    #[test]
+    fn document_sets_the_default_fonts() {
+        let source = typst_document_source("x", "");
+        assert!(source.contains("font: \"Fira Sans\""));
+        assert!(source.contains("font: \"Fira Math\""));
     }
 }

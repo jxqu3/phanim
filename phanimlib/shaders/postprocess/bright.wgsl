@@ -34,12 +34,15 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
         + textureSample(source_texture, source_sampler, in.uv + texel * vec2f(0.0, 1.0)) * 2.0
         + textureSample(source_texture, source_sampler, in.uv + texel * vec2f(1.0, 1.0))
     ) / 16.0;
-    let luminance = dot(color.rgb, vec3f(0.2126, 0.7152, 0.0722));
     let threshold = params.values.x;
     let knee = max(threshold * 0.25, 0.02);
-    let soft_clamped = clamp(luminance - threshold + knee, 0.0, 2.0 * knee);
+    // Threshold on the brightest channel rather than luminance: a saturated
+    // red or blue is as bright as white to the eye of the glow, but carries
+    // little luminance, and would otherwise not bloom at all.
+    let brightness = max(color.rgb.r, max(color.rgb.g, color.rgb.b));
+    let soft_clamped = clamp(brightness - threshold + knee, 0.0, 2.0 * knee);
     let soft_bloom = soft_clamped * soft_clamped / (4.0 * knee + 0.00001);
-    let contribution = max(luminance - threshold, soft_bloom);
-    let amount = contribution / max(luminance, 0.00001);
+    let contribution = max(brightness - threshold, soft_bloom);
+    let amount = contribution / max(brightness, 0.00001);
     return vec4f(color.rgb * amount, 1.0);
 }

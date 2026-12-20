@@ -113,3 +113,4 @@ Take a look at custom_config.yml for further configuration.  To add your customi
 
 ## License
 This project falls under the MIT license.
+The fonts included (Fira Math and Fira Sans) have their own licenses available next to the fonts in phanimlib/fonts/.

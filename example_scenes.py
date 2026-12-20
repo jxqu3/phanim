@@ -20,7 +20,7 @@ class OpeningManimExample(Scene):
             as transformations.
         """)
         intro_words.to_edge(UP)
-
+        self.add_bloom()
         self.play(Write(intro_words))
         self.wait(2)
 

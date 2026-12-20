@@ -71,6 +71,30 @@ class TypstExample(Scene):
 example, `MathTypst("sum_(k=1)^n k = (n(n + 1)) / 2")`. Existing `Tex` and
 `TexText` objects continue to use LaTeX.
 
+## Fonts
+
+The default typography is **Fira Sans** for text and **Fira Math** for math.
+Both are shipped in `phanimlib/fonts/` under the SIL Open Font License, so
+nothing has to be installed by hand.
+
+- `Text` and other Pango text use `text.font` from `default_config.yml` /
+  `custom_config.yml`.
+- Typst documents are compiled with Fira Sans and Fira Math set at the top.
+  Override them with `typst_preamble`, which is inserted after those defaults:
+
+  ```python
+  Typst(text, typst_preamble="#set text(font: \"Inter\")\n#show math.equation: set text(font: \"STIX Two Math\")")
+  MathTypst("x^2", typst_preamble="#show math.equation: set text(font: \"Latin Modern Math\")")
+  ```
+
+- LaTeX uses the `neon` template from `tex_templates.yml` (xelatex with
+  `fontspec` and `unicode-math`, pointing at the bundled font files). Set
+  `tex.template` to another template to change it, or pass
+  `template="default"` to a `Tex` call to use the classic Computer Modern setup.
+
+The bundled fonts are unmodified copies of the upstream releases, so the OFL
+allows shipping them inside the package; the license texts sit next to them.
+
 ## Phase 6 breaking changes
 
 - Mobject storage and tree links are engine-owned. `mob.data`/`mob.uniforms`

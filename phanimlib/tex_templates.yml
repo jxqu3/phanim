@@ -26,6 +26,17 @@ default:
     \linespread{1}
     %% Borrowed from https://tex.stackexchange.com/questions/6058/making-a-shorter-minus
     \DeclareMathSymbol{\minus}{\mathbin}{AMSa}{"39}
+neon:
+  description: "Fira Sans text with Fira Math (bundled with phanim)"
+  compiler: xelatex
+  preamble: |-
+    \usepackage{amsmath}
+    \usepackage{amssymb}
+    \usepackage{xcolor}
+    \usepackage{fontspec}
+    \usepackage{unicode-math}
+    \setmainfont{FiraSans}[Path={PHANIM_FONT_DIR}/, Extension=.ttf, UprightFont=*-Regular, BoldFont=*-Bold, ItalicFont=*-Italic, BoldItalicFont=*-BoldItalic]
+    \setmathfont{FiraMath-Regular.otf}[Path={PHANIM_FONT_DIR}/]
 ctex:
   description: ""
   compiler: xelatex

@@ -113,7 +113,7 @@ suite on three OSes, and the wheel matrix.
 uv run python -m unittest discover -s tests
 ```
 
-227 tests, about one to two minutes on a development machine; golden render and
+230 tests, about one to two minutes on a development machine; golden render and
 Rust renderer feature tests run only when a GPU adapter, recorded PNGs, and
 optional external tools (LaTeX) are present. Typst is built in. Sources:
 
@@ -472,5 +472,17 @@ When new behaviour that is important to keep in mind for future changes is intro
 - Bloom's blur is a separable 17-tap Gaussian whose taps sit one source texel
   apart, with `sigma = 0.375 * radius` in texels. Do not widen the radius by
   spacing the taps further apart: skipped texels leave a comb that shows as a
-  weave of bright and dark bands in the glow (`BloomTextGolden`).
+  weave of bright and dark bands in the glow (`BloomTextGolden`). The bright
+  pass thresholds on the brightest channel rather than luminance, so a
+  saturated red or blue blooms as strongly as white.
+- `Circle` keeps red as the stroke of a bare `Circle()`, but an explicit
+  `color=` now wins over that default; `stroke_color=` still wins over both.
+- Default typography is bundled in `phanimlib/fonts/` under the SIL OFL:
+  Fira Sans for text and Fira Math. Typst receives them through
+  `phanim-import`'s `FontStore` (embedded with `include_bytes!` from the
+  workspace), Pango through `_register_bundled_fonts()`, and LaTeX through the
+  `neon` template (xelatex + fontspec/unicode-math) whose `{PHANIM_FONT_DIR}`
+  placeholder is filled by `tex_file_writing.latex_to_svg`. Keep `_document` in
+  `typst_mobject.py` and `typst_document_source` in Rust in step, and keep the
+  font files unmodified so the OFL reserved names still apply.
  

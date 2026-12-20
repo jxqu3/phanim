@@ -76,6 +76,7 @@ surfaces inside `construct()` can briefly delay preview generation.
 | `phanimlib/config.py` | Parses CLI flags and builds the runtime configuration from defaults, local YAML, and command-line options. |
 | `phanimlib/default_config.yml` | Default camera, window, scene, output, and preview settings. |
 | `phanimlib/tex_templates.yml` | Named LaTeX templates and preambles used by `Tex`. |
+| `phanimlib/fonts/` | Bundled SIL OFL fonts: Fira Sans for text and Fira Math, used by Typst, Pango text and the `neon` LaTeX template, with their license texts. |
 | `phanimlib/logger.py` | Logging setup used throughout the package. |
 | `phanimlib/module_loader.py` | Imports scene source files, including reload-safe loading for hot reload. |
 | `phanimlib/extract_scene.py` | Finds scene classes in a loaded module, handles scene selection, and starts each selected scene. |

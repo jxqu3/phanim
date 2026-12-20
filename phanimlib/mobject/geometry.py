@@ -403,9 +403,13 @@ class Circle(Arc):
     def __init__(
         self,
         start_angle: float = 0,
-        stroke_color: ManimColor = RED,
+        stroke_color: ManimColor = None,
         **kwargs
     ):
+        # Red stays the default look, but an explicit `color` has to win over
+        # it, the way it does for every other VMobject.
+        if stroke_color is None and kwargs.get("color") is None:
+            stroke_color = RED
         super().__init__(
             start_angle, TAU,
             stroke_color=stroke_color,

@@ -9,6 +9,7 @@ from phanimlib import _engine, _phanim
 
 
 HAS_LATEX = shutil.which("latex") is not None and shutil.which("dvisvgm") is not None
+HAS_XELATEX = HAS_LATEX and shutil.which("xelatex") is not None
 
 
 def _set_engine(name):
@@ -167,6 +168,15 @@ class ImportKernelTests(unittest.TestCase):
             np.testing.assert_allclose(a.get_points(), b.get_points(), atol=1e-5)
             np.testing.assert_allclose(a.get_center(), b.get_center(), atol=1e-5)
 
+    def test_bundled_text_fonts_are_registered(self):
+        from phanimlib.mobject.svg.text_mobject import _FONTS_DIR, Text, _register_bundled_fonts
+
+        self.assertTrue((_FONTS_DIR / "FiraSans-Regular.ttf").exists())
+        _register_bundled_fonts()
+        bundled = Text("Hello", font="Fira Sans")
+        missing = Text("Hello", font="No Such Font 123")
+        self.assertNotEqual(bundled.get_width(), missing.get_width())
+
     def test_number_character_cache_and_unhashable_config(self):
         from phanimlib.mobject.numbers import char_to_cached_mob
 
@@ -209,8 +219,8 @@ class ImportKernelTests(unittest.TestCase):
                 full_tex_to_svg.__wrapped__(full_tex, "unknown", "")
 
     def test_tex_differential_with_labels(self):
-        if not HAS_LATEX:
-            self.skipTest("latex or dvisvgm not found")
+        if not HAS_XELATEX:
+            self.skipTest("latex, xelatex or dvisvgm not found")
         from phanimlib.mobject.svg.tex_mobject import Tex
 
         _clear_import_caches()

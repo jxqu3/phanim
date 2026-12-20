@@ -36,6 +36,21 @@ DEFAULT_LINE_SPACING_SCALE = 0.6
 # Ensure the canvas is large enough to hold all glyphs.
 DEFAULT_CANVAS_WIDTH = 16384
 DEFAULT_CANVAS_HEIGHT = 16384
+_FONTS_DIR = Path(__file__).resolve().parent.parent.parent / "fonts"
+
+
+@lru_cache(maxsize=1)
+def _register_bundled_fonts() -> None:
+    """Make the fonts shipped with phanim visible to Pango, once per process."""
+    if not hasattr(manimpango, "register_font"):
+        return
+    for pattern in ("*.ttf", "*.otf"):
+        for path in sorted(_FONTS_DIR.glob(pattern)):
+            try:
+                manimpango.register_font(str(path))
+            except Exception:
+                # A font already known to fontconfig stays usable.
+                continue
 
 
 # Temporary handler
@@ -165,6 +180,7 @@ class MarkupText(StringMobject):
         isolate: Selector = re.compile(r"\w+", re.U),
         **kwargs
     ):
+        _register_bundled_fonts()
         text_config = manim_config.text
         self.text = text
         self.font_size = font_size
