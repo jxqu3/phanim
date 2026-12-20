@@ -40,6 +40,8 @@ def norms_along_axis(vectors: Vect3Array) -> np.ndarray:
 
 class Surface(Mobject):
     drawing_class: type = SurfaceDrawing
+    # A 3D surface takes part in PBR and ray tracing by default.
+    pbr_eligible: bool = True
     shader_file: str = "surface.wgsl"
     # Points are sent as the grid they sample, and the vertex shader works out the mesh
     # over it, expanding each of them into one square's worth of vertices. See
@@ -396,6 +398,9 @@ class ParametricSurface(Surface):
 
 
 class TexturedSurface(Surface):
+    # An image wrapped on a surface: opt in explicitly if it should be lit as
+    # a PBR material rather than left alone like other images.
+    pbr_eligible: bool = False
     shader_file: str = "textured_surface.wgsl"
     data_dtype: np.dtype = np.dtype([
         ('point', np.float32, (3,)),

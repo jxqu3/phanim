@@ -542,4 +542,23 @@ When new behaviour that is important to keep in mind for future changes is intro
   stroke. The cost is that a stroke no longer occludes geometry drawn after
   it (a fill still does); `VMobject.apply_depth_test` therefore leaves
   `anti_alias_width` alone unless one is passed.
+- PBR is opt-in through `mob.pbr_params.w` (`0` keeps the legacy lighting,
+  `1` selects the PBR path). `pbr_params`, `pbr_emission` and `pbr_options`
+  live in `COMMON_UNIFORMS`, because `finalize_color.wgsl` is shared by every
+  lit shader and references them; a new shader with its own `uniform_dtype`
+  must build it from `COMMON_UNIFORMS` too. `inserts/pbr.wgsl` is inserted once
+  by `finalize_color.wgsl`; shaders which do their own lighting instead
+  (`planet.wgsl`, `star.wgsl`) include it directly and must not also include
+  `finalize_color.wgsl`. Surfaces defer PBR lighting to the fragment stage
+  through `surface_vertex_color`, while the legacy path stays per vertex;
+  `fill.wgsl`/`stroke.wgsl` never set the PBR model and keep their exact old
+  path. The Rust shader-layout test in `phanim-render/src/shader.rs` hardcodes
+  uniform offsets, so adding a common uniform means updating it.
+  `PBRGroup` applies its material to eligible family members and keeps a
+  per-member binding stack (`_pbr_stack`, with the pre-PBR values in
+  `_pbr_original`); a member's own material (`set_pbr_material`, tracked by
+  `_pbr_override`) wins. Both internals are in `_SNAPSHOT_SKIP_ATTRS`: uniform
+  values are what timeline snapshots restore, and the stack is refreshed on
+  the next group mutation. Copies start with an empty stack, so never share
+  one between mobjects.
  

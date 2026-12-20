@@ -1,8 +1,8 @@
 # Plan: PBR materials, optional ray tracing, glTF import and spectral optics
 
-Status: **proposed (2026-12-20); awaiting approval.** Nothing in this plan is
-implemented. The previous contents of `PLAN.md` were removed on request; this
-document replaces them.
+Status: **approved. Phases 0-2 complete (2026-12-20); Phase 3 not started.**
+The previous contents of `PLAN.md` were removed on request; this document
+replaces them.
 
 This plan builds on what the Rust engine already does: one forward render pass,
 procedural geometry generated in shaders from mobject records, a generic
@@ -18,15 +18,20 @@ independently shippable and the default look of existing scenes never changes.
 | P0 | 0 | A PBR showcase scene that defines the target look |
 | P0 | 1 | A real PBR shading path for 3D surfaces, opt-in per mobject |
 | P1 | 2 | `PBRGroup` shading scope plus per-object `PBRMaterial` |
-| P1 | 3 | glTF/GLB import mapped onto the PBR material model |
-| P2 | 4 | Optional hardware ray-query shadows and AO |
-| P3 | 5 | Optional ray-query reflections and refraction |
-| P4 | 6 | HDR target and approximate spectral optics (dispersion, gratings) |
-| P4 | 7 | Documentation, benchmarks, cleanup |
+| P1 | 3 | Raster shadow maps: game-engine-style shadows without RT |
+| P1 | 4 | glTF/GLB import mapped onto the PBR material model |
+| P2 | 5 | Screen-space global illumination (and SSAO) as the non-RT GI tier |
+| P2 | 6 | Optional hardware ray-query shadows and AO (better than the raster tier) |
+| P3 | 7 | Optional ray-query reflections and refraction |
+| P4 | 8 | HDR target and approximate spectral optics (dispersion, gratings) |
+| P4 | 9 | Documentation, benchmarks, cleanup |
 
 The intended user model is the EEVEE one: **PBR is the base material model;
 ray tracing is an optional quality tier that only turns on when the user asks
-and the GPU supports it.** A machine without RT hardware still gets PBR.
+and the GPU supports it.** A machine without RT hardware still gets PBR, plus
+the cheaper lighting tiers: raster shadow maps (phase 3) and screen-space
+global illumination (phase 5). RT then improves on those rather than being the
+only way to get shadows or indirect light.
 
 ---
 
@@ -222,7 +227,25 @@ blackbody color and granulation modulate emission, limb darkening stays.
 `pbr_shade` (so existing Planet scenes stay continuous); scene key/fill/rim add
 on top. This is a deliberate choice to revisit if it looks wrong.
 
-### 4.5 Ray tracing as an optional layer
+### 4.5 Raster shadows and screen-space GI
+
+These are the non-RT lighting tiers, so they work on every GPU:
+
+- **Shadow maps** (phase 3): one depth-only pass for the key light, rendered
+  with a `shadow_surface.wgsl` variant of the surface vertex logic, sampled with
+  PCF in `pbr.wgsl`. The shadow matrix, enable flag and bias join the frame
+  uniforms; the depth texture joins group 0. RT shadows replace this visibility
+  term when a group enables them, while the raster map stays the fallback.
+- **SSGI** (phase 5): a half-resolution postprocess pass reading scene color and
+  depth, reconstructing normals, marching screen-space rays, then denoising and
+  compositing before bloom. It has no G-buffer in v1 and uses lit color as the
+  albedo proxy. PBR surfaces write a stencil bit so vectors and images are not
+  tinted; they still contribute depth and block GI rays. SSAO shares the same
+  inputs.
+- Both are scene/camera-level effects. The only per-group lighting switch is
+  `ray_tracing` on `PBRGroup`.
+
+### 4.6 Ray tracing as an optional layer
 
 RT is a **separate material variant**, not a runtime branch inside one shader.
 WGSL containing ray-query instructions cannot be compiled on a device without
@@ -242,6 +265,11 @@ Acceleration structures are built for eligible opaque 3D surfaces only. Vector
 and image mobjects stay in the raster depth buffer but not the AS, exactly as
 the "ignore them for RT, keep their depth" rule asks. The trade-off is that
 they cast no ray-traced shadows or reflections.
+
+With RT enabled, shadow rays replace the shadow-map lookup for that group
+(non-RT groups keep the raster shadow map), and AO rays add a contact term that
+can be blended with SSGI. SSGI itself stays useful either way: it is the only
+GI on non-RT hardware and it fills in what one-bounce RT misses.
 
 ---
 
@@ -266,8 +294,8 @@ written, and doubles as the manual acceptance gate.
    - mirror metal;
    - gold metal;
    - emissive;
-   - glass (kept for phase 5, shown as a placeholder until then);
-   - textured glTF model (kept for phase 3).
+   - glass (kept for phase 7, shown as a placeholder until then);
+   - textured glTF model (kept for phase 4).
 5. A slow camera orbit and one animated light so timeline seeking and
    snapshots are exercised.
 6. Write the scene against the proposed API (`PBRGroup`, `PBRMaterial`,
@@ -283,6 +311,10 @@ written, and doubles as the manual acceptance gate.
   smooth ones have tight ones; Fresnel rim is visible at grazing angles.
 - With `ray_tracing="on"` on supported hardware the same scene gains shadows.
 - No vector/2D element changes appearance.
+
+**Status (2026-12-20):** done. `PBRGallery` is in `example_scenes.py` and
+renders; it applies the phase 1 PBR path directly until phase 2 adds
+`PBRGroup`.
 
 ---
 
@@ -320,6 +352,12 @@ visually identical on the existing scenes.
 uniform block growth touching every material (mitigated by identical-output
 goldens and the public API fixture).
 
+**Status (2026-12-20):** complete. `pbr.wgsl`, the `set_pbr` mobject API, the
+per-fragment surface path, the Planet/Star branches, `tests/test_pbr.py` and
+`PBRMaterialGolden` are in. Rust checks pass. The Python suite has only the
+seven pre-existing golden mismatches in vector/text scenes, whose goldens
+predate the stroke-depth change; the new PBR golden passes.
+
 ---
 
 ### Phase 2 — `PBRGroup` scope and per-object materials
@@ -348,12 +386,95 @@ semantics.
 **Gate:** `PBRGallery` uses `PBRGroup` with at least six materials; a timeline
 seek restores the exact material state; no vector mobject's uniforms changed.
 
+**Status (2026-12-20):** complete. `PBRMaterial`, `PBRGroup`,
+`Mobject.set_pbr_material` and `clear_pbr_material` are in `mobject.py`, the
+gallery uses `PBRGroup`, and `tests/test_pbr.py` covers group scoping,
+overrides, nesting/unwinding, copy and deep copy, fixed-in-frame exclusion and
+ray-tracing mode validation. Timeline seeks restore the PBR uniform values
+exactly (they are ordinary uniforms); the binding bookkeeping is refreshed on
+the next group mutation rather than during the seek.
+
 ---
 
-### Phase 3 — glTF/GLB import
+### Phase 3 — Raster shadow maps (the non-RT shadow tier)
+
+**Goal:** game-engine-style shadows on every GPU. This is the baseline that
+the RT phase improves on: RT shadows become an optional quality upgrade, not
+the only way to get a shadow.
+
+**Light model:**
+
+1. Extend `Light` (`phanimlib/renderer/lighting.py`) with `shadow: bool`,
+   `shadow_angle`, `shadow_distance` and `shadow_bias`. The light stays a point
+   light for shading; the shadow projection is a wide spot cone aimed from the
+   light toward the scene center (origin by default), which preserves the
+   existing `set_lighting` API.
+2. Only the key light casts shadows in v1. Point-light cube shadows (six faces
+   per light) are a follow-up: three point lights would mean eighteen extra
+   passes, which is not a good first trade.
+3. Camera-level settings: `camera.enable_shadows(...)`, shadow resolution
+   (default 2048), softness, bias. All optional; off by default so existing
+   scenes are unchanged.
+
+**Shadow pass:**
+
+1. Add a `"shadow"` module to `SurfaceDrawing.module_specs` (`drawing.py`)
+   and a depth-only pipeline builder in `crates/phanim-render/src/pipeline.rs`
+   (no color target, depth attachment only).
+2. `shadow_surface.wgsl` includes `mobject_uniforms.wgsl`, `read_data.wgsl`
+   and `surface_mesh.wgsl`, reuses `read_surface_vertex` so grid and
+   triangle-list surfaces both work, and projects with the light matrix.
+3. Render all eligible opaque `SurfaceDrawing` draws into a depth texture
+   before the main pass. Vectors, images and videos are excluded per the
+   3D-only rule; they still write main-pass depth.
+4. Shadow map: `Depth32Float` (or `Depth24Plus`), default 2048 squared,
+   `RENDER_ATTACHMENT | TEXTURE_BINDING`, one map in v1, recreated on resize or
+   setting changes.
+
+**Frame state and binding:**
+
+1. Add `shadow_view_proj` (mat4), `shadow_enabled` and `shadow_bias` to
+   `FRAME_UNIFORMS` in `phanimlib/camera/camera.py` and mirror them in
+   `inserts/frame_uniforms.wgsl`.
+2. `FRAME_UNIFORM_SIZE` in `crates/phanim-render/src/pipeline.rs` is a
+   hand-kept mirror of that dtype; update both together and add a test that
+   compares the Python dtype size with the Rust constant.
+3. Bind the shadow depth texture and a comparison sampler in group 0. Every
+   PBR pipeline can sample it; legacy shaders simply do not declare it. Keep a
+   1x1 dummy depth texture when shadows are disabled so the bind group layout
+   stays stable.
+
+**PBR shader:**
+
+1. `pbr_shadow(point, normal, NdotL)` returns visibility in [0, 1] using
+   `textureSampleCompare` with 3x3 (default) or 5x5 PCF.
+2. Normal-offset bias plus slope-scaled depth bias; document the bias units.
+3. Only the key light's radiance is multiplied by visibility. Fill and rim stay
+   unshadowed, matching their role as artistic lights.
+4. Optional `shadow_softness` widens the PCF kernel.
+
+**Tests and gate:**
+
+- Unit test for the light view-projection matrix and the depth range.
+- Rust/Python test that a sphere writes a non-empty shadow map.
+- New golden: sphere over a plane with a visible soft shadow.
+- Existing scenes without shadows must be bit-identical.
+- Manual: `PBRGallery` without RT has shadows.
+
+**Gate:** the gallery shows plausible soft shadows on non-RT hardware, with no
+visible acne or peter-panning in the golden scene.
+
+**Risks:** depth bias tuning, shadow volume bounds, an extra full surface pass,
+and the hand-kept `FRAME_UNIFORM_SIZE` pair.
+
+---
+
+### Phase 4 — glTF/GLB import
 
 **Why here:** glTF's material model is metallic-roughness PBR, so it maps onto
-phase 1/2 instead of being translated twice. It comes before RT because RT
+phase 1/2 instead of being translated twice. It comes after the raster shadow
+tier so imported meshes are immediately usable in a shadowed scene, and before
+RT so the AS builder has real triangle meshes to work with. It comes before RT because RT
 needs real triangle meshes and the AS builder benefits from imported geometry.
 
 **Why glTF:** it is the Khronos open standard, has a well-defined PBR material
@@ -361,7 +482,7 @@ model, supports `.glb` single-file assets, and is exported by Blender and most
 tools. OBJ is already supported as a legacy path; FBX is proprietary, USD is
 heavy, STL has no materials or hierarchy.
 
-#### 3A — Rust parser and geometry
+#### 4A — Rust parser and geometry
 
 1. Add the `gltf` crate to `phanim-import` (features `import`, `names`), plus
    `serde`/`serde_json` only if the crate's types need converting. Do not add a
@@ -381,7 +502,7 @@ heavy, STL has no materials or hierarchy.
 5. Cache parsed scenes by canonical path + modification time, cleared on hot
    reload, following the Typst cache pattern.
 
-#### 3B — PyO3 bridge
+#### 4B — PyO3 bridge
 
 1. Add `import_gltf(path)` to `crates/phanim-python/src/import.rs`.
 2. Return vertex data as NumPy arrays through the existing bridge helpers;
@@ -389,7 +510,7 @@ heavy, STL has no materials or hierarchy.
    `(mime_type, bytes)`.
 3. Map errors through the existing error helpers and guard panics.
 
-#### 3C — Python model wrapper
+#### 4C — Python model wrapper
 
 1. Extend `get_full_three_d_model_path` to `[".gltf", ".glb", ""]`.
 2. Add `GLTFModel(Group)` in a new
@@ -422,7 +543,7 @@ heavy, STL has no materials or hierarchy.
 8. `material_override` argument so a user can force one `PBRMaterial` over the
    whole model.
 
-#### 3D — Textures and smooth materials
+#### 4D — Textures and smooth materials
 
 1. Base color and emissive textures.
 2. Metallic-roughness texture (G = roughness, B = metallic, multiplied by the
@@ -435,7 +556,7 @@ heavy, STL has no materials or hierarchy.
    (`crates/phanim-render/src/resources.rs`); glTF repeat/wrap modes are a
    follow-up, not silently ignored. Document the limitation.
 
-#### 3E — Tests
+#### 4E — Tests
 
 - Rust: tiny `.gltf` and `.glb` fixtures (a cube and a triangle with material
   factors), index types, image extraction, invalid input, cache hit.
@@ -450,12 +571,80 @@ hardware.
 
 ---
 
-### Phase 4 — RT capability, shadows and AO
+### Phase 5 — Screen-space global illumination (SSGI)
+
+**Goal:** approximate indirect light and ambient occlusion from the visible
+frame on any GPU. This is the non-RT GI tier; RT later improves on it instead
+of being the only way to get bounce light.
+
+**Why here:** raster shadows come first so there is direct light to bounce,
+glTF gives it something interesting to bounce off, and RT comes after as the
+higher-quality path. SSGI also runs on every machine and doubles as the RT
+fallback.
+
+**Inputs:**
+
+1. Scene color before GI (the main pass output).
+2. Depth. The depth texture currently has only `RENDER_ATTACHMENT` usage; add
+   `TEXTURE_BINDING` so a postprocess pass can read it.
+3. Reconstructed view-space normals from depth (no G-buffer in v1), plus the
+   inverse view-projection derived from the existing frame `view` matrix.
+
+**Work:**
+
+1. Extend the postprocess bindings (`crates/phanim-render/src/postprocess.rs`)
+   so an effect can read the depth texture in addition to color. Keep existing
+   effects on their current layout.
+2. Add a built-in `SSGI` effect in `phanimlib/renderer/postprocess.py` with
+   radius, intensity, sample count, half-resolution toggle and denoise steps.
+3. Algorithm v1, at half resolution:
+   - reconstruct position/normal per pixel;
+   - sample 4-8 cosine-weighted directions with a hash of pixel coordinates
+     and a frame seed;
+   - march fixed steps in screen space, comparing depth;
+   - on a hit, fetch scene color and accumulate indirect radiance;
+   - multiply by an albedo proxy (the normalized lit color) and intensity;
+   - bilateral blur (depth-aware) and upsample;
+   - composite before bloom so indirect light can bloom.
+4. Albedo is the known approximation: without a G-buffer the pass only has lit
+   color. v1 uses it as a proxy and documents the error. A G-buffer with
+   albedo/normal/roughness is a follow-up if the look is not good enough; it
+   would require a second color attachment across every pipeline and is
+   deliberately out of v1.
+5. Masking: PBR surfaces write a stencil bit; SSGI adds light only where the
+   bit is set, so vectors and images are not tinted. They still write depth and
+   can block GI rays, which is the "ignored by the system but respected for
+   depth" rule. If that proves visually wrong, the stencil test can skip them
+   in the depth compare as a documented option.
+6. SSAO shares the same depth/normal reconstruction and is included here as a
+   cheap optional effect.
+7. Determinism: no temporal accumulation in v1; a fixed hash per pixel and
+   frame seed makes tests reproducible.
+
+**Tests:**
+
+- SSGI off: bit-identical to before.
+- SSGI on: golden with a generous metric tolerance; assert no NaN/Inf.
+- Performance benchmark at half resolution.
+- Manual: a colored wall next to a white sphere shows color bleeding and
+  contact darkening.
+
+**Gate:** visible color bleeding and AO on non-RT hardware, off by default,
+and no change to existing golden renders when disabled.
+
+**Risks:** albedo-proxy over-brightening and halos, noise, normal reconstruction
+at silhouettes, no off-screen light, and the extra depth binding work.
+
+---
+
+### Phase 6 — RT capability, shadows and AO
 
 **Goal:** optional hardware ray-query shadows (and AO) on top of PBR, with a
-clean fallback.
+clean fallback. RT shadows supersede the raster shadow map when enabled: soft
+area-light shadows, no shadow-map acne or peter-panning, shadows from all
+lights, and correct contact.
 
-#### 4A — Capability and device
+#### 6A — Capability and device
 
 1. In `Renderer::new`, query `adapter.features()` and request
    `EXPERIMENTAL_RAY_QUERY` when present. Store `ray_tracing_supported`.
@@ -464,7 +653,7 @@ clean fallback.
 3. `PBRGroup(ray_tracing="on")` without support logs and uses the non-RT
    variant.
 
-#### 4B — Acceleration structures
+#### 6B — Acceleration structures
 
 New `crates/phanim-render/src/acceleration.rs`:
 
@@ -484,7 +673,7 @@ New `crates/phanim-render/src/acceleration.rs`:
 6. No compute pass in this phase. CPU expansion is simple and testable; a
    compute expansion is a later optimization if profiling demands it.
 
-#### 4C — Bindings and pipeline
+#### 6C — Bindings and pipeline
 
 1. Add `ray_tracing: bool` to `MaterialDesc`; `make_layouts` adds bind group 3
    with one `BindingType::AccelerationStructure` entry.
@@ -496,19 +685,22 @@ New `crates/phanim-render/src/acceleration.rs`:
    acceleration_structure;` at group 3 binding 0. Validate with naga before
    writing the full shader.
 
-#### 4D — Rays
+#### 6D — Rays
 
 1. `pbr_rt.wgsl`: `trace_occlusion(origin, direction, t_max) -> bool` with
    `rayQuery` (`ACCEPT_FIRST_HIT_AND_END_SEARCH`, cull mask, epsilon).
 2. Shadow rays: one per point light, origin offset along the normal, `t_max`
-   the distance to the light. Hard shadows first; soft shadows need a light
-   radius uniform and multiple samples, which is a follow-up.
+   the distance to the light. These replace the shadow-map lookup for RT
+   groups. One ray per light gives hard shadows; jittered samples over a light
+   radius give the soft, realistic shadows this phase is for. Add the radius
+   uniform and 4-8 samples with a fixed sequence, or start hard and add
+   softness in the same phase if the budget allows.
 3. AO: cosine-weighted hemisphere, fixed hash from fragment coordinates and
    `pbr_options.w`, 4-8 rays, applied to ambient only. Noise is acceptable for
    the first version; a denoise pass is a follow-up.
 4. Seed the hash deterministically so tests are reproducible.
 
-#### 4E — Tests and gate
+#### 6E — Tests and gate
 
 - Rust: grid expansion counts/positions for a known 3x3 surface; triangle-list
   passthrough; AS cache invalidation; budget clamp.
@@ -520,12 +712,13 @@ New `crates/phanim-render/src/acceleration.rs`:
   float.
 - Manual: `PBRGallery(ray_tracing="on")` on RT hardware.
 
-**Gate:** on RT-capable hardware the gallery gains visible shadows; on
-non-RT hardware the output is identical to phase 2 and no error is raised.
+**Gate:** on RT-capable hardware the gallery gains soft, accurate shadows and
+AO; on non-RT hardware the output is identical to the phase 5 result (raster
+shadows and SSGI still apply) and no error is raised.
 
 ---
 
-### Phase 5 — RT reflections and refraction
+### Phase 7 — RT reflections and refraction
 
 **Goal:** the rest of the secondary-ray features, in increasing cost.
 
@@ -551,11 +744,11 @@ sphere shows a plausible refraction; RT off is unchanged.
 
 ---
 
-### Phase 6 — HDR and spectral optics (optional, later)
+### Phase 8 — HDR and spectral optics (optional, later)
 
 **Goal:** approximate spectral dispersion for optics demos, not wave optics.
 
-#### 6A — HDR color pipeline
+#### 8A — HDR color pipeline
 
 1. Render target `Rgba16Float` for the main pass (or an optional HDR mode).
 2. Tone map in `composite.wgsl`/`present.wgsl`; convert to RGBA8 for readback,
@@ -563,7 +756,7 @@ sphere shows a plausible refraction; RT off is unchanged.
 3. Update `readback.rs`, the frame writer, and all golden tooling; keep an
    LDR compatibility mode so existing goldens still pass.
 
-#### 6B — Spectral sampling
+#### 8B — Spectral sampling
 
 1. N wavelength bands per ray (proposal: 8, configurable), stratified.
 2. CIE 1931 color-matching LUT as a small 2D texture (the existing texture
@@ -572,7 +765,7 @@ sphere shows a plausible refraction; RT off is unchanged.
    wavelength-dependent absorption for colored glass.
 4. Accumulate to linear RGB and tone map once at the end.
 
-#### 6C — Optical materials
+#### 8C — Optical materials
 
 1. `DispersionMaterial(ior, abbe, absorption)` for prisms and rainbows.
 2. `GratingMaterial(spacing, orders, efficiency)` that spawns rays into orders
@@ -581,7 +774,7 @@ sphere shows a plausible refraction; RT off is unchanged.
 3. `ThinFilmMaterial(thickness, ior)` with analytic per-wavelength
    reflectance.
 
-#### 6D — Wave-optics visualization (separate, not RT)
+#### 8D — Wave-optics visualization (separate, not RT)
 
 Interference fringes, Airy patterns and double-slit results are analytic or
 solved in a small 2D field simulation and composited as a clearly labeled
@@ -592,7 +785,7 @@ approximations; no claim of true diffraction.
 
 ---
 
-### Phase 7 — Documentation, benchmarks, cleanup
+### Phase 9 — Documentation, benchmarks, cleanup
 
 1. `USAGE.md`: PBR materials, `PBRGroup`, glTF loading, RT settings and
    fallback, spectral materials.
@@ -618,7 +811,7 @@ approximations; no claim of true diffraction.
 - **GPU/golden tests**: skipped without an adapter; new PBR and glTF goldens;
   existing goldens must be bit-identical for non-PBR scenes.
 - **Manual checks**: `PBRGallery` with and without RT; a real `.glb`; a prism
-  after phase 6. Window scripts are not run in automated chat tests.
+  after phase 8. Window scripts are not run in automated chat tests.
 
 Required commands per gate:
 
@@ -635,6 +828,10 @@ cargo fmt --check
 
 - Non-PBR scenes: no measurable regression; record frame time before/after.
 - PBR surface shading: record fragment cost; the RT variant is opt-in.
+- Raster shadow map: one 2048x2048 depth pass over eligible surfaces; record
+  the frame cost and keep it under the preview budget in the gallery.
+- SSGI: half-resolution pass plus denoise; record at 1080p and keep it opt-in
+  until measured.
 - AS build: benchmark `Sphere(resolution=(101, 101))`; target under a few ms per
   changed surface on the dev machine, with cache reuse for static ones.
 - RT rays: one shadow ray per light per PBR pixel first; AO is opt-in because
@@ -659,6 +856,10 @@ Budgets are recorded rather than promised until measured.
 | AS rebuild cost for animated scenes | Cache by data version, budget cap, refit when possible, later compute expansion |
 | glTF edge cases (draco, skinning, sparse, samplers) | Restrict v1, document, fail with clear errors |
 | Textures/samplers differ from glTF | One shared sampler first; list wrap modes as a known limitation |
+| Shadow acne / peter-panning | Normal-offset plus slope-scaled bias, PCF, a golden scene, tunable uniforms |
+| Shadow pass cost or volume bounds | One key-light map first, only surfaces, configurable resolution, profile |
+| SSGI albedo-proxy halos and noise | Half-res pass, bilateral depth-aware denoise, clamped intensity; G-buffer is a follow-up if needed |
+| Depth texture usage change breaks a path | Add `TEXTURE_BINDING` explicitly and run the readback/postprocess tests |
 | Spectral noise | Multiple bands, denoise, offline-friendly defaults |
 | Scope creep | Phases are gates; no phase starts until the previous gate passes unless the user asks |
 
@@ -679,6 +880,12 @@ Budgets are recorded rather than promised until measured.
    make planets use the scene key light only.
 7. **Spectral bands**: 8 (recommended) vs 3 for speed.
 8. **Phase order**: glTF before RT (recommended) or RT before glTF.
+9. **Raster shadow light**: one spot-style key shadow map (recommended) vs
+   cube-map shadows for point lights from the start.
+10. **SSGI v1 inputs**: depth + lit-color albedo proxy (recommended, no
+    G-buffer) vs building a G-buffer first for better quality.
+11. **SSGI default**: off until profiled (recommended) or on by default in the
+    gallery.
 
 ---
 

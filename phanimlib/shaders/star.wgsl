@@ -8,6 +8,7 @@ keeps the pattern attached to the star when its points are rotated or moved.
 */
 #INSERT mobject_uniforms.wgsl
 #INSERT frame_uniforms.wgsl
+#INSERT pbr.wgsl
 #INSERT read_data.wgsl
 #INSERT project_point.wgsl
 #INSERT surface_mesh.wgsl
@@ -219,6 +220,12 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     var rgb = mix(base * heat * 1.35, vec3f(1.0), pow(clamp(heat, 0.0, 1.0), 4.0) * 0.30);
     let rim = pow(1.0 - mu, 3.0) * max(mob.glow, 0.0);
     rgb += base * rim * 1.1;
+
+    if (mob.pbr_params.w > 0.5) {
+        // A star is an emitter: the procedural surface is the emission term,
+        // not a metal or a dielectric.
+        return pbr_finish(vec3f(0.0), vec4f(rgb, 1.0), alpha);
+    }
 
     return vec4f(clamp(rgb, vec3f(0.0), vec3f(1.0)), alpha);
 }

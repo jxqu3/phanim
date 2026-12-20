@@ -1,0 +1,213 @@
+/*
+Physically based shading for the opt-in PBR material path.
+
+A mobject selects this instead of the legacy lighting by setting the last
+component of mob.pbr_params. The material fields are metallic, roughness and a
+dielectric specular scale; emission is added after the reflected light. The
+three scene lights and the ambient term come from the same frame block the
+legacy path reads, so no new binding is needed.
+
+Colors are treated as linear during the lighting sum and are tone mapped and
+gamma encoded once at the end, since the color target is an 8-bit unorm
+texture rather than an sRGB one.
+*/
+
+const PBR_PI: f32 = 3.14159265359;
+// Below this, the GGX denominator gets too small to trust and a mirror would
+// turn into a firefly.
+const PBR_MIN_ROUGHNESS: f32 = 0.035;
+
+fn pbr_safe_normal(direction: vec3f, fallback: vec3f) -> vec3f {
+    let length2 = dot(direction, direction);
+    if (length2 < 1e-12) {
+        return fallback;
+    }
+    return direction * inverseSqrt(length2);
+}
+
+/* Dielectric reflectance is 0.04 at the usual IOR of 1.5, so a specular of
+0.5 gives that. Metals take their reflectance from the base color. */
+fn pbr_f0(albedo: vec3f, metallic: f32, specular: f32) -> vec3f {
+    let dielectric = vec3f(0.08 * clamp(specular, 0.0, 1.0));
+    return mix(dielectric, albedo, clamp(metallic, 0.0, 1.0));
+}
+
+fn pbr_distribution_ggx(n_dot_h: f32, roughness: f32) -> f32 {
+    let a = roughness * roughness;
+    let a2 = a * a;
+    let d = n_dot_h * n_dot_h * (a2 - 1.0) + 1.0;
+    return a2 / max(PBR_PI * d * d, 1e-6);
+}
+
+fn pbr_geometry_schlick_ggx(n_dot_x: f32, roughness: f32) -> f32 {
+    let r = roughness + 1.0;
+    let k = (r * r) / 8.0;
+    return n_dot_x / max(n_dot_x * (1.0 - k) + k, 1e-6);
+}
+
+fn pbr_geometry_smith(n_dot_v: f32, n_dot_l: f32, roughness: f32) -> f32 {
+    return pbr_geometry_schlick_ggx(n_dot_v, roughness)
+        * pbr_geometry_schlick_ggx(n_dot_l, roughness);
+}
+
+fn pbr_fresnel_schlick(cos_theta: f32, f0: vec3f) -> vec3f {
+    let f = pow(clamp(1.0 - cos_theta, 0.0, 1.0), 5.0);
+    return f0 + (vec3f(1.0) - f0) * f;
+}
+
+fn pbr_direct_light(
+    albedo: vec3f,
+    metallic: f32,
+    roughness: f32,
+    f0: vec3f,
+    point: vec3f,
+    normal: vec3f,
+    view_dir: vec3f,
+    light_position: vec3f,
+    light_color: vec3f,
+    light_intensity: f32,
+) -> vec3f {
+    if (light_intensity <= 0.0) {
+        return vec3f(0.0);
+    }
+    let to_light = light_position - point;
+    let light_dir = pbr_safe_normal(to_light, normal);
+    let n_dot_l = max(dot(normal, light_dir), 0.0);
+    if (n_dot_l <= 0.0) {
+        return vec3f(0.0);
+    }
+    let half_sum = light_dir + view_dir;
+    let half_dir = pbr_safe_normal(half_sum, normal);
+    let n_dot_v = max(dot(normal, view_dir), 1e-4);
+    let n_dot_h = max(dot(normal, half_dir), 0.0);
+    let v_dot_h = max(dot(view_dir, half_dir), 0.0);
+
+    let ndf = pbr_distribution_ggx(n_dot_h, roughness);
+    let geometry = pbr_geometry_smith(n_dot_v, n_dot_l, roughness);
+    let fresnel = pbr_fresnel_schlick(v_dot_h, f0);
+    let specular = (ndf * geometry * fresnel) / max(4.0 * n_dot_v * n_dot_l, 1e-4);
+    let diffuse = (vec3f(1.0) - fresnel)
+        * (1.0 - clamp(metallic, 0.0, 1.0)) * albedo / PBR_PI;
+
+    return (diffuse + specular) * light_color * light_intensity * n_dot_l;
+}
+
+fn pbr_directional_light(
+    albedo: vec3f,
+    metallic: f32,
+    roughness: f32,
+    f0: vec3f,
+    normal: vec3f,
+    view_dir: vec3f,
+    light_direction: vec3f,
+    light_color: vec3f,
+) -> vec3f {
+    let light_dir = pbr_safe_normal(light_direction, normal);
+    let n_dot_l = max(dot(normal, light_dir), 0.0);
+    if (n_dot_l <= 0.0) {
+        return vec3f(0.0);
+    }
+    let half_dir = pbr_safe_normal(light_dir + view_dir, normal);
+    let n_dot_v = max(dot(normal, view_dir), 1e-4);
+    let n_dot_h = max(dot(normal, half_dir), 0.0);
+    let v_dot_h = max(dot(view_dir, half_dir), 0.0);
+
+    let ndf = pbr_distribution_ggx(n_dot_h, roughness);
+    let geometry = pbr_geometry_smith(n_dot_v, n_dot_l, roughness);
+    let fresnel = pbr_fresnel_schlick(v_dot_h, f0);
+    let specular = (ndf * geometry * fresnel) / max(4.0 * n_dot_v * n_dot_l, 1e-4);
+    let diffuse = (vec3f(1.0) - fresnel)
+        * (1.0 - clamp(metallic, 0.0, 1.0)) * albedo / PBR_PI;
+
+    return (diffuse + specular) * light_color * n_dot_l;
+}
+
+/* A studio gradient standing in for an environment map until image-based
+lighting lands. Without it a metal reflects nothing but the three point lights
+and reads as black. Roughness fades it toward the scene ambient. */
+fn pbr_environment(normal: vec3f, roughness: f32) -> vec3f {
+    let up = clamp(normal.z * 0.5 + 0.5, 0.0, 1.0);
+    // Neutral, so a metal's own reflectance is what tints its reflection.
+    let sky = mix(vec3f(0.04), vec3f(0.20), up);
+    let ambient = frame.ambient_color * clamp(frame.ambient_intensity, 0.0, 1.0);
+    return mix(sky, ambient, clamp(roughness, 0.0, 1.0));
+}
+
+fn pbr_ambient(
+    albedo: vec3f,
+    metallic: f32,
+    roughness: f32,
+    f0: vec3f,
+    normal: vec3f,
+    view_dir: vec3f,
+) -> vec3f {
+    let ambient = frame.ambient_color * clamp(frame.ambient_intensity, 0.0, 1.0);
+    let n_dot_v = max(dot(normal, view_dir), 0.0);
+    let fresnel = pbr_fresnel_schlick(n_dot_v, f0);
+    let diffuse = albedo * ambient * (1.0 - clamp(metallic, 0.0, 1.0));
+    return diffuse + fresnel * pbr_environment(normal, roughness);
+}
+
+/* The reflected light of the three scene lights plus ambient. Shaders with
+their own procedural material can call this, add their own lights, and then
+finish with pbr_finish. */
+fn pbr_lighting(
+    albedo: vec3f,
+    metallic: f32,
+    roughness_in: f32,
+    specular: f32,
+    point: vec3f,
+    normal: vec3f,
+) -> vec3f {
+    let roughness = clamp(roughness_in, PBR_MIN_ROUGHNESS, 1.0);
+    let f0 = pbr_f0(albedo, metallic, specular);
+    let view_dir = pbr_safe_normal(frame.camera_position - point, normal);
+
+    var color = pbr_direct_light(
+        albedo, metallic, roughness, f0, point, normal, view_dir,
+        frame.light_position, frame.key_color.rgb, frame.key_color.a,
+    );
+    color += pbr_direct_light(
+        albedo, metallic, roughness, f0, point, normal, view_dir,
+        frame.fill_position, frame.fill_color.rgb, frame.fill_intensity,
+    );
+    color += pbr_direct_light(
+        albedo, metallic, roughness, f0, point, normal, view_dir,
+        frame.rim_position, frame.rim_color.rgb, frame.rim_intensity,
+    );
+    color += pbr_ambient(albedo, metallic, roughness, f0, normal, view_dir);
+    return color;
+}
+
+fn pbr_aces_tonemap(color_in: vec3f) -> vec3f {
+    let a = 2.51;
+    let b = 0.03;
+    let c = 2.43;
+    let d = 0.59;
+    let e = 0.14;
+    let mapped = (color_in * (a * color_in + b))
+        / (color_in * (c * color_in + d) + e);
+    return clamp(mapped, vec3f(0.0), vec3f(1.0));
+}
+
+/* Tone map and gamma encode into the 8-bit unorm target, then add emission. */
+fn pbr_finish(color_in: vec3f, emission: vec4f, alpha: f32) -> vec4f {
+    var color = color_in + emission.rgb * max(emission.a, 0.0);
+    color = pbr_aces_tonemap(color);
+    color = pow(max(color, vec3f(0.0)), vec3f(1.0 / 2.2));
+    return vec4f(clamp(color, vec3f(0.0), vec3f(1.0)), alpha);
+}
+
+fn pbr_shade(
+    albedo: vec3f,
+    metallic: f32,
+    roughness: f32,
+    specular: f32,
+    emission: vec4f,
+    point: vec3f,
+    normal: vec3f,
+    alpha: f32,
+) -> vec4f {
+    let color = pbr_lighting(albedo, metallic, roughness, specular, point, normal);
+    return pbr_finish(color, emission, alpha);
+}

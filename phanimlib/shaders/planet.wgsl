@@ -7,6 +7,7 @@ pattern attached to the planet when its points are rotated or moved.
 */
 #INSERT mobject_uniforms.wgsl
 #INSERT frame_uniforms.wgsl
+#INSERT pbr.wgsl
 #INSERT read_data.wgsl
 #INSERT project_point.wgsl
 #INSERT surface_mesh.wgsl
@@ -221,6 +222,21 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     let rim = pow(1.0 - max(dot(normal, view_dir), 0.0), 3.0);
     let atmo_vis = max(smoothstep(-0.35, 0.30, nl), 0.12);
     rgb += mob.atmosphere_color * rim * max(mob.atmosphere, 0.0) * atmo_vis;
+
+    if (mob.pbr_params.w > 0.5) {
+        let water = (1.0 - land_mask) * (1.0 - cloud);
+        let roughness = mix(0.85, 0.08, water);
+        let f0 = pbr_f0(albedo, 0.0, 0.5);
+        var lit = pbr_lighting(albedo, 0.0, roughness, 0.5, in.point, normal);
+        lit += pbr_directional_light(
+            albedo, 0.0, roughness, f0, normal, view_dir,
+            normalize(mob.sun_direction), vec3f(1.0, 0.96, 0.88) * 1.15,
+        );
+        let emission = mob.atmosphere_color * rim * max(mob.atmosphere, 0.0) * atmo_vis
+            + vec3f(1.0, 0.72, 0.35) * cities
+            + vec3f(1.0, 0.95, 0.85) * specular;
+        return pbr_finish(lit, vec4f(emission, 1.0), alpha);
+    }
 
     return vec4f(clamp(rgb, vec3f(0.0), vec3f(1.0)), alpha);
 }

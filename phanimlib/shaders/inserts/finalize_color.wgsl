@@ -1,3 +1,5 @@
+#INSERT pbr.wgsl
+
 // How many colors a colormap holds. Python reads this declaration as COLORMAP_STOPS,
 // and every shader which builds a colormap uses it, so this is the only place it is set.
 const COLORMAP_STOPS: u32 = 9u;
@@ -86,10 +88,23 @@ fn add_light(color: vec4f, point: vec3f, normal_in: vec3f) -> vec4f {
     return result;
 }
 
-fn finalize_color(color_in: vec4f, point: vec3f, normal: vec3f) -> vec4f {
+/* The per-mobject color function, which set_color_by_code replaces. Kept apart
+from the lighting so a shader can evaluate it in one stage and light in another. */
+fn apply_color_function(color_in: vec4f, point: vec3f, normal: vec3f) -> vec4f {
     var color = color_in;
     ///// INSERT COLOR FUNCTION HERE /////
     // The line above may be replaced by arbitrary code snippets, as per the method
     // Mobject.set_color_by_code
+    return color;
+}
+
+fn finalize_color(color_in: vec4f, point: vec3f, normal: vec3f) -> vec4f {
+    let color = apply_color_function(color_in, point, normal);
+    if (mob.pbr_params.w > 0.5) {
+        return pbr_shade(
+            color.rgb, mob.pbr_params.x, mob.pbr_params.y, mob.pbr_params.z,
+            mob.pbr_emission, point, normal, color.a,
+        );
+    }
     return add_light(color, point, normal);
 }

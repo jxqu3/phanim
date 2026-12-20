@@ -1416,3 +1416,163 @@ class Blank(ThreeDScene):
     """Blank scene"""
     def construct(self):
         self.embed()
+
+GALLERY_MATERIALS = (
+    {
+        "name": "Rough dielectric",
+        "color": "#e6e2dc",
+        "metallic": 0.0,
+        "roughness": 0.85,
+        "legacy_shading": (0.25, 0.05, 0.25),
+    },
+    {
+        "name": "Polished dielectric",
+        "color": "#f4f2ee",
+        "metallic": 0.0,
+        "roughness": 0.08,
+        "legacy_shading": (0.80, 0.90, 0.50),
+    },
+    {
+        "name": "Brushed metal",
+        "color": "#b9c2cc",
+        "metallic": 1.0,
+        "roughness": 0.35,
+        "legacy_shading": (0.55, 0.30, 0.40),
+    },
+    {
+        "name": "Mirror metal",
+        "color": "#dde6ef",
+        "metallic": 1.0,
+        "roughness": 0.02,
+        "legacy_shading": (1.00, 1.00, 0.70),
+    },
+    {
+        "name": "Gold",
+        "color": "#ffcf6b",
+        "metallic": 1.0,
+        "roughness": 0.18,
+        "legacy_shading": (0.90, 0.75, 0.50),
+    },
+    {
+        "name": "Emissive",
+        "color": "#ff7a3d",
+        "metallic": 0.0,
+        "roughness": 1.0,
+        "legacy_shading": (0.0, 0.0, 0.0),
+    },
+)
+
+
+class PBRGallery(ThreeDScene):
+    def construct(self):
+        self.add_bloom(threshold=0.65, intensity=0.9, radius=5)
+        self.camera.set_lighting(
+            ambient_intensity=0.18,
+            ambient_color="#fff4e6",
+            key=Light([-5, -2, 7], color="#ffd9b0", intensity=1.3),
+            fill=Light([6, -4, 3], color="#8fb8ff", intensity=0.5),
+            rim=Light([0, 4.5, 6], color="#ff8fd0", intensity=0.8),
+        )
+
+        # Look into the room from the front-right, above the floor.
+        self.frame.set_height(8.5)
+        self.camera_face(
+            ORIGIN,
+            direction=np.array([5.0, -12.0, 5.0]),
+            animate=False,
+        )
+
+        gallery = PBRGroup(
+            self._make_floor(),
+            self._make_ceiling(),
+            self._make_back_wall(),
+            self._make_side_wall(),
+            *self._make_material_spheres(),
+            material=PBRMaterial(metallic=0.0, roughness=0.88, specular=0.35),
+        )
+        self.add(gallery)
+
+        title = Text("PBR Gallery", font_size=36, color=WHITE)
+        title.fix_in_frame()
+        title.to_edge(UP)
+        self.add(title)
+
+        # A slow orbit shows the material changes under moving highlights.
+        self.frame.add_ambient_rotation(0.6 * DEG)
+        self.wait(6)
+
+    def _make_floor(self) -> Square3D:
+        floor = Square3D(
+            side_length=24,
+            resolution=(8, 8),
+            color="#3b3d44",
+        )
+        floor.set_shading(0.15, 0.05, 0.20)
+        return floor.move_to([0, 0, -2])
+
+    def _make_ceiling(self) -> Square3D:
+        ceiling = Square3D(
+            side_length=24,
+            resolution=(8, 8),
+            color="#2e3038",
+        )
+        ceiling.rotate(PI, axis=RIGHT)
+        ceiling.set_shading(0.10, 0.03, 0.15)
+        return ceiling.move_to([0, 0, 10])
+
+    def _make_back_wall(self) -> Square3D:
+        wall = Square3D(side_length=1, resolution=(8, 8), color="#b9b1a5")
+        wall.set_width(24, stretch=True)
+        wall.set_height(12, stretch=True)
+        wall.rotate(PI / 2, axis=RIGHT)
+        wall.set_shading(0.20, 0.08, 0.30)
+        return wall.move_to([0, 10, 4])
+
+    def _make_side_wall(self) -> Square3D:
+        wall = Square3D(side_length=1, resolution=(8, 8), color="#8e99a8")
+        # After the 90 degree turn about UP, local x is world z (height) and
+        # local y is world y (depth), so the rectangle is built the other way
+        # round from the back wall.
+        wall.set_width(12, stretch=True)
+        wall.set_height(20, stretch=True)
+        wall.rotate(PI / 2, axis=UP)
+        wall.set_shading(0.20, 0.08, 0.30)
+        return wall.move_to([-9, 0, 4])
+
+    def _make_material_spheres(self) -> list[Sphere]:
+        spheres = []
+        spacing = 1.8
+        start = -0.5 * spacing * (len(GALLERY_MATERIALS) - 1)
+        for index, material in enumerate(GALLERY_MATERIALS):
+            sphere = Sphere(radius=0.7, resolution=(48, 24)).move_to(
+                [start + index * spacing, 0, -1.3]
+            )
+            self._apply_gallery_material(sphere, material)
+            spheres.append(sphere)
+        return spheres
+
+    @staticmethod
+    def _apply_gallery_material(mob: Mobject, material: dict) -> None:
+        """Apply one gallery material as a per-object PBR override.
+
+        The override wins over the PBRGroup default, which is what gives each
+        sphere its own material inside one group.
+        """
+        if material["name"] == "Emissive":
+            # An emitter has no meaningful albedo: keep it dark and let the
+            # emission color (plus bloom) carry the look.
+            mob.set_pbr_material(PBRMaterial(
+                metallic=0.0,
+                roughness=1.0,
+                specular=0.0,
+                emission=material["color"],
+                emission_strength=0.6,
+                base_color="#2a0f06",
+            ))
+            return
+        mob.set_pbr_material(PBRMaterial(
+            metallic=material["metallic"],
+            roughness=material["roughness"],
+            specular=0.5,
+            base_color=material["color"],
+        ))

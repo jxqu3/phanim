@@ -270,6 +270,57 @@ Like `Planet`, `star.animate.set_*` animations change only the parameters you
 name, so several can run together without overwriting each other. `Star`
 also accepts the `Sphere` options, including `resolution`.
 
+## PBR materials
+
+3D surfaces can use a physically based shading path instead of the legacy
+Phong-style lighting. It is opt-in per mobject:
+
+```python
+sphere = Sphere(radius=1.0, resolution=(48, 24))
+sphere.set_pbr(metallic=1.0, roughness=0.25)
+```
+
+`set_pbr` takes `metallic`, `roughness`, `specular`, `enabled`, `emission` and
+`emission_strength`. Values are clamped to their physical ranges. Giving a
+material value turns PBR on; `set_pbr(enabled=False)` returns to the legacy
+path. `specular=0.5` is the usual dielectric reflectance, and metals take their
+reflectance from the surface color. Emission is added after the reflected
+light:
+
+```python
+lamp.set_pbr(emission=ORANGE, emission_strength=1.0)
+```
+
+A `PBRGroup` is a shading scope: every eligible 3D surface inside it uses PBR,
+with the group's material as the default. Per-object materials override it:
+
+```python
+gallery = PBRGroup(
+    wall, floor, sphere,
+    material=PBRMaterial(metallic=0.0, roughness=0.85),
+)
+sphere.set_pbr_material(PBRMaterial(metallic=1.0, roughness=0.15))
+self.add(gallery)
+```
+
+`PBRMaterial` takes `metallic`, `roughness`, `specular`, `emission`,
+`emission_strength` and `base_color`. `PBRGroup(..., ray_tracing="auto")`
+accepts `"auto"`, `"on"` or `"off"` and records the ray-tracing preference for
+the later ray-traced phases. `clear_pbr_material()` drops a per-object
+override and returns the member to the group default. Nested or overlapping
+groups form a stack, with the most recently applied group winning.
+
+PBR applies to 3D surfaces (`Surface` and subclasses such as `Sphere`, `Cube`
+faces, `ImplicitSurface`, `Planet` and `Star`). 2D vector mobjects, text,
+images and videos keep the legacy lighting, so their appearance does not
+change. The path uses the scene's key/fill/rim lights from
+`camera.set_lighting(...)` plus ambient, and shades surfaces per fragment.
+`example_scenes.py PBRGallery` is the showcase:
+
+```sh
+uv run phanim example_scenes.py PBRGallery
+```
+
 ## Background animations
 
 `self.play_bg(...)` starts an animation and returns at once. Later `play` and

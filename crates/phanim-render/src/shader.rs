@@ -232,36 +232,39 @@ mod tests {
         let common_uniforms = [
             ("is_fixed_in_frame", 0usize, 4usize, &[1usize][..]),
             ("shading", 16, 12, &[3][..]),
-            ("clip_plane0", 32, 16, &[4][..]),
-            ("clip_plane1", 48, 16, &[4][..]),
-            ("clip_plane2", 64, 16, &[4][..]),
-            ("clip_plane3", 80, 16, &[4][..]),
-            ("style_params", 96, 16, &[4][..]),
-            ("style_params_extra", 112, 48, &[3, 4][..]),
+            ("pbr_params", 32, 16, &[4][..]),
+            ("pbr_emission", 48, 16, &[4][..]),
+            ("pbr_options", 64, 16, &[4][..]),
+            ("clip_plane0", 80, 16, &[4][..]),
+            ("clip_plane1", 96, 16, &[4][..]),
+            ("clip_plane2", 112, 16, &[4][..]),
+            ("clip_plane3", 128, 16, &[4][..]),
+            ("style_params", 144, 16, &[4][..]),
+            ("style_params_extra", 160, 48, &[3, 4][..]),
         ];
         let point_uniforms = {
             let mut v = common_uniforms.to_vec();
-            v.push(("anti_alias_width", 160, 4, &[1][..]));
-            v.push(("joint_roundness", 164, 4, &[1][..]));
-            v.push(("flat_stroke", 168, 4, &[1][..]));
-            v.push(("stroke_width_in_scene_units", 172, 4, &[1][..]));
-            v.push(("unit_normal", 176, 12, &[3][..]));
-            v.push(("fill_rgba", 192, 16, &[4][..]));
-            v.push(("fill_rgba_end", 208, 16, &[4][..]));
-            v.push(("gradient_start", 224, 12, &[3][..]));
-            v.push(("gradient_end", 240, 12, &[3][..]));
-            v.push(("fill_border_width", 252, 4, &[1][..]));
+            v.push(("anti_alias_width", 208, 4, &[1][..]));
+            v.push(("joint_roundness", 212, 4, &[1][..]));
+            v.push(("flat_stroke", 216, 4, &[1][..]));
+            v.push(("stroke_width_in_scene_units", 220, 4, &[1][..]));
+            v.push(("unit_normal", 224, 12, &[3][..]));
+            v.push(("fill_rgba", 240, 16, &[4][..]));
+            v.push(("fill_rgba_end", 256, 16, &[4][..]));
+            v.push(("gradient_start", 272, 12, &[3][..]));
+            v.push(("gradient_end", 288, 12, &[3][..]));
+            v.push(("fill_border_width", 300, 4, &[1][..]));
             v
         };
         let surface_uniforms = {
             let mut v = common_uniforms.to_vec();
-            v.push(("resolution", 160, 8, &[2][..]));
-            v.push(("closed_axes", 168, 8, &[2][..]));
+            v.push(("resolution", 208, 8, &[2][..]));
+            v.push(("closed_axes", 216, 8, &[2][..]));
             v
         };
         let textured_surface_uniforms = {
             let mut v = surface_uniforms.clone();
-            v.push(("num_textures", 176, 4, &[1][..]));
+            v.push(("num_textures", 224, 4, &[1][..]));
             v
         };
         let point_layout = layout(
@@ -300,52 +303,52 @@ mod tests {
             ],
         );
         let empty_data = layout(0, &[]);
-        let point_u = layout(256, &point_uniforms);
-        let surface_u = layout(176, &surface_uniforms);
-        let textured_u = layout(192, &textured_surface_uniforms);
+        let point_u = layout(304, &point_uniforms);
+        let surface_u = layout(224, &surface_uniforms);
+        let textured_u = layout(240, &textured_surface_uniforms);
         let dot_uniforms = {
             let mut v = common_uniforms.to_vec();
-            v.push(("anti_alias_width", 160, 4, &[1][..]));
-            v.push(("glow_factor", 164, 4, &[1][..]));
+            v.push(("anti_alias_width", 208, 4, &[1][..]));
+            v.push(("glow_factor", 212, 4, &[1][..]));
             v
         };
-        let dot_u = layout(176, &dot_uniforms);
+        let dot_u = layout(224, &dot_uniforms);
         let fractal_uniforms = {
             let mut v = common_uniforms.to_vec();
-            v.push(("scale_factor", 160, 4, &[1][..]));
-            v.push(("offset", 176, 12, &[3][..]));
-            v.push(("parameter", 192, 8, &[2][..]));
-            v.push(("opacity", 200, 4, &[1][..]));
-            v.push(("n_steps", 204, 4, &[1][..]));
-            v.push(("mandelbrot", 208, 4, &[1][..]));
-            v.push(("colors", 224, 144, &[9, 4][..]));
+            v.push(("scale_factor", 208, 4, &[1][..]));
+            v.push(("offset", 224, 12, &[3][..]));
+            v.push(("parameter", 240, 8, &[2][..]));
+            v.push(("opacity", 248, 4, &[1][..]));
+            v.push(("n_steps", 252, 4, &[1][..]));
+            v.push(("mandelbrot", 256, 4, &[1][..]));
+            v.push(("colors", 272, 144, &[9, 4][..]));
             v
         };
-        let fractal_u = layout(368, &fractal_uniforms);
+        let fractal_u = layout(416, &fractal_uniforms);
         let newton_uniforms = {
             let mut v = common_uniforms.to_vec();
-            v.push(("scale_factor", 160, 4, &[1][..]));
-            v.push(("offset", 176, 12, &[3][..]));
-            v.push(("n_roots", 188, 4, &[1][..]));
-            v.push(("n_steps", 192, 4, &[1][..]));
-            v.push(("julia_highlight", 196, 4, &[1][..]));
-            v.push(("saturation_factor", 200, 4, &[1][..]));
-            v.push(("black_for_cycles", 204, 4, &[1][..]));
-            v.push(("is_parameter_space", 208, 4, &[1][..]));
-            v.push(("coefs", 224, 96, &[6, 4][..]));
-            v.push(("roots", 320, 80, &[5, 4][..]));
-            v.push(("colors", 400, 80, &[5, 4][..]));
+            v.push(("scale_factor", 208, 4, &[1][..]));
+            v.push(("offset", 224, 12, &[3][..]));
+            v.push(("n_roots", 236, 4, &[1][..]));
+            v.push(("n_steps", 240, 4, &[1][..]));
+            v.push(("julia_highlight", 244, 4, &[1][..]));
+            v.push(("saturation_factor", 248, 4, &[1][..]));
+            v.push(("black_for_cycles", 252, 4, &[1][..]));
+            v.push(("is_parameter_space", 256, 4, &[1][..]));
+            v.push(("coefs", 272, 96, &[6, 4][..]));
+            v.push(("roots", 368, 80, &[5, 4][..]));
+            v.push(("colors", 448, 80, &[5, 4][..]));
             v
         };
-        let newton_u = layout(480, &newton_uniforms);
+        let newton_u = layout(528, &newton_uniforms);
 
-        let plain_uniforms = layout(160, &common_uniforms);
+        let plain_uniforms = layout(208, &common_uniforms);
         let video_uniforms = {
             let mut v = common_uniforms.to_vec();
-            v.push(("frame", 160, 4, &[1][..]));
+            v.push(("frame", 208, 4, &[1][..]));
             v
         };
-        let video_u = layout(176, &video_uniforms);
+        let video_u = layout(224, &video_uniforms);
         type ShaderCase<'a> = (
             &'a str,
             &'a ShaderLayout,

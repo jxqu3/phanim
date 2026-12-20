@@ -49,6 +49,7 @@ GOLDEN_SCENES = (
     {"name": "TypstGolden", "requires": ()},
     {"name": "FieldLinesGolden", "requires": ()},
     {"name": "ImplicitSurfaceGolden", "requires": ()},
+    {"name": "PBRMaterialGolden", "requires": ()},
     {
         "name": "TimelineSeekGolden",
         "requires": (),
@@ -191,6 +192,22 @@ class ImplicitSurfaceGolden(ThreeDScene):
         )
         self.add(surface)
         self.frame.reorient(20, 70)
+
+
+class PBRMaterialGolden(ThreeDScene):
+    def construct(self):
+        self.camera.set_lighting(
+            ambient_intensity=0.18,
+            key=Light([-4, -3, 6], color=WHITE, intensity=1.0),
+            fill=Light([5, -2, 3], color=BLUE_A, intensity=0.4),
+            rim=Light([0, 5, 4], color=RED_A, intensity=0.5),
+        )
+        rough = Sphere(radius=1.0, resolution=(24, 16)).set_color("#d8d8d8")
+        rough.set_pbr(metallic=0.0, roughness=0.8)
+        metal = Sphere(radius=1.0, resolution=(24, 16)).set_color("#ffcf6b")
+        metal.set_pbr(metallic=1.0, roughness=0.2)
+        self.add(Group(rough, metal).arrange(RIGHT, buff=1.2))
+        self.frame.reorient(15, 70)
 
 
 class TimelineSeekGolden(Scene):

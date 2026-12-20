@@ -18,6 +18,17 @@ struct VertexOutput {
     @location(3) normal: vec3f,
 }
 
+/* PBR surfaces are lit per fragment, since a specular lobe interpolated from
+the grid corners is wrong at the scale of a highlight. Legacy surfaces keep
+their vertex lighting exactly as before. */
+fn surface_vertex_color(color_in: vec4f, point: vec3f, normal: vec3f) -> vec4f {
+    let color = apply_color_function(color_in, point, normal);
+    if (mob.pbr_params.w > 0.5) {
+        return color;
+    }
+    return add_light(color, point, normal);
+}
+
 @vertex
 fn vs_main(@builtin(vertex_index) index: u32) -> VertexOutput {
     var out: VertexOutput;
@@ -33,7 +44,7 @@ fn vs_main(@builtin(vertex_index) index: u32) -> VertexOutput {
     out.clip_distances = projection.clip_distances;
     out.point = point;
     out.normal = normal;
-    out.color = finalize_color(
+    out.color = surface_vertex_color(
         read_vec4(vertex.index, DATA_OFFSET_rgba), point, normal,
     );
     return out;
@@ -45,6 +56,12 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     var color = in.color;
     let point = in.point;
     let normal = in.normal;
+    if (mob.pbr_params.w > 0.5) {
+        color = pbr_shade(
+            color.rgb, mob.pbr_params.x, mob.pbr_params.y, mob.pbr_params.z,
+            mob.pbr_emission, point, normal, color.a,
+        );
+    }
     ///// INSERT FILL FRAGMENT COLOR HERE /////
     return color;
 }

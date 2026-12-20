@@ -8,6 +8,7 @@ import os
 import pickle
 import random
 import sys
+import weakref
 
 import numbers
 import numpy as np
@@ -24,7 +25,7 @@ from phanimlib.event_handler import EVENT_DISPATCHER
 from phanimlib.event_handler.event_listner import EventListener
 from phanimlib.event_handler.event_type import EventType
 from phanimlib.logger import log
-from phanimlib.renderer.drawing import Drawing
+from phanimlib.renderer.drawing import Drawing, SurfaceDrawing
 from phanimlib.renderer.texture import TextureSource
 from phanimlib.renderer.texture import check_texture_filter
 from phanimlib.renderer.uniform_block import COMMON_UNIFORMS
@@ -76,8 +77,126 @@ _SNAPSHOT_SKIP_ATTRS = frozenset({
     "_is_style_decoration", "_style_modifier_ref",
     "_has_updaters_in_family", "_has_time_based_updaters_in_family",
     "updating_suspended", "_is_animating", "skip_box_interpolation",
-    "_engine_handle",
+    "_engine_handle", "_pbr_stack", "_pbr_original",
 })
+
+
+def _pbr_unit(value, name: str) -> float:
+    value = float(value)
+    if not np.isfinite(value):
+        raise ValueError(f"PBR {name} must be finite")
+    return min(max(value, 0.0), 1.0)
+
+
+def _pbr_rgb(color) -> np.ndarray:
+    if isinstance(color, (tuple, list, np.ndarray)):
+        rgb = np.asarray(color, dtype=float).reshape(3)
+    else:
+        rgb = np.asarray(color_to_rgb(color), dtype=float).reshape(3)
+    if not np.all(np.isfinite(rgb)) or np.any(rgb < 0):
+        raise ValueError("PBR colors must be finite and non-negative")
+    return rgb
+
+
+def _pbr_eligible(mob: Mobject) -> bool:
+    """Whether a mobject takes part in PBR: a 3D surface, not fixed in frame."""
+    eligible = getattr(mob, "pbr_eligible", None)
+    if eligible is None:
+        eligible = issubclass(mob.drawing_class, SurfaceDrawing)
+    return bool(eligible) and not mob.is_fixed_in_frame()
+
+
+def _pbr_same_color(first, second) -> bool:
+    if first is None or second is None:
+        return first is second
+    return bool(np.array_equal(_pbr_rgb(first), _pbr_rgb(second)))
+
+
+class PBRMaterial:
+    """The material parameters a PBRGroup applies to its 3D members."""
+
+    def __init__(
+        self,
+        metallic: float = 0.0,
+        roughness: float = 0.5,
+        specular: float = 0.5,
+        emission: ManimColor | Vect3 | None = None,
+        emission_strength: float = 0.0,
+        base_color: ManimColor | None = None,
+        name: str | None = None,
+    ):
+        self.metallic = _pbr_unit(metallic, "metallic")
+        self.roughness = _pbr_unit(roughness, "roughness")
+        self.specular = _pbr_unit(specular, "specular")
+        self.emission = np.zeros(3) if emission is None else _pbr_rgb(emission)
+        strength = float(emission_strength)
+        if not np.isfinite(strength) or strength < 0:
+            raise ValueError("PBR emission strength must be finite and non-negative")
+        self.emission_strength = strength
+        self.base_color = base_color
+        self.name = name
+
+    def apply(self, mob: Mobject) -> Mobject:
+        """Write this material into one mobject's uniforms."""
+        if self.base_color is not None:
+            mob.set_color(self.base_color, recurse=False)
+        mob.set_pbr(
+            metallic=self.metallic,
+            roughness=self.roughness,
+            specular=self.specular,
+            enabled=True,
+            recurse=False,
+        )
+        mob.set_pbr(
+            emission=self.emission,
+            emission_strength=self.emission_strength,
+            recurse=False,
+        )
+        return mob
+
+    def copy(self) -> PBRMaterial:
+        return PBRMaterial(
+            metallic=self.metallic,
+            roughness=self.roughness,
+            specular=self.specular,
+            emission=self.emission.copy(),
+            emission_strength=self.emission_strength,
+            base_color=self.base_color,
+            name=self.name,
+        )
+
+    def interpolate(self, other: PBRMaterial, alpha: float) -> PBRMaterial:
+        """A material part of the way from this one to another."""
+        alpha = float(alpha)
+        return PBRMaterial(
+            metallic=interpolate(self.metallic, other.metallic, alpha),
+            roughness=interpolate(self.roughness, other.roughness, alpha),
+            specular=interpolate(self.specular, other.specular, alpha),
+            emission=interpolate(self.emission, other.emission, alpha),
+            emission_strength=interpolate(
+                self.emission_strength, other.emission_strength, alpha
+            ),
+            base_color=self.base_color if alpha < 0.5 else other.base_color,
+        )
+
+    def __eq__(self, other) -> bool:
+        if not isinstance(other, PBRMaterial):
+            return NotImplemented
+        return (
+            self.metallic == other.metallic
+            and self.roughness == other.roughness
+            and self.specular == other.specular
+            and np.array_equal(self.emission, other.emission)
+            and self.emission_strength == other.emission_strength
+            and _pbr_same_color(self.base_color, other.base_color)
+        )
+
+    def __repr__(self) -> str:
+        return (
+            f"PBRMaterial(metallic={self.metallic}, roughness={self.roughness}, "
+            f"specular={self.specular}, emission={self.emission.tolist()}, "
+            f"emission_strength={self.emission_strength}, name={self.name!r})"
+        )
 
 
 class Mobject(object):
@@ -87,6 +206,9 @@ class Mobject(object):
     dim: int = 3
     # What draws this kind of mobject, see drawing.Drawing
     drawing_class: type = Drawing
+    # Whether PBR and ray tracing may shade this kind. None asks the drawing
+    # class: surface drawings are eligible, vector and generic ones are not.
+    pbr_eligible: bool | None = None
     shader_file: str = ""
     # No shader is handed vertex attributes. Each reads the records of the buffer they
     # are gathered in itself, see inserts/read_data.wgsl.
@@ -216,6 +338,13 @@ class Mobject(object):
         for attr, value in self.__dict__.items():
             if attr in ("_engine_handle", "submobjects", "parents", "family"):
                 continue
+            if attr == "_pbr_stack":
+                # Bindings belong to the live groups, not to the copy.
+                result.__dict__[attr] = []
+                continue
+            if attr == "_pbr_original":
+                result.__dict__[attr] = tuple(v.copy() for v in value)
+                continue
             if attr in ("data", "uniforms"):
                 setattr(result, attr, copy.deepcopy(value, memo))
             else:
@@ -251,6 +380,12 @@ class Mobject(object):
         self.uniforms: Uniforms = Uniforms(self.uniform_dtype)
         self.uniforms["shading"] = self.shading
         self.uniforms["style_params"] = np.zeros(4)
+        # Zero model keeps the legacy lighting path. Roughness starts in the
+        # middle so enabling PBR without other settings gives a plausible
+        # material rather than a perfect mirror.
+        self.uniforms["pbr_params"] = np.array([0.0, 0.5, 0.5, 0.0])
+        self.uniforms["pbr_emission"] = np.zeros(4)
+        self.uniforms["pbr_options"] = np.zeros(4)
 
     def init_colors(self):
         self.set_color(self.color, self.opacity)
@@ -888,6 +1023,14 @@ class Mobject(object):
         result.data = self.data.copy()
         result.uniforms = self.uniforms.copy()
         result.textures = {name: src.copy() for name, src in self.textures.items()}
+        # A PBR binding belongs to the live group that made it, so a copy
+        # starts with no bindings and keeps only the pre-PBR values to restore.
+        if hasattr(self, "_pbr_stack"):
+            result._pbr_stack = []
+        if hasattr(self, "_pbr_original"):
+            result._pbr_original = tuple(
+                value.copy() for value in self._pbr_original
+            )
         if hasattr(self, "_shader_style_slots"):
             result._shader_style_slots = set(self._shader_style_slots)
         if hasattr(self, "_shader_style_owners"):
@@ -1853,6 +1996,96 @@ class Mobject(object):
         self.set_shading(shadow=shadow, recurse=recurse)
         return self
 
+    def get_pbr(self) -> np.ndarray:
+        """The PBR material fields: (metallic, roughness, specular, model)."""
+        return self.uniforms["pbr_params"]
+
+    def set_pbr(
+        self,
+        metallic: float | None = None,
+        roughness: float | None = None,
+        specular: float | None = None,
+        enabled: bool | None = None,
+        emission: ManimColor | Vect3 | None = None,
+        emission_strength: float | None = None,
+        recurse: bool = True,
+    ) -> Self:
+        """Set the PBR material fields used instead of the legacy lighting.
+
+        Giving any material field without ``enabled`` turns the PBR path on;
+        pass ``enabled=False`` to return the mobject to the legacy path.
+        ``specular`` scales the dielectric reflectance from 0 to 0.08, so 0.5
+        is the usual glass-like 0.04. ``emission`` is a color (or RGB vector)
+        added after the reflected light, scaled by ``emission_strength``.
+        """
+        if enabled is None:
+            enabled = any(
+                value is not None
+                for value in (metallic, roughness, specular, emission)
+            ) or (emission_strength is not None and emission_strength > 0)
+        for mob in self.get_family(recurse):
+            params = mob.uniforms["pbr_params"].copy()
+            if metallic is not None:
+                params[0] = _pbr_unit(metallic, "metallic")
+            if roughness is not None:
+                params[1] = _pbr_unit(roughness, "roughness")
+            if specular is not None:
+                params[2] = _pbr_unit(specular, "specular")
+            if enabled is not None:
+                params[3] = 1.0 if enabled else 0.0
+            mob.set_uniform(pbr_params=params, recurse=False)
+
+            if emission is not None or emission_strength is not None:
+                values = mob.uniforms["pbr_emission"].copy()
+                if emission is not None:
+                    values[:3] = _pbr_rgb(emission)
+                if emission_strength is not None:
+                    strength = float(emission_strength)
+                    if not np.isfinite(strength) or strength < 0:
+                        raise ValueError(
+                            "PBR emission strength must be finite and non-negative"
+                        )
+                    values[3] = strength
+                mob.set_uniform(pbr_emission=values, recurse=False)
+        return self
+
+    def set_pbr_material(
+        self,
+        material: PBRMaterial,
+        recurse: bool = True,
+        override: bool = True,
+    ) -> Self:
+        """Apply a PBRMaterial to this mobject's eligible 3D family members.
+
+        An override wins over a surrounding PBRGroup's default material until
+        clear_pbr_material is called. PBRGroup applies its own material with
+        override=False.
+        """
+        for mob in self.get_family(recurse):
+            if not _pbr_eligible(mob):
+                continue
+            material.apply(mob)
+            if override:
+                mob._pbr_override = True
+        return self
+
+    def clear_pbr_material(self, recurse: bool = True) -> Self:
+        """Drop the per-object PBR override, returning to the group default."""
+        family = self.get_family(recurse)
+        for mob in family:
+            mob._pbr_override = False
+            _refresh_pbr_member(mob)
+        # A surrounding group skipped this member while the override existed,
+        # so ask it to bind again now that it is gone.
+        groups = {}
+        for mob in family:
+            for ancestor in mob.get_ancestors():
+                if isinstance(ancestor, PBRGroup):
+                    groups[id(ancestor)] = ancestor
+        for group in groups.values():
+            group._sync()
+        return self
+
     # Background rectangle
 
     def add_background_rectangle(
@@ -2493,6 +2726,197 @@ class Group(Mobject, Generic[SubmobjectType]):
     # This is just here to make linters happy with references to things like Group(...)[0]
     def __getitem__(self, index) -> SubmobjectType:
         return super().__getitem__(index)
+
+
+def _family_members(mobjects) -> list[Mobject]:
+    """Every family member of each mobject once, in tree order."""
+    seen = set()
+    result = []
+    for mobject in mobjects:
+        for member in mobject.get_family():
+            if id(member) in seen:
+                continue
+            seen.add(id(member))
+            result.append(member)
+    return result
+
+
+def _refresh_pbr_member(member: Mobject) -> None:
+    """Re-apply the top binding of one member, or restore its original state."""
+    if getattr(member, "_pbr_override", False):
+        return
+    stack = getattr(member, "_pbr_stack", None)
+    if stack is not None:
+        stack[:] = [entry for entry in stack if entry[0]() is not None]
+    if stack:
+        stack[-1][1].apply(member)
+        return
+    original = getattr(member, "_pbr_original", None)
+    if original is not None:
+        member.set_uniform(
+            pbr_params=original[0], pbr_emission=original[1], recurse=False
+        )
+        del member._pbr_original
+    if stack is not None:
+        del member._pbr_stack
+
+
+class PBRGroup(Group):
+    """A shading scope: eligible 3D members inside it use PBR materials.
+
+    The group applies its default material to its 3D surface descendants and
+    restores what was there when they leave it. A member with its own material
+    (``Mobject.set_pbr_material``) keeps it. Nested and overlapping groups form
+    a stack, the last one applied winning.
+
+    Only 3D surfaces which are not fixed in frame take part. Vector paths,
+    text, images and videos keep the legacy lighting; they still write depth as
+    usual. ``ray_tracing`` is ``"auto"``, ``"on"`` or ``"off"``; it is recorded
+    now and used by the ray-traced phases.
+    """
+
+    def __init__(self, *mobjects, material=None, ray_tracing="auto", **kwargs):
+        self.material = PBRMaterial() if material is None else material
+        self.ray_tracing = self._check_ray_tracing(ray_tracing)
+        self._bound = weakref.WeakSet()
+        super().__init__(**kwargs)
+        if mobjects:
+            self.add(*mobjects)
+
+    @staticmethod
+    def _check_ray_tracing(value) -> str:
+        value = str(value)
+        if value not in ("auto", "on", "off"):
+            raise ValueError("ray_tracing must be 'auto', 'on' or 'off'")
+        return value
+
+    def _bind(self, members) -> None:
+        for member in members:
+            if not _pbr_eligible(member) or getattr(member, "_pbr_override", False):
+                continue
+            stack = getattr(member, "_pbr_stack", None)
+            if stack is None:
+                stack = []
+                member._pbr_stack = stack
+            if not hasattr(member, "_pbr_original"):
+                member._pbr_original = (
+                    member.uniforms["pbr_params"].copy(),
+                    member.uniforms["pbr_emission"].copy(),
+                )
+            stack[:] = [
+                entry
+                for entry in stack
+                if entry[0]() is not None and entry[0]() is not self
+            ]
+            stack.append((weakref.ref(self), self.material))
+            self._bound.add(member)
+            _refresh_pbr_member(member)
+
+    def _unbind(self, members) -> None:
+        for member in members:
+            stack = getattr(member, "_pbr_stack", None)
+            if stack is not None:
+                stack[:] = [
+                    entry
+                    for entry in stack
+                    if entry[0]() is not None and entry[0]() is not self
+                ]
+            self._bound.discard(member)
+            _refresh_pbr_member(member)
+
+    def _sync(self) -> None:
+        """Make the bindings match the current subtree."""
+        family = self.get_family()
+        inside = {id(member) for member in family}
+        for member in list(self._bound):
+            if id(member) not in inside:
+                self._unbind([member])
+        for member in family:
+            stack = getattr(member, "_pbr_stack", ())
+            if (
+                _pbr_eligible(member)
+                and not getattr(member, "_pbr_override", False)
+                and not any(entry[0]() is self for entry in stack)
+            ):
+                self._bind([member])
+
+    def add(self, *mobjects: Mobject) -> PBRGroup:
+        self._sync()
+        super().add(*mobjects)
+        self._bind(_family_members(mobjects))
+        return self
+
+    def remove(
+        self,
+        *to_remove: Mobject,
+        reassemble: bool = True,
+        recurse: bool = True,
+    ) -> PBRGroup:
+        self._unbind(_family_members(to_remove))
+        super().remove(*to_remove, reassemble=reassemble, recurse=recurse)
+        return self
+
+    def replace_submobject(self, index: int, new_submob: Mobject) -> PBRGroup:
+        old = self.submobjects[index]
+        if old is not new_submob:
+            self._unbind(_family_members([old]))
+        super().replace_submobject(index, new_submob)
+        self._bind(_family_members([new_submob]))
+        return self
+
+    def insert_submobject(self, index: int, new_submob: Mobject) -> PBRGroup:
+        super().insert_submobject(index, new_submob)
+        self._bind(_family_members([new_submob]))
+        return self
+
+    def set_material(self, material: PBRMaterial) -> PBRGroup:
+        """Change the default material, updating every member it bound."""
+        self.material = material
+        self._sync()
+        for member in list(self._bound):
+            stack = getattr(member, "_pbr_stack", ())
+            for index, entry in enumerate(stack):
+                if entry[0]() is self:
+                    stack[index] = (entry[0], material)
+            _refresh_pbr_member(member)
+        return self
+
+    def copy(self, deep: bool = False) -> PBRGroup:
+        result = super().copy(deep=deep)
+        result.material = self.material.copy()
+        result.ray_tracing = self.ray_tracing
+        result._bound = weakref.WeakSet()
+        result._sync()
+        return result
+
+    def __deepcopy__(self, memo) -> PBRGroup:
+        result = super().__deepcopy__(memo)
+        result._bound = weakref.WeakSet()
+        result._sync()
+        return result
+
+    def _snapshot_finish_shell(self, shell, mapping):
+        super()._snapshot_finish_shell(shell, mapping)
+        shell.material = self.material.copy()
+        shell._bound = weakref.WeakSet()
+
+    def _snapshot_extra_equal(self, snapshot_mob: Mobject) -> bool:
+        if not super()._snapshot_extra_equal(snapshot_mob):
+            return False
+        if not isinstance(snapshot_mob, PBRGroup):
+            return False
+        return (
+            self.material == snapshot_mob.material
+            and self.ray_tracing == snapshot_mob.ray_tracing
+        )
+
+    def become(self, mobject: Mobject, match_updaters: bool = False) -> PBRGroup:
+        super().become(mobject, match_updaters=match_updaters)
+        if isinstance(mobject, PBRGroup):
+            self.material = mobject.material.copy()
+            self.ray_tracing = mobject.ray_tracing
+            self._bound = weakref.WeakSet()
+        return self
 
 
 class Point(Mobject):

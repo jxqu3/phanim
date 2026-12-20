@@ -25,6 +25,13 @@ STYLE_PARAM_SLOTS = 4
 COMMON_UNIFORMS = (
     ("is_fixed_in_frame", 1),
     ("shading", 3),
+    # The PBR material selector: metallic, roughness, dielectric specular
+    # strength and the shading model (0 keeps the legacy lighting path).
+    ("pbr_params", 4),
+    # Emission color and strength, added after the reflected light.
+    ("pbr_emission", 4),
+    # Reserved for the ray-traced tiers: shadows, AO, reflections and a seed.
+    ("pbr_options", 4),
     ("clip_plane0", 4),
     ("clip_plane1", 4),
     ("clip_plane2", 4),
