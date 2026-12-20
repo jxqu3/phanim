@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+from contextlib import contextmanager
 from functools import wraps
 
 import numpy as np
@@ -1324,7 +1325,7 @@ class VMobject(Mobject):
         @wraps(func)
         def wrapper(self, *args, refresh=True, **kwargs):
             func(self, *args, **kwargs)
-            if refresh:
+            if refresh and not getattr(self, "_refresh_deferred", False):
                 self.set_subpath_range()
                 self.refresh_unit_normal()
             return self
@@ -1339,6 +1340,23 @@ class VMobject(Mobject):
     def append_points(self, points: Vect3Array) -> Self:
         assert len(points) % 2 == 0
         return super().append_points(points)
+
+    @contextmanager
+    def deferred_refresh(self):
+        """Batch point changes and update subpath ranges once at the end.
+
+        Building a path segment by segment otherwise re-walks the whole point
+        array after every append, which is quadratic in the number of segments.
+        """
+        previous = getattr(self, "_refresh_deferred", False)
+        self._refresh_deferred = True
+        try:
+            yield self
+        finally:
+            self._refresh_deferred = previous
+            if not previous:
+                self.set_subpath_range()
+                self.refresh_unit_normal()
 
     def reverse_points(self, recurse: bool = True) -> Self:
         for mob in self.get_family(recurse):

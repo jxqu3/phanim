@@ -40,6 +40,21 @@ def make_system(x_range=(-3.0, 3.0, 1.0), y_range=(-3.0, 3.0, 1.0)):
     return FlatCoordinateSystem(x_range=x_range, y_range=y_range)
 
 
+class WarpedCoordinateSystem(FlatCoordinateSystem):
+    """A non-affine system: x is squared."""
+
+    def coords_to_point(self, *coords):
+        x = np.asarray(coords[0], dtype=float)
+        y = np.asarray(coords[1], dtype=float)
+        if x.ndim == 0:
+            return np.array([x * x, y, 0.0])
+        return np.stack([x * x, y, np.zeros_like(x)], axis=-1)
+
+    def point_to_coords(self, point):
+        point = np.asarray(point, dtype=float)
+        return (np.sqrt(np.abs(point[..., 0])) * np.sign(point[..., 0]), point[..., 1])
+
+
 def rotation_field(coords):
     return np.stack([-coords[:, 1], coords[:, 0]], axis=-1)
 
@@ -84,6 +99,15 @@ dipole_args = dict(
 
 
 class FieldLinesTests(unittest.TestCase):
+    def test_non_affine_coordinate_system_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "affine"):
+            FieldLines(
+                rotation_field,
+                WarpedCoordinateSystem(
+                    x_range=(-3.0, 3.0, 1.0), y_range=(-3.0, 3.0, 1.0),
+                ),
+            )
+
     def test_electrostatic_template_dipole_has_axial_line(self):
         lines = ElectrostaticFieldLines(
             [((-1.5, 0.0), -1.0), ((1.5, 0.0), 1.0)],

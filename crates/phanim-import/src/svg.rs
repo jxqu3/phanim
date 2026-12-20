@@ -793,12 +793,16 @@ impl PathBuilder {
     }
 
     fn move_to(&mut self, point: Vec3) {
-        if !self.chunks.is_empty() {
-            if let Some(current) = self.current {
-                self.chunks.push(vec![current, point]);
-            }
-        } else {
+        if self.chunks.is_empty() {
             self.chunks.push(vec![point]);
+        } else if self.chunks.len() == 1 && self.chunks[0].len() == 1 {
+            // Nothing has been drawn yet, so the first moveto began an empty
+            // subpath. Start at this point instead of leaving a lone point and
+            // a null-curve separator in the point data (Typst glyphs open with
+            // `M 0 0 m ...`).
+            self.chunks[0] = vec![point];
+        } else if let Some(current) = self.current {
+            self.chunks.push(vec![current, point]);
         }
         self.current = Some(point);
         self.subpath_start = Some(point);
@@ -1807,6 +1811,17 @@ mod tests {
         let points = svg_path_to_points("M0 0 L10 0 L10 10 Z").unwrap();
         assert_eq!(points.len(), 3 * 7);
         assert_eq!(&points[points.len() - 3..], &[0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn empty_leading_moveto_adds_no_points() {
+        // Typst glyphs open with `M 0 0 m ...`; the empty first subpath must
+        // not leave a lone point (which breaks closed-path detection) or a
+        // spurious segment from the origin.
+        let points = svg_path_to_points("M 0 0 m 10 0 L 20 0").unwrap();
+        assert_eq!(points.len(), 3 * 3);
+        assert_eq!(&points[..3], &[10.0, 0.0, 0.0]);
+        assert_eq!(&points[points.len() - 3..], &[20.0, 0.0, 0.0]);
     }
 
     #[test]

@@ -32,6 +32,32 @@ def _core():
     return _phanim
 
 
+def _release_snapshot(snapshot_id: int) -> None:
+    try:
+        from phanimlib import _phanim
+
+        _phanim.snapshot_release(int(snapshot_id))
+    except Exception:
+        # The interpreter may already be tearing down.
+        pass
+
+
+class _SnapshotLease:
+    """Keeps one Rust snapshot alive while any state or shell can read it.
+
+    Shells are shared between timeline states, so a snapshot may only be
+    released once the last state or array built from it is gone. Each array
+    holds the lease of the snapshot it came from, and a state holds its own;
+    the finalizer runs when the last of those is collected.
+    """
+
+    def __init__(self, snapshot_id: int):
+        self.snapshot_id = int(snapshot_id)
+        self._finalizer = weakref.finalize(
+            self, _release_snapshot, self.snapshot_id,
+        )
+
+
 class SnapshotArray:
     """Read-only view of a structured array stored in the Rust snapshot store."""
 
@@ -43,11 +69,14 @@ class SnapshotArray:
         defaults: np.ndarray,
         *,
         uniforms: bool = False,
+        lease: "_SnapshotLease | None" = None,
     ):
         self._snapshot_blob_id = int(blob_id)
         self._dtype = np.dtype(dtype)
         self._length = int(length)
         self._uniforms = uniforms
+        # Keeps the Rust blob ids alive while this array can still be read.
+        self._snapshot_lease = lease
         self.defaults = defaults.copy()
         self.version = 1
         self.skip_interpolation = False
@@ -119,25 +148,6 @@ class SnapshotArray:
         result.defaults[:] = self.defaults
         result.version = self.version
         return result
-
-
-class SnapshotBackendState:
-    """Mix into SceneState when the Rust snapshot path is used."""
-
-    _snapshot_id: int | None
-    _snapshot_native_roots: bool
-
-    def release(self) -> None:
-        snapshot_id = getattr(self, "_snapshot_id", None)
-        if snapshot_id is None:
-            return
-        self._snapshot_id = None
-        from phanimlib import _phanim
-
-        try:
-            _phanim.snapshot_release(snapshot_id)
-        except Exception:
-            pass
 
 
 def _is_snapshot_array(value) -> bool:
@@ -213,6 +223,7 @@ def _new_snapshot_shell(
     live: Mobject,
     data_blob: int,
     uniform_blob: int,
+    lease: _SnapshotLease,
 ) -> Mobject:
     # Snapshot shells are immutable timeline data, not scene mobjects. Keep
     # them out of the Rust mobject store so creating a shell needs no engine
@@ -233,6 +244,7 @@ def _new_snapshot_shell(
         live.data.dtype,
         len(live.data),
         live.data.defaults,
+        lease=lease,
     )
     shell_dict["uniforms"] = SnapshotArray(
         uniform_blob,
@@ -240,6 +252,7 @@ def _new_snapshot_shell(
         len(live.uniforms),
         live.uniforms.defaults,
         uniforms=True,
+        lease=lease,
     )
     shell_dict["textures"] = {
         name: src.copy() for name, src in live.textures.items()
@@ -330,6 +343,7 @@ def _build_shell_tree(
     live: Mobject,
     previous: Mobject | None,
     assignments: dict[int, tuple[int, int]],
+    lease: _SnapshotLease,
     *,
     root_checked: bool = False,
 ) -> tuple[Mobject, dict[int, Mobject], list[tuple[Mobject, Mobject]]]:
@@ -361,14 +375,14 @@ def _build_shell_tree(
     for index, live_child in enumerate(live_children):
         prev_child = prev_children[index] if prev_children is not None else None
         child_shell, child_map, child_new = _build_shell_tree(
-            live_child, prev_child, assignments
+            live_child, prev_child, assignments, lease
         )
         children.append(child_shell)
         mapping.update(child_map)
         new_pairs.extend(child_new)
 
     blob_data, blob_uniforms = assignments[id(live)]
-    shell = _new_snapshot_shell(live, blob_data, blob_uniforms)
+    shell = _new_snapshot_shell(live, blob_data, blob_uniforms, lease)
     _copy_extra_attrs(live, shell)
     if children:
         shell.submobjects = children
@@ -440,6 +454,10 @@ def init_state(
         [np.ascontiguousarray(buffer, dtype=np.uint8).reshape(-1) for buffer in buffers]
     )
     state._snapshot_id = snapshot_id
+    # The state and every shell made from this snapshot share the lease, so
+    # the Rust blobs outlive both only while some array can still read them.
+    lease = _SnapshotLease(snapshot_id)
+    state._snapshot_lease = lease
 
     shells: OrderedDict = OrderedDict()
     offset = 0
@@ -468,7 +486,7 @@ def init_state(
                 continue
 
         shell, _mapping, new_pairs = _build_shell_tree(
-            mob, previous, assignments, root_checked=previous is not None
+            mob, previous, assignments, lease, root_checked=previous is not None
         )
         _apply_shell_mappings(new_pairs, mob, shell)
         shells[mob] = shell
@@ -536,7 +554,6 @@ def clear_snapshot_store() -> None:
 
 __all__ = [
     "SnapshotArray",
-    "SnapshotBackendState",
     "blob_equals",
     "clear_snapshot_store",
     "enabled",

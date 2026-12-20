@@ -13,7 +13,6 @@ from phanimlib.constants import DEFAULT_MOBJECT_COLOR
 from phanimlib.animation.indication import VShowPassingFlash
 from phanimlib.mobject.types.vectorized_mobject import VGroup
 from phanimlib.mobject.types.vectorized_mobject import VMobject
-from phanimlib.utils.bezier import approx_smooth_quadratic_bezier_handles
 from phanimlib.utils.bezier import interpolate
 from phanimlib.utils.bezier import inverse_interpolate
 from phanimlib.config import manim_config
@@ -21,7 +20,6 @@ from phanimlib.utils.color import color_to_rgba
 from phanimlib.utils.color import get_colormap_list
 from phanimlib.utils.color import get_color_map
 from phanimlib.utils.iterables import cartesian_product
-from phanimlib.utils.iterables import resize_with_interpolation
 from phanimlib.utils.rate_functions import linear
 from phanimlib.utils.space_ops import get_norm
 
@@ -42,93 +40,8 @@ def _resolve_quality(quality: str) -> str:
     return "accurate"
 
 
-def _smooth_path_points(points: np.ndarray) -> np.ndarray:
-    """Build a smooth quadratic path through anchors without overshoot.
-
-    Handles sit at the intersection of the tangents at the two ends of each
-    segment, clamped to the segment length. This stays well behaved when the
-    solver takes very uneven steps near a strong source, unlike the generic
-    parabola handles which can shoot far past a short segment.
-    """
-    anchors = np.asarray(points, dtype=float)
-    n = len(anchors)
-    if n <= 1:
-        return anchors
-    if n == 2:
-        points_array = np.empty((3, 3), dtype=float)
-        points_array[0::2] = anchors
-        points_array[1::2] = 0.5 * (anchors[0] + anchors[1])
-        return points_array
-    seg = anchors[1:] - anchors[:-1]
-    seg_len = np.linalg.norm(seg, axis=1)
-    unit = np.zeros_like(seg)
-    good = seg_len > 1e-12
-    unit[good] = seg[good] / seg_len[good, np.newaxis]
-    tangents = np.empty_like(anchors)
-    tangents[0] = unit[0]
-    tangents[-1] = unit[-1]
-    inner = unit[:-1] + unit[1:]
-    inner_norms = np.linalg.norm(inner, axis=1)
-    bad = inner_norms < 1e-12
-    inner[~bad] /= inner_norms[~bad, np.newaxis]
-    inner[bad] = unit[:-1][bad]
-    tangents[1:-1] = inner
-    t0 = tangents[:-1]
-    t1 = tangents[1:]
-    a12 = (t0 * t1).sum(axis=1)
-    b1 = (t0 * seg).sum(axis=1)
-    b2 = (t1 * seg).sum(axis=1)
-    det = 1.0 - a12 * a12
-    ok = np.abs(det) > 1e-8
-    safe_det = np.where(ok, det, 1.0)
-    a = np.where(ok, (b1 - b2 * a12) / safe_det, 0.5 * seg_len)
-    b = np.where(ok, (b2 - a12 * b1) / safe_det, 0.5 * seg_len)
-    a = np.clip(a, 0.0, seg_len)
-    b = np.clip(b, 0.0, seg_len)
-    h0 = anchors[:-1] + a[:, np.newaxis] * t0
-    h1 = anchors[1:] - b[:, np.newaxis] * t1
-    handles = 0.5 * (h0 + h1)
-    points_array = np.empty((2 * n - 1, 3), dtype=float)
-    points_array[0::2] = anchors
-    points_array[1::2] = handles
-    return points_array
 
 
-def _sample_drawn_curve(
-    points: np.ndarray,
-    values: Optional[np.ndarray] = None,
-    samples_per_segment: int = 4,
-) -> tuple[np.ndarray, Optional[np.ndarray]]:
-    """Sample the quadratic path built by `_smooth_path_points`."""
-    anchors = points[0::2]
-    if len(anchors) <= 1:
-        single_values = None if values is None else np.asarray(values[:1], dtype=float)
-        return points[:1].copy(), single_values
-    handles = points[1::2]
-    t = np.linspace(0.0, 1.0, samples_per_segment, endpoint=False)
-    one_minus = 1.0 - t
-    w0 = (one_minus * one_minus)[None, :, None]
-    w1 = (2.0 * one_minus * t)[None, :, None]
-    w2 = (t * t)[None, :, None]
-    samples = (
-        anchors[:-1, None, :] * w0
-        + handles[:, None, :] * w1
-        + anchors[1:, None, :] * w2
-    ).reshape(-1, 3)
-    samples = np.vstack([samples, anchors[-1][np.newaxis, :]])
-    if values is None:
-        return samples, None
-    values_array = np.asarray(values, dtype=float)
-    v0 = values_array[0:-2:2]
-    vh = values_array[1::2]
-    v1 = values_array[2::2]
-    v_samples = (
-        v0[:, None] * (one_minus * one_minus)[None, :]
-        + vh[:, None] * (2.0 * one_minus * t)[None, :]
-        + v1[:, None] * (t * t)[None, :]
-    ).reshape(-1)
-    v_samples = np.concatenate([v_samples, values_array[-1:]])
-    return samples, v_samples
 
 
 _ARROW_OPAQUE_FILL = np.array([1.0, 1.0, 1.0, 1.0])
@@ -680,6 +593,12 @@ class FieldLines(VGroup):
         self.range_high = np.array([r[1] for r in ranges], dtype=float)
         self.origin = coordinate_system.get_origin()
         self._affine_mapping = self._build_affine_mapping()
+        if self._affine_mapping is None:
+            raise ValueError(
+                "FieldLines needs a coordinate system with an affine mapping "
+                "(linear axes and a fixed origin), but "
+                f"{type(coordinate_system).__name__} is not one"
+            )
 
         self._seed_source = seeds if callable(seeds) else None
         self._seed_filter = seed_filter
@@ -835,36 +754,20 @@ class FieldLines(VGroup):
         array = np.asarray(coords, dtype=float)
         if array.ndim == 1:
             array = array[np.newaxis, :]
-        if self._affine_mapping is not None:
-            basis_t, _, point_offset, _ = self._affine_mapping
-            return array @ basis_t + point_offset
-        points = self.coordinate_system.c2p(*array.T)
-        points = np.asarray(points, dtype=float)
-        if points.ndim == 1:
-            points = points[np.newaxis, :]
-        return points
+        basis_t, _, point_offset, _ = self._affine_mapping
+        return array @ basis_t + point_offset
 
     def field_at_points(
         self,
         points: np.ndarray,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Return unit directions, speeds and coordinates at the given points."""
-        if self._affine_mapping is not None:
-            basis_t, pinv_t, _, coord_offset = self._affine_mapping
-            coords = points @ pinv_t + coord_offset
-        else:
-            coords = np.asarray(self.coordinate_system.p2c(points), dtype=float)
-            if coords.ndim == 1:
-                coords = coords[np.newaxis, :]
-            else:
-                coords = coords.T
+        basis_t, pinv_t, _, coord_offset = self._affine_mapping
+        coords = points @ pinv_t + coord_offset
         out = np.asarray(self.func(coords), dtype=float)
         if out.ndim == 1:
             out = out[np.newaxis, :]
-        if self._affine_mapping is not None:
-            vectors = out @ basis_t
-        else:
-            vectors = self.coords_to_points(out) - self.origin
+        vectors = out @ basis_t
         speeds = np.sqrt((vectors * vectors).sum(axis=1))
         units = np.zeros_like(vectors)
         np.true_divide(
@@ -918,7 +821,7 @@ class FieldLines(VGroup):
                 [traced_values[i] for i in slots],
             )
 
-        if self._lowered_field is not None and self._affine_mapping is not None:
+        if self._lowered_field is not None:
             from phanimlib._engine.field_lines import trace_bidirectional_rust
 
             return trace_bidirectional_rust(self)
@@ -1127,15 +1030,9 @@ class FieldLines(VGroup):
                 self._batched_arrow_visible = False
                 self.arrows.add(batched_arrow)
 
-        if self._affine_mapping is not None:
-            self._paths_cache = None
-            self._magnitudes_cache = None
-            self._refresh_rust_compiled()
-        else:
-            slots, paths, magnitudes = self._trace_slot_paths()
-            self._paths_cache = paths
-            self._magnitudes_cache = magnitudes
-            self._update_rust(slots, paths, magnitudes)
+        self._paths_cache = None
+        self._magnitudes_cache = None
+        self._refresh_rust_compiled()
         self._mark_boxes_dirty()
         self._drawing_signature_cache = self._drawing_signature()
 
@@ -1178,16 +1075,9 @@ class FieldLines(VGroup):
             if len(self._line_slots) != len(self.lines.submobjects):
                 self._line_slots = list(self.lines.submobjects)
             self._arrow_slots = list(self.arrows.submobjects)
-        if self._affine_mapping is not None:
-            self._paths_cache = None
-            self._magnitudes_cache = None
-            self._refresh_rust_compiled()
-        else:
-            self._update_field_scale()
-            slots, paths, magnitudes = self._trace_slot_paths()
-            self._paths_cache = paths
-            self._magnitudes_cache = magnitudes
-            self._update_rust(slots, paths, magnitudes)
+        self._paths_cache = None
+        self._magnitudes_cache = None
+        self._refresh_rust_compiled()
         self._mark_boxes_dirty()
         return self
 
@@ -1472,163 +1362,6 @@ class FieldLines(VGroup):
             self.magnitude_range = (0.0, float(max_speed))
         self._apply_rust_result(n_lines, slot_indices, arrow_count, extra)
 
-    def _update_rust(self, slots, paths, magnitudes) -> None:
-        from phanimlib import _phanim
-
-        if self.batched:
-            if self._batched_line is None:
-                return
-            if paths:
-                offsets = [0]
-                total = 0
-                for path in paths:
-                    total += len(path)
-                    offsets.append(total)
-                paths_flat = np.ascontiguousarray(
-                    np.concatenate(paths), dtype=np.float64,
-                )
-                magnitudes_flat = np.ascontiguousarray(
-                    np.concatenate(magnitudes), dtype=np.float64,
-                )
-                slot_indices = [int(slot) for slot in slots]
-            else:
-                paths_flat = np.empty((0, 3), dtype=np.float64)
-                magnitudes_flat = np.empty(0, dtype=np.float64)
-                offsets = [0]
-                slot_indices = []
-            (
-                _line_handles,
-                _seed_points,
-                _arrow_handles,
-                gradient,
-                colormap,
-                fixed_line,
-                fixed_arrow,
-                arrow_spacing,
-                local_x,
-                local_y,
-                itemsize,
-                point_offset,
-                stroke_offset,
-                width_offset,
-            ) = self._rust_common_args()
-            subpath_offset = int(VMobject.data_dtype.fields["subpath_range"][1] // 4)
-            low, high = self.magnitude_range
-            arrow_handle = (
-                int(self._batched_arrow._engine_handle)
-                if self._batched_arrow is not None
-                else None
-            )
-            arrow_count, needed_rows, overflow = _phanim.field_lines_update_batched(
-                int(self._batched_line._engine_handle),
-                arrow_handle,
-                paths_flat,
-                offsets,
-                magnitudes_flat,
-                slot_indices,
-                int(self.max_points_per_line),
-                gradient,
-                float(self.stroke_width),
-                float(self.stroke_opacity),
-                bool(self.taper_stroke_width),
-                float(low),
-                float(high),
-                colormap,
-                fixed_line,
-                fixed_arrow,
-                arrow_spacing,
-                local_x,
-                local_y,
-                itemsize,
-                point_offset,
-                stroke_offset,
-                width_offset,
-                subpath_offset,
-            )
-            self._apply_batched_rust_result(
-                arrow_count,
-                needed_rows,
-                overflow,
-                len(local_x),
-                itemsize,
-                point_offset,
-                stroke_offset,
-                width_offset,
-                subpath_offset,
-            )
-            return
-
-        n_lines = len(self._line_slots)
-        if n_lines == 0:
-            return
-        if len(self._line_visible) != n_lines:
-            self._line_visible = [False] * n_lines
-        if paths:
-            offsets = [0]
-            total = 0
-            for path in paths:
-                total += len(path)
-                offsets.append(total)
-            paths_flat = np.ascontiguousarray(
-                np.concatenate(paths), dtype=np.float64,
-            )
-            magnitudes_flat = np.ascontiguousarray(
-                np.concatenate(magnitudes), dtype=np.float64,
-            )
-            slot_indices = [int(slot) for slot in slots]
-        else:
-            paths_flat = np.empty((0, 3), dtype=np.float64)
-            magnitudes_flat = np.empty(0, dtype=np.float64)
-            offsets = [0]
-            slot_indices = []
-
-        n_lines = len(self._line_slots)
-        (
-            line_handles,
-            seed_points,
-            arrow_handles,
-            gradient,
-            colormap,
-            fixed_line,
-            fixed_arrow,
-            arrow_spacing,
-            local_x,
-            local_y,
-            itemsize,
-            point_offset,
-            stroke_offset,
-            width_offset,
-        ) = self._rust_common_args()
-        low, high = self.magnitude_range
-        arrow_count, extra = _phanim.field_lines_update(
-            line_handles,
-            seed_points,
-            list(self._line_visible),
-            arrow_handles,
-            paths_flat,
-            offsets,
-            magnitudes_flat,
-            slot_indices,
-            int(self.max_points_per_line),
-            int(self._max_line_points),
-            gradient,
-            float(self.stroke_width),
-            float(self.stroke_opacity),
-            bool(self.taper_stroke_width),
-            float(low),
-            float(high),
-            colormap,
-            fixed_line,
-            fixed_arrow,
-            arrow_spacing,
-            local_x,
-            local_y,
-            itemsize,
-            point_offset,
-            stroke_offset,
-            width_offset,
-        )
-        self._apply_rust_result(n_lines, slot_indices, arrow_count, extra)
 
     def _apply_batched_rust_result(
         self,
@@ -1744,214 +1477,9 @@ class FieldLines(VGroup):
         indices = np.linspace(0, len(path) - 1, limit).astype(int)
         return path[indices], values[indices]
 
-    def _update_lines(self, entries: list) -> list:
-        n_slots = len(self._line_slots)
-        if n_slots == 0:
-            return []
-        n_points = self._max_line_points
-        gradient = self.color_by_magnitude
-        values_to_rgbs = None
-        if gradient and entries:
-            values_to_rgbs = self._get_values_to_rgbs()
 
-        prepared = []
-        value_parts = []
-        for slot_index, path, values in entries:
-            anchors, kept_values = self.decimate(path, values)
-            real_len = max(1, 2 * len(anchors) - 1)
-            resampled = None
-            if gradient:
-                if len(kept_values) > 1:
-                    resampled = np.interp(
-                        np.linspace(0.0, 1.0, real_len),
-                        np.linspace(0.0, 1.0, len(kept_values)),
-                        kept_values,
-                    )
-                else:
-                    value = float(kept_values[0]) if len(kept_values) else 0.0
-                    resampled = np.full(real_len, value)
-                value_parts.append(resampled)
-            prepared.append((slot_index, anchors, real_len, resampled))
 
-        all_rgbs = None
-        if gradient and prepared:
-            all_rgbs = values_to_rgbs(np.concatenate(value_parts))
 
-        active = set()
-        offset = 0
-        drawn = []
-        for slot_index, anchors, real_len, resampled in prepared:
-            slot = self._line_slots[slot_index]
-            active.add(slot_index)
-            points = _smooth_path_points(anchors)
-            curve_points, curve_values = _sample_drawn_curve(
-                points, resampled if gradient else None,
-            )
-            drawn.append((slot_index, curve_points, curve_values))
-            was_visible = self._line_visible[slot_index]
-            with slot.data.being_written() as data:
-                point_rows = data["point"]
-                if real_len >= n_points:
-                    point_rows[:] = points[:n_points]
-                else:
-                    point_rows[:real_len] = points
-                    point_rows[real_len:] = points[-1]
-                if gradient:
-                    rgba = data["stroke_rgba"]
-                    rgba[:real_len, :3] = all_rgbs[offset:offset + real_len]
-                    offset += real_len
-                    rgba[:real_len, 3] = self.stroke_opacity
-                    if real_len < n_points:
-                        rgba[real_len:] = 0.0
-                elif not was_visible:
-                    data["stroke_rgba"][:] = self._fixed_line_rgba
-                if self.taper_stroke_width:
-                    if not was_visible or self._line_width_len[slot_index] != real_len:
-                        widths = resize_with_interpolation(
-                            np.array([0.0, self.stroke_width, 0.0]), real_len,
-                        )
-                        data["stroke_width"][:real_len, 0] = widths
-                        if real_len < n_points:
-                            data["stroke_width"][real_len:, 0] = 0.0
-                        self._line_width_len[slot_index] = real_len
-            slot.refresh_unit_normal()
-            self._line_visible[slot_index] = True
-
-        for slot_index in range(n_slots):
-            if slot_index in active or not self._line_visible[slot_index]:
-                continue
-            self._hide_line_slot(slot_index)
-        return drawn
-
-    def _hide_line_slot(self, slot_index: int) -> None:
-        slot = self._line_slots[slot_index]
-        with slot.data.being_written() as data:
-            data["point"][:] = self.seed_points[slot_index]
-            data["stroke_rgba"][:] = 0.0
-            if self.taper_stroke_width:
-                data["stroke_width"][:, 0] = 0.0
-        self._line_visible[slot_index] = False
-        self._line_width_len[slot_index] = -1
-
-    def _collect_arrows(self, entries: list):
-        template = self._arrow_template
-        spacing = self.arrow_spacing
-        if template is None or spacing is None or spacing <= 0:
-            return None, None, None, 0
-        buffers = self._buffers
-        centers = buffers.get("arrow_centers")
-        directions_buf = buffers.get("arrow_directions")
-        values_buf = buffers.get("arrow_values")
-        capacity = 0 if centers is None else len(centers)
-        count = 0
-        for _, path, values in entries:
-            if len(path) < 2:
-                continue
-            segments = np.linalg.norm(np.diff(path, axis=0), axis=1)
-            arc = np.concatenate([[0.0], np.cumsum(segments)])
-            total = arc[-1]
-            if total < 1e-9:
-                continue
-            distances = np.arange(0.5 * spacing, total, spacing)
-            if len(distances) == 0:
-                continue
-            indices = np.searchsorted(arc, distances)
-            indices = np.clip(indices, 1, len(path) - 1)
-            directions = path[indices] - path[indices - 1]
-            norms = np.linalg.norm(directions, axis=1)
-            good = norms >= 1e-9
-            if not good.any():
-                continue
-            indices = indices[good]
-            directions = directions[good] / norms[good, np.newaxis]
-            count_here = len(indices)
-            if count + count_here > capacity:
-                new_capacity = max(count + count_here, 2 * capacity, 16)
-                new_centers = np.empty((new_capacity, 3), dtype=float)
-                new_directions = np.empty((new_capacity, 3), dtype=float)
-                new_values = np.empty(new_capacity, dtype=float)
-                if count > 0:
-                    new_centers[:count] = centers[:count]
-                    new_directions[:count] = directions_buf[:count]
-                    new_values[:count] = values_buf[:count]
-                centers = new_centers
-                directions_buf = new_directions
-                values_buf = new_values
-                buffers["arrow_centers"] = centers
-                buffers["arrow_directions"] = directions_buf
-                buffers["arrow_values"] = values_buf
-                capacity = new_capacity
-            centers[count:count + count_here] = path[indices]
-            directions_buf[count:count + count_here] = directions
-            if values is None:
-                values_buf[count:count + count_here] = 0.0
-            else:
-                values_buf[count:count + count_here] = values[indices]
-            count += count_here
-        if count == 0:
-            return None, None, None, 0
-        return centers[:count], directions_buf[:count], values_buf[:count], count
-
-    def _update_arrows(self, entries: list) -> None:
-        if self._arrow_template is None:
-            return
-        centers, directions, values, count = self._collect_arrows(entries)
-        pool = self.arrows
-        pool_len = len(self._arrow_slots)
-        visibility = self._arrow_visible
-        if len(visibility) > pool_len:
-            del visibility[pool_len:]
-        elif len(visibility) < pool_len:
-            visibility.extend([False] * (pool_len - len(visibility)))
-
-        if count > pool_len:
-            new_arrows = [self._arrow_template.copy() for _ in range(count - pool_len)]
-            pool.add(*new_arrows)
-            self._arrow_slots.extend(new_arrows)
-            visibility.extend([False] * len(new_arrows))
-            pool_len = len(self._arrow_slots)
-
-        if count > 0:
-            fills = None
-            if self.color_by_magnitude:
-                rgbs = self._get_values_to_rgbs()(values)
-                fills = np.ones((count, 4), dtype=float)
-                fills[:, :3] = rgbs
-            local_x = self._buffers["arrow_local_x"]
-            local_y = self._buffers["arrow_local_y"]
-            sides = np.cross(np.array([0.0, 0.0, 1.0]), directions)
-            side_norms = np.linalg.norm(sides, axis=1)
-            bad_sides = side_norms < 1e-8
-            if bad_sides.any():
-                sides[bad_sides] = np.cross(RIGHT, directions[bad_sides])
-                side_norms = np.linalg.norm(sides, axis=1)
-            sides /= side_norms[:, np.newaxis]
-            world = (
-                centers[:, np.newaxis, :]
-                + (local_x[np.newaxis, :, np.newaxis] * directions[:, np.newaxis, :])
-                + (local_y[np.newaxis, :, np.newaxis] * sides[:, np.newaxis, :])
-            )
-            for i in range(count):
-                arrow = self._arrow_slots[i]
-                arrow_fill = fills[i] if fills is not None else self._fixed_arrow_rgba
-                with arrow.data.being_written() as data:
-                    data["point"][:] = world[i]
-                    data["stroke_rgba"][:] = arrow_fill
-                uniforms_array = arrow.uniforms.array
-                uniforms_array["fill_rgba"][0] = _ARROW_OPAQUE_FILL
-                uniforms_array["fill_rgba_end"][0] = _ARROW_OPAQUE_FILL
-                arrow.uniforms.note_change()
-                visibility[i] = True
-
-        for i in range(count, pool_len):
-            if not visibility[i]:
-                continue
-            arrow = self._arrow_slots[i]
-            uniforms_array = arrow.uniforms.array
-            uniforms_array["fill_rgba"][0, 3] = 0.0
-            uniforms_array["fill_rgba_end"][0, 3] = 0.0
-            arrow.uniforms.note_change()
-            visibility[i] = False
 
 
 _SOURCE_FIELD_COUNTER = 0

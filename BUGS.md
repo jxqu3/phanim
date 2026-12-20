@@ -94,42 +94,10 @@ None open.
 
 ### 7.2 Performance bottlenecks
 
-#### P-21 — `TracedPath` rebuilds the whole spline from the full history every frame
-**Files:** `phanimlib/mobject/changing.py:123-143`
-**Problem:** With the default `time_traced = np.inf`, `traced_points` grows without bound and every update runs `set_points_smoothly` over all of it (a banded solve plus a full point-buffer rewrite). Per-frame cost grows linearly, so a scene's total cost is quadratic in frames.
-**Fix:** keep a bounded trail and re-smooth only the tail, or record anchors at a fixed stride.
-**Size:** M. | **Severity:** 4/10.
-
-#### P-23 — The SVG/path caches grow without bound and survive reload
-**Files:** `phanimlib/mobject/svg/svg_mobject.py:34-36`, `:46-53`, `:160-165`, `:341-351`
-**Problem:** `SVG_HASH_TO_MOB_MAP`, `PATH_TO_POINTS` and `RAW_PATH_TO_POINTS` are module dicts that are only ever inserted into; nothing in the package evicts or clears them. Each distinct text/SVG string keeps a full copied mobject tree alive for the process lifetime, and hot reload does not clear them with the other caches.
-**Fix:** bound them (LRU) or clear them alongside the shader/image caches on reload.
-**Size:** M. | **Severity:** 3/10.
-
-#### P-24 — Building a path point by point is quadratic
-**Files:** `phanimlib/mobject/types/vectorized_mobject.py:1326-1344`, `:962-986`; callers `phanimlib/mobject/boolean_ops.py:26-49`, `phanimlib/mobject/functions.py:38-49`
-**Problem:** `append_points` is wrapped by `triggers_refresh`, which runs `set_subpath_range()` over the entire accumulated point array after every append. Code that builds a path segment by segment (skia path conversion, parametric curves) is O(n²) in segments.
-**Fix:** let construction loops append with refresh deferred and call `set_subpath_range()` once when the path is complete (or make the range update incremental).
-**Size:** M. | **Severity:** 3/10.
+None open.
 
 ### 7.3 Structure and design debt
 
-#### S-15 — Rust timeline snapshots are never released; the release mixin is dead code
-**Files:** `phanimlib/_engine/snapshot.py:123-139`, `:429-432`; `phanimlib/scene/scene.py:1401-1415`
-**Problem:** `SceneState` does not inherit `SnapshotBackendState` and nothing sets a `release` attribute, so `__del__`'s `getattr(self, "release", None)` always finds nothing and `snapshot_release` is never called outside tests. Every recorded state, including branch-truncated and popped ones, pins its Rust snapshot forever even though the store is built to free them. Simply mixing the class in would be unsafe: shells are shared across states, so a `SnapshotArray` can outlive its blob ids, which the store recycles.
-**Fix:** give `SceneState` an explicit, ownership-safe release path (or delete the dead mixin and `__del__` branch).
-**Size:** M. | **Severity:** 5/10.
-
-#### S-16 — `old_tex_mobject.py` is dead, unconstructible and still shown in the docs
-**Files:** `phanimlib/mobject/svg/old_tex_mobject.py:20-57`, `:312-314`; `docs/source/getting_started/example_scenes.rst:73`
-**Problem:** Nothing imports the module, yet `SingleStringTex.__init__` calls `SVGMobject.__init__` without an `svg_string` or `file_name`, so every `OldTex(...)` raises immediately. `set_bstroke` also passes `background=True`, a parameter that no longer exists. The docs still present `OldTex` as working API.
-**Fix:** delete the module and update the docs, or restore it (build the SVG string in `__init__`, use `behind=True`).
-**Size:** M. | **Severity:** 4/10.
-
-#### S-17 — Non-affine coordinate systems are accepted but can never trace, and the Python update path is dead
-**Files:** `phanimlib/mobject/vector_field.py:904-943`, `:1131`, `:1168-1177`; `phanimlib/_engine/field_lines.py:54`
-**Problem:** Both `draw_lines()` and `refresh()` call `_trace_slot_paths()` before any non-affine branch, and that always goes through the Rust trace, which raises without an affine mapping. A non-affine system therefore always raises for non-empty seeds, `_update_rust` can only run with zero seeds, and `_update_lines`, `_update_arrows`, `_collect_arrows`, `_sample_drawn_curve`, `_smooth_path_points` and the Python arrow sampler have no live callers. The dead sampler has already diverged from Rust (no per-slot golden-ratio arrow phase).
-**Fix:** reject non-affine systems clearly in `__init__` and delete the unreachable path, or implement a real fallback.
-**Size:** M. | **Severity:** 3/10.
+None open.
 
 

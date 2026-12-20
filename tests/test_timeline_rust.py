@@ -147,6 +147,24 @@ class TimelineRustTests(unittest.TestCase):
         stats = _phanim.snapshot_stats()
         self.assertGreater(stats["live_bytes"], 0)
 
+    def test_snapshots_are_released_with_their_states(self):
+        from phanimlib._engine.snapshot import clear_snapshot_store
+
+        clear_snapshot_store()
+        with _set_engine("rust"):
+            scene = _build_scene(BusyTimelineScene)
+        self.assertGreater(_phanim.snapshot_stats()["snapshots"], 0)
+
+        states = [frame.state for frame in scene.timeline.frames]
+        del scene
+        gc.collect()
+        # The states still hold their shells.
+        self.assertGreater(_phanim.snapshot_stats()["snapshots"], 0)
+
+        del states
+        gc.collect()
+        self.assertEqual(_phanim.snapshot_stats()["snapshots"], 0)
+
     def test_seek_restores_submobject_order(self):
         with _set_engine("rust"):
             scene = _build_scene(ReorderScene)

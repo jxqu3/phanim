@@ -151,6 +151,28 @@ class ImportKernelTests(unittest.TestCase):
             with self.assertRaises(Exception):
                 _phanim.import_svg_records("<svg><not closed>")
 
+    def test_svg_caches_are_bounded_and_clearable(self):
+        from phanimlib.mobject.svg import svg_mobject as svg
+
+        saved_limit = svg.SVG_CACHE_LIMIT
+        svg.SVG_CACHE_LIMIT = 3
+        try:
+            for index in range(5):
+                svg._cache_set(svg.PATH_TO_POINTS, f"path-{index}", index)
+            self.assertEqual(
+                list(svg.PATH_TO_POINTS), ["path-2", "path-3", "path-4"],
+            )
+            # Reading an entry makes it the most recently used.
+            self.assertEqual(svg._cache_get(svg.PATH_TO_POINTS, "path-2"), 2)
+            svg._cache_set(svg.PATH_TO_POINTS, "path-5", 5)
+            self.assertEqual(
+                list(svg.PATH_TO_POINTS), ["path-4", "path-2", "path-5"],
+            )
+        finally:
+            svg.SVG_CACHE_LIMIT = saved_limit
+            svg.clear_svg_caches()
+        self.assertEqual(svg.PATH_TO_POINTS, {})
+
     def test_text_pango_simple_quadratic_approx_matches_reference(self):
         from phanimlib.mobject.svg.text_mobject import Text
 

@@ -125,6 +125,20 @@ class EngineStorageTests(unittest.TestCase):
         for handle in handles:
             self.assertFalse(_phanim.storage_handle_exists(handle))
 
+    def test_replace_submobject_at_last_index(self):
+        parent = VMobject()
+        children = [Square(side_length=0.2) for _ in range(3)]
+        parent.add(*children)
+
+        replacement = VMobject()
+        parent.replace_submobject(2, replacement)
+
+        self.assertEqual(
+            list(parent.submobjects), [children[0], children[1], replacement],
+        )
+        self.assertNotIn(parent, children[2].parents)
+        self.assertIn(parent, replacement.parents)
+
     def test_self_links_are_rejected_and_family_handles_cycles(self):
         parent = VMobject()
         parent.submobjects.append(parent)

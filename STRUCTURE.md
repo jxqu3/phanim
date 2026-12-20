@@ -139,7 +139,6 @@ that animations and updaters can change.
 | `mobject/svg/typst_mobject.py` | `Typst` and `MathTypst`, which compile Typst markup/math into SVG-backed mobjects. |
 | `mobject/svg/text_mobject.py` | Pango-backed `Text`, markup text, and code text rendering. |
 | `mobject/svg/special_tex.py` | Higher-level LaTeX objects such as titles and bulleted lists. |
-| `mobject/svg/old_tex_mobject.py` | Legacy LaTeX object implementation retained for compatibility. |
 | `mobject/svg/brace.py` | Brace and brace-label mobjects. |
 | `mobject/svg/drawings.py` | Ready-made vector drawings and illustrated objects. |
 | `mobject/svg/__init__.py` | Package marker. |
@@ -278,6 +277,7 @@ with the Python-side bind groups.
 | `tests/test_space_ops.py` | 3D and vector math checks. |
 | `tests/test_coordinate_systems.py` | Coordinate-system behavior checks. |
 | `tests/test_field_lines.py` | `FieldLines` integration, bounds, determinism, batching/draw-count, callback refresh and style checks. |
+| `tests/test_changing.py` | `TracedPath` anchor stride, incremental tail smoothing against a full rebuild, and bounded finite windows. |
 | `tests/test_camera_keyframes.py` | Camera keyframe track: holds, interpolation, angle wrapping and unused channels. |
 | `tests/test_camera_follow.py` | `Scene.camera_follow`: approach animation, distance, following, stopping, and timeline restore. |
 | `tests/test_camera_frame.py` | `CameraFrame` orientation interpolation: shortest arc, uniform speed, no zero quaternion, and `animate.reorient`. |

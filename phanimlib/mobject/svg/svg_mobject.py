@@ -4,6 +4,7 @@ from xml.etree import ElementTree as ET
 
 import numpy as np
 import io
+from collections import OrderedDict
 from pathlib import Path
 
 from phanimlib.constants import RIGHT
@@ -31,9 +32,35 @@ if TYPE_CHECKING:
 # STROKE_WIDTH_CONVERSION in shaders/stroke.wgsl
 STROKE_WIDTHS_PER_UNIT: float = 100.0
 
-SVG_HASH_TO_MOB_MAP: dict[int, list[VMobject]] = {}
-PATH_TO_POINTS: dict[str, Vect3Array] = {}
-RAW_PATH_TO_POINTS: dict[str, Vect3Array] = {}
+SVG_HASH_TO_MOB_MAP: OrderedDict[int, list[VMobject]] = OrderedDict()
+PATH_TO_POINTS: OrderedDict[str, Vect3Array] = OrderedDict()
+RAW_PATH_TO_POINTS: OrderedDict[str, Vect3Array] = OrderedDict()
+
+# Cached SVG parses can hold a whole copied mobject tree, so they are kept to
+# a bounded window and dropped entirely when the scene reloads.
+SVG_CACHE_LIMIT: int = 256
+
+
+def _cache_get(cache: OrderedDict, key):
+    if key not in cache:
+        return None
+    value = cache[key]
+    cache.move_to_end(key)
+    return value
+
+
+def _cache_set(cache: OrderedDict, key, value) -> None:
+    cache[key] = value
+    cache.move_to_end(key)
+    while len(cache) > SVG_CACHE_LIMIT:
+        cache.popitem(last=False)
+
+
+def clear_svg_caches() -> None:
+    """Drop parsed SVG/path data, e.g. when the scene source reloads."""
+    SVG_HASH_TO_MOB_MAP.clear()
+    PATH_TO_POINTS.clear()
+    RAW_PATH_TO_POINTS.clear()
 
 
 def _svg_path_to_points(path_d: str) -> np.ndarray | None:
@@ -44,12 +71,12 @@ def _svg_path_to_points(path_d: str) -> np.ndarray | None:
 
 
 def _raw_svg_path_points(raw_d: str) -> Vect3Array | None:
-    points = RAW_PATH_TO_POINTS.get(raw_d)
+    points = _cache_get(RAW_PATH_TO_POINTS, raw_d)
     if points is None:
         points = _svg_path_to_points(raw_d)
         if points is None:
             raise ValueError(f"Could not parse SVG path data: {raw_d!r}")
-        RAW_PATH_TO_POINTS[raw_d] = points
+        _cache_set(RAW_PATH_TO_POINTS, raw_d, points)
     return points
 
 
@@ -158,11 +185,12 @@ class SVGMobject(VMobject):
 
     def init_svg_mobject(self) -> None:
         hash_val = hash_obj(self.hash_seed)
-        if hash_val in SVG_HASH_TO_MOB_MAP:
-            submobs = [sm.copy() for sm in SVG_HASH_TO_MOB_MAP[hash_val]]
+        cached = _cache_get(SVG_HASH_TO_MOB_MAP, hash_val)
+        if cached is not None:
+            submobs = [sm.copy() for sm in cached]
         else:
             submobs = self.mobjects_from_svg_string(self.svg_string)
-            SVG_HASH_TO_MOB_MAP[hash_val] = [sm.copy() for sm in submobs]
+            _cache_set(SVG_HASH_TO_MOB_MAP, hash_val, [sm.copy() for sm in submobs])
 
         self.add(*submobs)
         self.flip(RIGHT)  # Flip y
@@ -338,14 +366,14 @@ class VMobjectFromSVGPath(VMobject):
             points = _raw_svg_path_points(path_string)
             self.set_points(points.copy())
             return
-        if path_string not in PATH_TO_POINTS:
+        cached = _cache_get(PATH_TO_POINTS, path_string)
+        if cached is None:
             from phanimlib._engine import import_engine
 
             points = import_engine.raw_path_points(path_string)
             if points is None:
                 raise ValueError(f"Could not parse SVG path data: {path_string!r}")
             self.set_points(points)
-            PATH_TO_POINTS[path_string] = self.get_points().copy()
+            _cache_set(PATH_TO_POINTS, path_string, self.get_points().copy())
         else:
-            points = PATH_TO_POINTS[path_string]
-            self.set_points(points)
+            self.set_points(cached)

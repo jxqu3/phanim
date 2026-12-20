@@ -633,11 +633,9 @@ class Mobject(object):
         return self
 
     def replace_submobject(self, index: int, new_submob: Mobject) -> Self:
-        old_submob = self.submobjects[index]
-        if self in old_submob.parents:
-            old_submob.parents.remove(self)
+        # The engine's replace_child moves both links; removing the old parent
+        # first would drop the child from submobjects and shift the index.
         self.submobjects[index] = new_submob
-        new_submob.parents.append(self)
         self.note_changed_family()
         return self
 

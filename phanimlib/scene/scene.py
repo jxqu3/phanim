@@ -433,6 +433,10 @@ class Scene(object):
         # also pick up edits to WGSL files before the new scene builds materials.
         from phanimlib.renderer.shader_source import read_shader_file
         read_shader_file.cache_clear()
+        # Parsed SVG/path data is keyed by source text, so an edited scene keeps
+        # the old shapes alive unless it is dropped with the other caches.
+        from phanimlib.mobject.svg.svg_mobject import clear_svg_caches
+        clear_svg_caches()
         # The device outlives the scene, so an image or a video is read from its file again
         # rather than drawn as it was first loaded.
         self.camera._engine_drop_images()
@@ -1417,10 +1421,13 @@ class SceneState():
 
         snapshot_engine.init_state(self, scene, ignore, reference_state)
 
-    def __del__(self):
-        release = getattr(self, "release", None)
-        if release is not None:
-            release()
+    def release(self) -> None:
+        """Drop this state's reference to its Rust snapshot.
+
+        The snapshot itself is freed once no shell made from it is alive, so
+        calling this while its mobjects are still in use is safe.
+        """
+        self._snapshot_lease = None
 
     def __eq__(self, state: SceneState):
         return all((

@@ -113,7 +113,7 @@ suite on three OSes, and the wheel matrix.
 uv run python -m unittest discover -s tests
 ```
 
-234 tests, about one to two minutes on a development machine; golden render and
+242 tests, about one to two minutes on a development machine; golden render and
 Rust renderer feature tests run only when a GPU adapter, recorded PNGs, and
 optional external tools (LaTeX) are present. Typst is built in. Sources:
 
@@ -122,6 +122,7 @@ optional external tools (LaTeX) are present. Typst is built in. Sources:
 - `tests/test_space_ops.py`
 - `tests/test_coordinate_systems.py`
 - `tests/test_field_lines.py`
+- `tests/test_changing.py`
 - `tests/test_physics.py`
 - `tests/test_engine_storage.py`
 - `tests/test_camera_keyframes.py`
@@ -485,6 +486,34 @@ When new behaviour that is important to keep in mind for future changes is intro
   placeholder is filled by `tex_file_writing.latex_to_svg`. Keep `_document` in
   `typst_mobject.py` and `typst_document_source` in Rust in step, and keep the
   font files unmodified so the OFL reserved names still apply.
+- `TracedPath` records anchors at most once per `time_per_anchor` and, when
+  `time_traced` is infinite, appends only the tail: it re-solves a
+  `smoothing_window` slice and appends one curve instead of calling
+  `set_points_smoothly` over the whole history. A finite trace rebuilds only
+  its time-bounded window. Keep the window wide enough that every re-solved
+  handle still has two anchors of left context.
+- `SVG_HASH_TO_MOB_MAP`, `PATH_TO_POINTS` and `RAW_PATH_TO_POINTS` are
+  LRU-bounded `OrderedDict`s (`SVG_CACHE_LIMIT`) accessed through `_cache_get` /
+  `_cache_set`, and `clear_svg_caches()` drops them on hot reload. Do not insert
+  into them directly, which would bypass the bound.
+- `VMobject.deferred_refresh()` batches point appends: `triggers_refresh`
+  skips its range/unit-normal update while `_refresh_deferred` is set, and the
+  scope updates once on exit. Leave the scope before anything reads subpath
+  ranges (`reverse_points`, `make_smooth`, `get_subpaths`), and use it for any
+  loop that appends a path segment by segment.
+- Timeline snapshots are kept alive by `_SnapshotLease` objects shared between
+  a `SceneState` and every shell array made from its snapshot. A snapshot is
+  released when the last of those is collected, so `SceneState.release()` only
+  drops the state's own reference: never run the lease finalizer by hand while
+  arrays can still read the blobs.
+- `FieldLines` rejects coordinate systems whose mapping is not affine in
+  `__init__`, so `_affine_mapping` is always set afterwards. Do not add branches
+  for a missing mapping; a non-affine system needs a real tracing fallback
+  first.
+- `Mobject.replace_submobject` assigns through `submobjects` and lets the
+  engine's `replace_child` move both links. Removing the old parent link first
+  drops the child from the parent's list and shifts the index, which broke
+  replacing the last submobject in `Tex.make_number_changeable`.
 - `Text` calibrates `font_size` against the font it actually draws with
   (`get_text_mob_scale_factor(font)`), not Pango's default. A single shared
   factor made Text 25-35% larger than Typst and LaTeX at the same `font_size`.

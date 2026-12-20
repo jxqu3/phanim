@@ -1042,7 +1042,6 @@ class FieldLinesExample(Scene):
     def construct(self):
         self.add_bloom()
         self.add(SpaceSkybox())
-        self.set_theme(NeonTheme())
         axes = Axes(x_range=(-6, 6, 1), y_range=(-4, 4, 1))
 
         # Electric dipole: red + charge on the right, blue - charge on the left

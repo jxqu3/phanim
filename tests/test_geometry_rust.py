@@ -160,6 +160,18 @@ class GeometryKernelTests(unittest.TestCase):
 
 
 class GeometryDefaultsTests(unittest.TestCase):
+    def test_deferred_refresh_updates_subpath_range_once(self):
+        mob = VMobject()
+        with patch.object(
+            mob, "set_subpath_range", wraps=mob.set_subpath_range,
+        ) as refresh:
+            with mob.deferred_refresh():
+                for index in range(20):
+                    mob.start_new_path(np.array([index, 0.0, 0.0]))
+                    mob.add_line_to(np.array([index, 1.0, 0.0]))
+        self.assertEqual(refresh.call_count, 1)
+        self.assertEqual(len(mob.get_subpaths()), 20)
+
     def test_circle_color_argument_reaches_the_stroke(self):
         from phanimlib.constants import BLUE, RED, YELLOW
 
