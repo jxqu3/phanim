@@ -493,7 +493,8 @@ When new behaviour that is important to keep in mind for future changes is intro
   own metric difference, not a scaling bug.
 - `NeonTheme` (in `style.py`) wraps `NeonStyle`: it sets stroke width 2
   wherever stroke opacity is nonzero and fill opacity 0.5 on closed paths,
-  which covers polygons, circles and text glyphs. Open curves such as
-  FieldLines stay unfilled, which is why the fill is gated on `is_closed`
-  rather than applied to every VMobject.
+  which covers polygons, circles and text glyphs. The fill test checks that
+  *every* subpath is closed, not just the first: a FieldLines mobject holds
+  many separate curves, and `is_closed` on the first one alone painted big
+  grey wedges through the field. Open curves stay unfilled.
  

@@ -820,6 +820,21 @@ class Theme:
         return self
 
 
+def _all_subpaths_closed(mobject: VMobject) -> bool:
+    """Whether every subpath of ``mobject`` ends where it began.
+
+    A FieldLines mobject holds many separate curves as subpaths; checking only
+    the first one (as ``is_closed`` does) can wrongly treat the whole
+    collection as one closed shape and fill it.
+    """
+    for subpath in mobject.get_subpaths():
+        if len(subpath) < 2:
+            return False
+        if not mobject.consider_points_equal(subpath[0], subpath[-1]):
+            return False
+    return True
+
+
 class NeonStyle(StyleModifier):
     """Thin bright strokes with a half-transparent fill.
 
@@ -853,7 +868,7 @@ class NeonStyle(StyleModifier):
     def apply_to_vmobject(self, mobject: VMobject) -> None:
         if mobject.get_stroke_opacity() > 0:
             mobject.set_stroke(width=self.stroke_width, recurse=False)
-        if mobject.is_closed():
+        if _all_subpaths_closed(mobject):
             mobject.set_fill(opacity=self.fill_opacity, recurse=False)
 
 
