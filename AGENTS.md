@@ -113,7 +113,7 @@ suite on three OSes, and the wheel matrix.
 uv run python -m unittest discover -s tests
 ```
 
-226 tests, about one to two minutes on a development machine; golden render and
+227 tests, about one to two minutes on a development machine; golden render and
 Rust renderer feature tests run only when a GPU adapter, recorded PNGs, and
 optional external tools (LaTeX) are present. Typst is built in. Sources:
 
@@ -401,7 +401,10 @@ When new behaviour that is important to keep in mind for future changes is intro
   simplified SVG to `SVGMobject.mobjects_from_svg_string` and the Rust record
   importer; the old Python fast SVG reader was removed. `timeline.suspend_audio()`
   and `timeline.resume_audio()` are the public hooks
-  `suspend_preview_audio_during_typst_work` uses.
+  `suspend_preview_audio_during_typst_work` uses. `Typst` scales stroke widths
+  by the same factor as its points after import, because stroke widths do not
+  follow `Mobject.scale`; without that a Typst fraction bar keeps its raw SVG
+  stroke and renders as a slab.
 - `FieldLines` caches an affine coordinate mapping when the coordinate system is linear (`_affine_mapping`); tracing requires that affine mapping and uses the Rust solver through `_engine/field_lines.py`. The Python integrator was removed in phase 6. Integration keeps only active rows, reuses RK4 workspace buffers, and batches forward and backward directions together. Compiled field functions lower through `phanim-expr` and run the flat-bytecode fast evaluator in parallel across seed chunks with rayon; Python callbacks use the sequential Rust solver with a Python callback. Parallel tracing chunks rows with `n.div_ceil(threads).max(4)` and must stay bit-identical to sequential tracing. `quality` is resolved at construction: `"auto"` picks `"fast"` only when `manim_config.run.current_scene` has a window and `file_writer.write_to_movie` is false; headless and movie renders stay `"accurate"`. The accurate solver path must stay unchanged. The fast solver is adaptive RK4: max step 0.3, min step 0.01, initial step 0.1, target turn 8 degrees, max turn 40 degrees, and a length budget of `step_size * max_steps` capped by `max_length`. At a turn over 40 degrees it halves the step and retries until min step instead of stopping at the first sharp turn; it only stops at min step or the step limit. `integrate(step)` stays fixed-step; `line_paths()` uses the selected solver.
   `batched=True` is the default: one line `VMobject` holds all curves as null-curve-separated subpaths with `subpath_range` per row, and one arrow `VMobject` holds every arrowhead with per-point `stroke_rgba` fill; `batched=False` keeps one fixed slot per seed (`2 * max_points_per_line - 1` points). `lines` and `arrows` remain `VGroup`s in both modes. Refresh uses one fused Rust FFI call (`refresh_batched_compiled` / `refresh_compiled` for lowered fields, `refresh_batched_callback` / `refresh_callback` for callbacks) for field scaling, tracing, bidirectional merge, decimation, smoothing, coloring, arrow sampling and buffer writes into storage bytes with version bumps. Decimation keeps `max_points_per_line` anchors; smoothing uses tangent-intersection quadratic handles clamped to each segment length (no overshoot); arrows sample the same drawn quadratic chain. Arrow spacing starts at `0.5 * spacing` plus a per-slot golden-ratio phase within another `0.5 * spacing`, so lines that begin at the same point do not pile arrows into overlapping rings. The batched arrow buffer grows when full and never shrinks; extra arrows are hidden with zero fill alpha. In unbatched mode hidden line slots have zero stroke alpha and collapsed points and are not rewritten while hidden. Arrow fill colors travel in per-point `stroke_rgba` (`_ARROW_FILL_SHADER` replaces `fill_color_at(point)`), so visible arrows share `fill_rgba = [1,1,1,1]` and `fill_group = self.arrows`. Magnitude colors use a cached colormap; auto `magnitude_range` and `min_magnitude` are recomputed on refresh to match a fresh build. `refresh()` assumes fixed seeds, point count, arrow options and style; a changed fixed option triggers a full `draw_lines()` rebuild. Timeline restore can trim or extend the unbatched arrow pool, so `refresh()` syncs `_arrow_slots` and its visibility list before writing. Python still sets the lazy `refresh_unit_normal` flag on updated line mobjects. `_TreeProxy.__getitem__` resolves only the requested handle(s) instead of scanning all objects.
 - `try_lower_function` probes a lowered program before accepting it: vector fields are evaluated on 3-row coordinate matrices of 2, 3 and 4 columns (accepted if any of them runs), grid programs on three equal-length vectors. A program that only parses but cannot run for those shapes returns `None`, so the caller keeps the Python callback. The `phanim-expr` general evaluator supports `Columns` in the element-wise binary/unary/boolean/where/call paths (scalar broadcast, and matching shapes between column matrices); the flat fast path still declines column operands and the general evaluator runs instead.
@@ -466,4 +469,8 @@ When new behaviour that is important to keep in mind for future changes is intro
   `Zone._snapshot_extra_equal` compares them so a shell taken before a subzone
   existed is not reused. Any new zone state that lives outside `submobjects`
   has to be handled in all three places.
+- Bloom's blur is a separable 17-tap Gaussian whose taps sit one source texel
+  apart, with `sigma = 0.375 * radius` in texels. Do not widen the radius by
+  spacing the taps further apart: skipped texels leave a comb that shows as a
+  weave of bright and dark bands in the glow (`BloomTextGolden`).
  

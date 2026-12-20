@@ -43,6 +43,7 @@ GOLDEN_SCENES = (
     {"name": "SkyboxGolden", "requires": ()},
     {"name": "TexturesGolden", "requires": ()},
     {"name": "BloomStylesGolden", "requires": ()},
+    {"name": "BloomTextGolden", "requires": ()},
     {"name": "TextGolden", "requires": ()},
     {"name": "TexGolden", "requires": ("latex", "dvisvgm")},
     {"name": "TypstGolden", "requires": ()},
@@ -120,6 +121,14 @@ class BloomStylesGolden(Scene):
         )
         style.apply(circle)
         self.add(circle)
+
+
+class BloomTextGolden(Scene):
+    def construct(self):
+        # A wide radius on thin glyph strokes is where a sparse blur kernel
+        # shows as a weave in the glow.
+        self.add_bloom(threshold=0.5, intensity=2.5, radius=8)
+        self.add(MathTypst("E_p^2 + E_m^2", font_size=96))
 
 
 class TextGolden(Scene):

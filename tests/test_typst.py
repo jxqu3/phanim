@@ -102,6 +102,23 @@ class TypstTests(unittest.TestCase):
         self.assertEqual(formula.formula, "x^2 + y^2 = 4")
         Typst("height", height=2)
 
+    def test_stroke_widths_scale_with_font_size(self):
+        from phanimlib.mobject.svg.typst_mobject import MathTypst
+
+        def widest_stroke(mob):
+            widths = []
+            for node in mob.get_family():
+                if len(node.data):
+                    widths.extend(float(width) for width in node.get_stroke_widths())
+            return max(widths, default=0.0)
+
+        small = widest_stroke(MathTypst("frac(1, 2)", font_size=48))
+        large = widest_stroke(MathTypst("frac(1, 2)", font_size=96))
+        # The fraction bar is an SVG stroke, and stroke widths do not follow
+        # the mobject scale on their own.
+        self.assertGreater(small, 0.0)
+        self.assertAlmostEqual(large, 2 * small, places=4)
+
 
 if __name__ == "__main__":
     unittest.main()

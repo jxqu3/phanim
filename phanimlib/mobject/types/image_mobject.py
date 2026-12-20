@@ -152,7 +152,7 @@ class SpaceSkybox(ProceduralSkybox):
     def __init__(
         self,
         star_density: float = 2.0,
-        nebula_strength: float = 1.5,
+        nebula_strength: float = 0.7,
         twinkle: float = 0.2,
         **kwargs,
     ):

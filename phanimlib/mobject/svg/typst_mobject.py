@@ -78,7 +78,12 @@ class Typst(SVGMobject):
                 color=kwargs.pop("color", None),
                 **kwargs,
             )
-            self.scale(_typst_scale_factor() * font_size)
+            scale_factor = _typst_scale_factor() * font_size
+            self.scale(scale_factor)
+            # Points scale with the mobject, stroke widths do not. The SVG
+            # importer left them in Typst user units, so a fraction bar would
+            # keep a slab-thick stroke unless the same conversion is applied.
+            self.scale_stroke_widths(scale_factor)
             # Written after the scale, whose side effect multiplies whatever the attribute
             # holds, so that the size reported is the one asked for
             self.font_size = font_size

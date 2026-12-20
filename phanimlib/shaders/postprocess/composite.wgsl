@@ -21,20 +21,26 @@ struct Params { values: vec4f, }
 @group(0) @binding(2) var source_sampler: sampler;
 @group(0) @binding(3) var<uniform> params: Params;
 
+// See blur.wgsl: one texel apart, so the glow has no comb of skipped texels.
+const BLOOM_TAPS: i32 = 8;
+
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4f {
+    // The bloom texture is the half-size one, so one step is one of its texels.
     let dimensions = vec2f(textureDimensions(bloom_texture));
-    let delta = params.values.y * 0.25 / dimensions.y;
-    var glow = textureSample(bloom_texture, source_sampler, in.uv) * 0.26601;
-    glow += textureSample(bloom_texture, source_sampler, in.uv + vec2f(0.0, delta)) * 0.21301;
-    glow += textureSample(bloom_texture, source_sampler, in.uv - vec2f(0.0, delta)) * 0.21301;
-    glow += textureSample(bloom_texture, source_sampler, in.uv + vec2f(0.0, 2.0 * delta)) * 0.10936;
-    glow += textureSample(bloom_texture, source_sampler, in.uv - vec2f(0.0, 2.0 * delta)) * 0.10936;
-    glow += textureSample(bloom_texture, source_sampler, in.uv + vec2f(0.0, 3.0 * delta)) * 0.03600;
-    glow += textureSample(bloom_texture, source_sampler, in.uv - vec2f(0.0, 3.0 * delta)) * 0.03600;
-    glow += textureSample(bloom_texture, source_sampler, in.uv + vec2f(0.0, 4.0 * delta)) * 0.00888;
-    glow += textureSample(bloom_texture, source_sampler, in.uv - vec2f(0.0, 4.0 * delta)) * 0.00888;
+    let sigma = max(params.values.y * 0.375, 0.0001);
+    let inv_two_sigma_sq = 0.5 / (sigma * sigma);
+    var glow = vec3f(0.0);
+    var total = 0.0;
+    for (var i = -BLOOM_TAPS; i <= BLOOM_TAPS; i++) {
+        let offset = f32(i);
+        let weight = exp(-offset * offset * inv_two_sigma_sq);
+        let uv = in.uv + vec2f(0.0, offset / dimensions.y);
+        glow += textureSampleLevel(bloom_texture, source_sampler, uv, 0.0).rgb * weight;
+        total += weight;
+    }
+    glow /= total;
     let base = textureSample(scene_texture, source_sampler, in.uv);
-    let bloom = glow.rgb * params.values.x * (vec3f(1.0) - base.rgb);
+    let bloom = glow * params.values.x * (vec3f(1.0) - base.rgb);
     return vec4f(base.rgb + bloom, base.a);
 }

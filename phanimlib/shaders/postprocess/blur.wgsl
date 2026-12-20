@@ -20,18 +20,28 @@ struct Params { values: vec4f, }
 @group(0) @binding(1) var source_sampler: sampler;
 @group(0) @binding(2) var<uniform> params: Params;
 
+// Taps on either side of the center. They are one texel apart, so every texel
+// under the kernel gets weight: spacing them further leaves a comb of skipped
+// texels, which shows up as a weave of bright and dark bands in the glow.
+const BLOOM_TAPS: i32 = 8;
+
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     let dimensions = vec2f(textureDimensions(source_texture));
-    let delta = params.values.xy * params.values.z * 0.25 / dimensions;
-    var color = textureSample(source_texture, source_sampler, in.uv) * 0.26601;
-    color += textureSample(source_texture, source_sampler, in.uv + delta) * 0.21301;
-    color += textureSample(source_texture, source_sampler, in.uv - delta) * 0.21301;
-    color += textureSample(source_texture, source_sampler, in.uv + 2.0 * delta) * 0.10936;
-    color += textureSample(source_texture, source_sampler, in.uv - 2.0 * delta) * 0.10936;
-    color += textureSample(source_texture, source_sampler, in.uv + 3.0 * delta) * 0.03600;
-    color += textureSample(source_texture, source_sampler, in.uv - 3.0 * delta) * 0.03600;
-    color += textureSample(source_texture, source_sampler, in.uv + 4.0 * delta) * 0.00888;
-    color += textureSample(source_texture, source_sampler, in.uv - 4.0 * delta) * 0.00888;
-    return color;
+    let direction = normalize(params.values.xy);
+    // The radius sets the Gaussian's width, not the distance between taps:
+    // sigma = 0.375 * radius in texels keeps the glow as wide as it was when
+    // the taps were sparse, but now every texel under the kernel is sampled.
+    let sigma = max(params.values.z * 0.375, 0.0001);
+    let inv_two_sigma_sq = 0.5 / (sigma * sigma);
+    var color = vec4f(0.0);
+    var total = 0.0;
+    for (var i = -BLOOM_TAPS; i <= BLOOM_TAPS; i++) {
+        let offset = f32(i);
+        let weight = exp(-offset * offset * inv_two_sigma_sq);
+        let uv = in.uv + direction * offset / dimensions;
+        color += textureSampleLevel(source_texture, source_sampler, uv, 0.0) * weight;
+        total += weight;
+    }
+    return color / total;
 }
