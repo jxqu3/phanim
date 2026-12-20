@@ -113,7 +113,7 @@ suite on three OSes, and the wheel matrix.
 uv run python -m unittest discover -s tests
 ```
 
-231 tests, about one to two minutes on a development machine; golden render and
+234 tests, about one to two minutes on a development machine; golden render and
 Rust renderer feature tests run only when a GPU adapter, recorded PNGs, and
 optional external tools (LaTeX) are present. Typst is built in. Sources:
 
@@ -491,4 +491,9 @@ When new behaviour that is important to keep in mind for future changes is intro
   The math font's digit is about 3% taller than the text font's, so `MathTypst`/
   `Tex` remain slightly taller than `Text` for the same size; that is the fonts'
   own metric difference, not a scaling bug.
+- `NeonTheme` (in `style.py`) wraps `NeonStyle`: it sets stroke width 2
+  wherever stroke opacity is nonzero and fill opacity 0.5 on closed paths,
+  which covers polygons, circles and text glyphs. Open curves such as
+  FieldLines stay unfilled, which is why the fill is gated on `is_closed`
+  rather than applied to every VMobject.
  

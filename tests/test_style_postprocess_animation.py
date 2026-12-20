@@ -2,12 +2,14 @@ import unittest
 
 import numpy as np
 
-from phanimlib.constants import WHITE
-from phanimlib.mobject.geometry import Circle, Square
+from phanimlib.constants import LEFT, RIGHT, WHITE
+from phanimlib.mobject.geometry import Circle, Line, Square
 from phanimlib.mobject.style import (
     CartoonStyle,
     ColoredPencilStyle,
     DrawnStyle,
+    NeonStyle,
+    NeonTheme,
     ShaderStyle,
     WaterShader,
 )
@@ -217,6 +219,46 @@ class PostProcessingParameterTests(unittest.TestCase):
         self.assertEqual(shape.uniforms["style_params"][0], 5.0)
         self.assertEqual(posterize.get_levels(), 8)
         self.assertEqual(bloom.intensity, 2.0)
+
+
+class NeonThemeTests(unittest.TestCase):
+    def test_fills_closed_shapes_and_leaves_open_paths_alone(self):
+        theme = NeonTheme()
+
+        square = Square(side_length=1.0)
+        theme.apply(square)
+        self.assertAlmostEqual(square.get_fill_opacity(), 0.5, places=6)
+        self.assertAlmostEqual(square.get_stroke_width(), 2.0, places=6)
+
+        # Field lines and plain lines are open, so they must not gain a fill.
+        line = Line(LEFT, RIGHT)
+        theme.apply(line)
+        self.assertEqual(line.get_fill_opacity(), 0.0)
+        self.assertAlmostEqual(line.get_stroke_width(), 2.0, places=6)
+
+    def test_text_is_affected_too(self):
+        from phanimlib.mobject.svg.text_mobject import Text
+
+        theme = NeonTheme()
+        text = Text("Hi")
+        theme.apply(text)
+        glyphs = text.family_members_with_points()
+        self.assertGreater(len(glyphs), 0)
+        for glyph in glyphs:
+            self.assertAlmostEqual(glyph.get_fill_opacity(), 0.5, places=6)
+            self.assertAlmostEqual(glyph.get_stroke_width(), 2.0, places=6)
+
+    def test_params_update_filled_targets(self):
+        style = NeonStyle()
+        square = Square(fill_opacity=1.0)
+        style.apply(square)
+
+        style.set_params(fill_opacity=0.25, stroke_width=3.0)
+
+        self.assertAlmostEqual(square.get_fill_opacity(), 0.25, places=6)
+        self.assertAlmostEqual(square.get_stroke_width(), 3.0, places=6)
+        with self.assertRaises(ValueError):
+            style.set_params(fill_opacity=2.0)
 
 
 if __name__ == "__main__":

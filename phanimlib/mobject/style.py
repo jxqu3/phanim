@@ -818,3 +818,48 @@ class Theme:
     def add(self, *modifiers: StyleModifier) -> Theme:
         self.modifiers.extend(modifiers)
         return self
+
+
+class NeonStyle(StyleModifier):
+    """Thin bright strokes with a half-transparent fill.
+
+    Closed paths get the fill, which covers polygons, circles and text glyphs.
+    Open paths (field lines, plain lines, arrow shafts) are left unfilled, so
+    they do not gain a background box.
+    """
+
+    def __init__(self, fill_opacity: float = 0.5, stroke_width: float = 2.0):
+        fill_opacity = float(fill_opacity)
+        stroke_width = float(stroke_width)
+        if not 0.0 <= fill_opacity <= 1.0:
+            raise ValueError("fill_opacity must be between 0 and 1")
+        if stroke_width < 0:
+            raise ValueError("stroke_width must be non-negative")
+        self.fill_opacity = fill_opacity
+        self.stroke_width = stroke_width
+
+    def _prepare_parameter_updates(self, params: dict) -> dict:
+        params = super()._prepare_parameter_updates(params)
+        if "fill_opacity" in params:
+            params["fill_opacity"] = float(params["fill_opacity"])
+            if not 0.0 <= params["fill_opacity"] <= 1.0:
+                raise ValueError("fill_opacity must be between 0 and 1")
+        if "stroke_width" in params:
+            params["stroke_width"] = float(params["stroke_width"])
+            if params["stroke_width"] < 0:
+                raise ValueError("stroke_width must be non-negative")
+        return params
+
+    def apply_to_vmobject(self, mobject: VMobject) -> None:
+        if mobject.get_stroke_opacity() > 0:
+            mobject.set_stroke(width=self.stroke_width, recurse=False)
+        if mobject.is_closed():
+            mobject.set_fill(opacity=self.fill_opacity, recurse=False)
+
+
+class NeonTheme(Theme):
+    """Theme applying the neon defaults: 0.5 fill and a 2-wide stroke."""
+
+    def __init__(self, fill_opacity: float = 0.5, stroke_width: float = 2.0):
+        self.neon_style = NeonStyle(fill_opacity, stroke_width)
+        super().__init__(self.neon_style)

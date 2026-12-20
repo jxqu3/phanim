@@ -470,6 +470,22 @@ class ThemedScene(Scene):
         self.add(Circle(color=YELLOW, fill_opacity=1))
 ```
 
+`NeonTheme` is a ready-made theme for the neon look: it gives vector shapes
+a 2-wide stroke and closed paths a 0.5 fill, text glyphs included. Open paths
+such as field lines and plain lines stay unfilled, so they do not gain a
+background:
+
+```python
+class NeonScene(Scene):
+    def construct(self):
+        self.set_theme(NeonTheme())
+        self.add(Circle(color=TEAL), Square(color=PURPLE, side_length=2))
+        self.add(Text("Neon"))
+```
+
+Use `NeonStyle` directly for one object, and `theme.neon_style.set_params(...)`
+to animate the fill opacity or stroke width.
+
 For a colored-pencil fill, the solid base fill is transparent by default, so
 only the pencil marks show. Set `base_fill_opacity` for a light paper tint, and
 set `crosshatch=True` to add a second hatch direction:
