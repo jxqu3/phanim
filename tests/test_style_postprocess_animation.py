@@ -248,6 +248,18 @@ class NeonThemeTests(unittest.TestCase):
             self.assertAlmostEqual(glyph.get_fill_opacity(), 0.5, places=6)
             self.assertAlmostEqual(glyph.get_stroke_width(), 2.0, places=6)
 
+    def test_typst_is_affected_too(self):
+        from phanimlib.mobject.svg.typst_mobject import Typst
+
+        theme = NeonTheme()
+        typst = Typst("Hi")
+        theme.apply(typst)
+        glyphs = typst.family_members_with_points()
+        self.assertGreater(len(glyphs), 0)
+        for glyph in glyphs:
+            self.assertAlmostEqual(glyph.get_fill_opacity(), 0.5, places=6)
+            self.assertAlmostEqual(glyph.get_stroke_width(), 2.0, places=6)
+
     def test_params_update_filled_targets(self):
         style = NeonStyle()
         square = Square(fill_opacity=1.0)

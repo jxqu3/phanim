@@ -256,7 +256,8 @@ When new behaviour that is important to keep in mind for future changes is intro
   the window picks the monitor under the mouse cursor and falls back to the
   primary monitor; it is centered on that monitor in physical pixels. Wheel
   events use the old canvas sign convention (positive `dy` scrolls down), and
-  `d`-drag theta/phi signs match the old view direction. The Windows taskbar
+  `d`-drag is FPS mouse-look: moving right turns the view right (theta
+  decreases) and moving up looks up (phi increases). The Windows taskbar
   shows the Python process icon because the Rust window runs inside
   `python.exe`; `engine_info()` and the startup banner report `window=rust`.
 - Phase 6 legacy cleanup: Python fallback engines and dependencies are gone.

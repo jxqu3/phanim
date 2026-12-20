@@ -7901,8 +7901,10 @@
         "Particle",
         "RED",
         "Sphere",
+        "SurfaceMesh",
         "TYPE_CHECKING",
         "Text",
+        "ThreeDAtom",
         "ThreeDParticle",
         "VGroup",
         "annotations"
@@ -9474,6 +9476,7 @@
       "TexturedSurface",
       "Theme",
       "ThoughtBubble",
+      "ThreeDAtom",
       "ThreeDAxes",
       "ThreeDCamera",
       "ThreeDModel",

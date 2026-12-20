@@ -771,7 +771,8 @@ smooths, colors and writes into the existing buffers in one Rust call.
 
 ## Physics mobjects
 
-`Particle`, `ThreeDParticle` and `BohrAtom` build common physics visuals:
+`Particle`, `ThreeDParticle`, `BohrAtom` and `ThreeDAtom` build common physics
+visuals:
 
 ```python
 from phanimlib import *
@@ -785,6 +786,9 @@ proton3d = ThreeDParticle("+", color=RED, radius=0.5)
 
 # Carbon-12: 6 protons, 6 neutrons and electron counts per shell
 atom = BohrAtom(protons=6, neutrons=6, orbitals=[2, 4])
+
+# The same atom in 3D, with a ball-shaped nucleus and spherical shells
+atom3d = ThreeDAtom(protons=6, neutrons=6, orbitals=[2, 4])
 ```
 
 - `Particle(label="+", color=RED, radius=0.26)` draws a circle with the label
@@ -801,6 +805,13 @@ atom = BohrAtom(protons=6, neutrons=6, orbitals=[2, 4])
   `atom.electrons`. Use `proton_color`, `neutron_color`, `electron_color`,
   `shell_color`, `nucleon_radius`, `electron_radius`, `shell_radius`,
   `shell_spacing` and `shell_stroke_width` to change the look.
+- `ThreeDAtom` takes the same arguments as `BohrAtom` plus a few 3D ones. The
+  nucleus packs `ThreeDParticle` nucleons into a ball, electrons sit on
+  spherical shells drawn as wireframes (`SurfaceMesh` of a `Sphere`), and the
+  parts are again `atom3d.nucleus`, `atom3d.shells` and `atom3d.electrons`.
+  `particle_resolution` sets the sphere resolution of the nucleons and
+  electrons, while `shell_resolution` sets how many meridians and latitudes
+  each shell wireframe draws.
 
 Run the still showcase with:
 

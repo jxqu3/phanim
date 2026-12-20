@@ -219,8 +219,9 @@ class CameraGestures:
         if window.is_key_pressed(ord(manim_config.key_bindings.pan_3d)):
             ff_d_point = frame.to_fixed_frame_point(d_point, relative=True)
             ff_d_point *= self.scene.pan_sensitivity
-            frame.increment_theta(ff_d_point[0])
-            frame.increment_phi(-ff_d_point[1])
+            # FPS mouse-look: right turns the view right, up looks up.
+            frame.increment_theta(-ff_d_point[0])
+            frame.increment_phi(ff_d_point[1])
             self._commit(frame)
         elif window.is_key_pressed(ord(manim_config.key_bindings.pan)):
             frame.shift(-d_point)
