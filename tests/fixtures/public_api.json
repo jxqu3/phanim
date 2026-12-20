@@ -64,6 +64,7 @@
         "add_post_processing_effect": "function",
         "at_output_resolution": "function",
         "capture": "function",
+        "enable_shadows": "function",
         "get_aspect_ratio": "function",
         "get_attachments": "function",
         "get_frame_bytes": "function",
@@ -203,6 +204,7 @@
         "add_post_processing_effect": "function",
         "at_output_resolution": "function",
         "capture": "function",
+        "enable_shadows": "function",
         "get_aspect_ratio": "function",
         "get_attachments": "function",
         "get_frame_bytes": "function",
@@ -7368,6 +7370,7 @@
         "annotations",
         "color_to_rgba",
         "contextmanager",
+        "shadow_view_projection",
         "uniform_block_dtype"
       ]
     },
@@ -9847,6 +9850,7 @@
       "rush_into",
       "scene",
       "set_array_by_interpolation",
+      "shadow_view_projection",
       "shuffled",
       "sigmoid",
       "slow_into",

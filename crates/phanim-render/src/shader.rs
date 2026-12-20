@@ -362,6 +362,14 @@ mod tests {
             ("stroke.wgsl", &point_layout, &point_u, &[], &[], &[]),
             ("surface.wgsl", &surface_layout, &surface_u, &[], &[], &[]),
             (
+                "shadow_surface.wgsl",
+                &surface_layout,
+                &surface_u,
+                &[],
+                &[],
+                &[],
+            ),
+            (
                 "textured_surface.wgsl",
                 &textured_surface_layout,
                 &textured_u,

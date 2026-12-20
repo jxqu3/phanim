@@ -92,7 +92,8 @@ fn vs_main(@builtin(vertex_index) index: u32) -> VertexOutput {
     out.uv_coords = uv[corner_index];
     out.point = point;
     out.normal = normal;
-    out.color = finalize_color(fill_color_at(point), point, normal);
+    // Fill keeps the legacy lighting even if pbr_params.w is set on the mobject.
+    out.color = add_light(apply_color_function(fill_color_at(point), point, normal), point, normal);
     let projection = project_point(point);
     out.position = projection.position;
     out.clip_distances = projection.clip_distances;

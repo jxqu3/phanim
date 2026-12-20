@@ -13,7 +13,7 @@ from phanimlib.constants import FRAME_HEIGHT
 from phanimlib.mobject.mobject import Mobject
 from phanimlib.mobject.mobject import Point
 from phanimlib._presenter import FrameView as _FrameView
-from phanimlib.renderer.lighting import Light
+from phanimlib.renderer.lighting import Light, shadow_view_projection
 from phanimlib.renderer.postprocess import Bloom, PostProcessingEffect
 from phanimlib.renderer.uniform_block import Uniforms, uniform_block_dtype
 from phanimlib.utils.color import color_to_rgba
@@ -46,6 +46,10 @@ FRAME_UNIFORMS = (
     ("rim_position", 3),
     ("rim_intensity", 1),
     ("rim_color", 4),
+    ("shadow_view_proj", 16),
+    ("shadow_enabled", 1),
+    ("shadow_bias", 1),
+    ("shadow_softness", 1),
 )
 FRAME_DTYPE = uniform_block_dtype(*FRAME_UNIFORMS)
 
@@ -145,6 +149,9 @@ class Camera(object):
         self.rim_light = Light([0, -10, 5], intensity=0.28)
         self.ambient_color = np.ones(3, dtype=float)
         self.ambient_intensity = 0.12
+        self.shadows_enabled = False
+        self.shadow_resolution = 2048
+        self.shadow_softness = 1.0
         self._use_legacy_key_position = True
         self.animation_time = 0.0
         self.samples = samples
@@ -358,6 +365,34 @@ class Camera(object):
                     self._use_legacy_key_position = False
         return self
 
+    def enable_shadows(
+        self,
+        enabled: bool = True,
+        *,
+        resolution: int = 2048,
+        softness: float = 1.0,
+    ) -> Camera:
+        """Turn raster shadows from the key light on or off.
+
+        Off by default, so scenes without shadows render as before. The key
+        light's ``shadow_angle``, ``shadow_distance``, ``shadow_bias`` and
+        ``shadow_target`` shape the shadow map. ``resolution`` is the square
+        shadow map size in pixels, and ``softness`` widens the PCF kernel.
+        """
+        resolution = int(resolution)
+        if resolution < 1:
+            raise ValueError("Shadow resolution must be at least 1")
+        softness = float(softness)
+        if not np.isfinite(softness) or softness < 0:
+            raise ValueError("Shadow softness must be a finite, non-negative value")
+        self.shadows_enabled = bool(enabled)
+        self.shadow_resolution = resolution
+        self.shadow_softness = softness
+        return self
+
+    def _shadows_active(self) -> bool:
+        return bool(self.shadows_enabled and self.key_light.shadow)
+
     def get_attachments(self) -> dict:
         """Compatibility no-op; the Rust renderer owns its attachments."""
         return {}
@@ -498,6 +533,17 @@ class Camera(object):
             if self._use_legacy_key_position
             else self.key_light.position
         )
+        shadows_active = self._shadows_active()
+        shadow_matrix = (
+            shadow_view_projection(
+                key_position,
+                self.key_light.shadow_target,
+                self.key_light.shadow_angle,
+                self.key_light.shadow_distance,
+            )
+            if shadows_active
+            else np.identity(4)
+        )
         self.gpu.frame_uniforms.update(
             view=frame.get_view_matrix().T.flatten(),
             frame_scale=frame.get_scale(),
@@ -522,6 +568,10 @@ class Camera(object):
             rim_position=self.rim_light.position,
             rim_intensity=self.rim_light.intensity,
             rim_color=(*self.rim_light.color, self.rim_light.intensity),
+            shadow_view_proj=shadow_matrix.T.flatten(),
+            shadow_enabled=1.0 if shadows_active else 0.0,
+            shadow_bias=self.key_light.shadow_bias,
+            shadow_softness=self.shadow_softness,
         )
 
 

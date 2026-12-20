@@ -299,7 +299,8 @@ fn vs_main(@builtin(vertex_index) vertex_index: u32) -> VertexOutput {
     if (IS_FILL_BORDER) {
         own_color = fill_color_at(point);
     }
-    out.color = finalize_color(own_color, point, facing_normal);
+    // Stroke keeps the legacy lighting even if pbr_params.w is set on the mobject.
+    out.color = add_light(apply_color_function(own_color, point, facing_normal), point, facing_normal);
 
     // anti_alias_width is measured in pixels. The frag shader receives a value from -1 to 1,
     // reflecting where in the stroke this corner is.

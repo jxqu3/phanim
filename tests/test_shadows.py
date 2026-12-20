@@ -1,0 +1,149 @@
+import sys
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+TESTS = Path(__file__).parent
+if str(TESTS) not in sys.path:
+    sys.path.insert(0, str(TESTS))
+
+import parity
+
+from phanimlib import Camera, Light, Sphere, Square3D, WHITE
+from phanimlib import _phanim
+from phanimlib.camera.camera import FRAME_DTYPE
+from phanimlib.renderer.lighting import shadow_view_projection
+
+
+class LightShadowTests(unittest.TestCase):
+    def test_shadow_defaults(self):
+        light = Light([0, 0, 5])
+        self.assertTrue(light.shadow)
+        self.assertEqual(light.shadow_angle, 60.0)
+        self.assertEqual(light.shadow_distance, 100.0)
+        self.assertEqual(light.shadow_bias, 0.0)
+        np.testing.assert_array_equal(light.shadow_target, [0.0, 0.0, 0.0])
+
+    def test_invalid_shadow_fields_are_rejected(self):
+        with self.assertRaises(ValueError):
+            Light([0, 0, 5], shadow_angle=0.0)
+        with self.assertRaises(ValueError):
+            Light([0, 0, 5], shadow_angle=90.0)
+        with self.assertRaises(ValueError):
+            Light([0, 0, 5], shadow_distance=0.0)
+        with self.assertRaises(ValueError):
+            Light([0, 0, 5], shadow_bias=float("nan"))
+        with self.assertRaises(ValueError):
+            Light([0, 0, 5], shadow_target=[0.0, float("inf"), 0.0])
+
+    def test_matrix_centers_the_target_and_increases_depth_with_distance(self):
+        light = Light([-3, -2, 8])
+        matrix = shadow_view_projection(
+            light.position,
+            light.shadow_target,
+            light.shadow_angle,
+            light.shadow_distance,
+        )
+
+        def ndc(point):
+            clip = matrix @ np.array([*point, 1.0])
+            return clip[:3] / clip[3]
+
+        center = ndc([0.0, 0.0, 0.0])
+        self.assertAlmostEqual(center[0], 0.0, places=6)
+        self.assertAlmostEqual(center[1], 0.0, places=6)
+        self.assertGreater(center[2], 0.0)
+        self.assertLess(center[2], 1.0)
+        nearer = ndc(np.asarray(light.position) * 0.5)
+        self.assertLess(nearer[2], center[2])
+        beyond_far = ndc(np.asarray(light.position) * 2.0)
+        self.assertGreater(beyond_far[2], 1.0)
+
+    def test_matrix_matches_frame_upload_shape(self):
+        matrix = shadow_view_projection([0, 0, 5])
+        self.assertEqual(matrix.shape, (4, 4))
+        self.assertTrue(np.all(np.isfinite(matrix)))
+        self.assertEqual(matrix.T.flatten().shape, (16,))
+
+
+class CameraShadowTests(unittest.TestCase):
+    def test_shadows_are_off_by_default(self):
+        camera = Camera(resolution=(32, 32))
+        self.assertFalse(camera.shadows_enabled)
+        camera.refresh_uniforms()
+        self.assertEqual(camera.gpu.frame_uniforms["shadow_enabled"], 0.0)
+        self.assertFalse(camera._shadows_active())
+
+    def test_enable_shadows_sets_state_and_uniforms(self):
+        camera = Camera(resolution=(32, 32))
+        camera.enable_shadows(resolution=512, softness=0.75)
+        self.assertTrue(camera.shadows_enabled)
+        self.assertEqual(camera.shadow_resolution, 512)
+        self.assertAlmostEqual(camera.shadow_softness, 0.75)
+        camera.refresh_uniforms()
+        self.assertEqual(camera.gpu.frame_uniforms["shadow_enabled"], 1.0)
+        self.assertAlmostEqual(camera.gpu.frame_uniforms["shadow_softness"], 0.75)
+        camera.enable_shadows(False)
+        camera.refresh_uniforms()
+        self.assertEqual(camera.gpu.frame_uniforms["shadow_enabled"], 0.0)
+
+    def test_key_light_flag_can_disable_its_shadow(self):
+        camera = Camera(resolution=(32, 32))
+        camera.set_lighting(key=Light([-3, -2, 8], shadow=False))
+        camera.enable_shadows()
+        self.assertFalse(camera._shadows_active())
+
+    def test_invalid_shadow_settings_are_rejected(self):
+        camera = Camera(resolution=(32, 32))
+        with self.assertRaises(ValueError):
+            camera.enable_shadows(resolution=0)
+        with self.assertRaises(ValueError):
+            camera.enable_shadows(softness=-1.0)
+
+    def test_frame_uniform_size_matches_the_rust_const(self):
+        self.assertEqual(FRAME_DTYPE.itemsize, _phanim.frame_uniform_size())
+
+
+def _shadow_scene(shadows, key_shadow=True):
+    camera = Camera(resolution=(128, 128))
+    camera.set_lighting(
+        ambient_intensity=0.1,
+        key=Light([-3, -2, 8], color=WHITE, intensity=1.5, shadow=key_shadow),
+    )
+    if shadows is not None:
+        camera.enable_shadows(shadows, resolution=512, softness=0.5)
+    floor = Square3D(side_length=8, resolution=(4, 4), color="#999999")
+    floor.set_pbr(metallic=0.0, roughness=0.9)
+    sphere = Sphere(radius=1.0, resolution=(24, 16), color="#cccccc").move_to([0, 0, 1.2])
+    sphere.set_pbr(metallic=0.0, roughness=0.5)
+    camera.capture(floor, sphere)
+    return np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
+
+
+@unittest.skipUnless(parity.gpu_available(), "no GPU adapter available")
+class ShadowRenderTests(unittest.TestCase):
+    def test_shadows_darken_the_floor_under_the_sphere(self):
+        plain = _shadow_scene(None)
+        shadowed = _shadow_scene(True)
+        difference = np.abs(plain - shadowed).max(axis=2)
+        changed = difference > 10
+        self.assertGreater(int(changed.sum()), 50)
+        # The shadowed pixels are darker, not brighter.
+        self.assertLess(float(shadowed[changed].mean()), float(plain[changed].mean()))
+        # The lit corners of the frame do not change.
+        self.assertEqual(plain[0, 0].tolist(), shadowed[0, 0].tolist())
+
+    def test_shadows_off_matches_default_render(self):
+        default = _shadow_scene(None)
+        disabled = _shadow_scene(False)
+        np.testing.assert_array_equal(default, disabled)
+
+    def test_key_light_shadow_false_leaves_scene_unchanged(self):
+        default = _shadow_scene(None)
+        excluded = _shadow_scene(True, key_shadow=False)
+        np.testing.assert_array_equal(default, excluded)
+
+
+if __name__ == "__main__":
+    unittest.main()

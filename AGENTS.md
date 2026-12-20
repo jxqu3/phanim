@@ -555,10 +555,37 @@ When new behaviour that is important to keep in mind for future changes is intro
   path. The Rust shader-layout test in `phanim-render/src/shader.rs` hardcodes
   uniform offsets, so adding a common uniform means updating it.
   `PBRGroup` applies its material to eligible family members and keeps a
-  per-member binding stack (`_pbr_stack`, with the pre-PBR values in
-  `_pbr_original`); a member's own material (`set_pbr_material`, tracked by
-  `_pbr_override`) wins. Both internals are in `_SNAPSHOT_SKIP_ATTRS`: uniform
-  values are what timeline snapshots restore, and the stack is refreshed on
-  the next group mutation. Copies start with an empty stack, so never share
+  per-member binding stack (`_pbr_stack`, with the pre-PBR uniforms and the
+  original `rgba` in `_pbr_original`); a member's own material
+  (`set_pbr_material`, tracked by `_pbr_override`) wins. `_pbr_stack` and
+  `_pbr_original` are in `_SNAPSHOT_SKIP_ATTRS`: uniform values are what
+  timeline snapshots restore, and the stack is refreshed on the next group
+  mutation. `_pbr_override` is deleted (not set False) when dropped, and
+  `become` deletes it when the snapshot lacks it. `_refresh_pbr_member`
+  restores the saved `rgba` before applying the next material and when the
+  stack empties, so `base_color` unwinds correctly. `PBRGroup._sync` re-adds
+  already-bound members to `_bound` (needed after `copy(deep=True)`).
+  `fill.wgsl` and `stroke.wgsl` call `add_light(apply_color_function(...))`
+  directly, so vector paths keep the legacy lighting even if `set_pbr` set
+  `pbr_params.w`; `pbr_lighting` normalizes the interpolated normal. Copies start with an empty stack, so never share
   one between mobjects.
+- Raster shadows (phase 3): `Camera.enable_shadows(resolution, softness)` turns
+  them on; off by default. `Light` holds `shadow`, `shadow_angle` (cone
+  half-angle in degrees), `shadow_distance`, `shadow_bias` and `shadow_target`,
+  and only the key light casts (`camera._shadows_active()` is
+  `shadows_enabled and key_light.shadow`). `lighting.shadow_view_projection`
+  builds the column-vector matrix; `Camera.refresh_uniforms` uploads it as
+  `shadow_view_proj` with `shadow_enabled`, `shadow_bias`, `shadow_softness`;
+  `FRAME_UNIFORM_SIZE` (304) must match `FRAME_DTYPE.itemsize`, checked by
+  `_phanim.frame_uniform_size()`. `SurfaceDrawing.module_specs` adds a `shadow`
+  module (`shadow_surface.wgsl`); `Material::build` compiles a depth-only
+  `shadow_pipeline` using `shadow_frame_layout`, which has only group 0
+  binding 0 so the shadow pass does not sample the map it is writing.
+  `Renderer` owns the Depth32Float shadow map, comparison sampler and a 1x1
+  dummy when disabled; frame group 0 has bindings 1 (comparison sampler) and 2
+  (depth texture). `render_frame` runs the shadow pass before the main pass
+  for opaque, non-fixed-in-frame surfaces (all SurfaceDrawing draws, PBR or
+  not). `pbr_shadow` in `pbr.wgsl` does the 3x3 PCF lookup with normal offset,
+  and `pbr_lighting` multiplies only the key light by it. `ShadowGolden` is
+  the golden scene.
  

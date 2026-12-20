@@ -22,6 +22,10 @@ struct FrameUniforms {
     rim_position: vec3f,
     rim_intensity: f32,
     rim_color: vec4f,
+    shadow_view_proj: mat4x4f,
+    shadow_enabled: f32,
+    shadow_bias: f32,
+    shadow_softness: f32,
 }
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;

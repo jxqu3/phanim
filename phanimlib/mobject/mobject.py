@@ -113,7 +113,12 @@ def _pbr_same_color(first, second) -> bool:
 
 
 class PBRMaterial:
-    """The material parameters a PBRGroup applies to its 3D members."""
+    """The material parameters a PBRGroup applies to its 3D members.
+
+    Changing a field on a material that is already applied does not reach the
+    members; call ``PBRGroup.set_material`` or ``Mobject.set_pbr_material``
+    again to re-apply it.
+    """
 
     def __init__(
         self,
@@ -343,7 +348,9 @@ class Mobject(object):
                 result.__dict__[attr] = []
                 continue
             if attr == "_pbr_original":
-                result.__dict__[attr] = tuple(v.copy() for v in value)
+                result.__dict__[attr] = tuple(
+                    None if v is None else v.copy() for v in value
+                )
                 continue
             if attr in ("data", "uniforms"):
                 setattr(result, attr, copy.deepcopy(value, memo))
@@ -1029,7 +1036,8 @@ class Mobject(object):
             result._pbr_stack = []
         if hasattr(self, "_pbr_original"):
             result._pbr_original = tuple(
-                value.copy() for value in self._pbr_original
+                None if value is None else value.copy()
+                for value in self._pbr_original
             )
         if hasattr(self, "_shader_style_slots"):
             result._shader_style_slots = set(self._shader_style_slots)
@@ -1144,6 +1152,11 @@ class Mobject(object):
                 del sm1._shader_style_owners
             if getattr(sm2, "_is_style_decoration", False):
                 sm1._is_style_decoration = True
+            if (
+                hasattr(sm1, "_pbr_override")
+                and not hasattr(sm2, "_pbr_override")
+            ):
+                del sm1._pbr_override
             # Restore extra Python state captured by copy(): ndarray attributes
             # and simple immutable values (custom subclasses rely on these for
             # timeline snapshots and restore).
@@ -2018,34 +2031,42 @@ class Mobject(object):
         is the usual glass-like 0.04. ``emission`` is a color (or RGB vector)
         added after the reflected light, scaled by ``emission_strength``.
         """
+        # Validate every value before writing, so a rejected call leaves the
+        # mobject exactly as it was.
+        metallic_value = None if metallic is None else _pbr_unit(metallic, "metallic")
+        roughness_value = None if roughness is None else _pbr_unit(roughness, "roughness")
+        specular_value = None if specular is None else _pbr_unit(specular, "specular")
+        emission_rgb = None if emission is None else _pbr_rgb(emission)
+        strength_value = None
+        if emission_strength is not None:
+            strength_value = float(emission_strength)
+            if not np.isfinite(strength_value) or strength_value < 0:
+                raise ValueError(
+                    "PBR emission strength must be finite and non-negative"
+                )
         if enabled is None:
             enabled = any(
                 value is not None
                 for value in (metallic, roughness, specular, emission)
-            ) or (emission_strength is not None and emission_strength > 0)
+            ) or (strength_value is not None and strength_value > 0)
         for mob in self.get_family(recurse):
             params = mob.uniforms["pbr_params"].copy()
-            if metallic is not None:
-                params[0] = _pbr_unit(metallic, "metallic")
-            if roughness is not None:
-                params[1] = _pbr_unit(roughness, "roughness")
-            if specular is not None:
-                params[2] = _pbr_unit(specular, "specular")
+            if metallic_value is not None:
+                params[0] = metallic_value
+            if roughness_value is not None:
+                params[1] = roughness_value
+            if specular_value is not None:
+                params[2] = specular_value
             if enabled is not None:
                 params[3] = 1.0 if enabled else 0.0
             mob.set_uniform(pbr_params=params, recurse=False)
 
-            if emission is not None or emission_strength is not None:
+            if emission_rgb is not None or strength_value is not None:
                 values = mob.uniforms["pbr_emission"].copy()
-                if emission is not None:
-                    values[:3] = _pbr_rgb(emission)
-                if emission_strength is not None:
-                    strength = float(emission_strength)
-                    if not np.isfinite(strength) or strength < 0:
-                        raise ValueError(
-                            "PBR emission strength must be finite and non-negative"
-                        )
-                    values[3] = strength
+                if emission_rgb is not None:
+                    values[:3] = emission_rgb
+                if strength_value is not None:
+                    values[3] = strength_value
                 mob.set_uniform(pbr_emission=values, recurse=False)
         return self
 
@@ -2073,7 +2094,10 @@ class Mobject(object):
         """Drop the per-object PBR override, returning to the group default."""
         family = self.get_family(recurse)
         for mob in family:
-            mob._pbr_override = False
+            # Delete the flag instead of setting it False, so a cleared mobject
+            # matches a fresh one in snapshot comparison.
+            if hasattr(mob, "_pbr_override"):
+                del mob._pbr_override
             _refresh_pbr_member(mob)
         # A surrounding group skipped this member while the override existed,
         # so ask it to bind again now that it is gone.
@@ -2741,21 +2765,35 @@ def _family_members(mobjects) -> list[Mobject]:
     return result
 
 
+def _restore_pbr_color(member: Mobject, original) -> None:
+    """Put back the color a PBR material's base_color overwrote, if saved."""
+    rgba = original[2]
+    if rgba is None or "rgba" not in member.data.dtype.names:
+        return
+    if member.data["rgba"].shape == rgba.shape:
+        member.set_rgba_array(rgba, recurse=False)
+
+
 def _refresh_pbr_member(member: Mobject) -> None:
     """Re-apply the top binding of one member, or restore its original state."""
     if getattr(member, "_pbr_override", False):
         return
+    original = getattr(member, "_pbr_original", None)
     stack = getattr(member, "_pbr_stack", None)
     if stack is not None:
-        stack[:] = [entry for entry in stack if entry[0]() is not None]
+        stack[:] = [group for group in stack if group() is not None]
     if stack:
-        stack[-1][1].apply(member)
+        # Start from the pre-PBR color so a material without base_color does
+        # not inherit the color of the group that was just removed.
+        if original is not None:
+            _restore_pbr_color(member, original)
+        stack[-1]().material.apply(member)
         return
-    original = getattr(member, "_pbr_original", None)
     if original is not None:
         member.set_uniform(
             pbr_params=original[0], pbr_emission=original[1], recurse=False
         )
+        _restore_pbr_color(member, original)
         del member._pbr_original
     if stack is not None:
         del member._pbr_stack
@@ -2799,16 +2837,17 @@ class PBRGroup(Group):
                 stack = []
                 member._pbr_stack = stack
             if not hasattr(member, "_pbr_original"):
+                has_rgba = "rgba" in member.data.dtype.names
                 member._pbr_original = (
                     member.uniforms["pbr_params"].copy(),
                     member.uniforms["pbr_emission"].copy(),
+                    member.data["rgba"].copy() if has_rgba else None,
                 )
             stack[:] = [
-                entry
-                for entry in stack
-                if entry[0]() is not None and entry[0]() is not self
+                group for group in stack
+                if group() is not None and group() is not self
             ]
-            stack.append((weakref.ref(self), self.material))
+            stack.append(weakref.ref(self))
             self._bound.add(member)
             _refresh_pbr_member(member)
 
@@ -2817,9 +2856,8 @@ class PBRGroup(Group):
             stack = getattr(member, "_pbr_stack", None)
             if stack is not None:
                 stack[:] = [
-                    entry
-                    for entry in stack
-                    if entry[0]() is not None and entry[0]() is not self
+                    group for group in stack
+                    if group() is not None and group() is not self
                 ]
             self._bound.discard(member)
             _refresh_pbr_member(member)
@@ -2833,10 +2871,14 @@ class PBRGroup(Group):
                 self._unbind([member])
         for member in family:
             stack = getattr(member, "_pbr_stack", ())
+            if any(group() is self for group in stack):
+                # Bindings copied with the tree (for example by copy(deep=True))
+                # are already on the member's stack; make sure _bound knows too.
+                self._bound.add(member)
+                continue
             if (
                 _pbr_eligible(member)
                 and not getattr(member, "_pbr_override", False)
-                and not any(entry[0]() is self for entry in stack)
             ):
                 self._bind([member])
 
@@ -2874,10 +2916,6 @@ class PBRGroup(Group):
         self.material = material
         self._sync()
         for member in list(self._bound):
-            stack = getattr(member, "_pbr_stack", ())
-            for index, entry in enumerate(stack):
-                if entry[0]() is self:
-                    stack[index] = (entry[0], material)
             _refresh_pbr_member(member)
         return self
 

@@ -232,9 +232,10 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
             albedo, 0.0, roughness, f0, normal, view_dir,
             normalize(mob.sun_direction), vec3f(1.0, 0.96, 0.88) * 1.15,
         );
+        // The sun's specular glint already comes from pbr_directional_light;
+        // adding the legacy specular term too would double it.
         let emission = mob.atmosphere_color * rim * max(mob.atmosphere, 0.0) * atmo_vis
-            + vec3f(1.0, 0.72, 0.35) * cities
-            + vec3f(1.0, 0.95, 0.85) * specular;
+            + vec3f(1.0, 0.72, 0.35) * cities;
         return pbr_finish(lit, vec4f(emission, 1.0), alpha);
     }
 

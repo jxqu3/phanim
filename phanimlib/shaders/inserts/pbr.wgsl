@@ -16,6 +16,12 @@ const PBR_PI: f32 = 3.14159265359;
 // Below this, the GGX denominator gets too small to trust and a mirror would
 // turn into a firefly.
 const PBR_MIN_ROUGHNESS: f32 = 0.035;
+// World-space offset along the normal before the shadow lookup, which keeps a
+// surface from shadowing itself on grazing faces.
+const PBR_SHADOW_NORMAL_OFFSET: f32 = 0.02;
+
+@group(0) @binding(1) var shadow_sampler: sampler_comparison;
+@group(0) @binding(2) var shadow_map: texture_depth_2d;
 
 fn pbr_safe_normal(direction: vec3f, fallback: vec3f) -> vec3f {
     let length2 = dot(direction, direction);
@@ -148,6 +154,40 @@ fn pbr_ambient(
     return diffuse + fresnel * pbr_environment(normal, roughness);
 }
 
+/* Visibility of a point from the key light, from the raster shadow map. The
+lookup offsets the point along its normal, then uses a 3x3 PCF kernel whose
+taps spread with frame.shadow_softness. Points outside the map are lit. */
+fn pbr_shadow(point: vec3f, normal: vec3f, n_dot_l: f32) -> f32 {
+    if (frame.shadow_enabled < 0.5) {
+        return 1.0;
+    }
+    let slope = clamp(1.0 - n_dot_l, 0.0, 1.0);
+    let offset_point = point + normal * PBR_SHADOW_NORMAL_OFFSET * (1.0 + 2.0 * slope);
+    let clip = frame.shadow_view_proj * vec4f(offset_point, 1.0);
+    if (clip.w <= 1e-6) {
+        return 1.0;
+    }
+    let ndc = clip.xyz / clip.w;
+    let uv = vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    if (any(uv < vec2f(0.0)) || any(uv > vec2f(1.0)) || ndc.z <= 0.0 || ndc.z >= 1.0) {
+        return 1.0;
+    }
+    let reference = ndc.z - frame.shadow_bias;
+    let texel = 1.0 / f32(textureDimensions(shadow_map).x);
+    let spread = texel * (1.0 + max(frame.shadow_softness, 0.0));
+    var visibility = 0.0;
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            visibility += textureSampleCompareLevel(
+                shadow_map, shadow_sampler,
+                uv + vec2f(f32(x), f32(y)) * spread,
+                reference,
+            );
+        }
+    }
+    return visibility / 9.0;
+}
+
 /* The reflected light of the three scene lights plus ambient. Shaders with
 their own procedural material can call this, add their own lights, and then
 finish with pbr_finish. */
@@ -157,16 +197,25 @@ fn pbr_lighting(
     roughness_in: f32,
     specular: f32,
     point: vec3f,
-    normal: vec3f,
+    normal_in: vec3f,
 ) -> vec3f {
+    // Surface normals are interpolated across the fragment, so their length is
+    // not one between vertices. The PBR terms assume a unit normal.
+    let normal = pbr_safe_normal(normal_in, vec3f(0.0, 0.0, 1.0));
     let roughness = clamp(roughness_in, PBR_MIN_ROUGHNESS, 1.0);
     let f0 = pbr_f0(albedo, metallic, specular);
     let view_dir = pbr_safe_normal(frame.camera_position - point, normal);
 
+    // Only the key light is shadowed; fill and rim stay unshadowed as
+    // artistic lights.
+    let key_dir = pbr_safe_normal(frame.light_position - point, normal);
+    let key_visibility = pbr_shadow(
+        point, normal, max(dot(normal, key_dir), 0.0),
+    );
     var color = pbr_direct_light(
         albedo, metallic, roughness, f0, point, normal, view_dir,
         frame.light_position, frame.key_color.rgb, frame.key_color.a,
-    );
+    ) * key_visibility;
     color += pbr_direct_light(
         albedo, metallic, roughness, f0, point, normal, view_dir,
         frame.fill_position, frame.fill_color.rgb, frame.fill_intensity,
@@ -190,7 +239,7 @@ fn pbr_aces_tonemap(color_in: vec3f) -> vec3f {
     return clamp(mapped, vec3f(0.0), vec3f(1.0));
 }
 
-/* Tone map and gamma encode into the 8-bit unorm target, then add emission. */
+/* Add emission, then tone map and gamma encode into the 8-bit unorm target. */
 fn pbr_finish(color_in: vec3f, emission: vec4f, alpha: f32) -> vec4f {
     var color = color_in + emission.rgb * max(emission.a, 0.0);
     color = pbr_aces_tonemap(color);

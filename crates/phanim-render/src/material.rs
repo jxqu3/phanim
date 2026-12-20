@@ -82,6 +82,9 @@ pub struct Material {
     /// Alpha channel of the per-record color (Surface.rgba) or opacity field.
     pub data_alpha_offset: Option<usize>,
     pub resolution_offset: Option<usize>,
+    /// Depth-only pipeline for the key light's shadow map, for surfaces that
+    /// have a shadow shader module.
+    pub shadow_pipeline: Option<RenderPipeline>,
 }
 
 impl Material {
@@ -92,6 +95,7 @@ impl Material {
         shader_dir: &Path,
         caches: &mut ShaderCaches,
         frame_layout: &BindGroupLayout,
+        shadow_frame_layout: &BindGroupLayout,
         mobject_layout: &BindGroupLayout,
     ) -> Result<Self, String> {
         let data_layout =
@@ -138,6 +142,29 @@ impl Material {
             let _ = caches.module(device, source)?;
         }
 
+        let shadow_pipeline = if desc.kind == DrawingKind::Surface {
+            match module_sources.get("shadow") {
+                Some(source) => {
+                    let module = caches.module(device, source)?;
+                    // The shadow pass reads only the frame uniform buffer, not the
+                    // shadow map it is writing, so it uses a frame layout without
+                    // the shadow texture bindings.
+                    let layout = crate::pipeline::pipeline_layout(
+                        device,
+                        shadow_frame_layout,
+                        mobject_layout,
+                        &resource_layout,
+                    );
+                    Some(crate::pipeline::build_shadow_pipeline(
+                        device, &layout, &module,
+                    ))
+                }
+                None => None,
+            }
+        } else {
+            None
+        };
+
         let mut fill_alpha_offsets = Vec::new();
         for name in ["fill_rgba", "fill_rgba_end"] {
             if let Some(field) = uniform_layout.field(name) {
@@ -168,6 +195,7 @@ impl Material {
             point_offset,
             data_alpha_offset,
             resolution_offset,
+            shadow_pipeline,
         })
     }
 

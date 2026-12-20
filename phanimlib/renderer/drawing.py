@@ -49,6 +49,13 @@ class Drawing(object):
 class SurfaceDrawing(Drawing):
     """An opaque or sorted triangle surface."""
 
+    @classmethod
+    def module_specs(cls, mobject: Mobject) -> list[tuple[str, str, dict[str, str]]]:
+        return [
+            *super().module_specs(mobject),
+            ("shadow", "shadow_surface.wgsl", {}),
+        ]
+
 
 class VDrawing(Drawing):
     """A vectorized mobject, drawn with fill, stroke and fill-border passes."""

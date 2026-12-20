@@ -162,6 +162,12 @@ fn parse_effects(list: &Bound<'_, PyAny>) -> PyResult<Vec<EffectDesc>> {
     Ok(effects)
 }
 
+/// Size in bytes of the frame uniform block, which mirrors the Python dtype.
+#[pyfunction]
+pub fn frame_uniform_size() -> usize {
+    phanim_render::pipeline::FRAME_UNIFORM_SIZE
+}
+
 /// The shared texture-kind table: (name, WGSL type, view dimension).
 #[pyfunction]
 pub fn texture_kinds() -> Vec<(&'static str, &'static str, &'static str)> {
@@ -245,7 +251,7 @@ impl RustRenderer {
     #[allow(clippy::too_many_arguments)]
     #[pyo3(signature = (
         width, height, samples, background, frame_uniforms, effects, draws,
-        bundle=true, together=true
+        bundle=true, together=true, shadows=false, shadow_resolution=2048
     ))]
     #[allow(clippy::type_complexity)]
     fn render_frame(
@@ -259,6 +265,8 @@ impl RustRenderer {
         draws: &Bound<'_, PyAny>,
         bundle: bool,
         together: bool,
+        shadows: bool,
+        shadow_resolution: u32,
     ) -> PyResult<Vec<String>> {
         let frame_slice = frame_uniforms.as_slice().map_err(|e| {
             PyValueError::new_err(format!("frame uniforms must be contiguous: {e}"))
@@ -306,6 +314,8 @@ impl RustRenderer {
             draws: inputs,
             bundle,
             together,
+            shadows,
+            shadow_resolution,
         };
         catch_string(|| self.inner.render_frame(&frame))
     }

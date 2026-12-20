@@ -1465,6 +1465,7 @@ GALLERY_MATERIALS = (
 
 class PBRGallery(ThreeDScene):
     def construct(self):
+        self.add(SpaceSkybox(star_density=1.2, nebula_strength=1.5, twinkle=0.3))
         self.add_bloom(threshold=0.65, intensity=0.9, radius=5)
         self.camera.set_lighting(
             ambient_intensity=0.18,
@@ -1473,6 +1474,7 @@ class PBRGallery(ThreeDScene):
             fill=Light([6, -4, 3], color="#8fb8ff", intensity=0.5),
             rim=Light([0, 4.5, 6], color="#ff8fd0", intensity=0.8),
         )
+        self.camera.enable_shadows(resolution=2048, softness=1.0)
 
         # Look into the room from the front-right, above the floor.
         self.frame.set_height(8.5)

@@ -2,10 +2,11 @@ import unittest
 
 import numpy as np
 
-from phanimlib.constants import RED
+from phanimlib.constants import BLUE, RED
 from phanimlib.mobject.geometry import Circle
 from phanimlib.mobject.mobject import Group, PBRGroup, PBRMaterial
 from phanimlib.mobject.three_dimensions import Sphere
+from phanimlib.scene.scene import Scene
 from phanimlib.utils.color import color_to_rgb
 
 
@@ -68,6 +69,13 @@ class PBRUniformTests(unittest.TestCase):
     def test_negative_emission_strength_is_rejected(self):
         with self.assertRaises(ValueError):
             Circle().set_pbr(emission_strength=-1.0)
+
+    def test_failed_set_pbr_does_not_change_the_mobject(self):
+        mob = Circle()
+        with self.assertRaises(ValueError):
+            mob.set_pbr(emission=RED, emission_strength=-1.0)
+        np.testing.assert_allclose(mob.get_pbr(), [0.0, 0.5, 0.5, 0.0])
+        np.testing.assert_array_equal(mob.uniforms["pbr_emission"], np.zeros(4))
 
 
 def small_sphere() -> Sphere:
@@ -137,6 +145,78 @@ class PBRGroupTests(unittest.TestCase):
         self.assertEqual(PBRGroup(ray_tracing="on").ray_tracing, "on")
         with self.assertRaises(ValueError):
             PBRGroup(ray_tracing="sometimes")
+
+    def test_remove_restores_base_color(self):
+        sphere = small_sphere().set_color(BLUE)
+        group = PBRGroup(sphere, material=PBRMaterial(base_color=RED))
+        np.testing.assert_allclose(
+            sphere.data["rgba"][0, :3], color_to_rgb(RED), atol=1e-2
+        )
+        group.remove(sphere)
+        np.testing.assert_allclose(
+            sphere.data["rgba"][0, :3], color_to_rgb(BLUE), atol=1e-2
+        )
+        self.assertEqual(sphere.get_pbr()[3], 0.0)
+
+    def test_nested_groups_restore_previous_base_color(self):
+        sphere = small_sphere().set_color(BLUE)
+        outer = PBRGroup(sphere, material=PBRMaterial(metallic=0.2))
+        inner = PBRGroup(material=PBRMaterial(metallic=0.8, base_color=RED))
+        inner.add(sphere)
+        self.assertEqual(sphere.get_pbr()[0], 0.8)
+        inner.remove(sphere)
+        self.assertEqual(sphere.get_pbr()[0], 0.2)
+        np.testing.assert_allclose(
+            sphere.data["rgba"][0, :3], color_to_rgb(BLUE), atol=1e-2
+        )
+        outer.remove(sphere)
+
+    def test_deep_copy_set_material_updates_member(self):
+        group = PBRGroup(
+            small_sphere(), material=PBRMaterial(metallic=0.4)
+        )
+        clone = group.copy(deep=True)
+        self.assertEqual(len(clone._bound), 1)
+        clone.set_material(PBRMaterial(metallic=0.9))
+        self.assertEqual(clone.submobjects[0].get_pbr()[0], 0.9)
+
+    def test_become_restores_override_state(self):
+        live = small_sphere()
+        live.set_pbr_material(PBRMaterial(metallic=0.9))
+        saved = small_sphere()
+        live.become(saved)
+        self.assertFalse(hasattr(live, "_pbr_override"))
+        self.assertEqual(live.get_pbr()[3], 0.0)
+
+
+class PBRSeekScene(Scene):
+    def construct(self):
+        self.sphere = small_sphere()
+        self.group = PBRGroup(
+            self.sphere, material=PBRMaterial(metallic=0.2)
+        )
+        self.add(self.group)
+        self.wait(0.5)
+        self.group.set_material(PBRMaterial(metallic=0.9))
+        self.wait(0.5)
+
+
+class PBRSnapshotTests(unittest.TestCase):
+    def test_timeline_seek_restores_material_state(self):
+        scene = PBRSeekScene(
+            camera_config={"fps": 10},
+            file_writer_config={"write_to_movie": False, "quiet": True},
+        )
+        scene.setup()
+        scene.timeline.begin_recording()
+        scene.construct()
+        scene.timeline.finish_recording()
+        scene.seek(0.25)
+        self.assertAlmostEqual(scene.sphere.get_pbr()[0], 0.2, places=5)
+        scene.seek(0.75)
+        self.assertAlmostEqual(scene.sphere.get_pbr()[0], 0.9, places=5)
+        scene.seek(0.25)
+        self.assertAlmostEqual(scene.sphere.get_pbr()[0], 0.2, places=5)
 
 
 if __name__ == "__main__":

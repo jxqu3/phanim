@@ -393,6 +393,8 @@ class RustEngineRenderer:
             draws,
             bool(camera.bundle_draws),
             bool(camera.draw_together),
+            bool(camera._shadows_active()),
+            int(camera.shadow_resolution),
         )
 
         # Commit only after the frame succeeded.

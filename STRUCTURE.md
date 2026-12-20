@@ -219,7 +219,8 @@ with the Python-side bind groups.
 | `shaders/inserts/NOTE.md` | Notes about shared WGSL insertion snippets. |
 | `shaders/inserts/complex_functions.wgsl` | Shared complex-number math. |
 | `shaders/inserts/finalize_color.wgsl` | Shared final color/alpha calculation. |
-| `shaders/inserts/pbr.wgsl` | Shared physically based shading (GGX, Fresnel, tone mapping). |
+| `shaders/inserts/pbr.wgsl` | Shared physically based shading (GGX, Fresnel, tone mapping, shadow lookup). |
+| `shaders/shadow_surface.wgsl` | Depth-only key-light shadow pass for surface grids. |
 | `shaders/inserts/fill_color.wgsl` | Shared fill color calculation. |
 | `shaders/inserts/clip_test.wgsl` | Shared clipping checks. |
 | `shaders/inserts/frame_units.wgsl` | Coordinate conversion into camera-frame units. |

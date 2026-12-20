@@ -1,6 +1,6 @@
 # Plan: PBR materials, optional ray tracing, glTF import and spectral optics
 
-Status: **approved. Phases 0-2 complete (2026-12-20); Phase 3 not started.**
+Status: **approved. Phases 0-3 complete (2026-12-20); Phase 4 not started.**
 The previous contents of `PLAN.md` were removed on request; this document
 replaces them.
 
@@ -466,6 +466,16 @@ visible acne or peter-panning in the golden scene.
 
 **Risks:** depth bias tuning, shadow volume bounds, an extra full surface pass,
 and the hand-kept `FRAME_UNIFORM_SIZE` pair.
+
+**Status (2026-12-20):** complete. `Light` has the shadow fields and
+`Camera.enable_shadows(resolution, softness)`; `shadow_surface.wgsl`,
+`shadow_pipeline` and the `Renderer` depth map run before the main pass;
+`pbr_shadow` does 3x3 PCF on the key light only. `ShadowGolden` is recorded
+and shows a soft shadow without acne. `PBRGallery` enables shadows.
+`tests/test_shadows.py` covers the matrix, uniforms, off-by-default behaviour
+and GPU shadow rendering. Rust checks pass; the Python suite passes except the
+same seven pre-existing vector/text golden mismatches. `PBRMaterialGolden`
+was re-recorded to match the earlier PBR normal-normalization fix.
 
 ---
 

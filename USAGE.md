@@ -304,7 +304,10 @@ self.add(gallery)
 ```
 
 `PBRMaterial` takes `metallic`, `roughness`, `specular`, `emission`,
-`emission_strength` and `base_color`. `PBRGroup(..., ray_tracing="auto")`
+`emission_strength` and `base_color`. A material applies its values when it is
+passed to `PBRGroup` or `set_pbr_material`; if you change a field afterwards,
+call `group.set_material(...)` or `set_pbr_material(...)` again. Removing a
+member from a group restores its uniforms and its color. `PBRGroup(..., ray_tracing="auto")`
 accepts `"auto"`, `"on"` or `"off"` and records the ray-tracing preference for
 the later ray-traced phases. `clear_pbr_material()` drops a per-object
 override and returns the member to the group default. Nested or overlapping
@@ -320,6 +323,31 @@ change. The path uses the scene's key/fill/rim lights from
 ```sh
 uv run phanim example_scenes.py PBRGallery
 ```
+
+## Shadows
+
+PBR surfaces can receive raster shadows from the key light. Shadows are off by
+default, so existing scenes do not change. Turn them on at the camera:
+
+```python
+self.camera.set_lighting(key=Light([-5, -2, 7], color=WHITE, intensity=1.3))
+self.camera.enable_shadows(resolution=2048, softness=1.0)
+```
+
+`enable_shadows` takes `enabled`, `resolution` (square shadow map size, default
+2048) and `softness` (widens the 3x3 PCF filter, default 1.0).
+`enable_shadows(False)` turns shadows off again. Every opaque 3D surface casts a
+shadow, including surfaces outside a `PBRGroup`; vectors, text, images and
+videos do not cast shadows. PBR shading applies the shadow to the key light
+only; fill and rim stay unshadowed.
+
+The key `Light` shapes its shadow map: `shadow=True` (default) lets it cast,
+`shadow=False` keeps it lit but unshadowed, `shadow_angle` is the cone
+half-angle in degrees (default 60), `shadow_distance` is the far plane in scene
+units (default 100), `shadow_bias` is extra compare bias in shadow-map depth
+units (default 0), and `shadow_target` is the point the light aims at (default
+`ORIGIN`). This raster shadow tier works on every GPU; ray-traced shadows come
+in a later phase.
 
 ## Background animations
 

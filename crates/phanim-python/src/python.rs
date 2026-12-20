@@ -20,7 +20,7 @@ use crate::import::{
     import_typst_records, import_typst_svg,
 };
 use crate::layout::{layout_codes, layout_validate};
-use crate::renderer::{RustRenderer, texture_kinds};
+use crate::renderer::{RustRenderer, frame_uniform_size, texture_kinds};
 use crate::snapshot::{
     snapshot_blob_bytes, snapshot_blob_equals, snapshot_blob_len, snapshot_clear, snapshot_create,
     snapshot_release, snapshot_restore_blob, snapshot_stats,
@@ -84,6 +84,7 @@ fn _phanim(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(field_lines_write_batched_arrows, m)?)?;
     m.add_class::<RustRenderer>()?;
     m.add_function(wrap_pyfunction!(texture_kinds, m)?)?;
+    m.add_function(wrap_pyfunction!(frame_uniform_size, m)?)?;
     m.add_class::<RustWindow>()?;
     m.add_class::<RustWindowModel>()?;
     m.add_function(wrap_pyfunction!(window_position_from_string, m)?)?;

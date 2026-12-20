@@ -5,16 +5,21 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use wgpu::{
-    BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
-    BindGroupLayoutEntry, BindingResource, BindingType, Buffer, BufferBinding, BufferBindingType,
-    BufferDescriptor, BufferUsages, Color, CommandEncoderDescriptor, DynamicOffset, IndexFormat,
-    LoadOp, Operations, RenderBundle, RenderBundleDepthStencil, RenderBundleDescriptor,
-    RenderBundleEncoder, RenderBundleEncoderDescriptor, RenderPass, RenderPassColorAttachment,
-    RenderPassDepthStencilAttachment, RenderPassDescriptor, RenderPipeline, ShaderStages, StoreOp,
+    AddressMode, BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout,
+    BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingResource, BindingType, Buffer,
+    BufferBinding, BufferBindingType, BufferDescriptor, BufferUsages, Color,
+    CommandEncoderDescriptor, CompareFunction, DynamicOffset, Extent3d, FilterMode, IndexFormat,
+    LoadOp, MipmapFilterMode, Operations, RenderBundle, RenderBundleDepthStencil,
+    RenderBundleDescriptor, RenderBundleEncoder, RenderBundleEncoderDescriptor, RenderPass,
+    RenderPassColorAttachment, RenderPassDepthStencilAttachment, RenderPassDescriptor,
+    RenderPipeline, Sampler, SamplerDescriptor, ShaderStages, StoreOp, Texture, TextureDescriptor,
+    TextureDimension, TextureUsages, TextureView, TextureViewDescriptor,
 };
 
 use crate::material::{DrawingKind, Material, MaterialDesc, ShaderCaches};
-use crate::pipeline::{COLOR_FORMAT, DEPTH_STENCIL_FORMAT, FRAME_UNIFORM_SIZE, PipelineState};
+use crate::pipeline::{
+    COLOR_FORMAT, DEPTH_STENCIL_FORMAT, FRAME_UNIFORM_SIZE, PipelineState, SHADOW_DEPTH_FORMAT,
+};
 use crate::postprocess::{EffectDesc, PostProcessCache};
 use crate::readback::{ReadbackRing, ReadbackScratch, read_output_rgba};
 use crate::resources::{ResourceStore, TextureKind, TextureUpload};
@@ -68,6 +73,8 @@ pub struct FrameInput<'a> {
     pub draws: Vec<DrawInput<'a>>,
     pub bundle: bool,
     pub together: bool,
+    pub shadows: bool,
+    pub shadow_resolution: u32,
 }
 
 struct DrawState {
@@ -166,6 +173,35 @@ struct PassDraw {
     indexed: Option<(Buffer, u32)>,
 }
 
+struct ShadowDraw {
+    pipeline: RenderPipeline,
+    uniform_bg: BindGroup,
+    uniform_offset: DynamicOffset,
+    resource_bg: BindGroup,
+    data_offset: DynamicOffset,
+    vertices: u32,
+}
+
+fn create_shadow_target(device: &wgpu::Device, size: u32) -> (Texture, TextureView) {
+    let texture = device.create_texture(&TextureDescriptor {
+        label: Some("phanim shadow map"),
+        size: Extent3d {
+            width: size.max(1),
+            height: size.max(1),
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format: SHADOW_DEPTH_FORMAT,
+        usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let view = texture.create_view(&TextureViewDescriptor::default());
+    (texture, view)
+}
+
 trait Recorder {
     fn set_pipeline(&mut self, pipeline: &RenderPipeline);
     fn set_bind_group(&mut self, index: u32, bind_group: &BindGroup, offsets: &[DynamicOffset]);
@@ -217,9 +253,15 @@ pub struct Renderer {
     queue: wgpu::Queue,
     shader_dir: PathBuf,
     frame_layout: BindGroupLayout,
+    shadow_frame_layout: BindGroupLayout,
     frame_buffer: Buffer,
     frame_bind_group: BindGroup,
+    shadow_frame_bind_group: BindGroup,
     frame_uniforms: Vec<u8>,
+    shadow_sampler: Sampler,
+    _shadow_texture: Texture,
+    shadow_view: TextureView,
+    shadow_size: u32,
     mobject_layout: BindGroupLayout,
     shared_resource_layout: BindGroupLayout,
     caches: ShaderCaches,
@@ -257,6 +299,57 @@ impl Renderer {
 
         let frame_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("phanim frame layout"),
+            entries: &[
+                BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: ShaderStages::VERTEX_FRAGMENT,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let frame_buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("phanim frame uniforms"),
+            size: FRAME_UNIFORM_SIZE as u64,
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let shadow_sampler = device.create_sampler(&SamplerDescriptor {
+            label: Some("phanim shadow sampler"),
+            address_mode_u: AddressMode::ClampToEdge,
+            address_mode_v: AddressMode::ClampToEdge,
+            address_mode_w: AddressMode::ClampToEdge,
+            mag_filter: FilterMode::Nearest,
+            min_filter: FilterMode::Nearest,
+            mipmap_filter: MipmapFilterMode::Nearest,
+            lod_min_clamp: 0.0,
+            lod_max_clamp: 32.0,
+            compare: Some(CompareFunction::LessEqual),
+            anisotropy_clamp: 1,
+            border_color: None,
+        });
+        let shadow_frame_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("phanim shadow frame layout"),
             entries: &[BindGroupLayoutEntry {
                 binding: 0,
                 visibility: ShaderStages::VERTEX_FRAGMENT,
@@ -268,15 +361,9 @@ impl Renderer {
                 count: None,
             }],
         });
-        let frame_buffer = device.create_buffer(&BufferDescriptor {
-            label: Some("phanim frame uniforms"),
-            size: FRAME_UNIFORM_SIZE as u64,
-            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let frame_bind_group = device.create_bind_group(&BindGroupDescriptor {
-            label: Some("phanim frame bind group"),
-            layout: &frame_layout,
+        let shadow_frame_bind_group = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("phanim shadow frame bind group"),
+            layout: &shadow_frame_layout,
             entries: &[BindGroupEntry {
                 binding: 0,
                 resource: BindingResource::Buffer(BufferBinding {
@@ -285,6 +372,29 @@ impl Renderer {
                     size: None,
                 }),
             }],
+        });
+        let (shadow_texture, shadow_view) = create_shadow_target(&device, 1);
+        let frame_bind_group = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("phanim frame bind group"),
+            layout: &frame_layout,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: BindingResource::Buffer(BufferBinding {
+                        buffer: &frame_buffer,
+                        offset: 0,
+                        size: None,
+                    }),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::Sampler(&shadow_sampler),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: BindingResource::TextureView(&shadow_view),
+                },
+            ],
         });
         let mobject_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("phanim mobject layout"),
@@ -321,9 +431,15 @@ impl Renderer {
             queue,
             shader_dir,
             frame_layout,
+            shadow_frame_layout,
             frame_buffer,
             frame_bind_group,
+            shadow_frame_bind_group,
             frame_uniforms: vec![0u8; FRAME_UNIFORM_SIZE],
+            shadow_sampler,
+            _shadow_texture: shadow_texture,
+            shadow_view,
+            shadow_size: 1,
             mobject_layout,
             shared_resource_layout,
             caches: ShaderCaches::new(),
@@ -371,6 +487,7 @@ impl Renderer {
             &self.shader_dir,
             &mut self.caches,
             &self.frame_layout,
+            &self.shadow_frame_layout,
             &self.mobject_layout,
         )?;
         self.materials.insert(key, material);
@@ -407,6 +524,42 @@ impl Renderer {
         Ok(())
     }
 
+    fn ensure_shadow_target(&mut self, shadows: bool, resolution: u32) -> Result<(), String> {
+        let desired = if shadows { resolution.max(1) } else { 1 };
+        if desired == self.shadow_size {
+            return Ok(());
+        }
+        let (texture, view) = create_shadow_target(&self.device, desired);
+        self._shadow_texture = texture;
+        self.shadow_view = view;
+        self.shadow_size = desired;
+        let bind_group = self.device.create_bind_group(&BindGroupDescriptor {
+            label: Some("phanim frame bind group"),
+            layout: &self.frame_layout,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: BindingResource::Buffer(BufferBinding {
+                        buffer: &self.frame_buffer,
+                        offset: 0,
+                        size: None,
+                    }),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::Sampler(&self.shadow_sampler),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: BindingResource::TextureView(&self.shadow_view),
+                },
+            ],
+        });
+        self.frame_bind_group = bind_group;
+        self.bundling.invalidate();
+        Ok(())
+    }
+
     pub fn render_frame(&mut self, frame: &FrameInput) -> Result<Vec<String>, String> {
         if frame.frame_uniforms.len() != FRAME_UNIFORM_SIZE {
             return Err(format!(
@@ -414,6 +567,7 @@ impl Renderer {
                 frame.frame_uniforms.len()
             ));
         }
+        self.ensure_shadow_target(frame.shadows, frame.shadow_resolution)?;
         let width = frame.width.max(1);
         let height = frame.height.max(1);
         let samples = frame.samples.max(1);
@@ -878,6 +1032,11 @@ impl Renderer {
         if batches.is_none() && self.bundling.bundle.is_none() {
             batches = Some(self.build_draw_batches()?);
         }
+        let shadow_batches = if frame.shadows {
+            self.build_shadow_batches(frame, &order)
+        } else {
+            Vec::new()
+        };
 
         let background = frame.background;
         let mut encoder = self
@@ -885,6 +1044,31 @@ impl Renderer {
             .create_command_encoder(&CommandEncoderDescriptor {
                 label: Some("phanim frame"),
             });
+        if frame.shadows {
+            let shadow_depth = RenderPassDepthStencilAttachment {
+                view: &self.shadow_view,
+                depth_ops: Some(Operations {
+                    load: LoadOp::Clear(1.0),
+                    store: StoreOp::Store,
+                }),
+                stencil_ops: None,
+            };
+            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                label: Some("phanim shadows"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(shadow_depth),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_bind_group(0, &self.shadow_frame_bind_group, &[]);
+            for draw in &shadow_batches {
+                pass.set_pipeline(&draw.pipeline);
+                pass.set_bind_group(1, &draw.uniform_bg, &[draw.uniform_offset]);
+                pass.set_bind_group(2, &draw.resource_bg, &[draw.data_offset]);
+                pass.draw(0..draw.vertices, 0..1);
+            }
+        }
         {
             let attachments = [Some(RenderPassColorAttachment {
                 view: self.targets.drawn_view(),
@@ -1235,6 +1419,70 @@ impl Renderer {
             });
         }
         Ok(batches)
+    }
+
+    /// Draw list for the key light's depth-only shadow pass: every opaque,
+    /// non-fixed-in-frame surface, with no sorting (depth order does not matter).
+    fn build_shadow_batches(&self, frame: &FrameInput, order: &[usize]) -> Vec<ShadowDraw> {
+        let mut shadow_draws = Vec::new();
+        for &index in order {
+            let input = &frame.draws[index];
+            let Some(material) = self.materials.get(input.material_key) else {
+                continue;
+            };
+            if material.desc.kind != DrawingKind::Surface {
+                continue;
+            }
+            let Some(pipeline) = material.shadow_pipeline.clone() else {
+                continue;
+            };
+            let Some(state) = self.draws.get(&input.id) else {
+                continue;
+            };
+            let record_size = material.desc.record_size as usize;
+            if record_size == 0 {
+                continue;
+            }
+            let records = state.data.len() / record_size;
+            if records == 0 || !material.is_opaque(&state.data, record_size) {
+                continue;
+            }
+            if state.uniforms.len() >= 4 {
+                let fixed = f32::from_le_bytes(state.uniforms[0..4].try_into().unwrap());
+                if fixed > 0.5 {
+                    continue;
+                }
+            }
+            let uniform_size = material.desc.uniform_size;
+            let Some(uniform_bg) = self
+                .shared_buffers
+                .get(&BufferKey::Uniform(uniform_size))
+                .and_then(|buffer| buffer.bind_group.clone())
+            else {
+                continue;
+            };
+            let resource_bg = if let Some(own) = &state.own_bind_group {
+                own.clone()
+            } else {
+                match self
+                    .shared_buffers
+                    .get(&BufferKey::Data(material.desc.record_size))
+                    .and_then(|buffer| buffer.bind_group.clone())
+                {
+                    Some(group) => group,
+                    None => continue,
+                }
+            };
+            shadow_draws.push(ShadowDraw {
+                pipeline,
+                uniform_bg,
+                uniform_offset: state.uniform_offset as DynamicOffset,
+                resource_bg,
+                data_offset: state.data_offset as DynamicOffset,
+                vertices: material.desc.vertex_count(records as u32),
+            });
+        }
+        shadow_draws
     }
 
     fn record_bundle(&self, batches: &[DrawBatch]) -> RenderBundle {

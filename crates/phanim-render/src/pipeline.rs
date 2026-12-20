@@ -12,6 +12,7 @@ use wgpu::{
 
 pub const COLOR_FORMAT: TextureFormat = TextureFormat::Rgba8Unorm;
 pub const DEPTH_STENCIL_FORMAT: TextureFormat = TextureFormat::Depth24PlusStencil8;
+pub const SHADOW_DEPTH_FORMAT: TextureFormat = TextureFormat::Depth32Float;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum StencilOp {
@@ -303,8 +304,51 @@ pub fn build_postprocess_pipeline(
     })
 }
 
+/// A depth-only pipeline for the key light's shadow map. A small slope-scaled
+/// depth bias keeps a surface from shadowing itself on faces angled to the light.
+pub fn build_shadow_pipeline(
+    device: &Device,
+    layout: &PipelineLayout,
+    module: &ShaderModule,
+) -> RenderPipeline {
+    device.create_render_pipeline(&RenderPipelineDescriptor {
+        label: Some("phanim shadow pipeline"),
+        layout: Some(layout),
+        vertex: VertexState {
+            module,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: PrimitiveState {
+            topology: PrimitiveTopology::TriangleList,
+            ..Default::default()
+        },
+        depth_stencil: Some(DepthStencilState {
+            format: SHADOW_DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(CompareFunction::LessEqual),
+            stencil: StencilState {
+                front: face(StencilCompare::Always, KEEP),
+                back: face(StencilCompare::Always, KEEP),
+                read_mask: 0,
+                write_mask: 0,
+            },
+            bias: wgpu::DepthBiasState {
+                constant: 2,
+                slope_scale: 2.0,
+                clamp: 0.0,
+            },
+        }),
+        multisample: MultisampleState::default(),
+        fragment: None,
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
 /// Size of the frame uniform block mirroring `FRAME_UNIFORMS`.
-pub const FRAME_UNIFORM_SIZE: usize = 224;
+pub const FRAME_UNIFORM_SIZE: usize = 304;
 
 pub fn buffer_size_nonzero(size: u64) -> Option<wgpu::BufferSize> {
     std::num::NonZeroU64::new(size)
