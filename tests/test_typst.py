@@ -119,6 +119,14 @@ class TypstTests(unittest.TestCase):
         self.assertGreater(small, 0.0)
         self.assertAlmostEqual(large, 2 * small, places=4)
 
+    def test_text_and_typst_agree_on_font_size(self):
+        from phanimlib import Text, Typst
+
+        for content in ("0", "Hello"):
+            text = Text(content, font_size=144)
+            typst = Typst(content, font_size=144)
+            self.assertAlmostEqual(text.get_height(), typst.get_height(), places=3)
+
     def test_defaults_resolve_to_the_bundled_fonts(self):
         from phanimlib.mobject.svg.typst_mobject import _typst_layout
 

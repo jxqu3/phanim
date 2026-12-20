@@ -113,7 +113,7 @@ suite on three OSes, and the wheel matrix.
 uv run python -m unittest discover -s tests
 ```
 
-230 tests, about one to two minutes on a development machine; golden render and
+231 tests, about one to two minutes on a development machine; golden render and
 Rust renderer feature tests run only when a GPU adapter, recorded PNGs, and
 optional external tools (LaTeX) are present. Typst is built in. Sources:
 
@@ -485,4 +485,10 @@ When new behaviour that is important to keep in mind for future changes is intro
   placeholder is filled by `tex_file_writing.latex_to_svg`. Keep `_document` in
   `typst_mobject.py` and `typst_document_source` in Rust in step, and keep the
   font files unmodified so the OFL reserved names still apply.
+- `Text` calibrates `font_size` against the font it actually draws with
+  (`get_text_mob_scale_factor(font)`), not Pango's default. A single shared
+  factor made Text 25-35% larger than Typst and LaTeX at the same `font_size`.
+  The math font's digit is about 3% taller than the text font's, so `MathTypst`/
+  `Tex` remain slightly taller than `Text` for the same size; that is the fonts'
+  own metric difference, not a scaling bug.
  

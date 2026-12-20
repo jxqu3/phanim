@@ -115,14 +115,19 @@ def markup_to_svg(
     return result
 
 
-@lru_cache(maxsize=1)
-def get_text_mob_scale_factor() -> float:
-    # Render a reference "0" and calibrate so that font_size_for_unit_height
-    # gives a height of 1 manim unit. Compensates for platform DPI differences.
+@lru_cache(maxsize=32)
+def get_text_mob_scale_factor(font: str = "") -> float:
+    # Render a reference "0" in the font the text will actually use and
+    # calibrate so that font_size_for_unit_height gives a height of 1 manim
+    # unit. Calibrating with Pango's default font instead makes Text larger or
+    # smaller than Typst and LaTeX at the same font_size.
+    font = font or manim_config.text.font
     ref_size = 48
     font_size_for_unit_height = manim_config.text.font_size_for_unit_height
     pango_size = str(round(ref_size * 1024))
-    svg_string = markup_to_svg(f'<span font_size="{pango_size}">0</span>')
+    svg_string = markup_to_svg(
+        f'<span font_size="{pango_size}" font_family="{font}">0</span>'
+    )
     svg_height = get_svg_content_height(svg_string)
     return ref_size / (font_size_for_unit_height * svg_height)
 
@@ -216,7 +221,7 @@ class MarkupText(StringMobject):
         if self.t2c:
             self.set_color_by_text_to_color_map(self.t2c)
         if height is None:
-            self.scale(get_text_mob_scale_factor())
+            self.scale(get_text_mob_scale_factor(self.font))
 
     def get_svg_string_by_content(self, content: str) -> str:
         self.content = content
