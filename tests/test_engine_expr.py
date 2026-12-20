@@ -83,6 +83,44 @@ def clip_field(coords):
     ], axis=-1)
 
 
+def scaled_coords(coords):
+    return coords * 2.0
+
+
+def shifted_coords(coords):
+    return coords + 1.0
+
+
+def negated_coords(coords):
+    return -coords
+
+
+def positive_part(coords):
+    return np.where(coords > 0, coords, 0.0)
+
+
+def modulo_columns(coords):
+    return coords % 2.5
+
+
+def modulo_field(coords):
+    return np.stack([
+        coords[:, 0] % 3.0,
+        coords[:, 1] % -3.0,
+    ], axis=-1)
+
+
+def minmax_field(coords):
+    return np.stack([
+        np.minimum(coords[:, 0], 0.5),
+        np.maximum(coords[:, 1], -0.5),
+    ], axis=-1)
+
+
+def column_grid(x, y, z):
+    return np.stack([x, y, z], axis=-1)
+
+
 def scalar_grid(x, y, z):
     return 2.5
 
@@ -164,6 +202,36 @@ class ExpressionLoweringTests(unittest.TestCase):
                     func(coords),
                     atol=1e-12,
                 )
+
+    def test_column_matrix_arithmetic_compiles_and_matches(self):
+        coords = self.make_coords()
+        for func in (
+            scaled_coords, shifted_coords, negated_coords, positive_part,
+            modulo_columns,
+        ):
+            with self.subTest(func=func.__name__):
+                program = lower_function(func)
+                np.testing.assert_allclose(
+                    self.compiled_values(program, coords),
+                    func(coords),
+                    atol=1e-12,
+                )
+
+    def test_modulo_and_minmax_match_numpy(self):
+        coords = self.make_coords()
+        for func in (modulo_field, minmax_field):
+            with self.subTest(func=func.__name__):
+                program = lower_function(func)
+                np.testing.assert_allclose(
+                    self.compiled_values(program, coords),
+                    func(coords),
+                    atol=1e-12,
+                )
+
+    def test_try_lower_probes_the_shapes_callers_use(self):
+        self.assertIsNotNone(try_lower_function(scaled_coords, expected_arity=1))
+        # A grid program may not evaluate to a column matrix
+        self.assertIsNone(try_lower_function(column_grid, expected_arity=3))
 
     def test_gyroid_grid_compiles(self):
         program = lower_function(gyroid_field, expected_arity=3)

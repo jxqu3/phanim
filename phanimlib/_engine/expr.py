@@ -487,12 +487,50 @@ def lower_function(func: Callable, expected_arity: Optional[int] = None) -> Lowe
     return LoweredProgram(params, locals_ir, result_ir, lowerer.binding_thunks)
 
 
+# Shapes used to check that a lowered program can actually run. A program that
+# only parses may still fail in the evaluator for the shapes callers use (for
+# example arithmetic over the coordinate matrix), so it is probed before being
+# accepted, and the Python callback is kept when the probe fails.
+_PROBE_COORDS = np.array([
+    [0.0, 1.0, -1.0, 0.5],
+    [1.0, 0.0, 0.5, -1.0],
+    [-1.0, 0.5, 0.0, 1.0],
+])
+
+
+def _probe_program(lowered: LoweredProgram, expected_arity: Optional[int]) -> None:
+    program = lowered.program
+    # Zero bindings: only shapes matter here, not the values.
+    bindings = [0.0] * program.binding_count()
+    if expected_arity == 1:
+        # Vector fields take an (N, dim) coordinate matrix. Any of the usual
+        # dimensions may be the real one, and a program may fix its output
+        # width, so it is accepted if it runs for any of them.
+        last_error: Exception | None = None
+        for dim in (2, 3, 4):
+            try:
+                program.eval_vector_field(_PROBE_COORDS[:, :dim], bindings)
+                return
+            except Exception as error:
+                last_error = error
+        assert last_error is not None
+        raise last_error
+    if expected_arity == 3:
+        # Scalar grid programs take three equal-length row vectors.
+        xs = np.array([-1.0, 0.0, 1.0])
+        ys = np.array([0.5, -0.5, 0.25])
+        zs = np.array([0.0, 1.0, -1.0])
+        program.eval_grid(xs, ys, zs, bindings)
+
+
 def try_lower_function(func: Callable, expected_arity: Optional[int] = None) -> Optional[LoweredProgram]:
     """Return a validated lowered program, or None to request the callback path."""
     try:
         lowered = lower_function(func, expected_arity=expected_arity)
-        # Force Rust validation now so malformed IR falls back cleanly.
+        # Force Rust validation now so malformed IR falls back cleanly, and
+        # check that it can run for the shapes the callers will pass.
         _ = lowered.program
+        _probe_program(lowered, expected_arity)
     except Exception:
         return None
     return lowered

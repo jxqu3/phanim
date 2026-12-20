@@ -8,6 +8,7 @@ buffers.
 
 from __future__ import annotations
 
+import weakref
 from collections import OrderedDict
 from typing import TYPE_CHECKING
 
@@ -248,6 +249,10 @@ def _new_snapshot_shell(
     if hasattr(live, "_shader_style_owners"):
         shell_dict["_shader_style_owners"] = dict(live._shader_style_owners)
     shell_dict["updaters"] = list(live.updaters)
+    # Which live node this shell was taken from, so a restore can match
+    # children by identity rather than position, see Mobject.become. Weak, so
+    # a snapshot never keeps an old mobject tree alive.
+    shell_dict["_snapshot_source"] = weakref.ref(live)
     shell_dict["_snapshot_family"] = [shell]
     live_keys, plain_attrs, nonsimple_attrs = _snapshot_attr_layout(live)
     shell_dict["_snapshot_live_keys"] = live_keys
@@ -298,6 +303,11 @@ def _subtree_can_reuse(
     data = getattr(previous, "data", None)
     uniforms = getattr(previous, "uniforms", None)
     if not _is_snapshot_array(data) or not _is_snapshot_array(uniforms):
+        return False
+    # A shell may only stand in for the live node it was taken from: its
+    # children are matched to that tree by identity during restore.
+    source = getattr(previous, "_snapshot_source", None)
+    if source is None or source() is not live:
         return False
     blob_data, blob_uniforms = assignments[id(live)]
     if data._snapshot_blob_id != blob_data or uniforms._snapshot_blob_id != blob_uniforms:

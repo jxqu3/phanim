@@ -932,11 +932,36 @@ class Mobject(object):
         self.become(self.saved_state)
         return self
 
+    def _adopt_submobject_order(self, source: Mobject) -> None:
+        """
+        Puts the children in the order the source has them, matching by the live
+        node each snapshot shell was taken from rather than by position. A plain
+        copy carries no such identity, and keeps the positional order.
+        """
+        source_children = source.submobjects
+        target_children = self.submobjects
+        if not source_children or len(source_children) != len(target_children):
+            return
+        remaining = {id(child): child for child in target_children}
+        ordered = []
+        for source_child in source_children:
+            ref = source_child.__dict__.get("_snapshot_source")
+            live = ref() if ref is not None else None
+            if live is None or remaining.pop(id(live), None) is None:
+                # Identity is incomplete, so there is no defined reorder
+                return
+            ordered.append(live)
+        if ordered != list(target_children):
+            self.set_submobjects(ordered)
+        for live_child, source_child in zip(ordered, source_children):
+            live_child._adopt_submobject_order(source_child)
+
     def become(self, mobject: Mobject, match_updaters=False) -> Self:
         """
         Edit all data and submobjects to be idential
         to another mobject
         """
+        self._adopt_submobject_order(mobject)
         self.align_family(mobject)
         family1 = self.get_family()
         family2 = mobject.get_family()

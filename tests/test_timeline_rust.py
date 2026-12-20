@@ -10,9 +10,11 @@ from phanimlib import _engine, _phanim
 from phanimlib.constants import BLUE, ORANGE, RED, RIGHT, UP
 from phanimlib.mobject.geometry import Circle, Square
 from phanimlib.mobject.mobject import Mobject
+from phanimlib.mobject.types.vectorized_mobject import VGroup
 from phanimlib.mobject.types.vectorized_mobject import VMobject
 from phanimlib.mobject.value_tracker import ValueTracker
 from phanimlib.scene.scene import Scene, SceneState
+from phanimlib.utils.color import color_to_rgb, rgb_to_hex
 from phanimlib.utils.rate_functions import linear
 
 
@@ -39,6 +41,22 @@ class BusyTimelineScene(Scene):
         )
         self.wait(0.2)
         self.play(self.moving.animate.shift(UP * 0.5), run_time=0.4, rate_func=linear)
+
+
+class ReorderScene(Scene):
+    def construct(self):
+        self.colors = [RED, BLUE, ORANGE]
+        self.group = VGroup(*[
+            Square(side_length=0.2)
+            .set_fill(color, 0.8)
+            .move_to([index * 0.3, 0, 0])
+            for index, color in enumerate(self.colors)
+        ])
+        self.add(self.group)
+        self.original_order = list(self.group.submobjects)
+        self.wait(0.2)
+        self.group.reverse_submobjects()
+        self.wait(0.2)
 
 
 class CustomMobject(Mobject):
@@ -128,6 +146,27 @@ class TimelineRustTests(unittest.TestCase):
         self.assertIsInstance(first.effect_states, tuple)
         stats = _phanim.snapshot_stats()
         self.assertGreater(stats["live_bytes"], 0)
+
+    def test_seek_restores_submobject_order(self):
+        with _set_engine("rust"):
+            scene = _build_scene(ReorderScene)
+        group = scene.group
+        original = scene.original_order
+        self.assertEqual(len(original), 3)
+        expected = [
+            rgb_to_hex(color_to_rgb(color)) for color in scene.colors
+        ]
+
+        def colors():
+            return [mob.get_fill_color() for mob in group.submobjects]
+
+        scene.seek(0.1)
+        self.assertEqual(list(group.submobjects), original)
+        self.assertEqual(colors(), expected)
+
+        scene.seek(0.3)
+        self.assertEqual(list(group.submobjects), original[::-1])
+        self.assertEqual(colors(), expected[::-1])
 
     def test_branch_recording_after_seek(self):
         with _set_engine("rust"):

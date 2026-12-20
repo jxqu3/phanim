@@ -318,7 +318,7 @@ fn binary_op(kind: &BinKind, a: f64, b: f64) -> f64 {
         BinKind::Mul => a * b,
         BinKind::Div => a / b,
         BinKind::Pow => a.powf(b),
-        BinKind::Mod => a % b,
+        BinKind::Mod => floored_mod(a, b),
         BinKind::Lt => f64::from(a < b),
         BinKind::Le => f64::from(a <= b),
         BinKind::Gt => f64::from(a > b),
@@ -328,74 +328,134 @@ fn binary_op(kind: &BinKind, a: f64, b: f64) -> f64 {
     }
 }
 
+/// Python/NumPy `%`: the remainder takes the sign of the divisor, unlike
+/// Rust's `%`, which takes the sign of the dividend.
+fn floored_mod(a: f64, b: f64) -> f64 {
+    let remainder = a % b;
+    if remainder != 0.0 && (remainder < 0.0) != (b < 0.0) {
+        remainder + b
+    } else {
+        remainder
+    }
+}
+
+/// NumPy `minimum`/`maximum` propagate NaN, while `f64::min`/`max` return the
+/// other operand.
+fn minimum(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else {
+        a.min(b)
+    }
+}
+
+fn maximum(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else {
+        a.max(b)
+    }
+}
+
 fn elementwise_binary(a: &Value, b: &Value, kind: &BinKind) -> Result<Value, String> {
+    combine_elementwise(a, b, |x, y| binary_op(kind, x, y))
+}
+
+fn apply_elementwise(a: &Value, op: impl Fn(f64) -> f64) -> Result<Value, String> {
+    match a {
+        Value::Scalar(v) => Ok(Value::Scalar(op(*v))),
+        Value::Vector(values) => Ok(Value::Vector(values.iter().map(|&v| op(v)).collect())),
+        Value::Columns(cols) => Ok(Value::Columns(
+            cols.iter()
+                .map(|col| col.iter().map(|&v| op(v)).collect())
+                .collect(),
+        )),
+    }
+}
+
+/// Combines two values element by element, broadcasting a scalar against a
+/// vector or a column matrix, and matching vectors or column matrices of the
+/// same shape. This is the subset of NumPy broadcasting the IR can produce.
+fn combine_elementwise(
+    a: &Value,
+    b: &Value,
+    op: impl Fn(f64, f64) -> f64,
+) -> Result<Value, String> {
     match (a, b) {
-        (Value::Scalar(x), Value::Scalar(y)) => Ok(Value::Scalar(binary_op(kind, *x, *y))),
+        (Value::Scalar(x), Value::Scalar(y)) => Ok(Value::Scalar(op(*x, *y))),
         (Value::Vector(x), Value::Vector(y)) => {
             if x.len() != y.len() {
                 return Err(format!("shape mismatch: {} vs {}", x.len(), y.len()));
             }
             Ok(Value::Vector(
-                x.iter()
-                    .zip(y)
-                    .map(|(a, b)| binary_op(kind, *a, *b))
-                    .collect(),
+                x.iter().zip(y).map(|(&x, &y)| op(x, y)).collect(),
             ))
         }
-        (Value::Vector(x), Value::Scalar(y)) => Ok(Value::Vector(
-            x.iter().map(|a| binary_op(kind, *a, *y)).collect(),
+        (Value::Vector(x), Value::Scalar(y)) => {
+            Ok(Value::Vector(x.iter().map(|&x| op(x, *y)).collect()))
+        }
+        (Value::Scalar(x), Value::Vector(y)) => {
+            Ok(Value::Vector(y.iter().map(|&y| op(*x, y)).collect()))
+        }
+        (Value::Columns(x), Value::Columns(y)) => {
+            if x.len() != y.len() {
+                return Err(format!(
+                    "shape mismatch: {} vs {} columns",
+                    x.len(),
+                    y.len()
+                ));
+            }
+            let mut out = Vec::with_capacity(x.len());
+            for (left, right) in x.iter().zip(y) {
+                if left.len() != right.len() {
+                    return Err(format!("shape mismatch: {} vs {}", left.len(), right.len()));
+                }
+                out.push(left.iter().zip(right).map(|(&x, &y)| op(x, y)).collect());
+            }
+            Ok(Value::Columns(out))
+        }
+        (Value::Columns(x), Value::Scalar(y)) => Ok(Value::Columns(
+            x.iter()
+                .map(|col| col.iter().map(|&x| op(x, *y)).collect())
+                .collect(),
         )),
-        (Value::Scalar(x), Value::Vector(y)) => Ok(Value::Vector(
-            y.iter().map(|b| binary_op(kind, *x, *b)).collect(),
+        (Value::Scalar(x), Value::Columns(y)) => Ok(Value::Columns(
+            y.iter()
+                .map(|col| col.iter().map(|&y| op(*x, y)).collect())
+                .collect(),
         )),
         _ => Err("unsupported operand shape for an element-wise operation".to_string()),
     }
 }
 
 fn map_unary(a: &Value, kind: &UnKind) -> Result<Value, String> {
-    let op = |v: f64| match kind {
+    apply_elementwise(a, |v| match kind {
         UnKind::Neg => -v,
         UnKind::Pos => v,
         UnKind::Not => f64::from(v == 0.0),
-    };
-    match a {
-        Value::Scalar(v) => Ok(Value::Scalar(op(*v))),
-        Value::Vector(v) => Ok(Value::Vector(v.iter().map(|x| op(*x)).collect())),
-        Value::Columns(_) => Err("unsupported unary operand shape".to_string()),
-    }
+    })
 }
 
 fn elementwise_where_bool(a: &Value, b: &Value, is_and: bool) -> Result<Value, String> {
-    let combine = |x: f64, y: f64| -> f64 {
-        let truth = |v: f64| v != 0.0;
-        let result = if is_and {
-            truth(x) && truth(y)
+    combine_elementwise(a, b, |x, y| {
+        // Python's `and`/`or` return one of their operands, not a boolean.
+        if is_and {
+            if x != 0.0 { y } else { x }
+        } else if x != 0.0 {
+            x
         } else {
-            truth(x) || truth(y)
-        };
-        f64::from(result)
-    };
-    match (a, b) {
-        (Value::Scalar(x), Value::Scalar(y)) => Ok(Value::Scalar(combine(*x, *y))),
-        (Value::Vector(x), Value::Vector(y)) => {
-            if x.len() != y.len() {
-                return Err(format!("shape mismatch: {} vs {}", x.len(), y.len()));
-            }
-            Ok(Value::Vector(
-                x.iter().zip(y).map(|(a, b)| combine(*a, *b)).collect(),
-            ))
+            y
         }
-        (Value::Vector(x), Value::Scalar(y)) => {
-            Ok(Value::Vector(x.iter().map(|a| combine(*a, *y)).collect()))
-        }
-        (Value::Scalar(x), Value::Vector(y)) => {
-            Ok(Value::Vector(y.iter().map(|b| combine(*x, *b)).collect()))
-        }
-        _ => Err("unsupported boolean operand shape".to_string()),
-    }
+    })
 }
 
 fn elementwise_where(cond: &Value, yes: &Value, no: &Value) -> Result<Value, String> {
+    if [cond, yes, no]
+        .iter()
+        .any(|value| matches!(value, Value::Columns(_)))
+    {
+        return where_columns(cond, yes, no);
+    }
     // Coerce all operands to a common shape (scalar or vector).
     let n = cond.len_hint().or_else(|| yes.len_hint()).or(no.len_hint());
     let Some(n) = n else {
@@ -425,41 +485,65 @@ fn elementwise_where(cond: &Value, yes: &Value, no: &Value) -> Result<Value, Str
     ))
 }
 
+fn where_columns(cond: &Value, yes: &Value, no: &Value) -> Result<Value, String> {
+    let mut shape: Option<(usize, usize)> = None;
+    for value in [cond, yes, no] {
+        match value {
+            Value::Columns(cols) => {
+                let rows = cols.first().map_or(0, Vec::len);
+                if cols.iter().any(|col| col.len() != rows) {
+                    return Err("where got ragged columns".to_string());
+                }
+                let current = (cols.len(), rows);
+                if let Some(previous) = shape
+                    && previous != current
+                {
+                    return Err(format!(
+                        "shape mismatch: {}x{} vs {}x{}",
+                        previous.0, previous.1, current.0, current.1
+                    ));
+                }
+                shape = Some(current);
+            }
+            Value::Vector(_) => {
+                return Err("where cannot broadcast a vector against a column matrix".to_string());
+            }
+            Value::Scalar(_) => {}
+        }
+    }
+    let (ncols, rows) = shape.unwrap_or((0, 0));
+    let at = |value: &Value, col: usize, row: usize| -> f64 {
+        match value {
+            Value::Scalar(v) => *v,
+            Value::Columns(cols) => cols[col][row],
+            Value::Vector(_) => unreachable!(),
+        }
+    };
+    let mut out = vec![vec![0.0; rows]; ncols];
+    for (col, column) in out.iter_mut().enumerate() {
+        for (row, value) in column.iter_mut().enumerate() {
+            *value = if at(cond, col, row) != 0.0 {
+                at(yes, col, row)
+            } else {
+                at(no, col, row)
+            };
+        }
+    }
+    Ok(Value::Columns(out))
+}
+
 fn evaluate_call(name: &str, args: &[Value]) -> Result<Value, String> {
     let unary = |f: fn(f64) -> f64| -> Result<Value, String> {
         if args.len() != 1 {
             return Err(format!("'{name}' needs 1 argument"));
         }
-        match &args[0] {
-            Value::Scalar(v) => Ok(Value::Scalar(f(*v))),
-            Value::Vector(v) => Ok(Value::Vector(v.iter().map(|x| f(*x)).collect())),
-            Value::Columns(_) => Err(format!("'{name}' does not support a matrix")),
-        }
+        apply_elementwise(&args[0], f)
     };
     let binary = |f: fn(f64, f64) -> f64| -> Result<Value, String> {
         if args.len() != 2 {
             return Err(format!("'{name}' needs 2 arguments"));
         }
-        // Reuse the binary element-wise machinery with a synthetic kind.
-        let apply = |a: f64, b: f64| f(a, b);
-        match (&args[0], &args[1]) {
-            (Value::Scalar(a), Value::Scalar(b)) => Ok(Value::Scalar(apply(*a, *b))),
-            (Value::Vector(a), Value::Vector(b)) => {
-                if a.len() != b.len() {
-                    return Err(format!("shape mismatch: {} vs {}", a.len(), b.len()));
-                }
-                Ok(Value::Vector(
-                    a.iter().zip(b).map(|(x, y)| apply(*x, *y)).collect(),
-                ))
-            }
-            (Value::Vector(a), Value::Scalar(b)) => {
-                Ok(Value::Vector(a.iter().map(|x| apply(*x, *b)).collect()))
-            }
-            (Value::Scalar(a), Value::Vector(b)) => {
-                Ok(Value::Vector(b.iter().map(|y| apply(*a, *y)).collect()))
-            }
-            _ => Err(format!("'{name}' does not support a matrix")),
-        }
+        combine_elementwise(&args[0], &args[1], f)
     };
     match name {
         "sin" => unary(f64::sin),
@@ -493,8 +577,8 @@ fn evaluate_call(name: &str, args: &[Value]) -> Result<Value, String> {
         "hypot" => binary(f64::hypot),
         "atan2" | "arctan2" => binary(f64::atan2),
         "power" => binary(|a, b| a.powf(b)),
-        "minimum" => binary(f64::min),
-        "maximum" => binary(f64::max),
+        "minimum" => binary(minimum),
+        "maximum" => binary(maximum),
         "clip" => {
             if args.len() != 3 {
                 return Err("'clip' needs 3 arguments".to_string());
@@ -556,8 +640,8 @@ impl FastCall {
             "hypot" => Some(Self::Hypot),
             "atan2" | "arctan2" => binary(f64::atan2),
             "power" => binary(|a, b| a.powf(b)),
-            "minimum" => binary(f64::min),
-            "maximum" => binary(f64::max),
+            "minimum" => binary(minimum),
+            "maximum" => binary(maximum),
             "clip" => Some(Self::Clip),
             _ => None,
         }
@@ -1093,12 +1177,16 @@ impl FastContext<'_> {
     }
 
     fn push_bool(&mut self, left: FastVal, right: FastVal, and: bool) -> Option<FastVal> {
-        let combine = move |x: f64, y: f64| {
-            let tx = x != 0.0;
-            let ty = y != 0.0;
-            f64::from(if and { tx && ty } else { tx || ty })
-        };
-        self.push_binary(left, right, combine)
+        // Python's `and`/`or` return one of their operands, not a boolean.
+        self.push_binary(left, right, move |x, y| {
+            if and {
+                if x != 0.0 { y } else { x }
+            } else if x != 0.0 {
+                x
+            } else {
+                y
+            }
+        })
     }
 
     fn push_where(&mut self, cond: FastVal, yes: FastVal, no: FastVal) -> Option<FastVal> {
@@ -1227,7 +1315,7 @@ impl FastContext<'_> {
                         BinKind::Mul => self.push_binary(left, right, |x, y| x * y),
                         BinKind::Div => self.push_binary(left, right, |x, y| x / y),
                         BinKind::Pow => self.push_binary(left, right, |x, y| x.powf(y)),
-                        BinKind::Mod => self.push_binary(left, right, |x, y| x % y),
+                        BinKind::Mod => self.push_binary(left, right, floored_mod),
                         BinKind::Lt => self.push_binary(left, right, |x, y| f64::from(x < y)),
                         BinKind::Le => self.push_binary(left, right, |x, y| f64::from(x <= y)),
                         BinKind::Gt => self.push_binary(left, right, |x, y| f64::from(x > y)),
@@ -1698,6 +1786,66 @@ mod tests {
     }
 
     #[test]
+    fn evaluates_column_matrix_arithmetic() {
+        let json = r#"{
+            "params": ["coords"],
+            "locals": [],
+            "result": {"op": "bin", "kind": "*", "a": {"op": "var", "name": "coords"}, "b": {"op": "const", "v": 2.0}}
+        }"#;
+        let prog = program(json);
+        let out = prog
+            .eval_vector_field(&[1.0, 2.0, 3.0, 4.0], 2, &[])
+            .unwrap();
+        assert_eq!(out, vec![2.0, 4.0, 6.0, 8.0]);
+
+        let json = r#"{
+            "params": ["coords"],
+            "locals": [],
+            "result": {"op": "bin", "kind": "+", "a": {"op": "const", "v": 1.0}, "b": {"op": "var", "name": "coords"}}
+        }"#;
+        let prog = program(json);
+        let out = prog
+            .eval_vector_field(&[1.0, 2.0, 3.0, 4.0], 2, &[])
+            .unwrap();
+        assert_eq!(out, vec![2.0, 3.0, 4.0, 5.0]);
+    }
+
+    #[test]
+    fn evaluates_column_matrix_where_and_unary() {
+        // where(coords > 0, -coords, 0)
+        let json = r#"{
+            "params": ["coords"],
+            "locals": [],
+            "result": {
+                "op": "where",
+                "a": {"op": "bin", "kind": ">", "a": {"op": "var", "name": "coords"}, "b": {"op": "const", "v": 0.0}},
+                "b": {"op": "un", "kind": "-", "a": {"op": "var", "name": "coords"}},
+                "c": {"op": "const", "v": 0.0}
+            }
+        }"#;
+        let prog = program(json);
+        let out = prog
+            .eval_vector_field(&[1.0, -2.0, 3.0, -4.0], 2, &[])
+            .unwrap();
+        assert_eq!(out, vec![-1.0, 0.0, -3.0, 0.0]);
+    }
+
+    #[test]
+    fn evaluates_column_matrix_calls() {
+        // abs(coords)
+        let json = r#"{
+            "params": ["coords"],
+            "locals": [],
+            "result": {"op": "call", "name": "abs", "args": [{"op": "var", "name": "coords"}]}
+        }"#;
+        let prog = program(json);
+        let out = prog
+            .eval_vector_field(&[-1.0, 2.0, -3.0, 4.0], 2, &[])
+            .unwrap();
+        assert_eq!(out, vec![1.0, 2.0, 3.0, 4.0]);
+    }
+
+    #[test]
     fn evaluates_grid_program() {
         let json = r#"{
             "params": ["x", "y", "z"],
@@ -1716,6 +1864,39 @@ mod tests {
             .eval_grid(&[0.0, 1.0], &[0.0, 2.0], &[0.0, 3.0], &[])
             .unwrap();
         assert_eq!(out, vec![0.0, 9.0, 4.0, 13.0, 1.0, 10.0, 5.0, 14.0]);
+    }
+
+    #[test]
+    fn follows_python_modulo_boolean_and_minmax_semantics() {
+        assert_eq!(floored_mod(-1.0, 3.0), 2.0);
+        assert_eq!(floored_mod(1.0, -3.0), -2.0);
+        assert_eq!(floored_mod(-1.0, -3.0), -1.0);
+        assert_eq!(floored_mod(7.5, 2.5), 0.0);
+
+        assert_eq!(minimum(1.0, 2.0), 1.0);
+        assert!(minimum(1.0, f64::NAN).is_nan());
+        assert!(maximum(f64::NAN, 1.0).is_nan());
+
+        // and/or return an operand rather than a boolean
+        let two = Value::Scalar(2.0);
+        let five = Value::Scalar(5.0);
+        let zero = Value::Scalar(0.0);
+        assert_eq!(
+            elementwise_where_bool(&two, &five, true).unwrap(),
+            Value::Scalar(5.0)
+        );
+        assert_eq!(
+            elementwise_where_bool(&zero, &five, true).unwrap(),
+            Value::Scalar(0.0)
+        );
+        assert_eq!(
+            elementwise_where_bool(&two, &five, false).unwrap(),
+            Value::Scalar(2.0)
+        );
+        assert_eq!(
+            elementwise_where_bool(&zero, &five, false).unwrap(),
+            Value::Scalar(5.0)
+        );
     }
 
     #[test]

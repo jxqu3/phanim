@@ -208,6 +208,24 @@ class FieldLinesTests(unittest.TestCase):
         self.assertTrue(np.all(np.diff(radii) > 0))
         self.assertGreater(radii[-1], radii[0])
 
+    def test_column_matrix_arithmetic_field_draws(self):
+        def scaled(coords):
+            return coords * 2.0
+
+        lines = FieldLines(
+            scaled,
+            make_system(),
+            seeds=np.array([[1.0, 0.0]]),
+            step_size=0.02,
+            max_steps=50,
+            bidirectional=False,
+        )
+        self.assertIsNotNone(lines._lowered_field)
+        self.assertEqual(len(lines.paths), 1)
+        path = lines.paths[0]
+        np.testing.assert_allclose(path[0, :2], [1.0, 0.0], atol=1e-9)
+        self.assertGreater(np.linalg.norm(path[-1, :2]), np.linalg.norm(path[0, :2]))
+
     def test_bidirectional_curve_holds_the_seed_inside(self):
         lines = FieldLines(
             rotation_field,

@@ -90,52 +90,6 @@ the code it cites. IDs continue the historical numbering (B-19+, P-17+, S-15+).
 
 ### 7.1 Correctness bugs
 
-#### B-26 — Lowering accepts column-matrix arithmetic the Rust evaluator rejects
-**Files:** `phanimlib/_engine/expr.py:490-497`; `crates/phanim-expr/src/lib.rs:340-361`, `:364-374`
-**Problem:** `try_lower_function` only forces the IR to parse; it never evaluates it.
-`coords * 2` lowers to a binary op over the `Columns` binding, but the Rust element-wise
-binary/unary paths have no `Columns` arm, so `FieldLines` construction raises instead of
-falling back to the Python callback. The same happens for `coords + 1`, `2 * coords`,
-`where` with a column condition, and `ImplicitSurface` programs that evaluate to `Columns`.
-**Fix:** support `Columns` in the Rust element-wise/unary/where paths, or make the lowerer
-reject shapes it cannot evaluate so `try_lower_function` returns `None`.
-**Size:** M. | **Severity:** 6/10.
-
-#### B-27 — `Mobject.become` never restores submobject order
-**Files:** `phanimlib/mobject/mobject.py:930-1000`; `phanimlib/scene/scene.py:1386-1398`, `:1435-1449`
-**Problem:** `become` pairs family members positionally and copies data into them, but never
-writes the snapshot's child order back into the live tree. `_trim_submobjects_to_match`
-only truncates or appends, so after a reorder (`reverse`, `sort`, `shuffle`) seeking back
-cross-assigns each child's data. The docstring promises identical submobjects.
-**Fix:** carry identity information in the snapshot (a stable per-node id, or a weak
-reference to the live node the shell was captured from) and match children by it during
-restore. Reordering the live child list to the shell's order cannot work on its own: the
-live list has already been permuted and the shell stores no inverse permutation, so the
-reorder is undefined.
-**Size:** M. | **Severity:** 5/10.
-
-#### B-30 — `Matrix.copy` leaves `rows`, `columns`, `brackets` and `mob_matrix` pointing at the original
-**Files:** `phanimlib/mobject/matrix.py:76-92`
-**Problem:** Only `elements` and `ellipses` are remapped. `mob_matrix`, `rows`, `columns`
-and `brackets` still reference the original's VGroups/lists, so accessors on the copy read
-or mutate the original; `_snapshot_finish_shell` has the same gap and keeps live mobjects in
-snapshot shells.
-**Fix:** rebuild every container attribute from the family mapping in both `copy` and
-`_snapshot_finish_shell`.
-**Size:** M. | **Severity:** 5/10.
-
-#### B-31 — Lowered evaluator does not preserve Python/NumPy semantics for `%`, `and`/`or` and min/max
-**Files:** `phanimlib/_engine/expr.py:76-93`; `crates/phanim-expr/src/lib.rs:323-338`, `:377-386`, `:1230-1246`
-**Problem:** The lowerer maps Python operators one-to-one onto Rust operators with different
-semantics. `%` takes the dividend's sign in Rust but the divisor's in Python/NumPy
-(`-1.0 % 3.0` is `-1.0` instead of `2.0`); `and`/`or` return `0.0`/`1.0` instead of the
-operand (`2.0 and 5.0` is `1.0` instead of `5.0`); and `minimum`/`maximum` map to
-`f64::min`/`max`, which do not propagate NaN like NumPy. A lowered field silently computes
-different values than the Python function it came from.
-**Fix:** implement floored modulo, operand-returning `and`/`or` (or restrict `BoolOp`
-lowering), and NaN-propagating min/max in the evaluator.
-**Size:** M. | **Severity:** 5/10.
-
 #### B-38 — Tree cycles cause unbounded recursion and a process abort in `family`
 **Files:** `crates/phanim-core/src/storage.rs:429-447`, `:624-645`; `phanimlib/_engine/storage.py:449-457`
 **Problem:** Link functions accept `parent == child` and never check cycles, while `family`

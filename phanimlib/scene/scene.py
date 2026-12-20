@@ -1442,6 +1442,9 @@ class SceneState():
             # snapshot's arrays and textures into the live mobject, so making
             # another full recursive copy here only doubles the work on every
             # playback frame and seek.
+            # Order first, so trimming pairs each live child with the snapshot
+            # child it came from rather than with whatever sits in that slot.
+            mob._adopt_submobject_order(mob_copy)
             _trim_submobjects_to_match(mob, mob_copy)
             mob.become(mob_copy, match_updaters=True)
             restored.append(mob)

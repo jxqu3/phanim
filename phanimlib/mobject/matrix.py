@@ -75,6 +75,20 @@ class Matrix(VMobject):
 
     def _snapshot_finish_shell(self, shell, mapping):
         super()._snapshot_finish_shell(shell, mapping)
+        # Plain lists of shell mobjects: a shell holds no live mobjects, and
+        # building real VGroups would link them into a tree of their own.
+        shell.mob_matrix = [
+            [mapping.get(id(mob), mob) for mob in row] for row in self.mob_matrix
+        ]
+        shell.rows = [
+            [mapping.get(id(mob), mob) for mob in row] for row in self.rows
+        ]
+        shell.columns = [
+            [mapping.get(id(mob), mob) for mob in column] for column in self.columns
+        ]
+        shell.brackets = [
+            [mapping.get(id(mob), mob) for mob in bracket] for bracket in self.brackets
+        ]
         for attr in ["elements", "ellipses"]:
             setattr(shell, attr, [
                 mapping.get(id(mob), mob) for mob in getattr(self, attr)
@@ -82,13 +96,32 @@ class Matrix(VMobject):
 
     def copy(self, deep: bool = False):
         result = super().copy(deep)
+        if deep:
+            # A deep copy already remapped every container through deepcopy's memo
+            return result
         self_family = self.get_family()
         copy_family = result.get_family()
-        for attr in ["elements", "ellipses"]:
-            setattr(result, attr, [
-                copy_family[self_family.index(mob)]
-                for mob in getattr(self, attr)
-            ])
+        mapping = {
+            id(mob): copied for mob, copied in zip(self_family, copy_family)
+        }
+
+        result.mob_matrix = [
+            [mapping[id(mob)] for mob in row] for row in self.mob_matrix
+        ]
+        # Rebuilt as groups, not plain lists, so the copy keeps the same API
+        result.rows = VGroup(*(
+            VGroup(*(mapping[id(mob)] for mob in row)) for row in self.rows
+        ))
+        result.columns = VGroup(*(
+            VGroup(*(mapping[id(mob)] for mob in column))
+            for column in self.columns
+        ))
+        result.brackets = VGroup(*(
+            VGroup(*(mapping[id(mob)] for mob in bracket))
+            for bracket in self.brackets
+        ))
+        result.elements = [mapping[id(mob)] for mob in self.elements]
+        result.ellipses = [mapping[id(mob)] for mob in self.ellipses]
         return result
 
     def create_mobject_matrix(
