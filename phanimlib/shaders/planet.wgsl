@@ -225,17 +225,25 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
 
     if (mob.pbr_params.w > 0.5) {
         let water = (1.0 - land_mask) * (1.0 - cloud);
-        let roughness = mix(0.85, 0.08, water);
-        let f0 = pbr_f0(albedo, 0.0, 0.5);
-        var lit = pbr_lighting(albedo, 0.0, roughness, 0.5, in.point, normal);
+        let metallic = mob.pbr_params.x;
+        let specular = mob.pbr_params.z;
+        // The material's roughness is the land value; open water is smoother.
+        let roughness = clamp(
+            mob.pbr_params.y * mix(1.0, 0.1, water), PBR_MIN_ROUGHNESS, 1.0,
+        );
+        let f0 = pbr_f0(albedo, metallic, specular);
+        var lit = pbr_lighting(
+            albedo, metallic, roughness, specular, in.point, normal,
+        );
         lit += pbr_directional_light(
-            albedo, 0.0, roughness, f0, normal, view_dir,
+            albedo, metallic, roughness, f0, normal, view_dir,
             normalize(mob.sun_direction), vec3f(1.0, 0.96, 0.88) * 1.15,
         );
         // The sun's specular glint already comes from pbr_directional_light;
         // adding the legacy specular term too would double it.
         let emission = mob.atmosphere_color * rim * max(mob.atmosphere, 0.0) * atmo_vis
-            + vec3f(1.0, 0.72, 0.35) * cities;
+            + vec3f(1.0, 0.72, 0.35) * cities
+            + mob.pbr_emission.rgb * max(mob.pbr_emission.a, 0.0);
         return pbr_finish(lit, vec4f(emission, 1.0), alpha);
     }
 

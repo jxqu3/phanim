@@ -86,14 +86,14 @@ class PBRGroupTests(unittest.TestCase):
     def test_group_applies_to_3d_members_only(self):
         sphere = small_sphere()
         vector = Circle()
-        PBRGroup(sphere, vector, material=PBRMaterial(metallic=0.7))
+        PBRGroup(sphere, vector, default_material=PBRMaterial(metallic=0.7))
         self.assertEqual(sphere.get_pbr()[0], 0.7)
         self.assertEqual(sphere.get_pbr()[3], 1.0)
         self.assertEqual(vector.get_pbr()[3], 0.0)
 
     def test_group_restores_on_remove(self):
         sphere = small_sphere()
-        group = PBRGroup(material=PBRMaterial(metallic=0.7))
+        group = PBRGroup(default_material=PBRMaterial(metallic=0.7))
         group.add(sphere)
         group.remove(sphere)
         np.testing.assert_allclose(sphere.get_pbr(), [0.0, 0.5, 0.5, 0.0])
@@ -101,13 +101,13 @@ class PBRGroupTests(unittest.TestCase):
     def test_per_object_material_wins(self):
         sphere = small_sphere()
         sphere.set_pbr_material(PBRMaterial(metallic=0.2))
-        PBRGroup(sphere, material=PBRMaterial(metallic=0.9))
+        PBRGroup(sphere, default_material=PBRMaterial(metallic=0.9))
         self.assertEqual(sphere.get_pbr()[0], 0.2)
 
     def test_overlapping_groups_unwind_in_order(self):
         sphere = small_sphere()
-        first = PBRGroup(sphere, material=PBRMaterial(metallic=0.2))
-        second = PBRGroup(material=PBRMaterial(metallic=0.8))
+        first = PBRGroup(sphere, default_material=PBRMaterial(metallic=0.2))
+        second = PBRGroup(default_material=PBRMaterial(metallic=0.8))
         second.add(sphere)
         self.assertEqual(sphere.get_pbr()[0], 0.8)
         second.remove(sphere)
@@ -118,24 +118,24 @@ class PBRGroupTests(unittest.TestCase):
     def test_fixed_in_frame_is_skipped(self):
         sphere = small_sphere()
         sphere.fix_in_frame()
-        PBRGroup(sphere, material=PBRMaterial(metallic=0.9))
+        PBRGroup(sphere, default_material=PBRMaterial(metallic=0.9))
         self.assertEqual(sphere.get_pbr()[3], 0.0)
 
     def test_copy_keeps_material_and_members(self):
-        group = PBRGroup(small_sphere(), material=PBRMaterial(metallic=0.4))
+        group = PBRGroup(small_sphere(), default_material=PBRMaterial(metallic=0.4))
         clone = group.copy()
-        self.assertEqual(clone.material.metallic, 0.4)
+        self.assertEqual(clone.default_material.metallic, 0.4)
         self.assertEqual(clone.submobjects[0].get_pbr()[0], 0.4)
 
     def test_set_material_updates_members(self):
         sphere = small_sphere()
-        group = PBRGroup(sphere, material=PBRMaterial(metallic=0.1))
+        group = PBRGroup(sphere, default_material=PBRMaterial(metallic=0.1))
         group.set_material(PBRMaterial(metallic=0.6))
         self.assertEqual(sphere.get_pbr()[0], 0.6)
 
     def test_clear_override_returns_to_group(self):
         sphere = small_sphere()
-        PBRGroup(sphere, material=PBRMaterial(metallic=0.3))
+        PBRGroup(sphere, default_material=PBRMaterial(metallic=0.3))
         sphere.set_pbr_material(PBRMaterial(metallic=0.9))
         self.assertEqual(sphere.get_pbr()[0], 0.9)
         sphere.clear_pbr_material()
@@ -148,7 +148,7 @@ class PBRGroupTests(unittest.TestCase):
 
     def test_remove_restores_base_color(self):
         sphere = small_sphere().set_color(BLUE)
-        group = PBRGroup(sphere, material=PBRMaterial(base_color=RED))
+        group = PBRGroup(sphere, default_material=PBRMaterial(base_color=RED))
         np.testing.assert_allclose(
             sphere.data["rgba"][0, :3], color_to_rgb(RED), atol=1e-2
         )
@@ -160,8 +160,8 @@ class PBRGroupTests(unittest.TestCase):
 
     def test_nested_groups_restore_previous_base_color(self):
         sphere = small_sphere().set_color(BLUE)
-        outer = PBRGroup(sphere, material=PBRMaterial(metallic=0.2))
-        inner = PBRGroup(material=PBRMaterial(metallic=0.8, base_color=RED))
+        outer = PBRGroup(sphere, default_material=PBRMaterial(metallic=0.2))
+        inner = PBRGroup(default_material=PBRMaterial(metallic=0.8, base_color=RED))
         inner.add(sphere)
         self.assertEqual(sphere.get_pbr()[0], 0.8)
         inner.remove(sphere)
@@ -173,7 +173,7 @@ class PBRGroupTests(unittest.TestCase):
 
     def test_deep_copy_set_material_updates_member(self):
         group = PBRGroup(
-            small_sphere(), material=PBRMaterial(metallic=0.4)
+            small_sphere(), default_material=PBRMaterial(metallic=0.4)
         )
         clone = group.copy(deep=True)
         self.assertEqual(len(clone._bound), 1)
@@ -188,12 +188,70 @@ class PBRGroupTests(unittest.TestCase):
         self.assertFalse(hasattr(live, "_pbr_override"))
         self.assertEqual(live.get_pbr()[3], 0.0)
 
+    def test_clear_override_without_group_restores_legacy(self):
+        sphere = small_sphere().set_color(BLUE)
+        sphere.set_pbr_material(PBRMaterial(metallic=0.9, base_color=RED))
+        sphere.clear_pbr_material()
+        np.testing.assert_allclose(sphere.get_pbr(), [0.0, 0.5, 0.5, 0.0])
+        np.testing.assert_allclose(
+            sphere.data["rgba"][0, :3], color_to_rgb(BLUE), atol=1e-2
+        )
+
+    def test_override_set_before_group_clears_back_to_legacy(self):
+        sphere = small_sphere()
+        sphere.set_pbr_material(PBRMaterial(metallic=0.9))
+        group = PBRGroup(sphere, default_material=PBRMaterial(metallic=0.3))
+        self.assertEqual(sphere.get_pbr()[0], 0.9)
+        sphere.clear_pbr_material()
+        self.assertEqual(sphere.get_pbr()[0], 0.3)
+        group.remove(sphere)
+        self.assertEqual(sphere.get_pbr()[3], 0.0)
+
+    def test_descendant_added_inside_group_is_bound(self):
+        inner = Group()
+        group = PBRGroup(inner, default_material=PBRMaterial(metallic=0.6))
+        sphere = small_sphere()
+        inner.add(sphere)
+        self.assertEqual(sphere.get_pbr()[0], 0.6)
+        inner.remove(sphere)
+        self.assertEqual(sphere.get_pbr()[3], 0.0)
+
+    def test_group_add_many_is_linear_and_binds_all(self):
+        group = PBRGroup(default_material=PBRMaterial(metallic=0.5))
+        spheres = [small_sphere() for _ in range(5)]
+        for sphere in spheres:
+            group.add(sphere)
+        self.assertEqual(len(group._bound), len(spheres))
+        for sphere in spheres:
+            self.assertEqual(sphere.get_pbr()[0], 0.5)
+
+    def test_material_emission_is_copied_and_interpolated(self):
+        source = np.array([1.0, 0.0, 0.0])
+        first = PBRMaterial(metallic=0.0, base_color=BLUE, name="a")
+        material = PBRMaterial(emission=source)
+        source[0] = 0.0
+        self.assertEqual(material.emission[0], 1.0)
+        second = PBRMaterial(metallic=1.0, base_color=RED, name="b")
+        middle = first.interpolate(second, 0.5)
+        self.assertAlmostEqual(middle.metallic, 0.5)
+        np.testing.assert_allclose(
+            middle.base_color,
+            (color_to_rgb(BLUE) + color_to_rgb(RED)) * 0.5,
+        )
+        self.assertEqual(first.interpolate(second, 0.25).name, "a")
+        self.assertEqual(first.interpolate(second, 0.75).name, "b")
+
+    def test_fixed_in_frame_set_pbr_is_skipped(self):
+        sphere = small_sphere().fix_in_frame()
+        sphere.set_pbr(metallic=1.0)
+        self.assertEqual(sphere.get_pbr()[3], 0.0)
+
 
 class PBRSeekScene(Scene):
     def construct(self):
         self.sphere = small_sphere()
         self.group = PBRGroup(
-            self.sphere, material=PBRMaterial(metallic=0.2)
+            self.sphere, default_material=PBRMaterial(metallic=0.2)
         )
         self.add(self.group)
         self.wait(0.5)

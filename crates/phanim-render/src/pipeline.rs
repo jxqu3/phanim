@@ -341,7 +341,14 @@ pub fn build_shadow_pipeline(
             },
         }),
         multisample: MultisampleState::default(),
-        fragment: None,
+        // A depth-only fragment stage, with no color targets, so the shader can
+        // discard clipped fragments. Discard is not available in a vertex shader.
+        fragment: Some(FragmentState {
+            module,
+            entry_point: Some("fs_main"),
+            compilation_options: Default::default(),
+            targets: &[],
+        }),
         multiview_mask: None,
         cache: None,
     })

@@ -373,6 +373,7 @@ class RustEngineRenderer:
                 float(mob.z_index),
                 mob.texture_filter,
                 textures,
+                getattr(mob, "_texture_wrap", "clamp,clamp"),
             ))
             pending_states[uid] = (material_key, data_version, uniform_version)
             info = infos.get(uid)

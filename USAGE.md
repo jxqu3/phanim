@@ -292,26 +292,31 @@ lamp.set_pbr(emission=ORANGE, emission_strength=1.0)
 ```
 
 A `PBRGroup` is a shading scope: every eligible 3D surface inside it uses PBR,
-with the group's material as the default. Per-object materials override it:
+with `default_material` as the fallback. Per-object materials override it
+(imported glTF materials count as per-object materials):
 
 ```python
 gallery = PBRGroup(
     wall, floor, sphere,
-    material=PBRMaterial(metallic=0.0, roughness=0.85),
+    default_material=PBRMaterial(metallic=0.0, roughness=0.85),
 )
 sphere.set_pbr_material(PBRMaterial(metallic=1.0, roughness=0.15))
 self.add(gallery)
 ```
 
 `PBRMaterial` takes `metallic`, `roughness`, `specular`, `emission`,
-`emission_strength` and `base_color`. A material applies its values when it is
-passed to `PBRGroup` or `set_pbr_material`; if you change a field afterwards,
-call `group.set_material(...)` or `set_pbr_material(...)` again. Removing a
+`emission_strength` and `base_color`. The group stores it as
+`group.default_material`. A material applies its values when it is passed to
+`PBRGroup` or `set_pbr_material`; if you change a field afterwards, call
+`group.set_material(...)` to set a new `default_material`, or
+`set_pbr_material(...)` again. Removing a
 member from a group restores its uniforms and its color. `PBRGroup(..., ray_tracing="auto")`
 accepts `"auto"`, `"on"` or `"off"` and records the ray-tracing preference for
 the later ray-traced phases. `clear_pbr_material()` drops a per-object
-override and returns the member to the group default. Nested or overlapping
-groups form a stack, with the most recently applied group winning.
+override and returns the member to the group default, or to the legacy path if
+there is no group. Nested or overlapping groups form a stack, with the most
+recently applied group winning. `set_pbr` applies to the mobject and its family
+but skips fixed-in-frame mobjects, which stay on the legacy path.
 
 PBR applies to 3D surfaces (`Surface` and subclasses such as `Sphere`, `Cube`
 faces, `ImplicitSurface`, `Planet` and `Star`). 2D vector mobjects, text,
@@ -324,6 +329,46 @@ change. The path uses the scene's key/fill/rim lights from
 uv run phanim example_scenes.py PBRGallery
 ```
 
+## glTF / GLB models
+
+Load a glTF 2.0 `.gltf` or `.glb` model through `GLTFModel` or `ThreeDModel`.
+`ThreeDModel` picks the glTF loader from the file suffix, so existing OBJ code
+keeps working:
+
+```python
+model = GLTFModel("robot.glb", height=3)
+self.add(model)
+```
+
+Each triangle primitive becomes a `TriangleMeshSurface` child shaded with the
+PBR path. Nodes inherit their parents' transforms, glTF's Y-up frame is rotated
+into Phanim's Z-up frame, then `height` and centering are applied like
+`ThreeDModel` (pass `height=None` to keep the file's scale). Material factors map
+to `pbr_params`/`pbr_emission` and the per-vertex `rgba` base color factor;
+`double_sided` controls back-face drawing, `MASK` alpha cutoffs discard, and
+base color, metallic-roughness, normal, emissive and occlusion textures are
+supported. Missing textures use cached neutral one-pixel images. Embedded
+images are written to `<cache>/gltf_images/` and validated with PIL; external
+URIs resolve relative to the model file. `material_override=PBRMaterial(...)`
+forces one material over every primitive.
+
+The model is a `Group`, so it can be copied, animated, snapshotted in the
+timeline, and placed in a `PBRGroup` like any other surface. A `PBRGroup` is
+only a shading scope for glTF surfaces: they keep their imported metallic,
+roughness, base color, and emission, so wrapping the model does not flatten
+its material. Use `material_override=PBRMaterial(...)` on `GLTFModel` or
+`surface.set_pbr_material(...)` to replace the imported material. Parsed files
+are cached by path and modification time and cleared on hot reload.
+
+Texture wrap modes (`REPEAT`, `MIRRORED_REPEAT`, `CLAMP_TO_EDGE`) are applied
+per material; all five slots share one sampler, so a material that mixes wrap
+modes uses its first used texture's wrap and logs a warning. glTF sampler
+min/magnification filters are not read; Phanim's linear filtering is used.
+Limitations in this version: `BLEND` alpha is drawn opaque, normal mapping
+derives its tangent frame from screen-space derivatives rather than stored
+glTF tangents, and animation, skinning, morph targets and Draco compression
+are not supported.
+
 ## Shadows
 
 PBR surfaces can receive raster shadows from the key light. Shadows are off by
@@ -335,11 +380,14 @@ self.camera.enable_shadows(resolution=2048, softness=1.0)
 ```
 
 `enable_shadows` takes `enabled`, `resolution` (square shadow map size, default
-2048) and `softness` (widens the 3x3 PCF filter, default 1.0).
-`enable_shadows(False)` turns shadows off again. Every opaque 3D surface casts a
-shadow, including surfaces outside a `PBRGroup`; vectors, text, images and
-videos do not cast shadows. PBR shading applies the shadow to the key light
-only; fill and rim stay unshadowed.
+2048, capped to the GPU texture limit) and `softness` (default 1.0; 0 gives one
+tap, 1 gives a 3x3 PCF kernel with one-texel spacing, and each further step
+adds a ring of taps up to 9x9). `enable_shadows(False)` turns shadows off again.
+Every opaque, depth-tested 3D surface casts a shadow, including surfaces
+outside a `PBRGroup`; clipped surfaces, vectors, text, images and videos do not
+cast shadows. PBR shading applies the shadow to the key light only; fill and
+rim stay unshadowed. Timeline snapshots save and restore the camera shadow
+settings and the key light's shadow fields.
 
 The key `Light` shapes its shadow map: `shadow=True` (default) lets it cast,
 `shadow=False` keeps it lit but unshadowed, `shadow_angle` is the cone

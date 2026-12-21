@@ -42,7 +42,7 @@ def get_full_three_d_model_path(model_file_name: str) -> str:
     return find_file(
         model_file_name,
         directories=[get_three_d_model_dir()],
-        extensions=[".obj", ""],
+        extensions=[".obj", ".gltf", ".glb", ""],
     )
 
 

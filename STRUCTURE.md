@@ -58,7 +58,7 @@ surfaces inside `construct()` can briefly delay preview generation.
 | `Cargo.toml` | Rust workspace manifest with shared package settings and lints. |
 | `Cargo.lock` | Exact Rust dependency versions. Commit it. |
 | `rust-toolchain.toml` | Pinned Rust toolchain (1.97.1) with rustfmt and clippy. |
-| `crates/` | Rust crates: `phanim-core` (`math`, `bezier`, `color`, `geometry`, `layout`, `snapshot`, `storage`, `error` plus rayon-parallel field-line solvers with reusable scan workspace and marching cubes), `phanim-expr` (expression IR evaluator with a flat-bytecode fast vector-field path), `phanim-import` (Typst/LaTeX compilation and SVG parsing), `phanim-render` (wgpu renderer, materials, shared buffers, surfaces, targets, post-processing, cached readback staging and generation-tracked texture signatures), `phanim-window` (winit window host, pure position/input/model logic, wgpu present pass with a cached frame bind group, and the egui `InteractiveOverlay` transport/FPS/debug HUD), and `phanim-python` (PyO3 bindings for `phanimlib._phanim`, including `storage.rs`, with shared error/panic/NumPy bridge helpers in `bridge.rs`). |
+| `crates/` | Rust crates: `phanim-core` (`math`, `bezier`, `color`, `geometry`, `layout`, `snapshot`, `storage`, `error` plus rayon-parallel field-line solvers with reusable scan workspace and marching cubes), `phanim-expr` (expression IR evaluator with a flat-bytecode fast vector-field path), `phanim-import` (Typst/LaTeX compilation, SVG parsing, and glTF/GLB geometry/material/image parsing), `phanim-render` (wgpu renderer, materials, shared buffers, surfaces, targets, post-processing, cached readback staging and generation-tracked texture signatures), `phanim-window` (winit window host, pure position/input/model logic, wgpu present pass with a cached frame bind group, and the egui `InteractiveOverlay` transport/FPS/debug HUD), and `phanim-python` (PyO3 bindings for `phanimlib._phanim`, including `storage.rs`, with shared error/panic/NumPy bridge helpers in `bridge.rs`). |
 | `benchmarks/` | Benchmark scripts, the pre-rewrite `baseline_python.json`, and `final_rust.json` results for the Rust engine. |
 | `LICENSE.md` | Project license. |
 | `logo/` | Logo-generation script and logo images used by project materials. |
@@ -87,6 +87,7 @@ surfaces inside `construct()` can briefly delay preview generation.
 | `phanimlib/_engine/field_lines.py` | Configures `FieldLinesState`, converts Rust trace arrays back to NumPy paths and magnitudes, and runs the fused compiled bidirectional trace. |
 | `phanimlib/_engine/geometry.py` | Wrappers for the Rust vectorized geometry kernels (affine transforms, bounds, f32 blending, interpolation, corner handles and path containment), with `None` fallback to Python. |
 | `phanimlib/_engine/import_engine.py` | Wrappers for the Rust Typst/LaTeX/SVG import pipeline: compiled documents/SVGs, structured shape records, raw path cache, SVG simplification and TeX template parsing. |
+| `phanimlib/_engine/import_gltf.py` | Wrappers for the Rust glTF/GLB parser, its scene cache and hot-reload cache clear. |
 | `phanimlib/_engine/layout.py` | Builds structured-array layout descriptors from NumPy dtypes and generates WGSL data-layout constants and uniform-block members through `LayoutSpec` when Rust is enabled. |
 | `phanimlib/_engine/snapshot.py` | Phase 4 timeline snapshots: captures `data`/`uniforms` buffers into the Rust snapshot store, builds compact metadata shells with read-only `SnapshotArray` views, and restores blobs directly into live mobject arrays. |
 | `phanimlib/_engine/storage.py` | Phase 6 bridge to `MobjectStore`: NumPy views over Rust-owned `data`/`uniforms` buffers with buffer owners, handle registry, and list-compatible tree proxies that hold the strong child/parent references inside the Python mobject graph. |
@@ -146,7 +147,8 @@ that animations and updaters can change.
 | `mobject/types/point_cloud_mobject.py` | Point-cloud base objects. |
 | `mobject/types/dot_cloud.py` | Efficient dot clouds and glow-dot variants. |
 | `mobject/types/image_mobject.py` | Raster images and `Skybox`, including image/skybox texture data. |
-| `mobject/types/surface.py` | 3D surfaces, textured geometry, and imported 3D model wrappers. |
+| `mobject/types/surface.py` | 3D surfaces, textured geometry, and imported 3D model wrappers (`ThreeDModel` dispatches `.gltf`/`.glb` to `GLTFModel`). |
+| `mobject/types/three_d_model.py` | `GLTFModel` and `TriangleMeshSurface`: glTF/GLB triangle-list PBR surfaces, node transforms, Y-up to Z-up conversion, material mapping, texture cache files and neutral defaults. |
 | `mobject/types/video_mobject.py` | Video decoding, frame access, video mobjects, and sprites. |
 | `mobject/types/__init__.py` | Package marker. |
 | `mobject/__init__.py` | Renderer re-exports (`Gpu` and `Renderer`); despite the path, it is not the top-level mobject API. |
@@ -209,6 +211,7 @@ with the Python-side bind groups.
 | `shaders/planet.wgsl` | Procedural planet surface, clouds, lighting, and atmosphere. |
 | `shaders/star.wgsl` | Procedural star surface with blackbody color, granulation, sunspots, and glow. |
 | `shaders/textured_surface.wgsl` | Textured 3D surfaces. |
+| `shaders/gltf_surface.wgsl` | glTF/GLB triangle meshes with metallic-roughness PBR and five texture slots. |
 | `shaders/video.wgsl` | Video/image frame rendering. |
 | `shaders/image.wgsl` | Image texture rendering. |
 | `shaders/true_dot.wgsl` | Point/dot rendering. |
@@ -289,6 +292,7 @@ with the Python-side bind groups.
 | `tests/test_typst.py` | Typst import, color, cache, height, and SVG importer parity checks. |
 | `tests/test_geometry_rust.py` | Differential checks for Rust transforms, bounds, corner paths, interpolation and colored-pencil hatching. |
 | `tests/test_import_rust.py` | Differential checks for Rust Typst, LaTeX, Text and SVG import: points, styles, transforms, cache and errors. |
+| `tests/test_gltf.py` | glTF/GLB parser, geometry, hierarchy, Y-up conversion, material mapping, textures, copy/become/snapshot and GPU render; fixtures in `tests/fixtures/gltf_triangle.gltf` and `gltf_cube.glb` are made by `tests/tools/make_gltf_fixtures.py`. |
 | `tests/test_timeline_rust.py` | Phase 4 timeline snapshot tests: record/seek consistency, branch recording, slides, effect state, custom subclasses, snapshot dedupe and memory payload. |
 | `tests/test_window_rust.py` | Phase 5 pure window tests: window model lifecycle and resize guard, position-string/workarea math, monitor clamping, key translation, surface format choice. |
 | `tests/test_style_postprocess_animation.py` | Live style parameter updates, effect setters, and timeline restoration of style and effect parameters. |

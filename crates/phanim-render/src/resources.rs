@@ -129,8 +129,29 @@ impl ResourceStore {
         self.textures.clear();
     }
 
-    pub fn sampler(&mut self, device: &Device, filter: &str) -> Result<Sampler, String> {
-        if let Some(sampler) = self.samplers.get(filter) {
+    pub fn sampler_key(filter: &str, wrap: &str) -> String {
+        format!("{filter}|{wrap}")
+    }
+
+    fn address_mode(mode: &str) -> Result<AddressMode, String> {
+        match mode {
+            "clamp" => Ok(AddressMode::ClampToEdge),
+            "repeat" => Ok(AddressMode::Repeat),
+            "mirror" => Ok(AddressMode::MirrorRepeat),
+            other => Err(format!(
+                "No such texture wrap mode {other:?}, expected 'clamp', 'repeat' or 'mirror'"
+            )),
+        }
+    }
+
+    pub fn sampler(
+        &mut self,
+        device: &Device,
+        filter: &str,
+        wrap: &str,
+    ) -> Result<Sampler, String> {
+        let key = Self::sampler_key(filter, wrap);
+        if let Some(sampler) = self.samplers.get(&key) {
             return Ok(sampler.clone());
         }
         let mode = match filter {
@@ -142,10 +163,13 @@ impl ResourceStore {
                 ));
             }
         };
+        let (wrap_u, wrap_v) = wrap.split_once(',').unwrap_or((wrap, wrap));
+        let address_u = Self::address_mode(wrap_u.trim())?;
+        let address_v = Self::address_mode(wrap_v.trim())?;
         let sampler = device.create_sampler(&SamplerDescriptor {
             label: Some("phanim sampler"),
-            address_mode_u: AddressMode::ClampToEdge,
-            address_mode_v: AddressMode::ClampToEdge,
+            address_mode_u: address_u,
+            address_mode_v: address_v,
             address_mode_w: AddressMode::ClampToEdge,
             mag_filter: mode,
             min_filter: mode,
@@ -156,7 +180,7 @@ impl ResourceStore {
             anisotropy_clamp: 1,
             border_color: None,
         });
-        self.samplers.insert(filter.to_string(), sampler.clone());
+        self.samplers.insert(key, sampler.clone());
         Ok(sampler)
     }
 

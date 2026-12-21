@@ -14,10 +14,10 @@ use crate::implicit::{
     implicit_mesh_field, implicit_mesh_key, implicit_mesh_only, implicit_sample_compiled,
 };
 use crate::import::{
-    import_clear_raw_path_cache, import_latex_to_svg, import_raw_path_cache_size,
-    import_raw_path_points, import_simplify_typst_svg, import_svg_content_height,
-    import_svg_records, import_tex_template, import_typst_clear_cache, import_typst_document,
-    import_typst_records, import_typst_svg,
+    import_clear_gltf_cache, import_clear_raw_path_cache, import_gltf, import_gltf_cache_size,
+    import_latex_to_svg, import_raw_path_cache_size, import_raw_path_points,
+    import_simplify_typst_svg, import_svg_content_height, import_svg_records, import_tex_template,
+    import_typst_clear_cache, import_typst_document, import_typst_records, import_typst_svg,
 };
 use crate::layout::{layout_codes, layout_validate};
 use crate::renderer::{RustRenderer, frame_uniform_size, texture_kinds};
@@ -116,6 +116,9 @@ fn _phanim(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(import_simplify_typst_svg, m)?)?;
     m.add_function(wrap_pyfunction!(import_tex_template, m)?)?;
     m.add_function(wrap_pyfunction!(import_latex_to_svg, m)?)?;
+    m.add_function(wrap_pyfunction!(import_gltf, m)?)?;
+    m.add_function(wrap_pyfunction!(import_clear_gltf_cache, m)?)?;
+    m.add_function(wrap_pyfunction!(import_gltf_cache_size, m)?)?;
     m.add_function(wrap_pyfunction!(snapshot_create, m)?)?;
     m.add_function(wrap_pyfunction!(snapshot_release, m)?)?;
     m.add_function(wrap_pyfunction!(snapshot_blob_equals, m)?)?;

@@ -90,7 +90,19 @@ the code it cites. IDs continue the historical numbering (B-19+, P-17+, S-15+).
 
 ### 7.1 Correctness bugs
 
-None open.
+#### B-32 — Back-face normal flip on `TexturedSurface` changes the legacy path
+**File:** `phanimlib/shaders/textured_surface.wgsl` (`fs_main`)
+**Problem:** `textured_surface.wgsl` flips the normal with
+`@builtin(front_facing)` for every `TexturedSurface`, including the legacy
+(non-PBR) path: `facing_light` for the two-texture blend and `finalize_color`
+both use the flipped normal. Every existing `TexturedSurface` seen from behind
+therefore changes appearance, which conflicts with the plan rule that only
+opt-in changes may alter the default look. This was added on purpose to stop
+shadows showing through walls, so decide whether to keep it or gate the flip
+behind `mob.pbr_params.w > 0.5`.
+**Fix:** Decide whether the flip stays for all surfaces; if not, apply the flip
+only in the PBR branch and use the original normal for legacy lighting.
+**Size:** S. | **Severity:** 4/10.
 
 ### 7.2 Performance bottlenecks
 
@@ -100,4 +112,26 @@ None open.
 
 None open.
 
+### 7.4 glTF limitations (phase 4)
 
+- Each draw has one sampler shared by all its textures, so a glTF material
+  whose texture slots use different wrap modes cannot match every slot: the
+  first used texture's wrap applies and a warning is logged. glTF sampler
+  magFilter/minFilter are ignored in favor of the mobject's `texture_filter`.
+  **Fix:** add per-texture sampler bindings if models with mixed samplers need
+  exact handling.
+- `alphaMode: BLEND` is drawn opaque with a warning; sorted transparency for
+  glTF surfaces is deferred. **Fix:** route BLEND materials through the sorted
+  transparent path once it exists.
+- Normal mapping always derives its tangent frame from screen-space
+  derivatives; glTF `TANGENT` accessors are parsed and returned by Rust but
+  not stored in the mobject data. **Fix:** add a tangent field when stored
+  tangents are needed for mirror/degenerate UVs.
+- glTF animation, skinning, morph targets, Draco/KTX2 compression and
+  non-triangle primitive modes are unsupported; non-triangle primitives are
+  skipped with a warning.
+
+
+## Other known issues with unknown causes:
+- Sometimes scenes randomly freeze permanently. It's not always reproducible: often rerrunning phanim fixes it.
+This shouldn't happen anyways, though.

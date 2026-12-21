@@ -1,6 +1,6 @@
 # Plan: PBR materials, optional ray tracing, glTF import and spectral optics
 
-Status: **approved. Phases 0-3 complete (2026-12-20); Phase 4 not started.**
+Status: **approved. Phases 0-4 complete (2026-12-21); Phase 5 not started.**
 The previous contents of `PLAN.md` were removed on request; this document
 replaces them.
 
@@ -368,7 +368,7 @@ semantics.
 **Work:**
 
 1. `PBRMaterial` value object (copy, interpolate, equality, repr).
-2. `PBRGroup(Group)` with `material=None`, `ray_tracing="auto"`; `add`,
+2. `PBRGroup(Group)` with `default_material=None`, `ray_tracing="auto"`; `add`,
    `remove`, `insert_submobject`, `replace_submobject`, `clear`,
    `set_submobjects` maintain the member binding stack.
 3. `Mobject.set_pbr_material(material)`, `get_pbr_material()`, and a group
@@ -578,6 +578,19 @@ heavy, STL has no materials or hierarchy.
 **Gate:** a real exported `.glb` loads in `PBRGallery`, renders with correct
 orientation and scale, and shows distinct metallic/rough textures on non-RT
 hardware.
+
+**Status (2026-12-21):** complete. `phanim-import/src/gltf.rs` (the `gltf`
+crate, cache by canonical path + length + mtime, clear on hot reload) and
+`_phanim.import_gltf` parse `.gltf`/`.glb` geometry, node hierarchy, materials,
+textures and encoded images. `phanimlib/mobject/types/three_d_model.py` adds
+`TriangleMeshSurface` and `GLTFModel`; `ThreeDModel` dispatches by suffix.
+`gltf_surface.wgsl` maps glTF metallic-roughness to the PBR path with base
+color, metallic-roughness, normal, emissive and occlusion textures (five fixed
+slots, neutral one-pixel defaults), derivative-based tangent frame, single-sided
+discard and MASK alpha cutoff. `tests/test_gltf.py` covers parser, geometry,
+Y-up conversion, materials, texture cache, copy/become/snapshot and GPU render.
+Known follow-ups are recorded in `BUGS.md` (wrap modes, BLEND alpha, stored
+tangents, skinning/animation).
 
 ---
 

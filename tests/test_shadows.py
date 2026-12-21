@@ -11,6 +11,7 @@ if str(TESTS) not in sys.path:
 import parity
 
 from phanimlib import Camera, Light, Sphere, Square3D, WHITE
+from phanimlib.scene.scene import Scene
 from phanimlib import _phanim
 from phanimlib.camera.camera import FRAME_DTYPE
 from phanimlib.renderer.lighting import shadow_view_projection
@@ -103,6 +104,41 @@ class CameraShadowTests(unittest.TestCase):
 
     def test_frame_uniform_size_matches_the_rust_const(self):
         self.assertEqual(FRAME_DTYPE.itemsize, _phanim.frame_uniform_size())
+
+    def test_close_light_does_not_clip_a_near_surface(self):
+        matrix = shadow_view_projection(
+            [0.0, 0.0, 0.0], [0.0, 0.0, -1.0], 60.0, 100.0,
+        )
+        clip = matrix @ np.array([0.0, 0.0, -0.05, 1.0])
+        depth = clip[2] / clip[3]
+        self.assertGreater(depth, 0.0)
+        self.assertLess(depth, 1.0)
+
+
+class ShadowSeekScene(Scene):
+    def construct(self):
+        self.camera.enable_shadows(True, resolution=256, softness=0.0)
+        self.wait(0.5)
+        self.camera.enable_shadows(False)
+        self.wait(0.5)
+
+
+class ShadowTimelineTests(unittest.TestCase):
+    def test_timeline_seek_restores_shadow_settings(self):
+        scene = ShadowSeekScene(
+            camera_config={"fps": 10},
+            file_writer_config={"write_to_movie": False, "quiet": True},
+        )
+        scene.setup()
+        scene.timeline.begin_recording()
+        scene.construct()
+        scene.timeline.finish_recording()
+        scene.seek(0.25)
+        self.assertTrue(scene.camera.shadows_enabled)
+        self.assertEqual(scene.camera.shadow_resolution, 256)
+        self.assertAlmostEqual(scene.camera.shadow_softness, 0.0)
+        scene.seek(0.75)
+        self.assertFalse(scene.camera.shadows_enabled)
 
 
 def _shadow_scene(shadows, key_shadow=True, from_below=False):

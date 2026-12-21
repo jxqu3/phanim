@@ -110,7 +110,10 @@ def shadow_view_projection(
     up = np.cross(right, forward)
 
     far = float(distance)
-    near = max(1e-4, min(0.1, far * 0.05))
+    # A small near plane relative to the far plane, so a light close to a
+    # surface does not clip that surface out of the shadow map. The map is
+    # float32 depth, so the precision is still enough.
+    near = max(1e-5, far * 1e-4)
     focal = 1.0 / np.tan(np.radians(angle_degrees))
     matrix = np.zeros((4, 4), dtype=float)
     matrix[0, :3] = focal * right

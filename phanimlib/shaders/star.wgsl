@@ -222,9 +222,15 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     rgb += base * rim * 1.1;
 
     if (mob.pbr_params.w > 0.5) {
-        // A star is an emitter: the procedural surface is the emission term,
-        // not a metal or a dielectric.
-        return pbr_finish(vec3f(0.0), vec4f(rgb, 1.0), alpha);
+        // A star stays emission-dominated: the procedural surface is the
+        // emission term, while the material fields add the scene lights on
+        // top and pbr_emission adds extra emission.
+        let lit = pbr_lighting(
+            base, mob.pbr_params.x, mob.pbr_params.y, mob.pbr_params.z,
+            in.point, normal,
+        );
+        let emission = rgb + mob.pbr_emission.rgb * max(mob.pbr_emission.a, 0.0);
+        return pbr_finish(lit, vec4f(emission, 1.0), alpha);
     }
 
     return vec4f(clamp(rgb, vec3f(0.0), vec3f(1.0)), alpha);

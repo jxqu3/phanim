@@ -60,6 +60,7 @@ pub struct DrawInput<'a> {
     pub sort_to_camera: bool,
     pub z_index: f64,
     pub texture_filter: &'a str,
+    pub texture_wrap: &'a str,
     pub textures: Vec<TextureInput<'a>>,
 }
 
@@ -262,6 +263,7 @@ pub struct Renderer {
     _shadow_texture: Texture,
     shadow_view: TextureView,
     shadow_size: u32,
+    shadow_batches: Vec<ShadowDraw>,
     mobject_layout: BindGroupLayout,
     shared_resource_layout: BindGroupLayout,
     caches: ShaderCaches,
@@ -440,6 +442,7 @@ impl Renderer {
             _shadow_texture: shadow_texture,
             shadow_view,
             shadow_size: 1,
+            shadow_batches: Vec::new(),
             mobject_layout,
             shared_resource_layout,
             caches: ShaderCaches::new(),
@@ -525,7 +528,13 @@ impl Renderer {
     }
 
     fn ensure_shadow_target(&mut self, shadows: bool, resolution: u32) -> Result<(), String> {
-        let desired = if shadows { resolution.max(1) } else { 1 };
+        // Never ask the device for a texture larger than it supports.
+        let limit = self.device.limits().max_texture_dimension_2d;
+        let desired = if shadows {
+            resolution.clamp(1, limit)
+        } else {
+            1
+        };
         if desired == self.shadow_size {
             return Ok(());
         }
@@ -773,7 +782,8 @@ impl Renderer {
                 versions.push(entry.version);
                 active_texture_keys.insert(texture.key.to_string());
             }
-            self.resources.sampler(&self.device, input.texture_filter)?;
+            self.resources
+                .sampler(&self.device, input.texture_filter, input.texture_wrap)?;
             let state = self.draws.get_mut(&input.id).unwrap();
             state.texture_keys = keys;
             state.texture_versions = versions;
@@ -942,8 +952,9 @@ impl Renderer {
                 .get(&BufferKey::Data(data_size))
                 .ok_or_else(|| "data buffer missing for textured material".to_string())?;
             let signature = format!(
-                "{}|{}|{}|{}",
+                "{}|{}|{}|{}|{}",
                 input.texture_filter,
+                input.texture_wrap,
                 keys.join(","),
                 versions
                     .iter()
@@ -965,10 +976,11 @@ impl Renderer {
                 .buffer
                 .as_ref()
                 .ok_or_else(|| "data buffer not allocated".to_string())?;
+            let sampler_key = ResourceStore::sampler_key(input.texture_filter, input.texture_wrap);
             let sampler = self
                 .resources
                 .samplers
-                .get(input.texture_filter)
+                .get(&sampler_key)
                 .ok_or_else(|| "sampler missing".to_string())?;
             let mut entries = vec![BindGroupEntry {
                 binding: 0,
@@ -1032,11 +1044,13 @@ impl Renderer {
         if batches.is_none() && self.bundling.bundle.is_none() {
             batches = Some(self.build_draw_batches()?);
         }
-        let shadow_batches = if frame.shadows {
-            self.build_shadow_batches(frame, &order)
-        } else {
-            Vec::new()
-        };
+        // Reuse the buffer between frames so a shadowed scene does not allocate
+        // a new draw list per frame.
+        let mut shadow_batches = std::mem::take(&mut self.shadow_batches);
+        shadow_batches.clear();
+        if frame.shadows {
+            self.build_shadow_batches(frame, &order, &mut shadow_batches);
+        }
 
         let background = frame.background;
         let mut encoder = self
@@ -1044,7 +1058,7 @@ impl Renderer {
             .create_command_encoder(&CommandEncoderDescriptor {
                 label: Some("phanim frame"),
             });
-        if frame.shadows {
+        if frame.shadows && !shadow_batches.is_empty() {
             let shadow_depth = RenderPassDepthStencilAttachment {
                 view: &self.shadow_view,
                 depth_ops: Some(Operations {
@@ -1069,6 +1083,7 @@ impl Renderer {
                 pass.draw(0..draw.vertices, 0..1);
             }
         }
+        self.shadow_batches = shadow_batches;
         {
             let attachments = [Some(RenderPassColorAttachment {
                 view: self.targets.drawn_view(),
@@ -1421,12 +1436,20 @@ impl Renderer {
         Ok(batches)
     }
 
-    /// Draw list for the key light's depth-only shadow pass: every opaque,
-    /// non-fixed-in-frame surface, with no sorting (depth order does not matter).
-    fn build_shadow_batches(&self, frame: &FrameInput, order: &[usize]) -> Vec<ShadowDraw> {
-        let mut shadow_draws = Vec::new();
+    /// Fill the key light's depth-only shadow pass draw list: every opaque,
+    /// depth-tested, non-fixed-in-frame surface, with no sorting (depth order
+    /// does not matter).
+    fn build_shadow_batches(
+        &self,
+        frame: &FrameInput,
+        order: &[usize],
+        shadow_draws: &mut Vec<ShadowDraw>,
+    ) {
         for &index in order {
             let input = &frame.draws[index];
+            if !input.depth_test {
+                continue;
+            }
             let Some(material) = self.materials.get(input.material_key) else {
                 continue;
             };
@@ -1447,10 +1470,13 @@ impl Renderer {
             if records == 0 || !material.is_opaque(&state.data, record_size) {
                 continue;
             }
-            if state.uniforms.len() >= 4 {
-                let fixed = f32::from_le_bytes(state.uniforms[0..4].try_into().unwrap());
-                if fixed > 0.5 {
-                    continue;
+            if let Some(field) = material.uniform_layout.field("is_fixed_in_frame") {
+                let at = field.offset;
+                if at + 4 <= state.uniforms.len() {
+                    let fixed = f32::from_le_bytes(state.uniforms[at..at + 4].try_into().unwrap());
+                    if fixed > 0.5 {
+                        continue;
+                    }
                 }
             }
             let uniform_size = material.desc.uniform_size;
@@ -1482,7 +1508,6 @@ impl Renderer {
                 vertices: material.desc.vertex_count(records as u32),
             });
         }
-        shadow_draws
     }
 
     fn record_bundle(&self, batches: &[DrawBatch]) -> RenderBundle {

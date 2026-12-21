@@ -556,7 +556,21 @@ class TexturedGeometry(TexturedSurface):
 
 
 class ThreeDModel(Group):
-    def __init__(self, obj_file: str, height=3):
+    def __new__(cls, obj_file: str, height=3, material_override=None, **kwargs):
+        if cls is ThreeDModel:
+            try:
+                resolved = get_full_three_d_model_path(obj_file)
+            except IOError:
+                resolved = str(obj_file)
+            if str(resolved).lower().endswith((".gltf", ".glb")):
+                from phanimlib.mobject.types.three_d_model import GLTFModel
+
+                return GLTFModel(
+                    resolved, height=height, material_override=material_override, **kwargs
+                )
+        return super().__new__(cls)
+
+    def __init__(self, obj_file: str, height=3, material_override=None):
         # Imported here rather than with the module, trimesh taking most of a second to load
         # and only models read from a file needing it
         import trimesh

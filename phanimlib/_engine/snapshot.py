@@ -431,6 +431,7 @@ def init_state(
         if effect_state is not None:
             effect_states.append((effect, effect_state))
     state.effect_states = tuple(effect_states)
+    state.shadow_state = scene.camera._timeline_shadow_state()
 
     if reference_state is not None:
         last_roots = reference_state.mobjects_to_copies

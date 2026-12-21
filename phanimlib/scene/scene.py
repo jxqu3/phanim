@@ -437,6 +437,8 @@ class Scene(object):
         # the old shapes alive unless it is dropped with the other caches.
         from phanimlib.mobject.svg.svg_mobject import clear_svg_caches
         clear_svg_caches()
+        from phanimlib._engine import import_gltf
+        import_gltf.clear_gltf_cache()
         # The device outlives the scene, so an image or a video is read from its file again
         # rather than drawn as it was first loaded.
         self.camera._engine_drop_images()
@@ -1435,6 +1437,8 @@ class SceneState():
             self.num_plays == state.num_plays,
             self.mobjects_to_copies == state.mobjects_to_copies,
             self.effect_states == state.effect_states,
+            getattr(self, "shadow_state", None)
+            == getattr(state, "shadow_state", None),
         ))
 
     def mobjects_match(self, state: SceneState):
@@ -1482,6 +1486,9 @@ class SceneState():
         scene.zones = restored_zones
         for effect, state in self.effect_states:
             effect._restore_timeline_state(state)
+        scene.camera._restore_timeline_shadow_state(
+            getattr(self, "shadow_state", None)
+        )
 
 
 class EndScene(Exception):

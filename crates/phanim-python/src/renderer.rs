@@ -36,6 +36,7 @@ struct ParsedDraw {
     sort_to_camera: bool,
     z_index: f64,
     texture_filter: String,
+    texture_wrap: String,
     textures: Vec<ParsedTexture>,
 }
 
@@ -105,6 +106,7 @@ fn parse_draws(list: &Bound<'_, PyAny>) -> PyResult<Vec<ParsedDraw>> {
         let z_index: f64 = item.get_item(10)?.extract()?;
         let texture_filter: String = item.get_item(11)?.extract()?;
         let textures = parse_textures(&item.get_item(12)?)?;
+        let texture_wrap: String = item.get_item(13)?.extract()?;
         draws.push(ParsedDraw {
             id,
             material_key,
@@ -118,6 +120,7 @@ fn parse_draws(list: &Bound<'_, PyAny>) -> PyResult<Vec<ParsedDraw>> {
             sort_to_camera,
             z_index,
             texture_filter,
+            texture_wrap,
             textures,
         });
     }
@@ -301,6 +304,7 @@ impl RustRenderer {
                 sort_to_camera: draw.sort_to_camera,
                 z_index: draw.z_index,
                 texture_filter: &draw.texture_filter,
+                texture_wrap: &draw.texture_wrap,
                 textures,
             });
         }

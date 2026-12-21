@@ -393,6 +393,36 @@ class Camera(object):
     def _shadows_active(self) -> bool:
         return bool(self.shadows_enabled and self.key_light.shadow)
 
+    def _timeline_shadow_state(self):
+        """The shadow settings a timeline snapshot has to restore."""
+        key = self.key_light
+        return (
+            bool(self.shadows_enabled),
+            int(self.shadow_resolution),
+            float(self.shadow_softness),
+            bool(key.shadow),
+            float(key.shadow_angle),
+            float(key.shadow_distance),
+            float(key.shadow_bias),
+            tuple(float(value) for value in key.shadow_target),
+        )
+
+    def _restore_timeline_shadow_state(self, state) -> None:
+        if state is None:
+            return
+        (
+            enabled, resolution, softness, key_shadow,
+            angle, distance, bias, target,
+        ) = state
+        self.shadows_enabled = bool(enabled)
+        self.shadow_resolution = int(resolution)
+        self.shadow_softness = float(softness)
+        self.key_light.shadow = bool(key_shadow)
+        self.key_light.shadow_angle = float(angle)
+        self.key_light.shadow_distance = float(distance)
+        self.key_light.shadow_bias = float(bias)
+        self.key_light.shadow_target = np.asarray(target, dtype=float).reshape(3).copy()
+
     def get_attachments(self) -> dict:
         """Compatibility no-op; the Rust renderer owns its attachments."""
         return {}

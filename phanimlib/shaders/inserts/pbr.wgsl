@@ -155,8 +155,10 @@ fn pbr_ambient(
 }
 
 /* Visibility of a point from the key light, from the raster shadow map. The
-lookup offsets the point along its normal, then uses a 3x3 PCF kernel whose
-taps spread with frame.shadow_softness. Points outside the map are lit. */
+lookup offsets the point along its normal, then runs a PCF kernel. Softness 0
+is one tap; otherwise the taps sit one texel apart (spaced taps skip texels
+and show a comb pattern) and softness adds rings of taps: 1 is 3x3, 2 is 5x5,
+up to 9x9. Points outside the map are lit. */
 fn pbr_shadow(point: vec3f, normal: vec3f, n_dot_l: f32) -> f32 {
     if (frame.shadow_enabled < 0.5) {
         return 1.0;
@@ -174,18 +176,67 @@ fn pbr_shadow(point: vec3f, normal: vec3f, n_dot_l: f32) -> f32 {
     }
     let reference = ndc.z - frame.shadow_bias;
     let texel = 1.0 / f32(textureDimensions(shadow_map).x);
-    let spread = texel * (1.0 + max(frame.shadow_softness, 0.0));
+    let softness = max(frame.shadow_softness, 0.0);
+    if (softness <= 0.0) {
+        return textureSampleCompareLevel(shadow_map, shadow_sampler, uv, reference);
+    }
+    let radius = i32(clamp(ceil(softness), 1.0, 4.0));
     var visibility = 0.0;
-    for (var y = -1; y <= 1; y++) {
-        for (var x = -1; x <= 1; x++) {
+    var samples = 0.0;
+    for (var y = -radius; y <= radius; y++) {
+        for (var x = -radius; x <= radius; x++) {
             visibility += textureSampleCompareLevel(
                 shadow_map, shadow_sampler,
-                uv + vec2f(f32(x), f32(y)) * spread,
+                uv + vec2f(f32(x), f32(y)) * texel,
                 reference,
             );
+            samples += 1.0;
         }
     }
-    return visibility / 9.0;
+    return visibility / samples;
+}
+
+/* The reflected light of the three scene lights plus ambient, with the ambient
+term scaled by ambient_scale (occlusion maps scale only indirect light). */
+fn pbr_lighting_ex(
+    albedo: vec3f,
+    metallic: f32,
+    roughness_in: f32,
+    specular: f32,
+    point: vec3f,
+    normal_in: vec3f,
+    ambient_scale: f32,
+) -> vec3f {
+    // Surface normals are interpolated across the fragment, so their length is
+    // not one between vertices. The PBR terms assume a unit normal.
+    let normal = pbr_safe_normal(normal_in, vec3f(0.0, 0.0, 1.0));
+    let roughness = clamp(roughness_in, PBR_MIN_ROUGHNESS, 1.0);
+    let f0 = pbr_f0(albedo, metallic, specular);
+    let view_dir = pbr_safe_normal(frame.camera_position - point, normal);
+
+    // Only the key light is shadowed; fill and rim stay unshadowed as
+    // artistic lights. Skip the shadow lookup when the key light does not
+    // reach this point, since the direct term is zero there.
+    let key_dir = pbr_safe_normal(frame.light_position - point, normal);
+    let key_n_dot_l = max(dot(normal, key_dir), 0.0);
+    var key_visibility = 1.0;
+    if (frame.key_color.a > 0.0 && key_n_dot_l > 0.0) {
+        key_visibility = pbr_shadow(point, normal, key_n_dot_l);
+    }
+    var color = pbr_direct_light(
+        albedo, metallic, roughness, f0, point, normal, view_dir,
+        frame.light_position, frame.key_color.rgb, frame.key_color.a,
+    ) * key_visibility;
+    color += pbr_direct_light(
+        albedo, metallic, roughness, f0, point, normal, view_dir,
+        frame.fill_position, frame.fill_color.rgb, frame.fill_intensity,
+    );
+    color += pbr_direct_light(
+        albedo, metallic, roughness, f0, point, normal, view_dir,
+        frame.rim_position, frame.rim_color.rgb, frame.rim_intensity,
+    );
+    color += pbr_ambient(albedo, metallic, roughness, f0, normal, view_dir) * ambient_scale;
+    return color;
 }
 
 /* The reflected light of the three scene lights plus ambient. Shaders with
@@ -199,33 +250,9 @@ fn pbr_lighting(
     point: vec3f,
     normal_in: vec3f,
 ) -> vec3f {
-    // Surface normals are interpolated across the fragment, so their length is
-    // not one between vertices. The PBR terms assume a unit normal.
-    let normal = pbr_safe_normal(normal_in, vec3f(0.0, 0.0, 1.0));
-    let roughness = clamp(roughness_in, PBR_MIN_ROUGHNESS, 1.0);
-    let f0 = pbr_f0(albedo, metallic, specular);
-    let view_dir = pbr_safe_normal(frame.camera_position - point, normal);
-
-    // Only the key light is shadowed; fill and rim stay unshadowed as
-    // artistic lights.
-    let key_dir = pbr_safe_normal(frame.light_position - point, normal);
-    let key_visibility = pbr_shadow(
-        point, normal, max(dot(normal, key_dir), 0.0),
+    return pbr_lighting_ex(
+        albedo, metallic, roughness_in, specular, point, normal_in, 1.0,
     );
-    var color = pbr_direct_light(
-        albedo, metallic, roughness, f0, point, normal, view_dir,
-        frame.light_position, frame.key_color.rgb, frame.key_color.a,
-    ) * key_visibility;
-    color += pbr_direct_light(
-        albedo, metallic, roughness, f0, point, normal, view_dir,
-        frame.fill_position, frame.fill_color.rgb, frame.fill_intensity,
-    );
-    color += pbr_direct_light(
-        albedo, metallic, roughness, f0, point, normal, view_dir,
-        frame.rim_position, frame.rim_color.rgb, frame.rim_intensity,
-    );
-    color += pbr_ambient(albedo, metallic, roughness, f0, normal, view_dir);
-    return color;
 }
 
 fn pbr_aces_tonemap(color_in: vec3f) -> vec3f {

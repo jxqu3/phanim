@@ -2,10 +2,12 @@
 
 use numpy::PyArray1;
 use phanim_core::error::CoreError;
+use phanim_import::gltf::{self, GltfMaterial, GltfPrimitive, GltfScene};
 use phanim_import::latex;
 use phanim_import::svg;
 use phanim_import::typst;
 use pyo3::prelude::*;
+use pyo3::types::{PyBytes, PyDict, PyList};
 
 use crate::bridge::{catch_core, detach_core};
 
@@ -118,6 +120,136 @@ pub fn import_simplify_typst_svg(svg_text: &str) -> PyResult<String> {
 #[pyfunction]
 pub fn import_tex_template(yaml: &str, template_name: &str) -> PyResult<(String, String)> {
     catch_core(|| latex::read_tex_template(yaml, template_name))
+}
+
+fn primitive_to_py<'py>(py: Python<'py>, primitive: GltfPrimitive) -> PyResult<Bound<'py, PyDict>> {
+    let dict = PyDict::new(py);
+    dict.set_item(
+        "positions",
+        PyArray1::from_vec(py, primitive.positions).unbind(),
+    )?;
+    dict.set_item(
+        "normals",
+        primitive
+            .normals
+            .map(|values| PyArray1::from_vec(py, values).unbind()),
+    )?;
+    dict.set_item(
+        "tangents",
+        primitive
+            .tangents
+            .map(|values| PyArray1::from_vec(py, values).unbind()),
+    )?;
+    dict.set_item(
+        "uvs",
+        primitive
+            .uvs
+            .map(|values| PyArray1::from_vec(py, values).unbind()),
+    )?;
+    dict.set_item(
+        "indices",
+        PyArray1::from_vec(py, primitive.indices).unbind(),
+    )?;
+    dict.set_item("material", primitive.material)?;
+    dict.set_item("mode", primitive.mode)?;
+    Ok(dict)
+}
+
+fn material_to_py<'py>(py: Python<'py>, material: GltfMaterial) -> PyResult<Bound<'py, PyDict>> {
+    let dict = PyDict::new(py);
+    dict.set_item("name", material.name)?;
+    dict.set_item("base_color_factor", material.base_color_factor.to_vec())?;
+    dict.set_item("metallic", material.metallic)?;
+    dict.set_item("roughness", material.roughness)?;
+    dict.set_item("emissive", material.emissive.to_vec())?;
+    dict.set_item("emissive_strength", material.emissive_strength)?;
+    dict.set_item("alpha_mode", material.alpha_mode)?;
+    dict.set_item("alpha_cutoff", material.alpha_cutoff)?;
+    dict.set_item("double_sided", material.double_sided)?;
+    dict.set_item("base_color_texture", material.base_color_texture)?;
+    dict.set_item(
+        "metallic_roughness_texture",
+        material.metallic_roughness_texture,
+    )?;
+    dict.set_item("normal_texture", material.normal_texture)?;
+    dict.set_item("normal_scale", material.normal_scale)?;
+    dict.set_item("emissive_texture", material.emissive_texture)?;
+    dict.set_item("occlusion_texture", material.occlusion_texture)?;
+    dict.set_item("occlusion_strength", material.occlusion_strength)?;
+    Ok(dict)
+}
+
+fn scene_to_py(py: Python<'_>, scene: GltfScene) -> PyResult<Py<PyDict>> {
+    let root = PyDict::new(py);
+
+    let nodes = PyList::empty(py);
+    for node in scene.nodes {
+        let dict = PyDict::new(py);
+        dict.set_item("name", node.name)?;
+        dict.set_item("parent", node.parent)?;
+        dict.set_item("children", node.children)?;
+        dict.set_item("transform", node.transform.to_vec())?;
+        dict.set_item("mesh", node.mesh)?;
+        nodes.append(dict)?;
+    }
+    root.set_item("nodes", nodes)?;
+
+    let meshes = PyList::empty(py);
+    for mesh in scene.meshes {
+        let dict = PyDict::new(py);
+        dict.set_item("name", mesh.name)?;
+        let primitives = PyList::empty(py);
+        for primitive in mesh.primitives {
+            primitives.append(primitive_to_py(py, primitive)?)?;
+        }
+        dict.set_item("primitives", primitives)?;
+        meshes.append(dict)?;
+    }
+    root.set_item("meshes", meshes)?;
+
+    let materials = PyList::empty(py);
+    for material in scene.materials {
+        materials.append(material_to_py(py, material)?)?;
+    }
+    root.set_item("materials", materials)?;
+
+    let textures = PyList::empty(py);
+    for texture in scene.textures {
+        let dict = PyDict::new(py);
+        dict.set_item("name", texture.name)?;
+        dict.set_item("image", texture.image)?;
+        dict.set_item("wrap_s", texture.wrap_s)?;
+        dict.set_item("wrap_t", texture.wrap_t)?;
+        textures.append(dict)?;
+    }
+    root.set_item("textures", textures)?;
+
+    let images = PyList::empty(py);
+    for image in scene.images {
+        let dict = PyDict::new(py);
+        dict.set_item("name", image.name)?;
+        dict.set_item("mime_type", image.mime_type)?;
+        dict.set_item("bytes", PyBytes::new(py, &image.bytes))?;
+        images.append(dict)?;
+    }
+    root.set_item("images", images)?;
+    Ok(root.unbind())
+}
+
+#[pyfunction]
+pub fn import_gltf(py: Python<'_>, path: String) -> PyResult<Py<PyDict>> {
+    let scene = detach_core(py, move || gltf::load_scene(&path))?;
+    scene_to_py(py, scene)
+}
+
+#[pyfunction]
+pub fn import_clear_gltf_cache() {
+    gltf::clear_cache();
+}
+
+#[pyfunction]
+pub fn import_gltf_cache_size() -> usize {
+    gltf::cache_size()
 }
 
 #[pyfunction]

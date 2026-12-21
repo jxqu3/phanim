@@ -554,17 +554,26 @@ When new behaviour that is important to keep in mind for future changes is intro
   `fill.wgsl`/`stroke.wgsl` never set the PBR model and keep their exact old
   path. The Rust shader-layout test in `phanim-render/src/shader.rs` hardcodes
   uniform offsets, so adding a common uniform means updating it.
-  `PBRGroup` applies its material to eligible family members and keeps a
+  `PBRGroup` stores the group fallback as `default_material` (the old `material`
+  name was removed) and applies it to eligible family members and keeps a
   per-member binding stack (`_pbr_stack`, with the pre-PBR uniforms and the
   original `rgba` in `_pbr_original`); a member's own material
-  (`set_pbr_material`, tracked by `_pbr_override`) wins. `_pbr_stack` and
-  `_pbr_original` are in `_SNAPSHOT_SKIP_ATTRS`: uniform values are what
+  (`set_pbr_material`, tracked by `_pbr_override`, saves its pre-override
+  state in `_pbr_override_original` so clearing it without a group restores the
+  legacy path) wins. `_pbr_stack`, `_pbr_original`, `_pbr_override_original`
+  and `_pbr_syncing` are in `_SNAPSHOT_SKIP_ATTRS`: uniform values are what
   timeline snapshots restore, and the stack is refreshed on the next group
   mutation. `_pbr_override` is deleted (not set False) when dropped, and
-  `become` deletes it when the snapshot lacks it. `_refresh_pbr_member`
-  restores the saved `rgba` before applying the next material and when the
-  stack empties, so `base_color` unwinds correctly. `PBRGroup._sync` re-adds
-  already-bound members to `_bound` (needed after `copy(deep=True)`).
+  `become` deletes it (and `_pbr_override_original`) when the snapshot lacks
+  it. `_refresh_pbr_member` restores the saved `rgba` before applying the next
+  material and when the stack empties, so `base_color` unwinds correctly.
+  `PBRGroup._sync` re-adds already-bound members to `_bound` (needed after
+  `copy(deep=True)` and `become`). Membership also follows inner tree changes:
+  `note_changed_family` calls `PBRGroup._sync` unless the group itself is
+  mid-add/remove (`_pbr_syncing`), so adding or removing descendants inside an
+  already-contained child binds/unbinds them. `PBRGroup.add`/`insert`/`replace`
+  bind only their new members to stay linear. `set_pbr` skips fixed-in-frame
+  mobjects in the family.
   `fill.wgsl` and `stroke.wgsl` call `add_light(apply_color_function(...))`
   directly, so vector paths keep the legacy lighting even if `set_pbr` set
   `pbr_params.w`; `pbr_lighting` normalizes the interpolated normal.
@@ -588,8 +597,58 @@ When new behaviour that is important to keep in mind for future changes is intro
   `Renderer` owns the Depth32Float shadow map, comparison sampler and a 1x1
   dummy when disabled; frame group 0 has bindings 1 (comparison sampler) and 2
   (depth texture). `render_frame` runs the shadow pass before the main pass
-  for opaque, non-fixed-in-frame surfaces (all SurfaceDrawing draws, PBR or
-  not). `pbr_shadow` in `pbr.wgsl` does the 3x3 PCF lookup with normal offset,
-  and `pbr_lighting` multiplies only the key light by it. `ShadowGolden` is
-  the golden scene.
+  for opaque, depth-tested, non-fixed-in-frame surfaces (all SurfaceDrawing
+  draws, PBR or not); the shadow shader discards fragments clipped by the
+  mobject's clip planes (its depth-only pipeline has a fragment stage with no
+  color targets for that), and the shadow pass skips surfaces with
+  `depth_test=False`. The fixed-in-frame test reads the uniform field offset
+  from the material's `uniform_layout`. The draw list is reused between frames
+  (`Renderer.shadow_batches`) and the shadow pass is skipped when it is empty;
+  there is no light-frustum culling. Shadow resolution is clamped to the
+  device's `max_texture_dimension_2d`. `pbr_shadow` in `pbr.wgsl` offsets along
+  the normal, uses taps one texel apart (spaced taps give a comb pattern) and
+  softness 0 gives one tap; softness N gives a (2*N+1)x(2*N+1) kernel up to
+  9x9. `pbr_lighting` multiplies only the key light by it and skips the lookup
+  when the key light does not reach the point. `shadow_view_projection` uses a
+  small near plane (`max(1e-5, far * 1e-4)`) so a close light does not clip
+  surfaces out of the map. Timeline snapshots store the camera shadow settings
+  and key light shadow fields in `SceneState.shadow_state` and restore them in
+  `restore_scene`. `ShadowGolden` is the golden scene.
+- glTF/GLB import (phase 4): `crates/phanim-import/src/gltf.rs` parses through
+  the `gltf` crate (`import`, `names`, `utils`, `KHR_materials_emissive_strength`),
+  returns encoded image bytes (no Rust image decoder) and caches parsed scenes
+  by canonical path, length and modification time; `import_clear_gltf_cache()`
+  is called on hot reload. Coordinates stay glTF Y-up in Rust; the Python
+  wrapper accumulates node matrices (column-major) and rotates once into
+  Phanim's Z-up frame (`(x, y, z) -> (x, -z, y)`) before `set_height(height)`
+  and `center()`. `TriangleMeshSurface` is a resolution-zero triangle-list
+  `Surface` with data fields `point`, `normal`, `im_coords`, `opacity`, `rgba`
+  and uniforms `resolution`, `closed_axes`, `gltf_options` = `(double_sided,
+  alpha_cutoff, normal_scale, occlusion_strength)`; its shader is
+  `gltf_surface.wgsl`. The stored normal is read through the
+  `///// INSERT TRIANGLE NORMAL OVERRIDE /////` marker in `surface_mesh.wgsl`
+  only when the primitive has normals; otherwise the marker stays a comment and
+  the cross-product normal is used. The shader always declares five textures
+  (`BaseColorTexture`, `MetallicRoughnessTexture`, `NormalTexture`,
+  `EmissiveTexture`, `OcclusionTexture`), with cached neutral one-pixel PNGs
+  for missing slots and content-addressed PNG/JPEG/WebP files for embedded or
+  external images under `<cache>/gltf_images/`. `pbr_emission` holds the glTF
+  emissive factor and strength, `pbr_params` the metallic/roughness factors;
+  metallic-roughness is multiplied in G/B, occlusion scales ambient only through
+  `pbr_lighting_ex`, and the tangent frame comes from screen-space derivatives.
+  Rust keeps glTF UVs as stored and Python uses them unchanged (glTF UVs tile
+  outside 0..1 and must be sampled with the material's wrap mode).
+  `TriangleMeshSurface._texture_wrap` encodes the used textures' sampler wrap
+  as `"u,v"` (`clamp`, `repeat` or `mirror`), is sent with `texture_filter` in
+  each draw packet, and selects a per-draw sampler cached by `filter|wrap` in
+  `ResourceStore`. All five glTF slots share one sampler; a material mixing
+  wrap modes warns and uses its first used texture's wrap. Other mobjects keep
+  `clamp,clamp` by default. BLEND alpha is drawn opaque, glTF sampler
+  magFilter/minFilter are not read (Phanim's `linear`/`nearest` filter is
+  used), and stored tangents are not used.   `TriangleMeshSurface._keeps_pbr_material = True` makes `PBRGroup` skip
+  binding it, so wrapping a model in a `PBRGroup` keeps its glTF metallic,
+  roughness, base color and emission instead of replacing them with the group
+  default; explicit `set_pbr_material`/`material_override` still overrides
+  through `_pbr_override`. `GLTFModel` is a `Group`; `ThreeDModel` dispatches
+  to it by suffix.
  

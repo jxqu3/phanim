@@ -209,6 +209,7 @@ fn read_surface_vertex(vertex_index: u32) -> SurfaceVertex {
             read_vec3(first + 1u, DATA_OFFSET_point) - corner,
             read_vec3(first + 2u, DATA_OFFSET_point) - corner,
         ));
+        ///// INSERT TRIANGLE NORMAL OVERRIDE /////
         return out;
     }
 

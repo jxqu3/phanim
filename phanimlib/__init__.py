@@ -68,6 +68,7 @@ from phanimlib.mobject.types.dot_cloud import *
 from phanimlib.mobject.types.image_mobject import *
 from phanimlib.mobject.types.point_cloud_mobject import *
 from phanimlib.mobject.types.surface import *
+from phanimlib.mobject.types.three_d_model import *
 from phanimlib.mobject.types.video_mobject import *
 from phanimlib.mobject.types.vectorized_mobject import *
 from phanimlib.mobject.value_tracker import *

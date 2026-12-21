@@ -267,6 +267,11 @@ mod tests {
             v.push(("num_textures", 224, 4, &[1][..]));
             v
         };
+        let gltf_surface_uniforms = {
+            let mut v = surface_uniforms.clone();
+            v.push(("gltf_options", 224, 16, &[4][..]));
+            v
+        };
         let point_layout = layout(
             40,
             &[
@@ -283,6 +288,16 @@ mod tests {
                 ("point", 0, 12, &[3]),
                 ("im_coords", 12, 8, &[2]),
                 ("opacity", 20, 4, &[1]),
+            ],
+        );
+        let gltf_surface_layout = layout(
+            52,
+            &[
+                ("point", 0, 12, &[3]),
+                ("normal", 12, 12, &[3]),
+                ("im_coords", 24, 8, &[2]),
+                ("opacity", 32, 4, &[1]),
+                ("rgba", 36, 16, &[4]),
             ],
         );
         let fractal_layout = layout(12, &[("point", 0, 12, &[3])]);
@@ -306,6 +321,7 @@ mod tests {
         let point_u = layout(304, &point_uniforms);
         let surface_u = layout(224, &surface_uniforms);
         let textured_u = layout(240, &textured_surface_uniforms);
+        let gltf_u = layout(240, &gltf_surface_uniforms);
         let dot_uniforms = {
             let mut v = common_uniforms.to_vec();
             v.push(("anti_alias_width", 208, 4, &[1][..]));
@@ -376,6 +392,23 @@ mod tests {
                 &["LightTexture", "DarkTexture"],
                 &["2d", "2d"],
                 &[],
+            ),
+            (
+                "gltf_surface.wgsl",
+                &gltf_surface_layout,
+                &gltf_u,
+                &[
+                    "BaseColorTexture",
+                    "MetallicRoughnessTexture",
+                    "NormalTexture",
+                    "EmissiveTexture",
+                    "OcclusionTexture",
+                ],
+                &["2d", "2d", "2d", "2d", "2d"],
+                &[(
+                    "///// INSERT TRIANGLE NORMAL OVERRIDE /////",
+                    "out.normal = normalize(read_vec3(vertex_index, DATA_OFFSET_normal));",
+                )],
             ),
             (
                 "image.wgsl",

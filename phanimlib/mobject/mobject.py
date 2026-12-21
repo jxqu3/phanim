@@ -78,6 +78,7 @@ _SNAPSHOT_SKIP_ATTRS = frozenset({
     "_has_updaters_in_family", "_has_time_based_updaters_in_family",
     "updating_suspended", "_is_animating", "skip_box_interpolation",
     "_engine_handle", "_pbr_stack", "_pbr_original",
+    "_pbr_override_original", "_pbr_syncing",
 })
 
 
@@ -90,9 +91,15 @@ def _pbr_unit(value, name: str) -> float:
 
 def _pbr_rgb(color) -> np.ndarray:
     if isinstance(color, (tuple, list, np.ndarray)):
-        rgb = np.asarray(color, dtype=float).reshape(3)
+        raw = np.asarray(color, dtype=float).reshape(-1)
     else:
-        rgb = np.asarray(color_to_rgb(color), dtype=float).reshape(3)
+        raw = np.asarray(color_to_rgb(color), dtype=float).reshape(-1)
+    if raw.size == 4:
+        raw = raw[:3]
+    if raw.size != 3:
+        raise ValueError("PBR colors must have 3 RGB components")
+    # Copy, so a caller's array cannot change the material later.
+    rgb = raw.copy()
     if not np.all(np.isfinite(rgb)) or np.any(rgb < 0):
         raise ValueError("PBR colors must be finite and non-negative")
     return rgb
@@ -173,6 +180,12 @@ class PBRMaterial:
     def interpolate(self, other: PBRMaterial, alpha: float) -> PBRMaterial:
         """A material part of the way from this one to another."""
         alpha = float(alpha)
+        if self.base_color is not None and other.base_color is not None:
+            base_color = interpolate(
+                _pbr_rgb(self.base_color), _pbr_rgb(other.base_color), alpha
+            )
+        else:
+            base_color = self.base_color if alpha < 0.5 else other.base_color
         return PBRMaterial(
             metallic=interpolate(self.metallic, other.metallic, alpha),
             roughness=interpolate(self.roughness, other.roughness, alpha),
@@ -181,7 +194,8 @@ class PBRMaterial:
             emission_strength=interpolate(
                 self.emission_strength, other.emission_strength, alpha
             ),
-            base_color=self.base_color if alpha < 0.5 else other.base_color,
+            base_color=base_color,
+            name=self.name if alpha < 0.5 else other.name,
         )
 
     def __eq__(self, other) -> bool:
@@ -347,7 +361,7 @@ class Mobject(object):
                 # Bindings belong to the live groups, not to the copy.
                 result.__dict__[attr] = []
                 continue
-            if attr == "_pbr_original":
+            if attr in ("_pbr_original", "_pbr_override_original"):
                 result.__dict__[attr] = tuple(
                     None if v is None else v.copy() for v in value
                 )
@@ -693,6 +707,8 @@ class Mobject(object):
             self.refresh_bounding_box()
         for parent in self.parents:
             parent.note_changed_family()
+        if handle is not None and not only_changed_order and isinstance(self, PBRGroup):
+            self._sync()
         return self
 
     def get_family(self, recurse: bool = True) -> list[Mobject]:
@@ -1039,6 +1055,11 @@ class Mobject(object):
                 None if value is None else value.copy()
                 for value in self._pbr_original
             )
+        if hasattr(self, "_pbr_override_original"):
+            result._pbr_override_original = tuple(
+                None if value is None else value.copy()
+                for value in self._pbr_override_original
+            )
         if hasattr(self, "_shader_style_slots"):
             result._shader_style_slots = set(self._shader_style_slots)
         if hasattr(self, "_shader_style_owners"):
@@ -1157,6 +1178,8 @@ class Mobject(object):
                 and not hasattr(sm2, "_pbr_override")
             ):
                 del sm1._pbr_override
+                if hasattr(sm1, "_pbr_override_original"):
+                    del sm1._pbr_override_original
             # Restore extra Python state captured by copy(): ndarray attributes
             # and simple immutable values (custom subclasses rely on these for
             # timeline snapshots and restore).
@@ -2050,6 +2073,10 @@ class Mobject(object):
                 for value in (metallic, roughness, specular, emission)
             ) or (strength_value is not None and strength_value > 0)
         for mob in self.get_family(recurse):
+            # PBR is world-space lighting, so a fixed-in-frame mobject stays
+            # on the legacy path even if it has a surface drawing class.
+            if mob.is_fixed_in_frame():
+                continue
             params = mob.uniforms["pbr_params"].copy()
             if metallic_value is not None:
                 params[0] = metallic_value
@@ -2085,6 +2112,10 @@ class Mobject(object):
         for mob in self.get_family(recurse):
             if not _pbr_eligible(mob):
                 continue
+            if override and not hasattr(mob, "_pbr_override"):
+                # Remember the state before the override, so clearing it
+                # without a surrounding group restores the legacy path.
+                mob._pbr_override_original = _pbr_capture_state(mob)
             material.apply(mob)
             if override:
                 mob._pbr_override = True
@@ -2098,6 +2129,13 @@ class Mobject(object):
             # matches a fresh one in snapshot comparison.
             if hasattr(mob, "_pbr_override"):
                 del mob._pbr_override
+            original = getattr(mob, "_pbr_override_original", None)
+            if original is not None:
+                mob.set_uniform(
+                    pbr_params=original[0], pbr_emission=original[1], recurse=False
+                )
+                _restore_pbr_color(mob, original)
+                del mob._pbr_override_original
             _refresh_pbr_member(mob)
         # A surrounding group skipped this member while the override existed,
         # so ask it to bind again now that it is gone.
@@ -2774,6 +2812,16 @@ def _restore_pbr_color(member: Mobject, original) -> None:
         member.set_rgba_array(rgba, recurse=False)
 
 
+def _pbr_capture_state(member: Mobject):
+    """The PBR uniforms and color a binding or override replaces."""
+    has_rgba = "rgba" in member.data.dtype.names
+    return (
+        member.uniforms["pbr_params"].copy(),
+        member.uniforms["pbr_emission"].copy(),
+        member.data["rgba"].copy() if has_rgba else None,
+    )
+
+
 def _refresh_pbr_member(member: Mobject) -> None:
     """Re-apply the top binding of one member, or restore its original state."""
     if getattr(member, "_pbr_override", False):
@@ -2787,7 +2835,7 @@ def _refresh_pbr_member(member: Mobject) -> None:
         # not inherit the color of the group that was just removed.
         if original is not None:
             _restore_pbr_color(member, original)
-        stack[-1]().material.apply(member)
+        stack[-1]().default_material.apply(member)
         return
     if original is not None:
         member.set_uniform(
@@ -2813,8 +2861,10 @@ class PBRGroup(Group):
     now and used by the ray-traced phases.
     """
 
-    def __init__(self, *mobjects, material=None, ray_tracing="auto", **kwargs):
-        self.material = PBRMaterial() if material is None else material
+    def __init__(self, *mobjects, default_material=None, ray_tracing="auto", **kwargs):
+        self.default_material = (
+            PBRMaterial() if default_material is None else default_material
+        )
         self.ray_tracing = self._check_ray_tracing(ray_tracing)
         self._bound = weakref.WeakSet()
         super().__init__(**kwargs)
@@ -2830,19 +2880,18 @@ class PBRGroup(Group):
 
     def _bind(self, members) -> None:
         for member in members:
-            if not _pbr_eligible(member) or getattr(member, "_pbr_override", False):
+            if (
+                not _pbr_eligible(member)
+                or getattr(member, "_pbr_override", False)
+                or getattr(member, "_keeps_pbr_material", False)
+            ):
                 continue
             stack = getattr(member, "_pbr_stack", None)
             if stack is None:
                 stack = []
                 member._pbr_stack = stack
             if not hasattr(member, "_pbr_original"):
-                has_rgba = "rgba" in member.data.dtype.names
-                member._pbr_original = (
-                    member.uniforms["pbr_params"].copy(),
-                    member.uniforms["pbr_emission"].copy(),
-                    member.data["rgba"].copy() if has_rgba else None,
-                )
+                member._pbr_original = _pbr_capture_state(member)
             stack[:] = [
                 group for group in stack
                 if group() is not None and group() is not self
@@ -2864,28 +2913,45 @@ class PBRGroup(Group):
 
     def _sync(self) -> None:
         """Make the bindings match the current subtree."""
-        family = self.get_family()
-        inside = {id(member) for member in family}
-        for member in list(self._bound):
-            if id(member) not in inside:
-                self._unbind([member])
-        for member in family:
-            stack = getattr(member, "_pbr_stack", ())
-            if any(group() is self for group in stack):
-                # Bindings copied with the tree (for example by copy(deep=True))
-                # are already on the member's stack; make sure _bound knows too.
-                self._bound.add(member)
-                continue
-            if (
-                _pbr_eligible(member)
-                and not getattr(member, "_pbr_override", False)
-            ):
-                self._bind([member])
+        if self.__dict__.get("_engine_handle") is None:
+            return
+        if self.__dict__.get("_pbr_syncing", False):
+            return
+        self._pbr_syncing = True
+        try:
+            family = self.get_family()
+            inside = {id(member) for member in family}
+            for member in list(self._bound):
+                if id(member) not in inside:
+                    self._unbind([member])
+            for member in family:
+                stack = getattr(member, "_pbr_stack", ())
+                if any(group() is self for group in stack):
+                    # Bindings copied with the tree (for example by copy(deep=True))
+                    # are already on the member's stack; make sure _bound knows too.
+                    self._bound.add(member)
+                    continue
+                if (
+                    _pbr_eligible(member)
+                    and not getattr(member, "_pbr_override", False)
+                    and not getattr(member, "_keeps_pbr_material", False)
+                ):
+                    self._bind([member])
+        finally:
+            self._pbr_syncing = False
 
     def add(self, *mobjects: Mobject) -> PBRGroup:
-        self._sync()
-        super().add(*mobjects)
-        self._bind(_family_members(mobjects))
+        # note_changed_family would sync the whole family on every add; bind
+        # only the new members here so building a group one add at a time is
+        # linear in its size.
+        was_syncing = self.__dict__.get("_pbr_syncing", False)
+        self._pbr_syncing = True
+        try:
+            super().add(*mobjects)
+        finally:
+            self._pbr_syncing = was_syncing
+        if not was_syncing:
+            self._bind(_family_members(mobjects))
         return self
 
     def remove(
@@ -2895,25 +2961,42 @@ class PBRGroup(Group):
         recurse: bool = True,
     ) -> PBRGroup:
         self._unbind(_family_members(to_remove))
-        super().remove(*to_remove, reassemble=reassemble, recurse=recurse)
+        was_syncing = self.__dict__.get("_pbr_syncing", False)
+        self._pbr_syncing = True
+        try:
+            super().remove(*to_remove, reassemble=reassemble, recurse=recurse)
+        finally:
+            self._pbr_syncing = was_syncing
         return self
 
     def replace_submobject(self, index: int, new_submob: Mobject) -> PBRGroup:
         old = self.submobjects[index]
         if old is not new_submob:
             self._unbind(_family_members([old]))
-        super().replace_submobject(index, new_submob)
-        self._bind(_family_members([new_submob]))
+        was_syncing = self.__dict__.get("_pbr_syncing", False)
+        self._pbr_syncing = True
+        try:
+            super().replace_submobject(index, new_submob)
+        finally:
+            self._pbr_syncing = was_syncing
+        if not was_syncing:
+            self._bind(_family_members([new_submob]))
         return self
 
     def insert_submobject(self, index: int, new_submob: Mobject) -> PBRGroup:
-        super().insert_submobject(index, new_submob)
-        self._bind(_family_members([new_submob]))
+        was_syncing = self.__dict__.get("_pbr_syncing", False)
+        self._pbr_syncing = True
+        try:
+            super().insert_submobject(index, new_submob)
+        finally:
+            self._pbr_syncing = was_syncing
+        if not was_syncing:
+            self._bind(_family_members([new_submob]))
         return self
 
     def set_material(self, material: PBRMaterial) -> PBRGroup:
         """Change the default material, updating every member it bound."""
-        self.material = material
+        self.default_material = material
         self._sync()
         for member in list(self._bound):
             _refresh_pbr_member(member)
@@ -2921,7 +3004,7 @@ class PBRGroup(Group):
 
     def copy(self, deep: bool = False) -> PBRGroup:
         result = super().copy(deep=deep)
-        result.material = self.material.copy()
+        result.default_material = self.default_material.copy()
         result.ray_tracing = self.ray_tracing
         result._bound = weakref.WeakSet()
         result._sync()
@@ -2935,7 +3018,7 @@ class PBRGroup(Group):
 
     def _snapshot_finish_shell(self, shell, mapping):
         super()._snapshot_finish_shell(shell, mapping)
-        shell.material = self.material.copy()
+        shell.default_material = self.default_material.copy()
         shell._bound = weakref.WeakSet()
 
     def _snapshot_extra_equal(self, snapshot_mob: Mobject) -> bool:
@@ -2944,16 +3027,17 @@ class PBRGroup(Group):
         if not isinstance(snapshot_mob, PBRGroup):
             return False
         return (
-            self.material == snapshot_mob.material
+            self.default_material == snapshot_mob.default_material
             and self.ray_tracing == snapshot_mob.ray_tracing
         )
 
     def become(self, mobject: Mobject, match_updaters: bool = False) -> PBRGroup:
         super().become(mobject, match_updaters=match_updaters)
         if isinstance(mobject, PBRGroup):
-            self.material = mobject.material.copy()
+            self.default_material = mobject.default_material.copy()
             self.ray_tracing = mobject.ray_tracing
             self._bound = weakref.WeakSet()
+            self._sync()
         return self
 
 

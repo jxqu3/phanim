@@ -6951,6 +6951,7 @@
       "FadeTransform",
       "FlashAround",
       "FunctionGraph",
+      "GLTFModel",
       "GREEN",
       "GREEN_C",
       "GREY_A",
@@ -8480,6 +8481,16 @@
         "uniform_block_dtype"
       ]
     },
+    "phanimlib.mobject.types.three_d_model": {
+      "all": [
+        "GLTFModel",
+        "TriangleMeshSurface"
+      ],
+      "names": [
+        "GLTFModel",
+        "TriangleMeshSurface"
+      ]
+    },
     "phanimlib.mobject.types.vectorized_mobject": {
       "all": null,
       "names": [
@@ -9313,6 +9324,7 @@
       "FullScreenFadeRectangle",
       "FullScreenRectangle",
       "FunctionGraph",
+      "GLTFModel",
       "GOLD",
       "GOLD_A",
       "GOLD_B",
@@ -9574,6 +9586,7 @@
       "TransformMatchingStrings",
       "TransformMatchingTex",
       "Triangle",
+      "TriangleMeshSurface",
       "TrueDot",
       "TurnInsideOut",
       "TypeVar",

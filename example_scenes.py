@@ -1423,42 +1423,36 @@ GALLERY_MATERIALS = (
         "color": "#e6e2dc",
         "metallic": 0.0,
         "roughness": 0.85,
-        "legacy_shading": (0.25, 0.05, 0.25),
     },
     {
         "name": "Polished dielectric",
         "color": "#f4f2ee",
         "metallic": 0.0,
         "roughness": 0.08,
-        "legacy_shading": (0.80, 0.90, 0.50),
     },
     {
         "name": "Brushed metal",
         "color": "#b9c2cc",
         "metallic": 1.0,
         "roughness": 0.35,
-        "legacy_shading": (0.55, 0.30, 0.40),
     },
     {
         "name": "Mirror metal",
         "color": "#dde6ef",
         "metallic": 1.0,
         "roughness": 0.02,
-        "legacy_shading": (1.00, 1.00, 0.70),
     },
     {
         "name": "Gold",
         "color": "#ffcf6b",
         "metallic": 1.0,
         "roughness": 0.18,
-        "legacy_shading": (0.90, 0.75, 0.50),
     },
     {
         "name": "Emissive",
         "color": "#ff7a3d",
         "metallic": 0.0,
         "roughness": 1.0,
-        "legacy_shading": (0.0, 0.0, 0.0),
     },
 )
 
@@ -1490,10 +1484,12 @@ class PBRGallery(ThreeDScene):
             self._make_back_wall(),
             self._make_side_wall(),
             *self._make_material_spheres(),
-            material=PBRMaterial(metallic=0.0, roughness=0.88, specular=0.35),
+            GLTFModel("tests/assets/DamagedHelmet.glb").shift(UP*4),
+
+            default_material=PBRMaterial(metallic=0.0, roughness=0.88, specular=0.35),
         )
         self.add(gallery)
-
+        self.add(Square(color=RED).shift(UP*4+LEFT*3).rotate(PI/4))
         title = Text("PBR Gallery", font_size=36, color=WHITE)
         title.fix_in_frame()
         title.to_edge(UP)
@@ -1507,7 +1503,7 @@ class PBRGallery(ThreeDScene):
         floor = Square3D(
             side_length=24,
             resolution=(8, 8),
-            color="#3b3d44",
+            color=RED,
         )
         floor.set_shading(0.15, 0.05, 0.20)
         return floor.move_to([0, 0, -2])
@@ -1516,7 +1512,7 @@ class PBRGallery(ThreeDScene):
         ceiling = Square3D(
             side_length=24,
             resolution=(8, 8),
-            color="#2e3038",
+            color=BLUE,
         )
         ceiling.rotate(PI, axis=RIGHT)
         ceiling.set_shading(0.10, 0.03, 0.15)
@@ -1531,7 +1527,7 @@ class PBRGallery(ThreeDScene):
         return wall.move_to([0, 10, 4])
 
     def _make_side_wall(self) -> Square3D:
-        wall = Square3D(side_length=1, resolution=(8, 8), color="#8e99a8")
+        wall = Square3D(side_length=1, resolution=(8, 8), color=GREEN)
         # After the 90 degree turn about UP, local x is world z (height) and
         # local y is world y (depth), so the rectangle is built the other way
         # round from the back wall.
