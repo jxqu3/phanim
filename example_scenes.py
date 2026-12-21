@@ -1469,7 +1469,7 @@ class PBRGallery(ThreeDScene):
             rim=Light([0, 4.5, 6], color="#ff8fd0", intensity=0.8),
         )
         self.camera.enable_shadows(resolution=2048, softness=1.0)
-        #self.add_post_processing_effect(SSGI(sample_count=16, radius=0.8, intensity=1.0, half_resolution=False, denoise_steps=3))
+        self.add_post_processing_effect(SSGI(sample_count=16, radius=0.8, intensity=1.0, half_resolution=False, denoise_steps=3))
 
         # Look into the room from the front-right, above the floor.
         self.frame.set_height(8.5)
@@ -1479,13 +1479,15 @@ class PBRGallery(ThreeDScene):
             animate=False,
         )
 
+        helmet = GLTFModel("tests/assets/DamagedHelmet.glb").shift(UP*4)
+
         gallery = PBRGroup(
             self._make_floor(),
             self._make_ceiling(),
             self._make_back_wall(),
             self._make_side_wall(),
             *self._make_material_spheres(),
-            GLTFModel("tests/assets/DamagedHelmet.glb").shift(UP*4),
+            helmet,
 
             default_material=PBRMaterial(metallic=0.0, roughness=0.88, specular=0.35),
         )
@@ -1498,6 +1500,7 @@ class PBRGallery(ThreeDScene):
 
         # A slow orbit shows the material changes under moving highlights.
         self.frame.add_ambient_rotation(0.6 * DEG)
+        self.play_bg(helmet.animate.shift(UP*0.5).rotate(PI/2, axis=UP), run_time=6)
         self.wait(6)
 
     def _make_floor(self) -> Square3D:

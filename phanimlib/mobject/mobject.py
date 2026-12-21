@@ -49,6 +49,7 @@ from phanimlib.utils.paths import straight_path
 from phanimlib.renderer.shader_source import get_colormap_code
 from phanimlib.utils.space_ops import angle_of_vector
 from phanimlib.utils.space_ops import get_norm
+from phanimlib.utils.space_ops import rotation_matrix as _rotation_matrix
 from phanimlib.utils.space_ops import rotation_matrix_transpose
 
 from typing import TYPE_CHECKING
@@ -3072,6 +3073,25 @@ class Point(Mobject):
         return self
 
 
+def _rotation_angle_axis(matrix: np.ndarray) -> tuple[float, np.ndarray]:
+    """The angle and unit axis of a 3x3 rotation matrix (Rodrigues inverse)."""
+    angle = float(np.arccos(np.clip(0.5 * (float(np.trace(matrix)) - 1.0), -1.0, 1.0)))
+    if angle < 1e-6:
+        return 0.0, np.array([0.0, 0.0, 1.0])
+    axis = np.array([
+        matrix[2, 1] - matrix[1, 2],
+        matrix[0, 2] - matrix[2, 0],
+        matrix[1, 0] - matrix[0, 1],
+    ])
+    length = np.linalg.norm(axis)
+    if length < 1e-6:
+        # Half turn: the skew part vanishes, so read the axis off the diagonal.
+        column = int(np.argmax(np.diag(matrix)))
+        axis = matrix[:, column] + np.eye(3)[column]
+        length = np.linalg.norm(axis)
+    return angle, axis / length
+
+
 class _AnimationBuilder:
     def __init__(self, mobject: Mobject):
         self.mobject = mobject
@@ -3081,6 +3101,9 @@ class _AnimationBuilder:
         self.methods: list[Callable] = []
         self.anim_args = {}
         self.can_pass_args = True
+        # Chained rotations are accumulated so the transform can follow the arc
+        # between the ends instead of the chord, which would shrink the mobject.
+        self.rotation = np.identity(3)
 
     def __getattr__(self, method_name: str):
         method = getattr(self.mobject.target, method_name)
@@ -3100,6 +3123,18 @@ class _AnimationBuilder:
                 )
             else:
                 method(*method_args, **method_kwargs)
+                name = getattr(method, "__name__", "")
+                if name == "rotate":
+                    angle = (
+                        method_args[0]
+                        if method_args
+                        else method_kwargs.get("angle", 0.0)
+                    )
+                    axis = method_kwargs.get("axis", OUT)
+                    self.rotation = _rotation_matrix(angle, axis) @ self.rotation
+                elif name == "flip":
+                    axis = method_args[0] if method_args else method_kwargs.get("axis", UP)
+                    self.rotation = _rotation_matrix(TAU / 2, axis) @ self.rotation
             return self
 
         self.is_chaining = True
@@ -3150,7 +3185,13 @@ class _AnimationBuilder:
         if self.overridden_animation:
             return self.overridden_animation
 
-        return _MethodAnimation(self.mobject, self.methods, **self.anim_args)
+        args = dict(self.anim_args)
+        if "path_arc" not in args and "path_func" not in args:
+            angle, axis = _rotation_angle_axis(self.rotation)
+            if angle > 1e-3:
+                args["path_arc"] = angle
+                args["path_arc_axis"] = axis
+        return _MethodAnimation(self.mobject, self.methods, **args)
 
 
 def override_animate(method):
