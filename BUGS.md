@@ -42,7 +42,18 @@ changes exact seeking/playback and misses updaters, which may change anything.
 
 ## 3. Structure and design debt
 
-None open.
+### D-04 — SSGI v1 uses lit color as its albedo proxy and only sees the frame
+**File:** `crates/phanim-render/src/postprocess.rs`, `phanimlib/shaders/postprocess/ssgi_*.wgsl`
+**Problem:** the screen-space GI tier has no G-buffer, so indirect light is
+multiplied by normalized lit color rather than true albedo, and rays only hit
+visible on-screen surfaces. Very bright/dark materials can be over- or
+under-lit, and there are no off-screen light sources or reflections. This is
+the documented approximation for the non-RT tier, not a regression: GI is
+off by default and SSGI/SSAO keep the existing golden renders unchanged.
+**Fix:** add a G-buffer (albedo/normal/roughness as a second color attachment
+across every pipeline) and a screen-space fallback probe for off-screen light
+in a follow-up; keep the stencil PBR mask and deterministic half-res trace.
+**Size:** L. | **Severity:** 4/10.
 
 ---
 
@@ -124,9 +135,8 @@ None open.
   glTF surfaces is deferred. **Fix:** route BLEND materials through the sorted
   transparent path once it exists.
 - Normal mapping always derives its tangent frame from screen-space
-  derivatives; glTF `TANGENT` accessors are parsed and returned by Rust but
-  not stored in the mobject data. **Fix:** add a tangent field when stored
-  tangents are needed for mirror/degenerate UVs.
+  derivatives; glTF `TANGENT` accessors are ignored. **Fix:** read tangents and
+  store them when mirror or degenerate UVs need the authored frame.
 - glTF animation, skinning, morph targets, Draco/KTX2 compression and
   non-triangle primitive modes are unsupported; non-triangle primitives are
   skipped with a warning.

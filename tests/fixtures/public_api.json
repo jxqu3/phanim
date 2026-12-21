@@ -8640,6 +8640,8 @@
         "Bloom",
         "PostProcessingEffect",
         "Posterize",
+        "SSAO",
+        "SSGI",
         "ShaderPostProcessingEffect",
         "abstractmethod",
         "annotations"
@@ -9491,6 +9493,8 @@
       "RoundedRectangle",
       "SELECT_KEY",
       "SMALL_BUFF",
+      "SSAO",
+      "SSGI",
       "STRAIGHT_PATH_THRESHOLD",
       "STROKE_WIDTHS_PER_UNIT",
       "STYLE_PARAM_SLOTS",

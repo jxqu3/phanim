@@ -55,6 +55,8 @@ pub struct MaterialDesc {
     pub merges: bool,
     pub records_between: u32,
     pub modules: Vec<ModuleSpec>,
+    /// Whether this material's main pass writes the GI stencil mask bit.
+    pub gi_mask: bool,
 }
 
 impl MaterialDesc {
@@ -267,6 +269,7 @@ mod tests {
             merges: false,
             records_between: 0,
             modules: Vec::new(),
+            gi_mask: false,
         }
     }
 

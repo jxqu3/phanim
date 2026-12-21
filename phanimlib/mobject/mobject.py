@@ -113,6 +113,15 @@ def _pbr_eligible(mob: Mobject) -> bool:
     return bool(eligible) and not mob.is_fixed_in_frame()
 
 
+def _pbr_group_eligible(mob: Mobject) -> bool:
+    """Whether a PBRGroup's default material applies to this member."""
+    return (
+        _pbr_eligible(mob)
+        and not getattr(mob, "_pbr_override", False)
+        and not getattr(mob, "_keeps_pbr_material", False)
+    )
+
+
 def _pbr_same_color(first, second) -> bool:
     if first is None or second is None:
         return first is second
@@ -2880,11 +2889,7 @@ class PBRGroup(Group):
 
     def _bind(self, members) -> None:
         for member in members:
-            if (
-                not _pbr_eligible(member)
-                or getattr(member, "_pbr_override", False)
-                or getattr(member, "_keeps_pbr_material", False)
-            ):
+            if not _pbr_group_eligible(member):
                 continue
             stack = getattr(member, "_pbr_stack", None)
             if stack is None:
@@ -2931,11 +2936,7 @@ class PBRGroup(Group):
                     # are already on the member's stack; make sure _bound knows too.
                     self._bound.add(member)
                     continue
-                if (
-                    _pbr_eligible(member)
-                    and not getattr(member, "_pbr_override", False)
-                    and not getattr(member, "_keeps_pbr_material", False)
-                ):
+                if _pbr_group_eligible(member):
                     self._bind([member])
         finally:
             self._pbr_syncing = False

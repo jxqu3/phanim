@@ -3,8 +3,8 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use wgpu::{
-    Device, Extent3d, Texture, TextureDescriptor, TextureDimension, TextureFormat, TextureUsages,
-    TextureView, TextureViewDescriptor,
+    Device, Extent3d, Texture, TextureAspect, TextureDescriptor, TextureDimension, TextureFormat,
+    TextureUsages, TextureView, TextureViewDescriptor,
 };
 
 use crate::pipeline::{COLOR_FORMAT, DEPTH_STENCIL_FORMAT};
@@ -27,6 +27,8 @@ pub struct RenderTargets {
     pub post_views: Vec<TextureView>,
     pub depth_texture: Texture,
     pub depth_view: TextureView,
+    /// Depth-only view for shader reads, without the stencil aspect.
+    pub depth_sample_view: TextureView,
 }
 
 fn make_target_texture(device: &Device, width: u32, height: u32, samples: u32) -> Texture {
@@ -105,11 +107,15 @@ impl RenderTargets {
             sample_count: samples,
             dimension: TextureDimension::D2,
             format: DEPTH_STENCIL_FORMAT,
-            usage: TextureUsages::RENDER_ATTACHMENT,
+            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
         let depth_view = view(device, &depth_texture);
+        let depth_sample_view = depth_texture.create_view(&TextureViewDescriptor {
+            aspect: TextureAspect::DepthOnly,
+            ..Default::default()
+        });
         Self {
             generation: NEXT_GENERATION.fetch_add(1, Ordering::Relaxed),
             width,
@@ -126,6 +132,7 @@ impl RenderTargets {
             post_views,
             depth_texture,
             depth_view,
+            depth_sample_view,
         }
     }
 

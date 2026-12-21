@@ -18,7 +18,8 @@ use wgpu::{
 
 use crate::material::{DrawingKind, Material, MaterialDesc, ShaderCaches};
 use crate::pipeline::{
-    COLOR_FORMAT, DEPTH_STENCIL_FORMAT, FRAME_UNIFORM_SIZE, PipelineState, SHADOW_DEPTH_FORMAT,
+    COLOR_FORMAT, DEPTH_STENCIL_FORMAT, FRAME_UNIFORM_SIZE, GI_MASK_BIT, PipelineState,
+    SHADOW_DEPTH_FORMAT,
 };
 use crate::postprocess::{EffectDesc, PostProcessCache};
 use crate::readback::{ReadbackRing, ReadbackScratch, read_output_rgba};
@@ -76,6 +77,9 @@ pub struct FrameInput<'a> {
     pub together: bool,
     pub shadows: bool,
     pub shadow_resolution: u32,
+    /// Hash of the light matrix and shadow settings, from the camera. The
+    /// shadow map is skipped while this and the shadow draws are unchanged.
+    pub shadow_key: u64,
 }
 
 struct DrawState {
@@ -143,6 +147,8 @@ struct BundlingState {
     bundle: Option<RenderBundle>,
     settled: u32,
     stale: bool,
+    /// Whether the cached bundle was recorded for a frame with GI effects.
+    gi_active: bool,
 }
 
 impl BundlingState {
@@ -152,6 +158,7 @@ impl BundlingState {
             bundle: None,
             settled: 0,
             stale: true,
+            gi_active: false,
         }
     }
 
@@ -172,6 +179,7 @@ struct PassDraw {
     pipeline: RenderPipeline,
     vertices: u32,
     indexed: Option<(Buffer, u32)>,
+    stencil_reference: u32,
 }
 
 struct ShadowDraw {
@@ -207,6 +215,7 @@ trait Recorder {
     fn set_pipeline(&mut self, pipeline: &RenderPipeline);
     fn set_bind_group(&mut self, index: u32, bind_group: &BindGroup, offsets: &[DynamicOffset]);
     fn set_index_buffer(&mut self, buffer: &Buffer, format: IndexFormat);
+    fn set_stencil_reference(&mut self, reference: u32);
     fn draw(&mut self, vertices: u32);
     fn draw_indexed(&mut self, indices: u32);
 }
@@ -214,6 +223,9 @@ trait Recorder {
 impl Recorder for RenderPass<'_> {
     fn set_pipeline(&mut self, pipeline: &RenderPipeline) {
         RenderPass::set_pipeline(self, pipeline);
+    }
+    fn set_stencil_reference(&mut self, reference: u32) {
+        RenderPass::set_stencil_reference(self, reference);
     }
     fn set_bind_group(&mut self, index: u32, bind_group: &BindGroup, offsets: &[DynamicOffset]) {
         RenderPass::set_bind_group(self, index, bind_group, offsets);
@@ -238,6 +250,9 @@ impl Recorder for RenderBundleEncoder<'_> {
     }
     fn set_index_buffer(&mut self, buffer: &Buffer, format: IndexFormat) {
         RenderBundleEncoder::set_index_buffer(self, buffer.slice(..), format);
+    }
+    fn set_stencil_reference(&mut self, _reference: u32) {
+        // Bundle pipelines take the stencil reference from the pass that executes them.
     }
     fn draw(&mut self, vertices: u32) {
         RenderBundleEncoder::draw(self, 0..vertices, 0..1);
@@ -264,6 +279,7 @@ pub struct Renderer {
     shadow_view: TextureView,
     shadow_size: u32,
     shadow_batches: Vec<ShadowDraw>,
+    shadow_signature: u64,
     mobject_layout: BindGroupLayout,
     shared_resource_layout: BindGroupLayout,
     caches: ShaderCaches,
@@ -279,6 +295,7 @@ pub struct Renderer {
     run_lengths: Vec<usize>,
     bundling: BundlingState,
     samples: u32,
+    ray_tracing_supported: bool,
     rebinds: u64,
     readback_rings: HashMap<u64, ReadbackRing>,
     next_ring: u64,
@@ -293,6 +310,12 @@ impl Renderer {
             ..Default::default()
         }))
         .map_err(|e| format!("failed to request GPU adapter: {e}"))?;
+        // Reporting support is safe and always done; actually requesting the
+        // experimental feature is a separate decision (it needs an unsafe
+        // opt-in token from wgpu).
+        let ray_tracing_supported = adapter
+            .features()
+            .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("phanim"),
             ..Default::default()
@@ -443,6 +466,7 @@ impl Renderer {
             shadow_view,
             shadow_size: 1,
             shadow_batches: Vec::new(),
+            shadow_signature: u64::MAX,
             mobject_layout,
             shared_resource_layout,
             caches: ShaderCaches::new(),
@@ -458,6 +482,7 @@ impl Renderer {
             run_lengths: Vec::new(),
             bundling: BundlingState::new(bundle),
             samples: 1,
+            ray_tracing_supported,
             rebinds: 0,
             readback_rings: HashMap::new(),
             next_ring: 1,
@@ -468,6 +493,15 @@ impl Renderer {
     pub fn new_generation(&mut self) {
         self.caches.new_generation();
         self.bundling.invalidate();
+        self.shadow_signature = u64::MAX;
+    }
+
+    /// Whether the GPU adapter supports hardware ray queries.
+    ///
+    /// Support is only reported here; the experimental device feature is not
+    /// requested unless the renderer was built with it enabled.
+    pub fn ray_tracing_supported(&self) -> bool {
+        self.ray_tracing_supported
     }
 
     pub fn drop_images(&mut self) {
@@ -1026,7 +1060,15 @@ impl Renderer {
             self.bundling.invalidate();
         }
 
-        // Bundle decision, mirroring Renderer.Bundling.take.
+        // Every stencil state uses the same reference value (the GI mask bit),
+        // so a pre-recorded render bundle is still valid on GI frames. The bundle
+        // only has to be re-recorded when GI turns on or off, because the extra
+        // depth-tested fill mask pass is part of the batch list.
+        let gi_active = frame.effects.iter().any(EffectDesc::is_gi);
+        if self.bundling.gi_active != gi_active {
+            self.bundling.gi_active = gi_active;
+            self.bundling.invalidate();
+        }
         let mut batches = None;
         if self.bundling.stale {
             self.bundling.stale = false;
@@ -1035,21 +1077,32 @@ impl Renderer {
         } else {
             self.bundling.settled += 1;
             if self.bundling.bundle.is_none() {
-                batches = Some(self.build_draw_batches()?);
+                batches = Some(self.build_draw_batches(gi_active)?);
                 if self.bundling.allowed && self.bundling.settled >= FRAMES_BEFORE_BUNDLING {
                     self.bundling.bundle = Some(self.record_bundle(batches.as_ref().unwrap()));
                 }
             }
         }
         if batches.is_none() && self.bundling.bundle.is_none() {
-            batches = Some(self.build_draw_batches()?);
+            batches = Some(self.build_draw_batches(gi_active)?);
         }
-        // Reuse the buffer between frames so a shadowed scene does not allocate
-        // a new draw list per frame.
-        let mut shadow_batches = std::mem::take(&mut self.shadow_batches);
-        shadow_batches.clear();
-        if frame.shadows {
+        // The shadow map only depends on the light and the shadow-casting
+        // draws, not on the camera, so skip the pass (and the per-vertex
+        // opacity scan) while that signature is unchanged. The map persists
+        // between frames and the signature covers the light matrix, the
+        // resolution and every draw's data/uniform versions.
+        let signature = if frame.shadows {
+            shadow_signature(frame, &order, &self.materials)
+        } else {
+            0
+        };
+        let redraw_shadows = frame.shadows && signature != self.shadow_signature;
+        if redraw_shadows {
+            self.shadow_signature = signature;
+            let mut shadow_batches = std::mem::take(&mut self.shadow_batches);
+            shadow_batches.clear();
             self.build_shadow_batches(frame, &order, &mut shadow_batches);
+            self.shadow_batches = shadow_batches;
         }
 
         let background = frame.background;
@@ -1058,7 +1111,7 @@ impl Renderer {
             .create_command_encoder(&CommandEncoderDescriptor {
                 label: Some("phanim frame"),
             });
-        if frame.shadows && !shadow_batches.is_empty() {
+        if redraw_shadows && !self.shadow_batches.is_empty() {
             let shadow_depth = RenderPassDepthStencilAttachment {
                 view: &self.shadow_view,
                 depth_ops: Some(Operations {
@@ -1076,14 +1129,13 @@ impl Renderer {
                 multiview_mask: None,
             });
             pass.set_bind_group(0, &self.shadow_frame_bind_group, &[]);
-            for draw in &shadow_batches {
+            for draw in &self.shadow_batches {
                 pass.set_pipeline(&draw.pipeline);
                 pass.set_bind_group(1, &draw.uniform_bg, &[draw.uniform_offset]);
                 pass.set_bind_group(2, &draw.resource_bg, &[draw.data_offset]);
                 pass.draw(0..draw.vertices, 0..1);
             }
         }
-        self.shadow_batches = shadow_batches;
         {
             let attachments = [Some(RenderPassColorAttachment {
                 view: self.targets.drawn_view(),
@@ -1119,6 +1171,7 @@ impl Renderer {
                 multiview_mask: None,
             });
             pass.set_bind_group(0, &self.frame_bind_group, &[]);
+            pass.set_stencil_reference(GI_MASK_BIT);
             if let Some(bundle) = &self.bundling.bundle {
                 pass.execute_bundles([bundle]);
             } else if let Some(batches) = batches.as_deref() {
@@ -1132,6 +1185,7 @@ impl Renderer {
                 &mut encoder,
                 &self.targets,
                 &frame.effects,
+                frame.frame_uniforms,
             )?;
         }
         self.queue.submit([encoder.finish()]);
@@ -1247,7 +1301,7 @@ impl Renderer {
         Ok(true)
     }
 
-    fn build_draw_batches(&mut self) -> Result<Vec<DrawBatch>, String> {
+    fn build_draw_batches(&mut self, gi_active: bool) -> Result<Vec<DrawBatch>, String> {
         let runs = self.runs.clone();
         let ordered = self.ordered_ids.clone();
         let samples = self.samples;
@@ -1276,6 +1330,18 @@ impl Renderer {
                         .and_then(|b| b.bind_group.clone())
                         .ok_or_else(|| "resource bind group missing".to_string())?
                 };
+                // Fixed-in-frame overlays are HUD elements drawn at the frame
+                // plane. Their depth must not pollute the buffer GI rays read.
+                let fixed_in_frame = material
+                    .uniform_layout
+                    .field("is_fixed_in_frame")
+                    .map(|field| {
+                        let at = field.offset;
+                        at + 4 <= state.uniforms.len()
+                            && f32::from_le_bytes(state.uniforms[at..at + 4].try_into().unwrap())
+                                > 0.5
+                    })
+                    .unwrap_or(false);
                 (
                     state.uniform_offset,
                     state.data_offset,
@@ -1289,6 +1355,7 @@ impl Renderer {
                     state.material_key.clone(),
                     uniform_bg,
                     resource_bg,
+                    fixed_in_frame,
                 )
             };
             let (
@@ -1304,27 +1371,50 @@ impl Renderer {
                 material_key,
                 uniform_bg,
                 resource_bg,
+                fixed_in_frame,
             ) = needs;
             let mut passes: Vec<PassDraw> = Vec::new();
             let material = self
                 .materials
                 .get(&material_key)
                 .ok_or_else(|| "leader material missing".to_string())?;
+            // A fixed-in-frame 2D overlay is drawn at the frame plane, which is
+            // not where its pixels appear. Keep it out of the depth buffer so it
+            // does not block GI rays (or later world draws). Surfaces keep their
+            // depth so a fixed 3D object can still occlude itself.
+            let overlay = fixed_in_frame && material.desc.kind != DrawingKind::Surface;
+            let overlay_state = |state: PipelineState| {
+                if overlay {
+                    state.without_depth_write()
+                } else {
+                    state
+                }
+            };
             match material.desc.kind {
                 DrawingKind::Generic => {
                     let vertices = material.desc.vertex_count(records as u32);
+                    let main_state = overlay_state(if material.desc.gi_mask {
+                        PipelineState::PBR_MASK.resolved(depth_test)
+                    } else {
+                        PipelineState::CLEAR_GI_MASK.resolved(depth_test)
+                    });
                     add_pass(
                         &mut self.caches,
                         &self.device,
                         material,
                         &mut passes,
                         "main",
-                        PipelineState::DEFAULT.resolved(depth_test),
+                        main_state,
                         vertices,
                         samples,
                     )?;
                 }
                 DrawingKind::Surface => {
+                    let main_state = if material.desc.gi_mask {
+                        PipelineState::PBR_MASK.resolved(depth_test)
+                    } else {
+                        PipelineState::CLEAR_GI_MASK.resolved(depth_test)
+                    };
                     if ordered_surface {
                         if let Some(buffer) = order_buffer {
                             add_pass(
@@ -1333,7 +1423,7 @@ impl Renderer {
                                 material,
                                 &mut passes,
                                 "main",
-                                PipelineState::DEFAULT.resolved(depth_test),
+                                main_state,
                                 order_count,
                                 samples,
                             )?;
@@ -1349,7 +1439,7 @@ impl Renderer {
                             material,
                             &mut passes,
                             "main",
-                            PipelineState::DEFAULT.resolved(depth_test),
+                            main_state,
                             vertices,
                             samples,
                         )?;
@@ -1371,7 +1461,7 @@ impl Renderer {
                             material,
                             &mut passes,
                             "stroke",
-                            PipelineState::STROKE.resolved(depth_test),
+                            overlay_state(PipelineState::STROKE.resolved(depth_test)),
                             stroke_vertices,
                             samples,
                         )?;
@@ -1393,7 +1483,7 @@ impl Renderer {
                             material,
                             &mut passes,
                             "border",
-                            PipelineState::FILL_BORDER.resolved(depth_test),
+                            overlay_state(PipelineState::FILL_BORDER.resolved(depth_test)),
                             border_vertices,
                             samples,
                         )?;
@@ -1403,10 +1493,25 @@ impl Renderer {
                             material,
                             &mut passes,
                             "fill",
-                            PipelineState::WINDING_COVER.resolved(depth_test),
+                            overlay_state(PipelineState::WINDING_COVER.resolved(depth_test)),
                             fill_vertices,
                             samples,
                         )?;
+                        if gi_active {
+                            // The cover pass only resets the winding bits, so
+                            // clear the GI mask over the visible fill interior
+                            // here, with a depth test, instead.
+                            add_pass(
+                                &mut self.caches,
+                                &self.device,
+                                material,
+                                &mut passes,
+                                "fill",
+                                PipelineState::GI_MASK_CLEAR.resolved(depth_test),
+                                fill_vertices,
+                                samples,
+                            )?;
+                        }
                     }
                     if !stroke_behind {
                         add_pass(
@@ -1415,7 +1520,7 @@ impl Renderer {
                             material,
                             &mut passes,
                             "stroke",
-                            PipelineState::STROKE.resolved(depth_test),
+                            overlay_state(PipelineState::STROKE.resolved(depth_test)),
                             stroke_vertices,
                             samples,
                         )?;
@@ -1614,6 +1719,7 @@ fn add_pass(
         pipeline,
         vertices,
         indexed: None,
+        stencil_reference: state.stencil_reference,
     });
     Ok(())
 }
@@ -1624,6 +1730,7 @@ fn record_batches<R: Recorder>(recorder: &mut R, batches: &[DrawBatch]) {
         recorder.set_bind_group(2, &batch.resource_bg, &[batch.data_offset]);
         for pass in &batch.passes {
             recorder.set_pipeline(&pass.pipeline);
+            recorder.set_stencil_reference(pass.stencil_reference);
             if let Some((buffer, indices)) = &pass.indexed {
                 recorder.set_index_buffer(buffer, IndexFormat::Uint32);
                 recorder.draw_indexed(*indices);
@@ -1641,4 +1748,36 @@ fn camera_position(frame_uniforms: &[u8]) -> [f32; 3] {
     let read =
         |offset: usize| f32::from_le_bytes(frame_uniforms[offset..offset + 4].try_into().unwrap());
     [read(80), read(84), read(88)]
+}
+
+/// Hash of everything the shadow pass reads: the light matrix and settings
+/// (hashed by the camera into `shadow_key`) and the set of shadow-casting draws
+/// with their data and uniform versions. The camera is deliberately absent, so
+/// moving it does not trigger a shadow redraw.
+fn shadow_signature(
+    frame: &FrameInput,
+    order: &[usize],
+    materials: &HashMap<String, Material>,
+) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    frame.shadow_key.hash(&mut hasher);
+    frame.shadow_resolution.hash(&mut hasher);
+    for &index in order {
+        let input = &frame.draws[index];
+        if !input.depth_test {
+            continue;
+        }
+        let Some(material) = materials.get(input.material_key) else {
+            continue;
+        };
+        if material.desc.kind != DrawingKind::Surface || material.shadow_pipeline.is_none() {
+            continue;
+        }
+        input.id.hash(&mut hasher);
+        input.data_version.hash(&mut hasher);
+        input.uniform_version.hash(&mut hasher);
+        input.material_key.hash(&mut hasher);
+    }
+    hasher.finish()
 }

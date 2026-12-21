@@ -8,15 +8,26 @@ use wgpu::{
     BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingResource, BindingType, Buffer,
     BufferBinding, BufferDescriptor, BufferUsages, Color, CommandEncoder, Device, Extent3d,
     FilterMode, LoadOp, MipmapFilterMode, Operations, PipelineLayout, PipelineLayoutDescriptor,
-    Queue, RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline, Sampler,
-    SamplerBindingType, SamplerDescriptor, ShaderModuleDescriptor, ShaderSource, ShaderStages,
-    StoreOp, Texture, TextureDescriptor, TextureDimension, TextureSampleType, TextureUsages,
-    TextureView, TextureViewDescriptor,
+    Queue, RenderPassColorAttachment, RenderPassDepthStencilAttachment, RenderPassDescriptor,
+    RenderPipeline, Sampler, SamplerBindingType, SamplerDescriptor, ShaderModule,
+    ShaderModuleDescriptor, ShaderSource, ShaderStages, StoreOp, Texture, TextureDescriptor,
+    TextureDimension, TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor,
+    TextureViewDimension,
 };
 
-use crate::pipeline::{COLOR_FORMAT, build_postprocess_pipeline};
+use crate::pipeline::{
+    COLOR_FORMAT, FRAME_UNIFORM_SIZE, GI_DEPTH_FORMAT, GI_MASK_BIT, GI_TARGET_FORMAT,
+    PipelineState, build_depth_resolve_pipeline, build_postprocess_pipeline,
+    build_postprocess_pipeline_with, depth_stencil_state,
+};
 use crate::shader::{read_shader_file, validate_wgsl};
 use crate::targets::RenderTargets;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GiKind {
+    Ssgi,
+    Ssao,
+}
 
 #[derive(Clone, Debug)]
 pub enum EffectDesc {
@@ -26,11 +37,26 @@ pub enum EffectDesc {
         radius: f32,
         resolution_scale: u32,
     },
+    Gi {
+        kind: GiKind,
+        radius: f32,
+        intensity: f32,
+        ao_intensity: f32,
+        sample_count: u32,
+        half_resolution: bool,
+        denoise_steps: u32,
+    },
     Shader {
         wgsl_code: String,
         helper_functions: String,
         params: [f32; 4],
     },
+}
+
+impl EffectDesc {
+    pub fn is_gi(&self) -> bool {
+        matches!(self, Self::Gi { .. })
+    }
 }
 
 struct BloomSlot {
@@ -44,10 +70,27 @@ struct BloomSlot {
     blur_view: TextureView,
 }
 
+struct GiSlot {
+    generation: u64,
+    width: u32,
+    height: u32,
+    _textures: Vec<Texture>,
+    /// 0 = accumulated raw GI, 1 and 2 = denoise ping-pong targets.
+    views: Vec<TextureView>,
+}
+
+struct GiDepth {
+    width: u32,
+    height: u32,
+    _texture: Texture,
+    view: TextureView,
+}
+
 struct PassResources {
     params_buffer: Buffer,
     blur_params: Buffer,
     composite_params: Buffer,
+    gi_params: Buffer,
 }
 
 struct BloomBindGroups {
@@ -56,14 +99,26 @@ struct BloomBindGroups {
     composite: BindGroup,
 }
 
+struct GiBindGroups {
+    targets_generation: u64,
+    slot_generation: u64,
+    denoise_steps: u32,
+    accumulate: BindGroup,
+    /// One blur input bind group for each GiSlot view (raw, ping, pong).
+    blurs: Vec<BindGroup>,
+    composite: BindGroup,
+    copy: BindGroup,
+}
+
 /// Bind groups for one effect index. They stay valid while the target views
-/// and the bloom slot views keep the same generation.
+/// and the auxiliary slot views keep the same generation.
 struct PassBindGroups {
     shader_generation: u64,
     bloom_target_generation: u64,
     bloom_slot_generation: u64,
     bloom: Option<BloomBindGroups>,
     shader: Option<BindGroup>,
+    gi: Option<GiBindGroups>,
 }
 
 impl PassBindGroups {
@@ -74,6 +129,7 @@ impl PassBindGroups {
             bloom_slot_generation: 0,
             bloom: None,
             shader: None,
+            gi: None,
         }
     }
 }
@@ -81,26 +137,68 @@ impl PassBindGroups {
 pub struct PostProcessCache {
     single_layout: BindGroupLayout,
     composite_layout: BindGroupLayout,
+    gi_layout: BindGroupLayout,
+    gi_composite_layout: BindGroupLayout,
+    depth_resolve_layout: BindGroupLayout,
     single_pipeline_layout: PipelineLayout,
+    gi_composite_pipeline_layout: PipelineLayout,
     sampler: Sampler,
     bright_pipeline: RenderPipeline,
     blur_pipeline: RenderPipeline,
     composite_pipeline: RenderPipeline,
     custom_template: String,
     custom_pipelines: HashMap<String, RenderPipeline>,
+    gi_accumulate_pipeline: RenderPipeline,
+    gi_blur_pipeline: RenderPipeline,
+    gi_composite_module: ShaderModule,
+    gi_composite_pipelines: HashMap<u32, RenderPipeline>,
+    copy_module: ShaderModule,
+    copy_pipelines: HashMap<u32, RenderPipeline>,
+    depth_resolve_pipeline: RenderPipeline,
+    gi_frame_buffer: Buffer,
     bloom_slots: Vec<Option<BloomSlot>>,
     next_bloom_generation: u64,
+    gi_slots: Vec<Option<GiSlot>>,
+    next_gi_generation: u64,
+    gi_depth: Option<GiDepth>,
     pass_resources: Vec<PassResources>,
     pass_bind_groups: Vec<PassBindGroups>,
 }
 
-fn uniform_buffer(device: &Device, label: &str) -> Buffer {
+fn uniform_buffer_size(device: &Device, label: &str, size: u64) -> Buffer {
     device.create_buffer(&BufferDescriptor {
         label: Some(label),
-        size: 16,
+        size,
         usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
         mapped_at_creation: false,
     })
+}
+
+fn uniform_buffer(device: &Device, label: &str) -> Buffer {
+    uniform_buffer_size(device, label, 16)
+}
+
+fn make_gi_target(device: &Device, label: &str, width: u32, height: u32) -> Texture {
+    device.create_texture(&TextureDescriptor {
+        label: Some(label),
+        size: Extent3d {
+            width: width.max(1),
+            height: height.max(1),
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format: GI_TARGET_FORMAT,
+        usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    })
+}
+
+/// Insert the shared screen-space GI helpers into a GI shader.
+fn with_gi_common(source: &str, common: &str) -> String {
+    source.replace("///// INSERT GI COMMON /////", common)
 }
 
 impl PostProcessCache {
@@ -109,7 +207,28 @@ impl PostProcessCache {
         let blur_source = read_shader_file("postprocess/blur.wgsl", shader_dir)?;
         let composite_source = read_shader_file("postprocess/composite.wgsl", shader_dir)?;
         let custom_template = read_shader_file("postprocess/shader_postprocess.wgsl", shader_dir)?;
-        for source in [&bright_source, &blur_source, &composite_source] {
+        let gi_common = read_shader_file("postprocess/gi_common.wgsl", shader_dir)?;
+        let gi_accumulate_source = with_gi_common(
+            &read_shader_file("postprocess/ssgi_accumulate.wgsl", shader_dir)?,
+            &gi_common,
+        );
+        let gi_blur_source = with_gi_common(
+            &read_shader_file("postprocess/ssgi_blur.wgsl", shader_dir)?,
+            &gi_common,
+        );
+        let gi_composite_source = read_shader_file("postprocess/ssgi_composite.wgsl", shader_dir)?;
+        let copy_source = read_shader_file("postprocess/copy.wgsl", shader_dir)?;
+        let depth_resolve_source = read_shader_file("postprocess/depth_resolve.wgsl", shader_dir)?;
+        for source in [
+            &bright_source,
+            &blur_source,
+            &composite_source,
+            &gi_accumulate_source,
+            &gi_blur_source,
+            &gi_composite_source,
+            &copy_source,
+            &depth_resolve_source,
+        ] {
             validate_wgsl(source)?;
         }
 
@@ -119,7 +238,7 @@ impl PostProcessCache {
                 visibility: ShaderStages::FRAGMENT,
                 ty: BindingType::Texture {
                     sample_type: TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::D2,
+                    view_dimension: TextureViewDimension::D2,
                     multisampled: false,
                 },
                 count: None,
@@ -151,7 +270,7 @@ impl PostProcessCache {
                 visibility: ShaderStages::FRAGMENT,
                 ty: BindingType::Texture {
                     sample_type: TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::D2,
+                    view_dimension: TextureViewDimension::D2,
                     multisampled: false,
                 },
                 count: None,
@@ -161,7 +280,7 @@ impl PostProcessCache {
                 visibility: ShaderStages::FRAGMENT,
                 ty: BindingType::Texture {
                     sample_type: TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::D2,
+                    view_dimension: TextureViewDimension::D2,
                     multisampled: false,
                 },
                 count: None,
@@ -187,11 +306,141 @@ impl PostProcessCache {
             label: Some("phanim postprocess composite layout"),
             entries: &composite_entries,
         });
+        let gi_entries = [
+            BindGroupLayoutEntry {
+                binding: 0,
+                visibility: ShaderStages::FRAGMENT,
+                ty: BindingType::Texture {
+                    sample_type: TextureSampleType::Float { filterable: true },
+                    view_dimension: TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            BindGroupLayoutEntry {
+                binding: 1,
+                visibility: ShaderStages::FRAGMENT,
+                ty: BindingType::Sampler(SamplerBindingType::Filtering),
+                count: None,
+            },
+            BindGroupLayoutEntry {
+                binding: 2,
+                visibility: ShaderStages::FRAGMENT,
+                ty: BindingType::Texture {
+                    sample_type: TextureSampleType::Depth,
+                    view_dimension: TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            BindGroupLayoutEntry {
+                binding: 3,
+                visibility: ShaderStages::FRAGMENT,
+                ty: BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+            BindGroupLayoutEntry {
+                binding: 4,
+                visibility: ShaderStages::FRAGMENT,
+                ty: BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+        ];
+        let gi_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("phanim gi layout"),
+            entries: &gi_entries,
+        });
+        let gi_composite_entries = [
+            BindGroupLayoutEntry {
+                binding: 0,
+                visibility: ShaderStages::FRAGMENT,
+                ty: BindingType::Texture {
+                    sample_type: TextureSampleType::Float { filterable: true },
+                    view_dimension: TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            BindGroupLayoutEntry {
+                binding: 1,
+                visibility: ShaderStages::FRAGMENT,
+                ty: BindingType::Texture {
+                    sample_type: TextureSampleType::Float { filterable: true },
+                    view_dimension: TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            BindGroupLayoutEntry {
+                binding: 2,
+                visibility: ShaderStages::FRAGMENT,
+                ty: BindingType::Sampler(SamplerBindingType::Filtering),
+                count: None,
+            },
+            BindGroupLayoutEntry {
+                binding: 3,
+                visibility: ShaderStages::FRAGMENT,
+                ty: BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+        ];
+        let gi_composite_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("phanim gi composite layout"),
+            entries: &gi_composite_entries,
+        });
+        let depth_resolve_entries = [BindGroupLayoutEntry {
+            binding: 0,
+            visibility: ShaderStages::FRAGMENT,
+            ty: BindingType::Texture {
+                sample_type: TextureSampleType::Depth,
+                view_dimension: TextureViewDimension::D2,
+                multisampled: true,
+            },
+            count: None,
+        }];
+        let depth_resolve_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("phanim gi depth resolve layout"),
+            entries: &depth_resolve_entries,
+        });
         let single_pipeline_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
             label: Some("phanim postprocess single pipeline layout"),
             bind_group_layouts: &[Some(&single_layout)],
             immediate_size: 0,
         });
+        let composite_pipeline_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some("phanim postprocess composite pipeline layout"),
+            bind_group_layouts: &[Some(&composite_layout)],
+            immediate_size: 0,
+        });
+        let gi_pipeline_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some("phanim gi pipeline layout"),
+            bind_group_layouts: &[Some(&gi_layout)],
+            immediate_size: 0,
+        });
+        let gi_composite_pipeline_layout =
+            device.create_pipeline_layout(&PipelineLayoutDescriptor {
+                label: Some("phanim gi composite pipeline layout"),
+                bind_group_layouts: &[Some(&gi_composite_layout)],
+                immediate_size: 0,
+            });
+        let depth_resolve_pipeline_layout =
+            device.create_pipeline_layout(&PipelineLayoutDescriptor {
+                label: Some("phanim gi depth resolve pipeline layout"),
+                bind_group_layouts: &[Some(&depth_resolve_layout)],
+                immediate_size: 0,
+            });
         let sampler = device.create_sampler(&SamplerDescriptor {
             label: Some("phanim postprocess sampler"),
             address_mode_u: AddressMode::ClampToEdge,
@@ -216,28 +465,66 @@ impl PostProcessCache {
             build_postprocess_pipeline(device, &single_pipeline_layout, &module(&bright_source));
         let blur_pipeline =
             build_postprocess_pipeline(device, &single_pipeline_layout, &module(&blur_source));
-        let composite_pipeline_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
-            label: Some("phanim postprocess composite pipeline layout"),
-            bind_group_layouts: &[Some(&composite_layout)],
-            immediate_size: 0,
-        });
         let composite_pipeline = build_postprocess_pipeline(
             device,
             &composite_pipeline_layout,
             &module(&composite_source),
         );
+        let gi_accumulate_pipeline = build_postprocess_pipeline_with(
+            device,
+            &gi_pipeline_layout,
+            &module(&gi_accumulate_source),
+            GI_TARGET_FORMAT,
+            1,
+            None,
+        );
+        let gi_blur_pipeline = build_postprocess_pipeline_with(
+            device,
+            &gi_pipeline_layout,
+            &module(&gi_blur_source),
+            GI_TARGET_FORMAT,
+            1,
+            None,
+        );
+        let gi_composite_module = module(&gi_composite_source);
+        let copy_module = module(&copy_source);
+        let depth_resolve_pipeline = build_depth_resolve_pipeline(
+            device,
+            &depth_resolve_pipeline_layout,
+            &module(&depth_resolve_source),
+        );
+        let gi_frame_buffer = uniform_buffer_size(
+            device,
+            "phanim gi frame uniforms",
+            FRAME_UNIFORM_SIZE as u64,
+        );
         Ok(Self {
             single_layout,
             composite_layout,
+            gi_layout,
+            gi_composite_layout,
+            depth_resolve_layout,
             single_pipeline_layout,
+            gi_composite_pipeline_layout,
             sampler,
             bright_pipeline,
             blur_pipeline,
             composite_pipeline,
             custom_template,
             custom_pipelines: HashMap::new(),
+            gi_accumulate_pipeline,
+            gi_blur_pipeline,
+            gi_composite_module,
+            gi_composite_pipelines: HashMap::new(),
+            copy_module,
+            copy_pipelines: HashMap::new(),
+            depth_resolve_pipeline,
+            gi_frame_buffer,
             bloom_slots: Vec::new(),
             next_bloom_generation: 0,
+            gi_slots: Vec::new(),
+            next_gi_generation: 0,
+            gi_depth: None,
             pass_resources: Vec::new(),
             pass_bind_groups: Vec::new(),
         })
@@ -249,6 +536,7 @@ impl PostProcessCache {
                 params_buffer: uniform_buffer(device, "phanim postprocess params"),
                 blur_params: uniform_buffer(device, "phanim bloom blur params"),
                 composite_params: uniform_buffer(device, "phanim bloom composite params"),
+                gi_params: uniform_buffer_size(device, "phanim gi params", 32),
             });
             self.pass_bind_groups.push(PassBindGroups::new());
         }
@@ -312,6 +600,115 @@ impl PostProcessCache {
         }
     }
 
+    fn ensure_gi_slot(
+        &mut self,
+        device: &Device,
+        index: usize,
+        width: u32,
+        height: u32,
+        half_resolution: bool,
+    ) {
+        let scale = if half_resolution { 2 } else { 1 };
+        let gw = width.div_ceil(scale).max(1);
+        let gh = height.div_ceil(scale).max(1);
+        let need = match self.gi_slots.get(index).and_then(Option::as_ref) {
+            Some(slot) => slot.width != gw || slot.height != gh,
+            None => true,
+        };
+        if need {
+            let mut textures = Vec::with_capacity(3);
+            let mut views = Vec::with_capacity(3);
+            for (label, _) in [
+                ("phanim gi raw", 0),
+                ("phanim gi denoise a", 1),
+                ("phanim gi denoise b", 2),
+            ] {
+                let texture = make_gi_target(device, label, gw, gh);
+                let view = texture.create_view(&TextureViewDescriptor::default());
+                textures.push(texture);
+                views.push(view);
+            }
+            self.next_gi_generation += 1;
+            let slot = GiSlot {
+                generation: self.next_gi_generation,
+                width: gw,
+                height: gh,
+                _textures: textures,
+                views,
+            };
+            while self.gi_slots.len() <= index {
+                self.gi_slots.push(None);
+            }
+            self.gi_slots[index] = Some(slot);
+        }
+    }
+
+    fn ensure_gi_depth(&mut self, device: &Device, width: u32, height: u32) {
+        let need = match &self.gi_depth {
+            Some(depth) => depth.width != width || depth.height != height,
+            None => true,
+        };
+        if need {
+            let texture = device.create_texture(&TextureDescriptor {
+                label: Some("phanim gi depth"),
+                size: Extent3d {
+                    width: width.max(1),
+                    height: height.max(1),
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format: GI_DEPTH_FORMAT,
+                usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            });
+            let view = texture.create_view(&TextureViewDescriptor::default());
+            self.gi_depth = Some(GiDepth {
+                width,
+                height,
+                _texture: texture,
+                view,
+            });
+        }
+    }
+
+    fn copy_pipeline(&mut self, device: &Device, samples: u32) -> RenderPipeline {
+        if let Some(pipeline) = self.copy_pipelines.get(&samples) {
+            return pipeline.clone();
+        }
+        let module = self.copy_module.clone();
+        let pipeline = build_postprocess_pipeline_with(
+            device,
+            &self.single_pipeline_layout,
+            &module,
+            COLOR_FORMAT,
+            samples,
+            None,
+        );
+        self.copy_pipelines.insert(samples, pipeline.clone());
+        pipeline
+    }
+
+    fn masked_composite_pipeline(&mut self, device: &Device, samples: u32) -> RenderPipeline {
+        if let Some(pipeline) = self.gi_composite_pipelines.get(&samples) {
+            return pipeline.clone();
+        }
+        let module = self.gi_composite_module.clone();
+        let pipeline = build_postprocess_pipeline_with(
+            device,
+            &self.gi_composite_pipeline_layout,
+            &module,
+            COLOR_FORMAT,
+            samples,
+            Some(depth_stencil_state(PipelineState::GI_COMPOSITE)),
+        );
+        self.gi_composite_pipelines
+            .insert(samples, pipeline.clone());
+        pipeline
+    }
+
     fn custom_pipeline(
         &mut self,
         device: &Device,
@@ -346,6 +743,7 @@ impl PostProcessCache {
         encoder: &mut CommandEncoder,
         targets: &RenderTargets,
         effects: &[EffectDesc],
+        frame_uniforms: &[u8],
     ) -> Result<(), String> {
         if effects.is_empty() {
             return Ok(());
@@ -353,12 +751,64 @@ impl PostProcessCache {
         let width = targets.width;
         let height = targets.height;
         let effect_count = effects.len();
+        let has_gi = effects.iter().any(EffectDesc::is_gi);
+        if has_gi {
+            if frame_uniforms.len() != FRAME_UNIFORM_SIZE {
+                return Err(format!(
+                    "frame uniforms have {} bytes, expected {FRAME_UNIFORM_SIZE}",
+                    frame_uniforms.len()
+                ));
+            }
+            queue.write_buffer(&self.gi_frame_buffer, 0, frame_uniforms);
+            if targets.samples > 1 {
+                self.ensure_gi_depth(device, width, height);
+                let depth_view = self
+                    .gi_depth
+                    .as_ref()
+                    .ok_or("gi depth target missing")?
+                    .view
+                    .clone();
+                let source_bg = device.create_bind_group(&BindGroupDescriptor {
+                    label: Some("phanim gi depth resolve bg"),
+                    layout: &self.depth_resolve_layout,
+                    entries: &[BindGroupEntry {
+                        binding: 0,
+                        resource: BindingResource::TextureView(&targets.depth_sample_view),
+                    }],
+                });
+                let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                    label: Some("phanim gi depth resolve"),
+                    color_attachments: &[],
+                    depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+                        view: &depth_view,
+                        depth_ops: Some(Operations {
+                            load: LoadOp::Clear(1.0),
+                            store: StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_pipeline(&self.depth_resolve_pipeline);
+                pass.set_bind_group(0, &source_bg, &[]);
+                pass.draw(0..3, 0..1);
+            }
+        }
         for (index, effect) in effects.iter().enumerate() {
-            if let EffectDesc::Bloom {
-                resolution_scale, ..
-            } = effect
-            {
-                self.ensure_bloom_slot(device, index, width, height, *resolution_scale);
+            match effect {
+                EffectDesc::Bloom {
+                    resolution_scale, ..
+                } => {
+                    self.ensure_bloom_slot(device, index, width, height, *resolution_scale);
+                }
+                EffectDesc::Gi {
+                    half_resolution, ..
+                } => {
+                    self.ensure_gi_slot(device, index, width, height, *half_resolution);
+                }
+                EffectDesc::Shader { .. } => {}
             }
             self.ensure_params(device, index);
         }
@@ -515,6 +965,32 @@ impl PostProcessCache {
                     clear_pass(&blur_view, &self.blur_pipeline, &bloom_bgs.blur);
                     clear_pass(&output_view, &self.composite_pipeline, &bloom_bgs.composite);
                 }
+                EffectDesc::Gi {
+                    kind,
+                    radius,
+                    intensity,
+                    ao_intensity,
+                    sample_count,
+                    half_resolution,
+                    denoise_steps,
+                } => {
+                    self.record_gi(
+                        device,
+                        queue,
+                        encoder,
+                        targets,
+                        index,
+                        *kind,
+                        *radius,
+                        *intensity,
+                        *ao_intensity,
+                        *sample_count,
+                        *half_resolution,
+                        *denoise_steps,
+                        &source_view,
+                        &output_view,
+                    )?;
+                }
                 EffectDesc::Shader {
                     wgsl_code,
                     helper_functions,
@@ -574,5 +1050,332 @@ impl PostProcessCache {
             }
         }
         Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn record_gi(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        encoder: &mut CommandEncoder,
+        targets: &RenderTargets,
+        index: usize,
+        kind: GiKind,
+        radius: f32,
+        intensity: f32,
+        ao_intensity: f32,
+        sample_count: u32,
+        half_resolution: bool,
+        denoise_steps: u32,
+        source_view: &TextureView,
+        output_view: &TextureView,
+    ) -> Result<(), String> {
+        let mode = match kind {
+            GiKind::Ssgi => 0.0,
+            GiKind::Ssao => 1.0,
+        };
+        let ao = match kind {
+            GiKind::Ssgi => ao_intensity,
+            GiKind::Ssao => 0.0,
+        };
+        let params: [f32; 8] = [
+            radius,
+            intensity,
+            ao,
+            mode,
+            sample_count as f32,
+            denoise_steps as f32,
+            if half_resolution { 1.0 } else { 0.0 },
+            0.0,
+        ];
+        queue.write_buffer(
+            &self.pass_resources[index].gi_params,
+            0,
+            bytemuck::cast_slice(&params),
+        );
+        let copy_pipeline = self.copy_pipeline(device, targets.samples);
+        let composite_pipeline = self.masked_composite_pipeline(device, targets.samples);
+        let (slot_generation, slot_views) = {
+            let slot = self
+                .gi_slots
+                .get(index)
+                .and_then(Option::as_ref)
+                .ok_or("gi slot missing")?;
+            (slot.generation, slot.views.clone())
+        };
+        let depth_view = if targets.samples > 1 {
+            self.gi_depth
+                .as_ref()
+                .ok_or("gi depth target missing")?
+                .view
+                .clone()
+        } else {
+            targets.depth_sample_view.clone()
+        };
+
+        let needs_bind_groups = match &self.pass_bind_groups[index].gi {
+            Some(groups) => {
+                groups.targets_generation != targets.generation
+                    || groups.slot_generation != slot_generation
+                    || groups.denoise_steps != denoise_steps
+            }
+            None => true,
+        };
+        if needs_bind_groups {
+            let resources = &self.pass_resources[index];
+            let make_gi_bg = |label: &str, image: &TextureView| {
+                device.create_bind_group(&BindGroupDescriptor {
+                    label: Some(label),
+                    layout: &self.gi_layout,
+                    entries: &[
+                        BindGroupEntry {
+                            binding: 0,
+                            resource: BindingResource::TextureView(image),
+                        },
+                        BindGroupEntry {
+                            binding: 1,
+                            resource: BindingResource::Sampler(&self.sampler),
+                        },
+                        BindGroupEntry {
+                            binding: 2,
+                            resource: BindingResource::TextureView(&depth_view),
+                        },
+                        BindGroupEntry {
+                            binding: 3,
+                            resource: BindingResource::Buffer(BufferBinding {
+                                buffer: &resources.gi_params,
+                                offset: 0,
+                                size: None,
+                            }),
+                        },
+                        BindGroupEntry {
+                            binding: 4,
+                            resource: BindingResource::Buffer(BufferBinding {
+                                buffer: &self.gi_frame_buffer,
+                                offset: 0,
+                                size: None,
+                            }),
+                        },
+                    ],
+                })
+            };
+            let accumulate = make_gi_bg("phanim gi accumulate bg", source_view);
+            let blurs = slot_views
+                .iter()
+                .map(|view| make_gi_bg("phanim gi blur bg", view))
+                .collect();
+            let final_view = if denoise_steps == 0 {
+                &slot_views[0]
+            } else if (denoise_steps - 1).is_multiple_of(2) {
+                &slot_views[1]
+            } else {
+                &slot_views[2]
+            };
+            let composite = device.create_bind_group(&BindGroupDescriptor {
+                label: Some("phanim gi composite bg"),
+                layout: &self.gi_composite_layout,
+                entries: &[
+                    BindGroupEntry {
+                        binding: 0,
+                        resource: BindingResource::TextureView(source_view),
+                    },
+                    BindGroupEntry {
+                        binding: 1,
+                        resource: BindingResource::TextureView(final_view),
+                    },
+                    BindGroupEntry {
+                        binding: 2,
+                        resource: BindingResource::Sampler(&self.sampler),
+                    },
+                    BindGroupEntry {
+                        binding: 3,
+                        resource: BindingResource::Buffer(BufferBinding {
+                            buffer: &resources.gi_params,
+                            offset: 0,
+                            size: None,
+                        }),
+                    },
+                ],
+            });
+            let copy = device.create_bind_group(&BindGroupDescriptor {
+                label: Some("phanim gi copy bg"),
+                layout: &self.single_layout,
+                entries: &[
+                    BindGroupEntry {
+                        binding: 0,
+                        resource: BindingResource::TextureView(source_view),
+                    },
+                    BindGroupEntry {
+                        binding: 1,
+                        resource: BindingResource::Sampler(&self.sampler),
+                    },
+                    BindGroupEntry {
+                        binding: 2,
+                        resource: BindingResource::Buffer(BufferBinding {
+                            buffer: &resources.params_buffer,
+                            offset: 0,
+                            size: None,
+                        }),
+                    },
+                ],
+            });
+            self.pass_bind_groups[index].gi = Some(GiBindGroups {
+                targets_generation: targets.generation,
+                slot_generation,
+                denoise_steps,
+                accumulate,
+                blurs,
+                composite,
+                copy,
+            });
+        }
+
+        let groups = self.pass_bind_groups[index]
+            .gi
+            .as_ref()
+            .ok_or("gi bind groups missing")?;
+        {
+            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                label: Some("phanim gi accumulate"),
+                color_attachments: &[Some(RenderPassColorAttachment {
+                    view: &slot_views[0],
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: Operations {
+                        load: LoadOp::Clear(Color::TRANSPARENT),
+                        store: StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.gi_accumulate_pipeline);
+            pass.set_bind_group(0, &groups.accumulate, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        let mut blur_source = 0usize;
+        for step in 0..denoise_steps {
+            let destination = if step % 2 == 0 { 1 } else { 2 };
+            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                label: Some("phanim gi blur"),
+                color_attachments: &[Some(RenderPassColorAttachment {
+                    view: &slot_views[destination],
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: Operations {
+                        load: LoadOp::Clear(Color::TRANSPARENT),
+                        store: StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.gi_blur_pipeline);
+            pass.set_bind_group(0, &groups.blurs[blur_source], &[]);
+            pass.draw(0..3, 0..1);
+            blur_source = destination;
+        }
+
+        let target_is_msaa = targets.samples > 1;
+        let copy_target = if target_is_msaa {
+            &targets.color_view
+        } else {
+            output_view
+        };
+        {
+            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                label: Some("phanim gi copy"),
+                color_attachments: &[Some(RenderPassColorAttachment {
+                    view: copy_target,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: Operations {
+                        load: LoadOp::Clear(Color::TRANSPARENT),
+                        store: StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&copy_pipeline);
+            pass.set_bind_group(0, &groups.copy, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        let resolve_target = if target_is_msaa {
+            Some(output_view)
+        } else {
+            None
+        };
+        {
+            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                label: Some("phanim gi composite"),
+                color_attachments: &[Some(RenderPassColorAttachment {
+                    view: copy_target,
+                    depth_slice: None,
+                    resolve_target,
+                    ops: Operations {
+                        load: LoadOp::Load,
+                        store: StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+                    view: &targets.depth_view,
+                    depth_ops: Some(Operations {
+                        load: LoadOp::Load,
+                        store: StoreOp::Store,
+                    }),
+                    stencil_ops: Some(Operations {
+                        load: LoadOp::Load,
+                        store: StoreOp::Store,
+                    }),
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_stencil_reference(GI_MASK_BIT);
+            pass.set_pipeline(&composite_pipeline);
+            pass.set_bind_group(0, &groups.composite, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_postprocess_shaders() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("phanimlib")
+            .join("shaders");
+        let common = read_shader_file("postprocess/gi_common.wgsl", &dir).unwrap();
+        for file in [
+            "postprocess/bright.wgsl",
+            "postprocess/blur.wgsl",
+            "postprocess/composite.wgsl",
+            "postprocess/shader_postprocess.wgsl",
+            "postprocess/ssgi_accumulate.wgsl",
+            "postprocess/ssgi_blur.wgsl",
+            "postprocess/ssgi_composite.wgsl",
+            "postprocess/copy.wgsl",
+            "postprocess/depth_resolve.wgsl",
+        ] {
+            let source = with_gi_common(
+                &read_shader_file(file, &dir).unwrap_or_else(|e| panic!("{file}: {e}")),
+                &common,
+            );
+            validate_wgsl(&source).unwrap_or_else(|e| panic!("{file}: {e}"));
+        }
     }
 }

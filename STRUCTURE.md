@@ -194,7 +194,7 @@ implement those hooks or compose existing animations.
 | `renderer/texture.py` | Texture source descriptors (`ImageFile`, `LayeredPixels`) and filter validation. |
 | `renderer/uniform_block.py` | Uniform-buffer layouts and values sent to shaders. |
 | `renderer/shader_source.py` | Loads WGSL files and assembles shared shader code. |
-| `renderer/postprocess.py` | Full-frame post-processing effect descriptors (`Bloom`, `Posterize`, `ShaderPostProcessingEffect`), their animatable settings, and timeline state snapshots. GPU passes run in Rust. |
+| `renderer/postprocess.py` | Full-frame post-processing effect descriptors (`Bloom`, `Posterize`, `ShaderPostProcessingEffect`, `SSGI`, `SSAO`), their animatable settings, and timeline state snapshots. GPU passes (including GI depth-reading trace, depth-aware denoise, and stencil-masked composite) run in Rust. |
 | `renderer/__init__.py` | Package marker. |
 
 #### `phanimlib/shaders/`: WGSL programs
@@ -234,6 +234,7 @@ with the Python-side bind groups.
 | `shaders/inserts/quad_corners.wgsl` | Shared quad corner coordinates. |
 | `shaders/inserts/read_data.wgsl` | Helpers for reading packed object data. |
 | `shaders/inserts/surface_mesh.wgsl` | Shared surface mesh logic. |
+| `shaders/postprocess/*.wgsl` | Full-screen post-process shaders: bloom bright/blur/composite, custom shader template, SSGI/SSAO trace and bilateral blur with shared depth helpers (`gi_common.wgsl`), GI stencil composite, copy and MSAA depth resolve. |
 
 #### `phanimlib/utils/`: reusable infrastructure
 
@@ -296,6 +297,7 @@ with the Python-side bind groups.
 | `tests/test_timeline_rust.py` | Phase 4 timeline snapshot tests: record/seek consistency, branch recording, slides, effect state, custom subclasses, snapshot dedupe and memory payload. |
 | `tests/test_window_rust.py` | Phase 5 pure window tests: window model lifecycle and resize guard, position-string/workarea math, monitor clamping, key translation, surface format choice. |
 | `tests/test_style_postprocess_animation.py` | Live style parameter updates, effect setters, and timeline restoration of style and effect parameters. |
+| `tests/test_ssgi.py` | SSGI/SSAO effect API, off-path bit identity, color bleed and contact darkening, stencil masking of vector/image overlays, MSAA/denoise modes, timeline restore, and optional `SSGIGolden` comparison. |
 | `tests/test_public_api.py` | Compares the public API snapshot against `tests/fixtures/public_api.json`. Regenerate with `tests/tools/record_public_api.py` only for deliberate changes. |
 | `tests/test_engine_info.py` | Extension binding and `phanimlib._engine` backend selection checks. |
 | `tests/test_engine_expr.py` | Expression lowering, dynamic bindings, grid/vector parity, and fallback checks. |

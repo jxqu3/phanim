@@ -113,7 +113,7 @@ suite on three OSes, and the wheel matrix.
 uv run python -m unittest discover -s tests
 ```
 
-242 tests, about one to two minutes on a development machine; golden render and
+321 tests, about one to two minutes on a development machine; golden render and
 Rust renderer feature tests run only when a GPU adapter, recorded PNGs, and
 optional external tools (LaTeX) are present. Typst is built in. Sources:
 
@@ -137,6 +137,7 @@ optional external tools (LaTeX) are present. Typst is built in. Sources:
 - `tests/test_timeline_rust.py`
 - `tests/test_window_rust.py`
 - `tests/test_style_postprocess_animation.py`
+- `tests/test_ssgi.py`
 - `tests/test_renderer_rust.py`
 - `tests/test_public_api.py` (fixture in `tests/fixtures/public_api.json`,
   regenerate with `tests/tools/record_public_api.py` only for deliberate API
@@ -477,6 +478,47 @@ When new behaviour that is important to keep in mind for future changes is intro
   weave of bright and dark bands in the glow (`BloomTextGolden`). The bright
   pass thresholds on the brightest channel rather than luminance, so a
   saturated red or blue blooms as strongly as white.
+- SSGI/SSAO are opt-in post-processing effects in `phanimlib/renderer/postprocess.py`
+  (`SSGI`, `SSAO`, shared `_ScreenSpaceGIEffect`). The Rust `PostProcessCache`
+  owns their pipelines, half/full-resolution Rgba16Float trace+denoise targets,
+  and a depth-resolve target for MSAA scenes. Depth is sampled through
+  `RenderTargets.depth_sample_view` (depth-only aspect); the main depth texture
+  carries `TEXTURE_BINDING`. The shared `postprocess/gi_common.wgsl` helpers
+  mirror `project_point.wgsl`'s projection and are injected by the Rust loader
+  (keep the two in step; a Rust test validates the assembled shaders). The
+  trace uses stratified cosine-weighted directions on a golden-angle spiral
+  rotated per pixel, jittered march steps, and a decorrelated hash plus
+  `frame.time` as the seed (no temporal accumulation), then denoises with a
+  3x3 bilateral blur weighted by distance off the centre's tangent plane
+  (a raw depth test rejects every neighbour on a curved surface and leaves the
+  grain). Composite uses normalized lit color as the albedo proxy; add a
+  G-buffer before assuming true albedo. `sample_count` is capped at 64 and
+  `denoise_steps` at 8.
+- GI masking uses stencil bit `GI_MASK_BIT` (0x80). Every stencil state uses
+  0x80 as its reference, so the scene pass sets one reference value and a
+  render bundle stays valid on GI frames; the bundle is only invalidated when
+  GI turns on or off, because the depth-tested `GI_MASK_CLEAR` fill pass is
+  part of the batch list only on GI frames. PBR-eligible surfaces set the bit
+  via `PipelineState::PBR_MASK`; non-PBR generic/surface draws and vector
+  border/stroke passes clear it with a `Zero` pass op (a `Replace` would write
+  the reference back); vector winding counts use only the low seven bits
+  (`stencil_read_mask` 0x7F) and `WINDING_COVER` resets only those bits.
+  Because the cover pass runs its zero op on depth failure too, a depth-hidden
+  vector fill used to erase the mask of the surface behind it; when GI is
+  active, the renderer adds a depth-tested `GI_MASK_CLEAR` fill pass so only
+  visible fills clear it. The composite pipeline
+  (`PipelineState::GI_COMPOSITE`) stencil-tests the bit and runs at the target
+  MSAA sample count into the scene MSAA view (resolving to the effect output)
+  or directly into the single-sample output. The MSAA depth resolve reads the
+  nearest of all MSAA samples, not sample 0. Fixed-in-frame 2D overlays
+  (vector/generic draws) are drawn with depth writes disabled, so a HUD
+  element at the frame plane cannot block GI rays or hide later world draws;
+  fixed Surfaces keep their depth for self-occlusion.
+- GI effects are always reordered before the first `Bloom` in
+  `RustEngineRenderer._effects()`; timeline snapshots capture their settings
+  through `_timeline_state`. `EffectDesc::Gi` carries SSGI/SSAO
+  parameters over the existing tuple effect FFI; existing effects keep their
+  single/composite layouts and render exactly as before when GI is off.
 - `Circle` keeps red as the stroke of a bare `Circle()`, but an explicit
   `color=` now wins over that default; `stroke_color=` still wins over both.
 - Default typography is bundled in `phanimlib/fonts/` under the SIL OFL:
@@ -613,7 +655,12 @@ When new behaviour that is important to keep in mind for future changes is intro
   small near plane (`max(1e-5, far * 1e-4)`) so a close light does not clip
   surfaces out of the map. Timeline snapshots store the camera shadow settings
   and key light shadow fields in `SceneState.shadow_state` and restore them in
-  `restore_scene`. `ShadowGolden` is the golden scene.
+  `restore_scene`. `ShadowGolden` is the golden scene. The shadow pass is
+  skipped while its signature is unchanged: a hash of the shadow-casting
+  draws' ids, data/uniform versions and material keys, the shadow resolution
+  and a `shadow_key` the camera computes from the shadow matrix and settings.
+  Moving the camera alone therefore does not redraw the map or re-run the
+  per-vertex opacity scan (`new_generation` resets the signature).
 - glTF/GLB import (phase 4): `crates/phanim-import/src/gltf.rs` parses through
   the `gltf` crate (`import`, `names`, `utils`, `KHR_materials_emissive_strength`),
   returns encoded image bytes (no Rust image decoder) and caches parsed scenes
@@ -631,8 +678,8 @@ When new behaviour that is important to keep in mind for future changes is intro
   the cross-product normal is used. The shader always declares five textures
   (`BaseColorTexture`, `MetallicRoughnessTexture`, `NormalTexture`,
   `EmissiveTexture`, `OcclusionTexture`), with cached neutral one-pixel PNGs
-  for missing slots and content-addressed PNG/JPEG/WebP files for embedded or
-  external images under `<cache>/gltf_images/`. `pbr_emission` holds the glTF
+  for missing slots and content-addressed image files for embedded or external
+  images under `<cache>/gltf_images/`. `pbr_emission` holds the glTF
   emissive factor and strength, `pbr_params` the metallic/roughness factors;
   metallic-roughness is multiplied in G/B, occlusion scales ambient only through
   `pbr_lighting_ex`, and the tangent frame comes from screen-space derivatives.
@@ -645,8 +692,10 @@ When new behaviour that is important to keep in mind for future changes is intro
   wrap modes warns and uses its first used texture's wrap. Other mobjects keep
   `clamp,clamp` by default. BLEND alpha is drawn opaque, glTF sampler
   magFilter/minFilter are not read (Phanim's `linear`/`nearest` filter is
-  used), and stored tangents are not used.   `TriangleMeshSurface._keeps_pbr_material = True` makes `PBRGroup` skip
-  binding it, so wrapping a model in a `PBRGroup` keeps its glTF metallic,
+  used), and glTF `TANGENT` accessors are ignored (normal mapping always uses
+  screen-space derivatives). `TriangleMeshSurface._keeps_pbr_material = True`
+  makes `PBRGroup` skip binding it, so wrapping a model in a `PBRGroup` keeps
+  its glTF metallic,
   roughness, base color and emission instead of replacing them with the group
   default; explicit `set_pbr_material`/`material_override` still overrides
   through `_pbr_override`. `GLTFModel` is a `Group`; `ThreeDModel` dispatches

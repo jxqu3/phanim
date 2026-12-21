@@ -135,12 +135,6 @@ fn primitive_to_py<'py>(py: Python<'py>, primitive: GltfPrimitive) -> PyResult<B
             .map(|values| PyArray1::from_vec(py, values).unbind()),
     )?;
     dict.set_item(
-        "tangents",
-        primitive
-            .tangents
-            .map(|values| PyArray1::from_vec(py, values).unbind()),
-    )?;
-    dict.set_item(
         "uvs",
         primitive
             .uvs

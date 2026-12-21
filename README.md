@@ -1,12 +1,12 @@
 ![style showcase](https://raw.githubusercontent.com/jxqu3/phanim/master/logo/phanimlogo.png)
 
 # Phanim
-Phanim is a fork of Grant Sanderson's Manim with a few changes to make cooler physics animations (hence the name).
+Phanim is a fork of Grant Sanderson's Manim with a few changes to make cooler 3D physics animations (hence the name).
 Some features over Manim:
 - Timeline
 - Hot reloading on file save
 - Audio synced to timeline for easy voiceover synchronization `self.add_sound("sound.wav")`
-- Skybox object (for cool visuals like a space skybox) `self.add(Skybox("skybox.png"))`
+- Skyboxex object (for cool visuals like a space skybox) `self.add(Skybox("skybox.png"))`
 - Procedural Skybox object for custom shaders `self.add(SpaceSkybox() # example procedural space skybox`
 - Procedural planets, stars and celestial bodies (useful for astrophysics animations)
 - Quickly make shaders for objects (fragment and vertex!)
@@ -21,7 +21,9 @@ Some features over Manim:
 - Camera keyframes for cinematic background movement
 - Ability to play animations in the background without waiting for them to finish
 - Slides! Integrated with scenes for easy animation of slides!
-- Field Lines
+- Realtime Field Lines simulation
+- PBR based rendering (with shadows!) and gltf importing, you can isolate the PBR rendering using a PBRGroup, keeping the usual ManimGL lighting for the rest of the scene.
+- Opt-in screen-space global illumination (`SSGI`) and ambient occlusion (`SSAO`) for PBR scenes: `self.add_post_processing_effect(SSGI())`.
 
 More technical info on all that in [USAGE.md](https://github.com/jxqu3/phanim/blob/master/USAGE.md)
 

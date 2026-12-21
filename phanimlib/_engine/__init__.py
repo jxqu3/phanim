@@ -63,6 +63,21 @@ def capability_flags() -> dict[str, bool]:
     return dict(RUST_CAPABILITIES)
 
 
+# Hardware capabilities learned when a renderer is created. Separate from
+# RUST_CAPABILITIES because they depend on the machine's GPU.
+_HARDWARE_CAPABILITIES: dict[str, bool] = {}
+
+
+def set_hardware_capability(name: str, supported: bool) -> None:
+    """Record what the current GPU adapter supports."""
+    _HARDWARE_CAPABILITIES[str(name)] = bool(supported)
+
+
+def hardware_capability(name: str) -> bool | None:
+    """What the adapter supports, or None before a renderer has been made."""
+    return _HARDWARE_CAPABILITIES.get(str(name))
+
+
 def resolve_engines(requested: str | None = None) -> dict[str, str]:
     """Resolve the active engine per subsystem."""
     available = extension_available()
@@ -87,6 +102,7 @@ def engine_info() -> dict:
         "extension_available": extension_available(),
         "extension_version": extension_version(),
         "capabilities": capability_flags(),
+        "hardware": dict(_HARDWARE_CAPABILITIES),
         "engines": resolve_engines(),
     }
 
@@ -96,6 +112,8 @@ __all__ = [
     "VALID_ENGINES",
     "RUST_CAPABILITIES",
     "capability_flags",
+    "hardware_capability",
+    "set_hardware_capability",
     "engine_info",
     "extension_available",
     "extension_version",

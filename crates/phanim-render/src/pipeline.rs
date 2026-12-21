@@ -13,6 +13,11 @@ use wgpu::{
 pub const COLOR_FORMAT: TextureFormat = TextureFormat::Rgba8Unorm;
 pub const DEPTH_STENCIL_FORMAT: TextureFormat = TextureFormat::Depth24PlusStencil8;
 pub const SHADOW_DEPTH_FORMAT: TextureFormat = TextureFormat::Depth32Float;
+pub const GI_TARGET_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
+pub const GI_DEPTH_FORMAT: TextureFormat = TextureFormat::Depth24Plus;
+
+/// Stencil bit written by PBR surfaces and tested by the SSGI/SSAO composite.
+pub const GI_MASK_BIT: u32 = 0x80;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum StencilOp {
@@ -20,6 +25,7 @@ pub enum StencilOp {
     Zero,
     IncrementWrap,
     DecrementWrap,
+    Replace,
 }
 
 impl StencilOp {
@@ -29,6 +35,7 @@ impl StencilOp {
             Self::Zero => StencilOperation::Zero,
             Self::IncrementWrap => StencilOperation::IncrementWrap,
             Self::DecrementWrap => StencilOperation::DecrementWrap,
+            Self::Replace => StencilOperation::Replace,
         }
     }
 }
@@ -62,6 +69,9 @@ pub struct PipelineState {
     pub stencil_compare: StencilCompare,
     pub front: [StencilOp; 3],
     pub back: [StencilOp; 3],
+    pub stencil_read_mask: u32,
+    pub stencil_write_mask: u32,
+    pub stencil_reference: u32,
 }
 
 const KEEP: [StencilOp; 3] = [StencilOp::Keep, StencilOp::Keep, StencilOp::Keep];
@@ -76,6 +86,9 @@ impl Default for PipelineState {
             stencil_compare: StencilCompare::Always,
             front: KEEP,
             back: KEEP,
+            stencil_read_mask: 0xFF,
+            stencil_write_mask: 0xFF,
+            stencil_reference: 0,
         }
     }
 }
@@ -89,6 +102,9 @@ impl PipelineState {
         stencil_compare: StencilCompare::Always,
         front: KEEP,
         back: KEEP,
+        stencil_read_mask: 0xFF,
+        stencil_write_mask: 0xFF,
+        stencil_reference: 0,
     };
 
     pub const WINDING_COUNT: Self = Self {
@@ -107,6 +123,10 @@ impl PipelineState {
             StencilOp::DecrementWrap,
             StencilOp::DecrementWrap,
         ],
+        // Winding counts use the low seven bits; the GI mask bit is left alone.
+        stencil_read_mask: 0x7F,
+        stencil_write_mask: 0x7F,
+        stencil_reference: GI_MASK_BIT,
     };
 
     pub const FILL_BORDER: Self = Self {
@@ -115,8 +135,11 @@ impl PipelineState {
         depth_bias: 8,
         color_write: true,
         stencil_compare: StencilCompare::Equal,
-        front: KEEP,
-        back: KEEP,
+        front: [StencilOp::Keep, StencilOp::Keep, StencilOp::Zero],
+        back: [StencilOp::Keep, StencilOp::Keep, StencilOp::Zero],
+        stencil_read_mask: 0x7F,
+        stencil_write_mask: GI_MASK_BIT,
+        stencil_reference: GI_MASK_BIT,
     };
 
     pub const WINDING_COVER: Self = Self {
@@ -127,6 +150,28 @@ impl PipelineState {
         stencil_compare: StencilCompare::NotEqual,
         front: [StencilOp::Keep, StencilOp::Zero, StencilOp::Zero],
         back: [StencilOp::Keep, StencilOp::Zero, StencilOp::Zero],
+        stencil_read_mask: 0x7F,
+        // Only the winding bits are reset. The depth-fail zero op used to clear
+        // the GI mask bit as well, which erased a PBR surface's mask wherever a
+        // hidden vector fill was drawn after it.
+        stencil_write_mask: 0x7F,
+        stencil_reference: GI_MASK_BIT,
+    };
+
+    /// Stencil-only pass that clears the GI mask bit on visible vector fills.
+    /// `WINDING_COVER` may no longer touch the bit, so the fill interior is
+    /// cleared here, depth tested, without writing color or depth again.
+    pub const GI_MASK_CLEAR: Self = Self {
+        depth_test: None,
+        depth_write: false,
+        depth_bias: 0,
+        color_write: false,
+        stencil_compare: StencilCompare::Always,
+        front: [StencilOp::Keep, StencilOp::Keep, StencilOp::Zero],
+        back: [StencilOp::Keep, StencilOp::Keep, StencilOp::Zero],
+        stencil_read_mask: GI_MASK_BIT,
+        stencil_write_mask: GI_MASK_BIT,
+        stencil_reference: GI_MASK_BIT,
     };
 
     /// A stroke sits on top of its own fill and border, and its quads overlap each other at
@@ -140,8 +185,55 @@ impl PipelineState {
         depth_bias: -8,
         color_write: true,
         stencil_compare: StencilCompare::Always,
+        front: [StencilOp::Keep, StencilOp::Keep, StencilOp::Zero],
+        back: [StencilOp::Keep, StencilOp::Keep, StencilOp::Zero],
+        stencil_read_mask: 0x7F,
+        stencil_write_mask: GI_MASK_BIT,
+        stencil_reference: GI_MASK_BIT,
+    };
+
+    /// Non-PBR draws clear the GI mask bit so an overlay is not tinted by GI.
+    /// The pass op is `Zero` (not `Replace`) because the shared reference is
+    /// 0x80: replacing would write the mask bit back instead of clearing it.
+    pub const CLEAR_GI_MASK: Self = Self {
+        depth_test: None,
+        depth_write: true,
+        depth_bias: 0,
+        color_write: true,
+        stencil_compare: StencilCompare::Always,
+        front: [StencilOp::Keep, StencilOp::Keep, StencilOp::Zero],
+        back: [StencilOp::Keep, StencilOp::Keep, StencilOp::Zero],
+        stencil_read_mask: GI_MASK_BIT,
+        stencil_write_mask: GI_MASK_BIT,
+        stencil_reference: GI_MASK_BIT,
+    };
+
+    /// PBR surfaces set the GI mask bit without changing the vector winding bits.
+    pub const PBR_MASK: Self = Self {
+        depth_test: None,
+        depth_write: true,
+        depth_bias: 0,
+        color_write: true,
+        stencil_compare: StencilCompare::Always,
+        front: [StencilOp::Keep, StencilOp::Keep, StencilOp::Replace],
+        back: [StencilOp::Keep, StencilOp::Keep, StencilOp::Replace],
+        stencil_read_mask: GI_MASK_BIT,
+        stencil_write_mask: GI_MASK_BIT,
+        stencil_reference: GI_MASK_BIT,
+    };
+
+    /// Full-screen GI composite: draw only where the PBR mask bit is set.
+    pub const GI_COMPOSITE: Self = Self {
+        depth_test: Some(false),
+        depth_write: false,
+        depth_bias: 0,
+        color_write: true,
+        stencil_compare: StencilCompare::Equal,
         front: KEEP,
         back: KEEP,
+        stencil_read_mask: GI_MASK_BIT,
+        stencil_write_mask: 0,
+        stencil_reference: GI_MASK_BIT,
     };
 
     pub fn resolved(self, depth_test: bool) -> Self {
@@ -153,6 +245,12 @@ impl PipelineState {
                 ..self
             }
         }
+    }
+
+    /// The same stencil behaviour, but leaving the depth buffer untouched.
+    pub fn without_depth_write(mut self) -> Self {
+        self.depth_write = false;
+        self
     }
 }
 
@@ -193,8 +291,8 @@ pub fn depth_stencil_state(state: PipelineState) -> DepthStencilState {
         stencil: StencilState {
             front: face(state.stencil_compare, state.front),
             back: face(state.stencil_compare, state.back),
-            read_mask: 0xFF,
-            write_mask: 0xFF,
+            read_mask: state.stencil_read_mask,
+            write_mask: state.stencil_write_mask,
         },
         bias: wgpu::DepthBiasState {
             constant: state.depth_bias,
@@ -274,6 +372,19 @@ pub fn build_postprocess_pipeline(
     layout: &PipelineLayout,
     module: &ShaderModule,
 ) -> RenderPipeline {
+    build_postprocess_pipeline_with(device, layout, module, COLOR_FORMAT, 1, None)
+}
+
+/// A full-screen post-processing pipeline with an explicit target, sample count
+/// and optional depth/stencil state.
+pub fn build_postprocess_pipeline_with(
+    device: &Device,
+    layout: &PipelineLayout,
+    module: &ShaderModule,
+    format: TextureFormat,
+    samples: u32,
+    depth_stencil: Option<DepthStencilState>,
+) -> RenderPipeline {
     device.create_render_pipeline(&RenderPipelineDescriptor {
         label: Some("phanim postprocess pipeline"),
         layout: Some(layout),
@@ -287,17 +398,63 @@ pub fn build_postprocess_pipeline(
             topology: PrimitiveTopology::TriangleList,
             ..Default::default()
         },
-        depth_stencil: None,
-        multisample: MultisampleState::default(),
+        depth_stencil,
+        multisample: MultisampleState {
+            count: samples.max(1),
+            ..Default::default()
+        },
         fragment: Some(FragmentState {
             module,
             entry_point: Some("fs_main"),
             compilation_options: Default::default(),
             targets: &[Some(ColorTargetState {
-                format: COLOR_FORMAT,
+                format,
                 blend: None,
                 write_mask: ColorWrites::ALL,
             })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// A depth-only pipeline that writes fragment depth into a depth target.
+pub fn build_depth_resolve_pipeline(
+    device: &Device,
+    layout: &PipelineLayout,
+    module: &ShaderModule,
+) -> RenderPipeline {
+    device.create_render_pipeline(&RenderPipelineDescriptor {
+        label: Some("phanim gi depth resolve pipeline"),
+        layout: Some(layout),
+        vertex: VertexState {
+            module,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: PrimitiveState {
+            topology: PrimitiveTopology::TriangleList,
+            ..Default::default()
+        },
+        depth_stencil: Some(DepthStencilState {
+            format: GI_DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(CompareFunction::Always),
+            stencil: StencilState {
+                front: face(StencilCompare::Always, KEEP),
+                back: face(StencilCompare::Always, KEEP),
+                read_mask: 0,
+                write_mask: 0,
+            },
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: MultisampleState::default(),
+        fragment: Some(FragmentState {
+            module,
+            entry_point: Some("fs_main"),
+            compilation_options: Default::default(),
+            targets: &[],
         }),
         multiview_mask: None,
         cache: None,

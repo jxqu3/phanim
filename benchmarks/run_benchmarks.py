@@ -17,6 +17,7 @@ import bench_field_lines  # noqa: E402
 import bench_implicit_surface  # noqa: E402
 import bench_import  # noqa: E402
 import bench_renderer  # noqa: E402
+import bench_ssgi  # noqa: E402
 import bench_timeline  # noqa: E402
 
 BENCHMARKS_MAP = {
@@ -24,6 +25,7 @@ BENCHMARKS_MAP = {
     "implicit_surface": bench_implicit_surface,
     "timeline": bench_timeline,
     "renderer": bench_renderer,
+    "ssgi": bench_ssgi,
     "import": bench_import,
 }
 

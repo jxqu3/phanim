@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use numpy::PyReadonlyArray1;
 use phanim_render::material::{DrawingKind, MaterialDesc, ModuleSpec};
-use phanim_render::postprocess::EffectDesc;
+use phanim_render::postprocess::{EffectDesc, GiKind};
 use phanim_render::renderer::{DrawInput, FrameInput, Renderer as InnerRenderer, TextureInput};
 use phanim_render::resources::TextureKind;
 use pyo3::exceptions::PyValueError;
@@ -145,6 +145,27 @@ fn parse_effects(list: &Bound<'_, PyAny>) -> PyResult<Vec<EffectDesc>> {
                     resolution_scale,
                 });
             }
+            "ssgi" | "ssao" => {
+                let radius: f32 = item.get_item(1)?.extract()?;
+                let intensity: f32 = item.get_item(2)?.extract()?;
+                let ao_intensity: f32 = item.get_item(3)?.extract()?;
+                let sample_count: u32 = item.get_item(4)?.extract()?;
+                let half_resolution: bool = item.get_item(5)?.extract()?;
+                let denoise_steps: u32 = item.get_item(6)?.extract()?;
+                effects.push(EffectDesc::Gi {
+                    kind: if kind == "ssgi" {
+                        GiKind::Ssgi
+                    } else {
+                        GiKind::Ssao
+                    },
+                    radius,
+                    intensity,
+                    ao_intensity,
+                    sample_count,
+                    half_resolution,
+                    denoise_steps,
+                });
+            }
             "shader" => {
                 let wgsl_code: String = item.get_item(1)?.extract()?;
                 let helper_functions: String = item.get_item(2)?.extract()?;
@@ -198,6 +219,11 @@ impl RustRenderer {
         self.inner.new_generation();
     }
 
+    /// Whether the GPU adapter supports hardware ray queries.
+    fn ray_tracing_supported(&self) -> bool {
+        self.inner.ray_tracing_supported()
+    }
+
     fn drop_images(&mut self) {
         self.inner.drop_images();
     }
@@ -206,7 +232,7 @@ impl RustRenderer {
     #[pyo3(signature = (
         key, kind, verts_per_record, vertices, record_size, uniform_size,
         data_layout_json, uniform_layout_json,
-        texture_names, texture_kinds, merges, records_between, modules
+        texture_names, texture_kinds, merges, records_between, modules, gi_mask
     ))]
     fn register_material(
         &mut self,
@@ -223,6 +249,7 @@ impl RustRenderer {
         merges: bool,
         records_between: u32,
         modules: Vec<(String, String, Vec<(String, String)>)>,
+        gi_mask: bool,
     ) -> PyResult<()> {
         let kind = DrawingKind::parse(&kind).map_err(PyValueError::new_err)?;
         let modules = modules
@@ -247,6 +274,7 @@ impl RustRenderer {
             merges,
             records_between,
             modules,
+            gi_mask,
         };
         catch_string(|| self.inner.register_material(desc))
     }
@@ -254,7 +282,8 @@ impl RustRenderer {
     #[allow(clippy::too_many_arguments)]
     #[pyo3(signature = (
         width, height, samples, background, frame_uniforms, effects, draws,
-        bundle=true, together=true, shadows=false, shadow_resolution=2048
+        bundle=true, together=true, shadows=false, shadow_resolution=2048,
+        shadow_key=0
     ))]
     #[allow(clippy::type_complexity)]
     fn render_frame(
@@ -270,6 +299,7 @@ impl RustRenderer {
         together: bool,
         shadows: bool,
         shadow_resolution: u32,
+        shadow_key: u64,
     ) -> PyResult<Vec<String>> {
         let frame_slice = frame_uniforms.as_slice().map_err(|e| {
             PyValueError::new_err(format!("frame uniforms must be contiguous: {e}"))
@@ -320,6 +350,7 @@ impl RustRenderer {
             together,
             shadows,
             shadow_resolution,
+            shadow_key,
         };
         catch_string(|| self.inner.render_frame(&frame))
     }

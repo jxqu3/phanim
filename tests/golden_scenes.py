@@ -51,6 +51,7 @@ GOLDEN_SCENES = (
     {"name": "ImplicitSurfaceGolden", "requires": ()},
     {"name": "PBRMaterialGolden", "requires": ()},
     {"name": "ShadowGolden", "requires": ()},
+    {"name": "SSGIGolden", "requires": ()},
     {
         "name": "TimelineSeekGolden",
         "requires": (),
@@ -223,6 +224,30 @@ class ShadowGolden(ThreeDScene):
         sphere = Sphere(radius=1.0, resolution=(32, 20), color="#e0e0e0")
         sphere.move_to([0, 0, 1.2])
         sphere.set_pbr(metallic=0.0, roughness=0.5)
+        self.add(floor, sphere)
+        self.frame.reorient(20, 65)
+
+
+class SSGIGolden(ThreeDScene):
+    def construct(self):
+        self.add_post_processing_effect(
+            SSGI(
+                radius=1.0,
+                intensity=1.8,
+                sample_count=8,
+                half_resolution=True,
+                denoise_steps=2,
+            )
+        )
+        self.camera.set_lighting(
+            ambient_intensity=0.12,
+            key=Light([-3, -2, 8], color=WHITE, intensity=1.2),
+        )
+        floor = Square3D(side_length=5.0, resolution=(4, 4), color=RED)
+        floor.set_pbr(metallic=0.0, roughness=0.9)
+        sphere = Sphere(radius=0.8, resolution=(28, 18), color="#f2f2f2")
+        sphere.move_to([0.0, 0.0, 0.8])
+        sphere.set_pbr(metallic=0.0, roughness=0.7)
         self.add(floor, sphere)
         self.frame.reorient(20, 65)
 

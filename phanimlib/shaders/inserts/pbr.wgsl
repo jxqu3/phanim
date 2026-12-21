@@ -130,9 +130,11 @@ fn pbr_directional_light(
 
 /* A studio gradient standing in for an environment map until image-based
 lighting lands. Without it a metal reflects nothing but the three point lights
-and reads as black. Roughness fades it toward the scene ambient. */
-fn pbr_environment(normal: vec3f, roughness: f32) -> vec3f {
-    let up = clamp(normal.z * 0.5 + 0.5, 0.0, 1.0);
+and reads as black. Roughness fades it toward the scene ambient. It is sampled
+with the reflection direction, not the normal, so the reflection moves with the
+view as a real one does. */
+fn pbr_environment(reflection: vec3f, roughness: f32) -> vec3f {
+    let up = clamp(reflection.z * 0.5 + 0.5, 0.0, 1.0);
     // Neutral, so a metal's own reflectance is what tints its reflection.
     let sky = mix(vec3f(0.04), vec3f(0.20), up);
     let ambient = frame.ambient_color * clamp(frame.ambient_intensity, 0.0, 1.0);
@@ -151,7 +153,8 @@ fn pbr_ambient(
     let n_dot_v = max(dot(normal, view_dir), 0.0);
     let fresnel = pbr_fresnel_schlick(n_dot_v, f0);
     let diffuse = albedo * ambient * (1.0 - clamp(metallic, 0.0, 1.0));
-    return diffuse + fresnel * pbr_environment(normal, roughness);
+    let reflection = reflect(-view_dir, normal);
+    return diffuse + fresnel * pbr_environment(reflection, roughness);
 }
 
 /* Visibility of a point from the key light, from the raster shadow map. The

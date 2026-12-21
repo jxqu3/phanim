@@ -149,6 +149,150 @@ class Bloom(PostProcessingEffect):
         )
 
 
+class _ScreenSpaceGIEffect(PostProcessingEffect):
+    """Shared settings for screen-space GI effects (SSGI and SSAO)."""
+
+    def __init__(
+        self,
+        radius: float = 0.75,
+        intensity: float = 1.0,
+        sample_count: int = 8,
+        half_resolution: bool = True,
+        denoise_steps: int = 2,
+    ):
+        self.radius = max(0.05, float(radius))
+        self.intensity = max(0.0, float(intensity))
+        self.sample_count = max(1, min(64, int(sample_count)))
+        self.half_resolution = bool(half_resolution)
+        self.denoise_steps = max(0, min(8, int(denoise_steps)))
+
+    def set_radius(self, radius: float):
+        self.radius = max(0.05, float(radius))
+        return self
+
+    def set_intensity(self, intensity: float):
+        self.intensity = max(0.0, float(intensity))
+        return self
+
+    def set_sample_count(self, sample_count: int):
+        self.sample_count = max(1, min(64, int(sample_count)))
+        return self
+
+    def set_half_resolution(self, half_resolution: bool):
+        self.half_resolution = bool(half_resolution)
+        return self
+
+    def set_denoise_steps(self, denoise_steps: int):
+        self.denoise_steps = max(0, min(8, int(denoise_steps)))
+        return self
+
+    def set_params(self, **kwargs):
+        """Update any of the screen-space GI settings without touching the others."""
+        if kwargs.get("radius") is not None:
+            self.set_radius(kwargs["radius"])
+        if kwargs.get("intensity") is not None:
+            self.set_intensity(kwargs["intensity"])
+        if kwargs.get("sample_count") is not None:
+            self.set_sample_count(kwargs["sample_count"])
+        if kwargs.get("half_resolution") is not None:
+            self.set_half_resolution(kwargs["half_resolution"])
+        if kwargs.get("denoise_steps") is not None:
+            self.set_denoise_steps(kwargs["denoise_steps"])
+        return self
+
+    def get_params(self) -> dict[str, float | int | bool]:
+        return {
+            "radius": self.radius,
+            "intensity": self.intensity,
+            "sample_count": self.sample_count,
+            "half_resolution": self.half_resolution,
+            "denoise_steps": self.denoise_steps,
+        }
+
+    def _timeline_state(self):
+        return self.get_params()
+
+    def _restore_timeline_state(self, state) -> None:
+        if not isinstance(state, dict):
+            return
+        self.set_params(
+            radius=state.get("radius"),
+            intensity=state.get("intensity"),
+            sample_count=state.get("sample_count"),
+            half_resolution=state.get("half_resolution"),
+            denoise_steps=state.get("denoise_steps"),
+        )
+        if "ao_intensity" in state and hasattr(self, "set_ao_intensity"):
+            if state["ao_intensity"] is not None:
+                self.set_ao_intensity(state["ao_intensity"])
+
+    def apply(self, camera, source_texture, output_texture) -> None:
+        raise TypeError(
+            f"{type(self).__name__} is evaluated by the Rust renderer; direct apply() calls are not supported"
+        )
+
+
+class SSGI(_ScreenSpaceGIEffect):
+    """Screen-space global illumination: indirect color bleed and contact AO.
+
+    Reads the scene color and depth after the main pass, traces half-resolution
+    rays in screen space, denoises the result with a depth-aware blur, and adds
+    it to PBR surfaces before bloom. Only PBR surfaces receive the light; other
+    geometry still blocks rays through its depth.
+    """
+
+    def __init__(
+        self,
+        radius: float = 0.75,
+        intensity: float = 1.0,
+        sample_count: int = 8,
+        half_resolution: bool = True,
+        denoise_steps: int = 2,
+        ao_intensity: float = 0.65,
+    ):
+        self.ao_intensity = max(0.0, min(1.0, float(ao_intensity)))
+        super().__init__(
+            radius=radius,
+            intensity=intensity,
+            sample_count=sample_count,
+            half_resolution=half_resolution,
+            denoise_steps=denoise_steps,
+        )
+
+    def set_ao_intensity(self, ao_intensity: float):
+        self.ao_intensity = max(0.0, min(1.0, float(ao_intensity)))
+        return self
+
+    def set_params(self, **kwargs):
+        super().set_params(**kwargs)
+        if kwargs.get("ao_intensity") is not None:
+            self.set_ao_intensity(kwargs["ao_intensity"])
+        return self
+
+    def get_params(self) -> dict[str, float | int | bool]:
+        return {**super().get_params(), "ao_intensity": self.ao_intensity}
+
+
+class SSAO(_ScreenSpaceGIEffect):
+    """Screen-space ambient occlusion sharing the SSGI depth and normal path."""
+
+    def __init__(
+        self,
+        radius: float = 0.75,
+        intensity: float = 0.8,
+        sample_count: int = 8,
+        half_resolution: bool = True,
+        denoise_steps: int = 1,
+    ):
+        super().__init__(
+            radius=radius,
+            intensity=intensity,
+            sample_count=sample_count,
+            half_resolution=half_resolution,
+            denoise_steps=denoise_steps,
+        )
+
+
 class Posterize(ShaderPostProcessingEffect):
     """Reduce each RGB channel to a fixed number of color levels per pixel."""
 

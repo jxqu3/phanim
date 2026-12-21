@@ -11,6 +11,7 @@ images, so the shader can always sample every slot.
 from __future__ import annotations
 
 import hashlib
+import io
 import logging
 from functools import lru_cache
 from pathlib import Path
@@ -36,13 +37,18 @@ _Y_UP_TO_Z_UP = np.array([
     [0.0, 1.0, 0.0],
 ], dtype=np.float64)
 
-TEXTURE_SLOTS = (
-    "BaseColorTexture",
-    "MetallicRoughnessTexture",
-    "NormalTexture",
-    "EmissiveTexture",
-    "OcclusionTexture",
+_MATERIAL_TEXTURE_KEYS = (
+    ("BaseColorTexture", "base_color_texture"),
+    ("MetallicRoughnessTexture", "metallic_roughness_texture"),
+    ("NormalTexture", "normal_texture"),
+    ("EmissiveTexture", "emissive_texture"),
+    ("OcclusionTexture", "occlusion_texture"),
 )
+
+_WRAP_MODES = {
+    "REPEAT": "repeat",
+    "MIRRORED_REPEAT": "mirror",
+}
 
 _NEUTRAL_PIXELS = {
     "BaseColorTexture": (255, 255, 255, 255),
@@ -86,28 +92,21 @@ def neutral_texture_path(slot: str) -> str:
 
 def _cache_image_bytes(name: str | None, mime_type: str, data: bytes) -> str:
     """Write encoded image bytes to a content-addressed cache file."""
+    digest = hashlib.sha256(data).hexdigest()
+    extension = _MIME_EXTENSIONS.get(mime_type.lower(), ".img")
+    path = _image_cache_dir() / f"{digest}{extension}"
+    if path.exists():
+        return str(path)
     from PIL import Image
 
-    digest = hashlib.sha256(data).hexdigest()
-    extension = _MIME_EXTENSIONS.get(mime_type.lower())
-    directory = _image_cache_dir()
-    if extension is None:
-        try:
-            with Image.open(__import__("io").BytesIO(data)) as image:
-                extension = "." + (image.format or "png").lower()
-        except Exception:
-            extension = ".bin"
-    path = directory / f"{digest}{extension}"
-    if not path.exists():
-        path.write_bytes(data)
     try:
-        with Image.open(path) as image:
+        with Image.open(io.BytesIO(data)) as image:
             image.verify()
     except Exception as err:
-        path.unlink(missing_ok=True)
         raise ValueError(
             f"glTF image {name or digest!r} is not a valid image: {err}"
         ) from err
+    path.write_bytes(data)
     return str(path)
 
 
@@ -141,7 +140,6 @@ class TriangleMeshSurface(Surface):
         uvs: np.ndarray,
         base_color: np.ndarray,
         *,
-        has_normals: bool = True,
         opacity: float = 1.0,
         metallic: float = 1.0,
         roughness: float = 1.0,
@@ -161,7 +159,6 @@ class TriangleMeshSurface(Surface):
         self._mesh_uvs = np.asarray(uvs, dtype=np.float32).reshape((-1, 2))
         self._base_color = np.asarray(base_color, dtype=np.float32).reshape(4)
         self._mesh_opacity = float(opacity)
-        self._has_normals = bool(has_normals)
         self._metallic = float(metallic)
         self._roughness = float(roughness)
         self._specular = float(specular)
@@ -208,22 +205,9 @@ class TriangleMeshSurface(Surface):
             self._emissive_strength,
         ], dtype=np.float32)
 
-    def __init_colors_after_init(self):
-        """Set the base color factor once the data array exists."""
-        self.data["rgba"][:] = self._base_color
-
     def init_colors(self):
         super().init_colors()
-        self.__init_colors_after_init()
-
-
-def _set_replacement_after_init(surface: TriangleMeshSurface, has_normals: bool):
-    if has_normals:
-        surface.shader_code_replacements = {
-            _NORMAL_OVERRIDE_MARKER: _NORMAL_OVERRIDE_CODE,
-        }
-    else:
-        surface.shader_code_replacements = {}
+        self.data["rgba"][:] = self._base_color
 
 
 def _world_matrices(nodes: list[dict]) -> list[np.ndarray]:
@@ -266,59 +250,15 @@ def _transform_normals(normals: np.ndarray, world: np.ndarray) -> np.ndarray:
     return result
 
 
-def _default_material() -> dict:
-    return {
-        "name": None,
-        "base_color_factor": [1.0, 1.0, 1.0, 1.0],
-        "metallic": 1.0,
-        "roughness": 1.0,
-        "emissive": [0.0, 0.0, 0.0],
-        "emissive_strength": 1.0,
-        "alpha_mode": "OPAQUE",
-        "alpha_cutoff": 0.5,
-        "double_sided": False,
-        "base_color_texture": None,
-        "metallic_roughness_texture": None,
-        "normal_texture": None,
-        "normal_scale": 1.0,
-        "emissive_texture": None,
-        "occlusion_texture": None,
-        "occlusion_strength": 1.0,
-    }
-
-
-def _texture_path_for_slot(scene: dict, image_paths: list[str], texture_index, slot=None) -> str:
-    if texture_index is not None:
-        textures = scene["textures"]
-        if 0 <= int(texture_index) < len(textures):
-            image_index = textures[int(texture_index)]["image"]
-            if image_index is not None and 0 <= int(image_index) < len(image_paths):
-                return image_paths[int(image_index)]
-    if slot is None:
-        raise ValueError("missing texture index without a neutral slot")
-    return neutral_texture_path(slot)
-
-
 def _wrap_token(mode: str) -> str:
-    token = str(mode).upper()
-    if token == "REPEAT":
-        return "repeat"
-    if token == "MIRRORED_REPEAT":
-        return "mirror"
-    return "clamp"
+    return _WRAP_MODES.get(str(mode).upper(), "clamp")
 
 
 def _material_texture_wrap(scene: dict, material: dict) -> str:
     """Pick the draw sampler wrap from the material's used textures."""
     textures = scene["textures"]
-    wraps: list[tuple[str, str]] = []
-    for key in (
-        "base_color_texture",
-        "metallic_roughness_texture",
-        "normal_texture",
-        "emissive_texture",
-        "occlusion_texture",
-    ):
+    wraps = []
+    for _, key in _MATERIAL_TEXTURE_KEYS:
         index = material.get(key)
         if index is None or not (0 <= int(index) < len(textures)):
             continue
@@ -339,18 +279,19 @@ def _material_texture_wrap(scene: dict, material: dict) -> str:
 
 
 def _material_textures(scene: dict, material: dict, image_paths: list[str]) -> dict[str, ImageFile]:
-    def slot(name: str, key: str) -> ImageFile:
-        path = _texture_path_for_slot(scene, image_paths, material.get(key), name)
-        return ImageFile(path)
+    textures = scene["textures"]
+
+    def image_path(slot: str, key: str) -> str:
+        index = material.get(key)
+        if index is not None and 0 <= int(index) < len(textures):
+            image_index = textures[int(index)]["image"]
+            if image_index is not None and 0 <= int(image_index) < len(image_paths):
+                return image_paths[int(image_index)]
+        return neutral_texture_path(slot)
 
     return {
-        "BaseColorTexture": slot("BaseColorTexture", "base_color_texture"),
-        "MetallicRoughnessTexture": slot(
-            "MetallicRoughnessTexture", "metallic_roughness_texture"
-        ),
-        "NormalTexture": slot("NormalTexture", "normal_texture"),
-        "EmissiveTexture": slot("EmissiveTexture", "emissive_texture"),
-        "OcclusionTexture": slot("OcclusionTexture", "occlusion_texture"),
+        slot: ImageFile(image_path(slot, key))
+        for slot, key in _MATERIAL_TEXTURE_KEYS
     }
 
 
@@ -416,35 +357,29 @@ def _build_primitive(
         material.get("emissive", [0.0, 0.0, 0.0]), dtype=np.float64
     ).reshape(3)
     emissive_strength = float(material.get("emissive_strength", 1.0))
-    normal_scale = (
-        float(material.get("normal_scale", 1.0))
-        if material.get("normal_texture") is not None
-        else 1.0
-    )
-    occlusion_strength = (
-        float(material.get("occlusion_strength", 1.0))
-        if material.get("occlusion_texture") is not None
-        else 1.0
-    )
 
     surface = TriangleMeshSurface(
         points,
         normals,
         uvs,
         base_color,
-        has_normals=has_normals,
         metallic=float(material.get("metallic", 1.0)),
         roughness=float(material.get("roughness", 1.0)),
         emissive=emissive,
         emissive_strength=emissive_strength,
         double_sided=bool(material.get("double_sided", False)),
         alpha_cutoff=alpha_cutoff,
-        normal_scale=normal_scale,
-        occlusion_strength=occlusion_strength,
+        normal_scale=float(material.get("normal_scale", 1.0)),
+        occlusion_strength=float(material.get("occlusion_strength", 1.0)),
         textures=_material_textures(scene, material, image_paths),
         name=name,
     )
-    _set_replacement_after_init(surface, has_normals)
+    if has_normals:
+        surface.shader_code_replacements = {
+            _NORMAL_OVERRIDE_MARKER: _NORMAL_OVERRIDE_CODE,
+        }
+    else:
+        surface.shader_code_replacements = {}
     surface._texture_wrap = _material_texture_wrap(scene, material)
     return surface
 
@@ -489,7 +424,7 @@ class GLTFModel(Group):
                 if material_index is not None and 0 <= int(material_index) < len(materials):
                     material = materials[int(material_index)]
                 else:
-                    material = _default_material()
+                    material = {}
                 primitive_name = node_name
                 if primitive_name is None:
                     primitive_name = f"{mesh.get('name') or 'mesh'}_{primitive_index}"
@@ -516,9 +451,8 @@ class GLTFModel(Group):
         self.center()
 
         if material_override is not None:
-            for mob in self.get_family():
-                if isinstance(mob, TriangleMeshSurface):
-                    mob.set_pbr_material(material_override)
+            for surface in surfaces:
+                surface.set_pbr_material(material_override)
 
     @property
     def surfaces(self) -> list[TriangleMeshSurface]:

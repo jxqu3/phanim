@@ -192,5 +192,51 @@ class ShadowRenderTests(unittest.TestCase):
         self.assertGreater(float(plain.mean()), 5.0)
 
 
+@unittest.skipUnless(parity.gpu_available(), "no GPU adapter available")
+class ShadowCacheTests(unittest.TestCase):
+    """A reused shadow map must be redrawn whenever its inputs change."""
+
+    @staticmethod
+    def build(light_position):
+        camera = Camera(resolution=(128, 128))
+        camera.set_lighting(
+            ambient_intensity=0.1,
+            key=Light(light_position, color=WHITE, intensity=1.5),
+        )
+        camera.enable_shadows(True, resolution=512, softness=0.5)
+        floor = Square3D(side_length=8, resolution=(4, 4), color="#999999")
+        floor.set_pbr(metallic=0.0, roughness=0.9)
+        sphere = Sphere(radius=1.0, resolution=(24, 16), color="#cccccc").move_to([0, 0, 1.2])
+        sphere.set_pbr(metallic=0.0, roughness=0.5)
+        return camera, floor, sphere
+
+    @staticmethod
+    def render(camera, floor, sphere):
+        camera.capture(floor, sphere)
+        return np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
+
+    def test_cached_shadow_map_matches_a_fresh_render(self):
+        camera, floor, sphere = self.build([-3, -2, 8])
+        first = self.render(camera, floor, sphere)
+        np.testing.assert_array_equal(first, self.render(camera, floor, sphere))
+
+        # Moving the light must redraw the cached map.
+        camera.set_lighting(
+            ambient_intensity=0.1, key=Light([3, 2, 8], color=WHITE, intensity=1.5)
+        )
+        moved = self.render(camera, floor, sphere)
+        fresh_camera, fresh_floor, fresh_sphere = self.build([3, 2, 8])
+        np.testing.assert_array_equal(moved, self.render(fresh_camera, fresh_floor, fresh_sphere))
+
+        # Moving a caster must redraw it too.
+        sphere.shift([0.5, 0.0, 0.0])
+        shifted = self.render(camera, floor, sphere)
+        fresh_camera, fresh_floor, fresh_sphere = self.build([3, 2, 8])
+        fresh_sphere.shift([0.5, 0.0, 0.0])
+        np.testing.assert_array_equal(
+            shifted, self.render(fresh_camera, fresh_floor, fresh_sphere)
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

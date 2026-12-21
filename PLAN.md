@@ -1,6 +1,6 @@
 # Plan: PBR materials, optional ray tracing, glTF import and spectral optics
 
-Status: **approved. Phases 0-4 complete (2026-12-21); Phase 5 not started.**
+Status: **approved. Phases 0-5 complete (2026-12-21).**
 The previous contents of `PLAN.md` were removed on request; this document
 replaces them.
 
@@ -654,6 +654,16 @@ fallback.
 
 **Gate:** visible color bleeding and AO on non-RT hardware, off by default,
 and no change to existing golden renders when disabled.
+
+**Status (2026-12-21):** complete. `SSGI` and `SSAO` live in
+`phanimlib/renderer/postprocess.py`; the trace, depth-aware denoise,
+stencil-masked composite and MSAA depth resolve are in
+`crates/phanim-render/src/postprocess.rs` with shaders under
+`phanimlib/shaders/postprocess/`. `tests/test_ssgi.py` covers the effect API,
+the off path, color bleed, contact darkening, overlay masking, a hidden-fill
+masking regression, MSAA/denoise modes, timeline restore and the optional
+`SSGIGolden`. Rust checks pass; the Python suite has the same seven pre-existing
+vector/text golden mismatches.
 
 **Risks:** albedo-proxy over-brightening and halos, noise, normal reconstruction
 at silhouettes, no off-screen light, and the extra depth binding work.

@@ -33,12 +33,11 @@ pub struct GltfMesh {
 }
 
 /// One triangle-list primitive. Geometry is flat, row-major: positions are
-/// `3 * vertex_count` floats, uv are `2 * vertex_count`, tangents `4 * vertex_count`.
+/// `3 * vertex_count` floats and uvs are `2 * vertex_count`.
 #[derive(Clone, Debug)]
 pub struct GltfPrimitive {
     pub positions: Vec<f32>,
     pub normals: Option<Vec<f32>>,
-    pub tangents: Option<Vec<f32>>,
     pub uvs: Option<Vec<f32>>,
     pub indices: Vec<u32>,
     pub material: Option<usize>,
@@ -263,9 +262,6 @@ fn read_primitive(
     let normals = reader
         .read_normals()
         .map(|iter| iter.flat_map(|n| n.into_iter()).collect());
-    let tangents = reader
-        .read_tangents()
-        .map(|iter| iter.flat_map(|t| t.into_iter()).collect());
     let uvs = reader
         .read_tex_coords(0)
         .map(|iter| iter.into_f32().flat_map(|uv| uv.into_iter()).collect());
@@ -276,7 +272,6 @@ fn read_primitive(
     Some(GltfPrimitive {
         positions,
         normals,
-        tangents,
         uvs,
         indices,
         material: primitive.material().index(),

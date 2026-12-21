@@ -18,6 +18,7 @@ uv run python benchmarks/bench_field_lines.py
 uv run python benchmarks/bench_implicit_surface.py
 uv run python benchmarks/bench_timeline.py
 uv run python benchmarks/bench_renderer.py
+uv run python benchmarks/bench_ssgi.py
 uv run python benchmarks/bench_import.py
 ```
 
@@ -29,6 +30,9 @@ uv run python benchmarks/bench_import.py
   busy scene with 60 shapes, plus static-heavy snapshot payload bytes per frame.
 - `bench_renderer.py`: frame capture CPU time for a text-heavy scene and a
   moving object. It records a `skipped` entry when no GPU adapter is available.
+- `bench_ssgi.py`: synchronized frame time (including readback) for SSGI at
+  half and full resolution and for SSAO at half resolution on a PBR floor and
+  sphere, recorded as skipped when no GPU adapter is available.
 - `bench_import.py`: Typst, LaTeX and SVG import, cold and cached,
   including glyph-heavy Typst and LaTeX inputs. Cold runs clear the import
   caches. Missing external tools are recorded as skipped.

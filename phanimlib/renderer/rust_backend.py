@@ -57,6 +57,9 @@ class RustEngineRenderer:
         self.native = _phanim.RustRenderer(
             get_shader_dir(), bool(getattr(camera, "bundle_draws", True))
         )
+        from phanimlib._engine import set_hardware_capability
+
+        set_hardware_capability("ray_tracing", self.ray_tracing_supported)
         self._next_id = 1
         self._next_material = 1
         self._ids: dict[Any, int] = {}
@@ -72,6 +75,11 @@ class RustEngineRenderer:
         self.drawings: dict[Any, _DrawingInfo] = {}
 
     # -- lifecycle hooks -------------------------------------------------
+
+    @property
+    def ray_tracing_supported(self) -> bool:
+        """Whether the GPU adapter supports hardware ray queries."""
+        return bool(self.native.ray_tracing_supported())
 
     def drop_images(self) -> None:
         self.native.drop_images()
@@ -120,15 +128,19 @@ class RustEngineRenderer:
         return "generic"
 
     def _material_for(self, mobject: Mobject, drawing_class: type, uid: int) -> str:
+        from phanimlib.mobject.mobject import _pbr_eligible
+
+        gi_mask = bool(_pbr_eligible(mobject))
         cached = self._material_by_uid.get(uid)
         if (
             cached is not None
             and cached[1] is drawing_class
             and cached[2] is mobject.shader_code_replacements
             and cached[3] is mobject.shader_file
+            and cached[4] is gi_mask
         ):
             return cached[0]
-        key = drawing_class.key(mobject)
+        key = (drawing_class.key(mobject), gi_mask)
         existing = self._material_keys.get(key)
         if existing is not None:
             self._material_by_uid[uid] = (
@@ -136,6 +148,7 @@ class RustEngineRenderer:
                 drawing_class,
                 mobject.shader_code_replacements,
                 mobject.shader_file,
+                gi_mask,
             )
             return existing
         material_key = f"m{self._next_material}"
@@ -167,6 +180,7 @@ class RustEngineRenderer:
             bool(getattr(drawing_class, "merges", False)),
             int(getattr(drawing_class, "records_between", 0)),
             modules,
+            gi_mask,
         )
         self._material_keys[key] = material_key
         self._material_by_uid[uid] = (
@@ -174,6 +188,7 @@ class RustEngineRenderer:
             drawing_class,
             mobject.shader_code_replacements,
             mobject.shader_file,
+            gi_mask,
         )
         return material_key
 
@@ -247,11 +262,37 @@ class RustEngineRenderer:
     # -- effects and frames ---------------------------------------------
 
     def _effects(self) -> list[tuple]:
-        from phanimlib.renderer.postprocess import Bloom, ShaderPostProcessingEffect
+        from phanimlib.renderer.postprocess import (
+            Bloom,
+            SSAO,
+            SSGI,
+            ShaderPostProcessingEffect,
+        )
 
+        ordered = list(self.camera.post_processing_effects)
+        # Screen-space GI always composites before bloom so bounced light can bloom.
+        for effect in [e for e in ordered if isinstance(e, (SSGI, SSAO))]:
+            index = ordered.index(effect)
+            first_bloom = next(
+                (i for i, item in enumerate(ordered[:index]) if isinstance(item, Bloom)),
+                None,
+            )
+            if first_bloom is not None:
+                ordered.pop(index)
+                ordered.insert(first_bloom, effect)
         effects: list[tuple] = []
-        for effect in self.camera.post_processing_effects:
-            if isinstance(effect, Bloom):
+        for effect in ordered:
+            if isinstance(effect, (SSGI, SSAO)):
+                effects.append((
+                    "ssgi" if isinstance(effect, SSGI) else "ssao",
+                    float(effect.radius),
+                    float(effect.intensity),
+                    float(getattr(effect, "ao_intensity", 0.0)),
+                    int(effect.sample_count),
+                    bool(effect.half_resolution),
+                    int(effect.denoise_steps),
+                ))
+            elif isinstance(effect, Bloom):
                 effects.append((
                     "bloom",
                     float(effect.intensity),
@@ -384,6 +425,19 @@ class RustEngineRenderer:
 
         width, height = camera.pixel_shape
         frame_uniforms = camera.gpu.frame_uniforms.bytes
+        shadows_active = bool(camera._shadows_active())
+        # The shadow map is only redrawn when this key or the shadow draws
+        # change; hash the light matrix and the shadow settings the shader reads.
+        shadow_key = 0
+        if shadows_active:
+            uniforms = camera.gpu.frame_uniforms
+            # Masked to u64: Python hashes are signed.
+            shadow_key = hash((
+                uniforms["shadow_view_proj"].tobytes(),
+                float(uniforms["shadow_enabled"]),
+                float(uniforms["shadow_bias"]),
+                float(uniforms["shadow_softness"]),
+            )) & 0xFFFFFFFFFFFFFFFF
         evicted_textures = self.native.render_frame(
             int(width),
             int(height),
@@ -394,8 +448,9 @@ class RustEngineRenderer:
             draws,
             bool(camera.bundle_draws),
             bool(camera.draw_together),
-            bool(camera._shadows_active()),
+            shadows_active,
             int(camera.shadow_resolution),
+            shadow_key,
         )
 
         # Commit only after the frame succeeded.
