@@ -21,7 +21,7 @@ Some features over Manim:
 ### Visual
 - PBR based rendering (with shadows!) and gltf importing, you can isolate the PBR rendering using a PBRGroup, keeping the usual ManimGL lighting for the rest of the scene.
 - Opt-in screen-space global illumination (`SSGI`) and ambient occlusion (`SSAO`) for PBR scenes: `self.add_post_processing_effect(SSGI())`.
-![style showcase](https://raw.githubusercontent.com/jxqu3/phanim/master/logo/phanimlogo.png)
+![PBR rendering](https://raw.githubusercontent.com/jxqu3/phanim/master/logo/pbr.png)
 - Skyboxes (for cool visuals like a space skybox) `self.add(Skybox("skybox.png"))`
 - Procedural Skybox object for custom shaders `self.add(SpaceSkybox() # example procedural space skybox`
 - Quickly make shaders for objects (fragment and vertex!)
