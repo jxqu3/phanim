@@ -471,6 +471,12 @@ class RustRendererTests(unittest.TestCase):
             self.assertEqual(actual, wanted, f"frame {index} changed in readback")
         self.assertEqual(len(sink.frames[0]), 65 * 40 * 4)
 
+    def test_present_falls_back_without_a_shared_window(self):
+        camera = Camera(resolution=(32, 32))
+        # No window was passed, so the renderer owns its device and cannot
+        # present directly; the camera falls back to RGBA presentation.
+        self.assertFalse(camera._rust_renderer.present_to(object()))
+
     def test_transparency_sorting_and_drawing_info(self):
         torus = Torus(
             u_range=(0.0, 2 * np.pi),

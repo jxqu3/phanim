@@ -263,8 +263,10 @@ impl Recorder for RenderBundleEncoder<'_> {
 }
 
 pub struct Renderer {
-    _instance: wgpu::Instance,
-    _adapter: wgpu::Adapter,
+    /// Kept alive for the device's lifetime. Empty when the renderer shares a
+    /// window's device: the device handle keeps the adapter and instance alive.
+    _instance: Option<wgpu::Instance>,
+    _adapter: Option<wgpu::Adapter>,
     device: wgpu::Device,
     queue: wgpu::Queue,
     shader_dir: PathBuf,
@@ -313,14 +315,26 @@ impl Renderer {
         // Reporting support is safe and always done; actually requesting the
         // experimental feature is a separate decision (it needs an unsafe
         // opt-in token from wgpu).
-        let ray_tracing_supported = adapter
-            .features()
-            .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
+        let features = adapter.features();
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("phanim"),
             ..Default::default()
         }))
         .map_err(|e| format!("failed to request GPU device: {e}"))?;
+        Self::with_device(shader_dir, bundle, device, queue, features)
+    }
+
+    /// Build a renderer on an existing device, for a window whose presenter
+    /// owns one. `features` reports the adapter's capabilities, not the
+    /// features the device was created with.
+    pub fn with_device(
+        shader_dir: PathBuf,
+        bundle: bool,
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        features: wgpu::Features,
+    ) -> Result<Self, String> {
+        let ray_tracing_supported = features.contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
 
         let frame_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("phanim frame layout"),
@@ -450,8 +464,8 @@ impl Renderer {
         let targets = RenderTargets::new(&device, 1, 1, 1, 0);
         let post = PostProcessCache::new(&device, &shader_dir)?;
         Ok(Self {
-            _instance: instance,
-            _adapter: adapter,
+            _instance: None,
+            _adapter: None,
             device,
             queue,
             shader_dir,
@@ -1634,6 +1648,11 @@ impl Renderer {
         encoder.finish(&RenderBundleDescriptor {
             label: Some("phanim bundle"),
         })
+    }
+
+    /// The final output texture view, for a presenter that shares this device.
+    pub fn output_view(&self) -> wgpu::TextureView {
+        self.targets.output_view.clone()
     }
 
     pub fn get_frame_bytes(&mut self) -> Result<Vec<u8>, String> {

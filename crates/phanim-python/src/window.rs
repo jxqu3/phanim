@@ -218,7 +218,7 @@ impl RustWindow {
 }
 
 impl RustWindow {
-    fn host(&self) -> PyResult<&WindowHost> {
+    pub(crate) fn host(&self) -> PyResult<&WindowHost> {
         self.host
             .as_ref()
             .ok_or_else(|| PyValueError::new_err("window has been destroyed"))

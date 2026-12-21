@@ -113,7 +113,7 @@ suite on three OSes, and the wheel matrix.
 uv run python -m unittest discover -s tests
 ```
 
-321 tests, about one to two minutes on a development machine; golden render and
+322 tests, about one to two minutes on a development machine; golden render and
 Rust renderer feature tests run only when a GPU adapter, recorded PNGs, and
 optional external tools (LaTeX) are present. Typst is built in. Sources:
 
@@ -431,6 +431,15 @@ When new behaviour that is important to keep in mind for future changes is intro
   `phanimlib/_presenter.py` (`show(FrameView)` and `get_size()`), which
   `Window` implements; `Window.show` forwards to `_show_rgba`. Camera code
   should depend on that protocol, not on the `Window` class.
+- When a window exists, the renderer shares its GPU device:
+  `RustRenderer(..., window)` calls `Renderer::with_device` with the window
+  presenter's device/queue (the adapter's capabilities are reported, not the
+  features the device requested), and `Camera._present_rust_frame` presents the
+  renderer's output texture through `WindowHost::present_texture` instead of
+  reading it back to the CPU. `Window.note_frame_presented` mirrors the
+  bookkeeping of `_show_rgba`. The RGBA path stays as the fallback for a
+  renderer without a shared window (headless, video, tests) or a destroyed
+  window, and `get_frame_bytes` is still how frames reach files and tests.
 - Stroke vertex counts and colormap stops are owned by the shaders: the Rust
   renderer reads `MAX_STEPS` from `stroke.wgsl`, and
   `shader_source.COLORMAP_STOPS` (aliased as `N_MANDELBROT_COLORS`) is read

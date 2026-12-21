@@ -93,6 +93,15 @@ enum Command {
         rgba: Vec<u8>,
         done: Sender<Result<(), String>>,
     },
+    /// Present a texture that already lives on the window's device.
+    PresentTexture {
+        view: wgpu::TextureView,
+        done: Sender<Result<(), String>>,
+    },
+    /// Hand the renderer the device the surface and overlay use.
+    RenderDevice {
+        done: Sender<Result<(wgpu::Device, wgpu::Queue, wgpu::Features), String>>,
+    },
     Close,
 }
 
@@ -182,14 +191,24 @@ impl App {
                         }
                         _ => Err("window presenter is not ready".to_string()),
                     };
-                    let actions = self
-                        .presenter
-                        .as_mut()
-                        .map(WgpuPresenter::take_overlay_actions)
-                        .unwrap_or_default();
-                    for action in actions {
-                        self.push_event(HostEvent::OverlayAction(action));
-                    }
+                    self.finish_present(result, done);
+                }
+                Command::PresentTexture { view, done } => {
+                    let result = match &mut self.presenter {
+                        Some(presenter) => presenter.present_texture(&view),
+                        None => Err("window presenter is not ready".to_string()),
+                    };
+                    self.finish_present(result, done);
+                }
+                Command::RenderDevice { done } => {
+                    let result = match &self.presenter {
+                        Some(presenter) => Ok((
+                            presenter.device(),
+                            presenter.queue(),
+                            presenter.adapter_features(),
+                        )),
+                        None => Err("window presenter is not ready".to_string()),
+                    };
                     let _ = done.send(result);
                 }
                 Command::Close => {
@@ -204,6 +223,19 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Report overlay intents and the present result after either present path.
+    fn finish_present(&mut self, result: Result<(), String>, done: Sender<Result<(), String>>) {
+        let actions = self
+            .presenter
+            .as_mut()
+            .map(WgpuPresenter::take_overlay_actions)
+            .unwrap_or_default();
+        for action in actions {
+            self.push_event(HostEvent::OverlayAction(action));
+        }
+        let _ = done.send(result);
     }
 
     fn create_window(&mut self, active: &ActiveEventLoop) -> Result<(), String> {
@@ -715,6 +747,29 @@ impl WindowHost {
         done_rx
             .recv()
             .map_err(|_| "window host stopped while presenting".to_string())?
+    }
+
+    /// Present a texture that already lives on the window's device, without
+    /// copying the frame back to the CPU first.
+    pub fn present_texture(&self, view: wgpu::TextureView) -> Result<(), String> {
+        let (done_tx, done_rx) = mpsc::channel();
+        self.send(Command::PresentTexture {
+            view,
+            done: done_tx,
+        })?;
+        done_rx
+            .recv()
+            .map_err(|_| "window host stopped while presenting".to_string())?
+    }
+
+    /// The device, queue and adapter capabilities the surface and overlay use,
+    /// so a renderer can draw into the same device and present directly.
+    pub fn render_device(&self) -> Result<(wgpu::Device, wgpu::Queue, wgpu::Features), String> {
+        let (done_tx, done_rx) = mpsc::channel();
+        self.send(Command::RenderDevice { done: done_tx })?;
+        done_rx
+            .recv()
+            .map_err(|_| "window host stopped while sharing its device".to_string())?
     }
 
     pub fn close(&mut self) {

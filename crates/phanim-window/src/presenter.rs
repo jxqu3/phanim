@@ -23,6 +23,7 @@ use crate::overlay::{InteractiveOverlay, OverlayAction, OverlayState};
 pub trait Presenter {
     fn resize(&mut self, width: u32, height: u32);
     fn present_rgba(&mut self, width: u32, height: u32, rgba: &[u8]) -> Result<(), String>;
+    fn present_texture(&mut self, view: &TextureView) -> Result<(), String>;
     fn target_size(&self) -> (u32, u32);
 }
 
@@ -31,6 +32,9 @@ pub struct WgpuPresenter {
     config: SurfaceConfiguration,
     device: Device,
     queue: wgpu::Queue,
+    /// Capabilities of the adapter the device came from, reported to the
+    /// renderer so it can decide what to request.
+    adapter_features: wgpu::Features,
     pipeline: RenderPipeline,
     layout: BindGroupLayout,
     sampler: wgpu::Sampler,
@@ -60,6 +64,7 @@ impl WgpuPresenter {
         }))
         .map_err(|e| format!("failed to request window device: {e}"))?;
         let caps = surface.get_capabilities(&adapter);
+        let adapter_features = adapter.features();
         let format = select_surface_format(&caps.formats)
             .ok_or_else(|| "window surface has no supported format".to_string())?;
         let size = window.inner_size();
@@ -152,6 +157,7 @@ impl WgpuPresenter {
             config,
             device,
             queue,
+            adapter_features,
             pipeline,
             layout,
             sampler,
@@ -159,6 +165,21 @@ impl WgpuPresenter {
             window,
             overlay,
         })
+    }
+
+    /// The device the surface and overlay are drawn with, cloned for a renderer
+    /// that wants to present its output directly instead of copying it back.
+    pub fn device(&self) -> Device {
+        self.device.clone()
+    }
+
+    pub fn queue(&self) -> wgpu::Queue {
+        self.queue.clone()
+    }
+
+    /// Adapter capabilities, not the features the device was created with.
+    pub fn adapter_features(&self) -> wgpu::Features {
+        self.adapter_features
     }
 
     fn ensure_frame_texture(&mut self, width: u32, height: u32) {
@@ -245,7 +266,36 @@ impl Presenter for WgpuPresenter {
                 depth_or_array_layers: 1,
             },
         );
-        let bind_group = &self.frame_texture.as_ref().unwrap().4;
+        let bind_group = self.frame_texture.as_ref().unwrap().4.clone();
+        self.present_bind_group(&bind_group)
+    }
+
+    fn present_texture(&mut self, view: &TextureView) -> Result<(), String> {
+        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("phanim present texture bind group"),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        });
+        self.present_bind_group(&bind_group)
+    }
+
+    fn target_size(&self) -> (u32, u32) {
+        (self.config.width, self.config.height)
+    }
+}
+
+impl WgpuPresenter {
+    /// Draw the prepared frame texture and the overlay onto the surface.
+    fn present_bind_group(&mut self, bind_group: &BindGroup) -> Result<(), String> {
         self.overlay.note_present();
         let overlay_ready = self.overlay.prepare(
             &self.device,
@@ -307,12 +357,6 @@ impl Presenter for WgpuPresenter {
         Ok(())
     }
 
-    fn target_size(&self) -> (u32, u32) {
-        (self.config.width, self.config.height)
-    }
-}
-
-impl WgpuPresenter {
     /// Replace the timeline snapshot shown by the overlay.
     pub fn set_overlay_state(&mut self, state: OverlayState) {
         self.overlay.set_state(state);

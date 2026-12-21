@@ -54,8 +54,14 @@ class RustEngineRenderer:
         from phanimlib import _phanim
 
         self.camera = camera
+        # A window's presenter owns a GPU device; sharing it lets the finished
+        # frame be presented directly instead of read back and uploaded again.
+        window = getattr(camera, "window", None)
+        rust_window = getattr(window, "_rust", None) if window is not None else None
         self.native = _phanim.RustRenderer(
-            get_shader_dir(), bool(getattr(camera, "bundle_draws", True))
+            get_shader_dir(),
+            bool(getattr(camera, "bundle_draws", True)),
+            rust_window,
         )
         from phanimlib._engine import set_hardware_capability
 
@@ -88,6 +94,17 @@ class RustEngineRenderer:
 
     def new_generation(self) -> None:
         self.native.new_generation()
+
+    def present_to(self, window) -> bool:
+        """Present the finished frame on the window's device without a readback.
+
+        Returns False when the window has no Rust host or this renderer does
+        not share its device, so the caller can fall back to RGBA presentation.
+        """
+        rust_window = getattr(window, "_rust", None)
+        if rust_window is None:
+            return False
+        return bool(self.native.present_to(rust_window))
         # Materials may be rebuilt from edited shader files; drop the Python
         # key table so the next frame registers fresh descriptors. The Rust
         # shader cache reuses unchanged modules and pipelines.

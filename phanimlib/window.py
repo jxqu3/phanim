@@ -186,6 +186,16 @@ class Window(object):
         self.undrawn_event = False
         self.poll_events()
 
+    def note_frame_presented(self) -> None:
+        """Bookkeeping after a frame was presented without ``show``.
+
+        The direct GPU path presents the renderer's texture on the window's
+        device, so no RGBA bytes pass through Python, but the window still has
+        to record the present and drain its events like ``_show_rgba`` does.
+        """
+        self.undrawn_event = False
+        self.poll_events()
+
     def set_overlay_state(self, state: dict | None = None) -> None:
         """Hand the timeline HUD state to the Rust ``InteractiveOverlay``."""
         if self._rust is None:

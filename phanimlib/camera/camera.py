@@ -492,6 +492,11 @@ class Camera(object):
         """Present the Rust renderer's finished frame through the presenter."""
         if self.window is None:
             return
+        if self._rust_renderer.present_to(self.window):
+            # The frame never left the GPU; mirror the bookkeeping Window.show
+            # does for the RGBA path.
+            self.window.note_frame_presented()
+            return
         width, height = self.pixel_shape
         frame = self._rust_renderer.get_frame_bytes()
         self.window.show(_FrameView(width, height, frame))

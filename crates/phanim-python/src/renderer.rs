@@ -204,15 +204,49 @@ pub fn texture_kinds() -> Vec<(&'static str, &'static str, &'static str)> {
 #[pyclass(module = "phanimlib._phanim", name = "RustRenderer")]
 pub struct RustRenderer {
     inner: InnerRenderer,
+    /// Whether the device came from a window, so its output texture can be
+    /// presented without a readback.
+    shared_device: bool,
 }
 
 #[pymethods]
 impl RustRenderer {
     #[new]
-    #[pyo3(signature = (shader_dir, bundle=true))]
-    fn new(shader_dir: String, bundle: bool) -> PyResult<Self> {
-        let inner = catch_string(|| InnerRenderer::new(PathBuf::from(shader_dir), bundle))?;
-        Ok(Self { inner })
+    #[pyo3(signature = (shader_dir, bundle=true, window=None))]
+    fn new(
+        shader_dir: String,
+        bundle: bool,
+        window: Option<&crate::window::RustWindow>,
+    ) -> PyResult<Self> {
+        let shader_dir = PathBuf::from(shader_dir);
+        let inner = match window {
+            Some(window) => {
+                let host = window.host()?;
+                let (device, queue, features) = catch_string(|| host.render_device())?;
+                catch_string(|| {
+                    InnerRenderer::with_device(shader_dir, bundle, device, queue, features)
+                })?
+            }
+            None => catch_string(|| InnerRenderer::new(shader_dir, bundle))?,
+        };
+        Ok(Self {
+            inner,
+            shared_device: window.is_some(),
+        })
+    }
+
+    /// Present the last rendered frame directly on the window's device.
+    /// Returns false when this renderer does not share that device.
+    fn present_to(&self, window: &crate::window::RustWindow) -> PyResult<bool> {
+        if !self.shared_device {
+            return Ok(false);
+        }
+        let host = match window.host() {
+            Ok(host) => host,
+            Err(_) => return Ok(false),
+        };
+        catch_string(|| host.present_texture(self.inner.output_view()))?;
+        Ok(true)
     }
 
     fn new_generation(&mut self) {

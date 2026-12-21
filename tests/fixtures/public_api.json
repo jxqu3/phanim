@@ -6599,6 +6599,7 @@
         "is_closing": "property",
         "is_key_pressed": "function",
         "note_event": "function",
+        "note_frame_presented": "function",
         "on_close": "function",
         "on_key_down": "function",
         "on_key_up": "function",
