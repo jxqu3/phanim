@@ -105,7 +105,7 @@ class CameraShadowTests(unittest.TestCase):
         self.assertEqual(FRAME_DTYPE.itemsize, _phanim.frame_uniform_size())
 
 
-def _shadow_scene(shadows, key_shadow=True):
+def _shadow_scene(shadows, key_shadow=True, from_below=False):
     camera = Camera(resolution=(128, 128))
     camera.set_lighting(
         ambient_intensity=0.1,
@@ -117,6 +117,8 @@ def _shadow_scene(shadows, key_shadow=True):
     floor.set_pbr(metallic=0.0, roughness=0.9)
     sphere = Sphere(radius=1.0, resolution=(24, 16), color="#cccccc").move_to([0, 0, 1.2])
     sphere.set_pbr(metallic=0.0, roughness=0.5)
+    if from_below:
+        camera.frame.reorient(20, 110)
     camera.capture(floor, sphere)
     return np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
 
@@ -143,6 +145,15 @@ class ShadowRenderTests(unittest.TestCase):
         default = _shadow_scene(None)
         excluded = _shadow_scene(True, key_shadow=False)
         np.testing.assert_array_equal(default, excluded)
+
+    def test_shadows_do_not_show_on_the_back_of_an_opaque_surface(self):
+        # From below the floor, the floor hides everything on its lit side, so
+        # neither its shadows nor the light behind it can be seen.
+        plain = _shadow_scene(None, from_below=True)
+        shadowed = _shadow_scene(True, from_below=True)
+        np.testing.assert_array_equal(plain, shadowed)
+        # The underside is still drawn, not a blank frame.
+        self.assertGreater(float(plain.mean()), 5.0)
 
 
 if __name__ == "__main__":

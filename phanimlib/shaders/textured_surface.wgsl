@@ -46,21 +46,27 @@ fn vs_main(@builtin(vertex_index) index: u32) -> VertexOutput {
 }
 
 @fragment
-fn fs_main(in: VertexOutput) -> @location(0) vec4f {
+fn fs_main(
+    in: VertexOutput,
+    @builtin(front_facing) front_facing: bool,
+) -> @location(0) vec4f {
     clip_test(in.clip_distances);
+    // A face seen from behind shows its own side, so its normal turns to the
+    // viewer and light from the other side cannot reach it.
+    let unit_normal = select(-in.unit_normal, in.unit_normal, front_facing);
     var color = textureSample(LightTexture, image_sampler, in.im_coords);
     if (mob.num_textures == 2.0) {
         let dark_color = textureSample(DarkTexture, image_sampler, in.im_coords);
-        let facing_light = dot(normalize(frame.light_position - in.point), in.unit_normal);
+        let facing_light = dot(normalize(frame.light_position - in.point), unit_normal);
         color = mix(dark_color, color, smoothstep(-DARK_SHIFT, DARK_SHIFT, facing_light));
     }
     if (color.a == 0.0) { discard; }
 
-    var result = finalize_color(color, in.point, in.unit_normal);
+    var result = finalize_color(color, in.point, unit_normal);
     result.a = in.opacity;
     color = result;
     let point = in.point;
-    let normal = in.unit_normal;
+    let normal = unit_normal;
     ///// INSERT FILL FRAGMENT COLOR HERE /////
     return color;
 }

@@ -567,7 +567,11 @@ When new behaviour that is important to keep in mind for future changes is intro
   already-bound members to `_bound` (needed after `copy(deep=True)`).
   `fill.wgsl` and `stroke.wgsl` call `add_light(apply_color_function(...))`
   directly, so vector paths keep the legacy lighting even if `set_pbr` set
-  `pbr_params.w`; `pbr_lighting` normalizes the interpolated normal. Copies start with an empty stack, so never share
+  `pbr_params.w`; `pbr_lighting` normalizes the interpolated normal.
+  `surface.wgsl` and `textured_surface.wgsl` flip the normal on back-facing
+  fragments (`@builtin(front_facing)`), so an opaque surface seen from behind
+  is lit only from its own side and does not show shadows cast on the far side.
+  Copies start with an empty stack, so never share
   one between mobjects.
 - Raster shadows (phase 3): `Camera.enable_shadows(resolution, softness)` turns
   them on; off by default. `Light` holds `shadow`, `shadow_angle` (cone

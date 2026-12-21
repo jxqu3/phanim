@@ -51,11 +51,16 @@ fn vs_main(@builtin(vertex_index) index: u32) -> VertexOutput {
 }
 
 @fragment
-fn fs_main(in: VertexOutput) -> @location(0) vec4f {
+fn fs_main(
+    in: VertexOutput,
+    @builtin(front_facing) front_facing: bool,
+) -> @location(0) vec4f {
     clip_test(in.clip_distances);
     var color = in.color;
     let point = in.point;
-    let normal = in.normal;
+    // A surface is opaque, so a face seen from behind shows its own side: light
+    // from the other side of it cannot reach that face.
+    let normal = select(-in.normal, in.normal, front_facing);
     if (mob.pbr_params.w > 0.5) {
         color = pbr_shade(
             color.rgb, mob.pbr_params.x, mob.pbr_params.y, mob.pbr_params.z,
