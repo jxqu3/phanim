@@ -287,7 +287,10 @@ class Camera(object):
         Makes what a frame is drawn into the size it ought to be, which changes when the
         window is resized or when a frame is wanted at the resolution it will be written at.
         """
-        if self.get_target_shape() != self.pixel_shape:
+        if (
+            self.get_target_shape() != self.pixel_shape
+            or self.gpu.samples != max(1, self.samples)
+        ):
             self.init_target()
 
     @contextmanager

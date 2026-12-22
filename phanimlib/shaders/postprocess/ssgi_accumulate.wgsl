@@ -139,7 +139,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
                 // Smooth weight: how far into the shell the hit is, and how far
                 // along the ray. Binary hits are what make the rings.
                 let reach = 1.0 - 0.5 * t;
-                let weight = reach;                occlusion += weight;
+                let weight = reach;
+                occlusion += weight;
                 if (mode < 0.5) {
                     let hit_uv = (vec2f(sample_pixel) + vec2f(0.5)) / full_dims;
                     let hit_color = textureSampleLevel(

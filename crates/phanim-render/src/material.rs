@@ -85,9 +85,11 @@ pub struct Material {
     /// Byte offsets of the fill alpha values in the uniform block.
     pub fill_alpha_offsets: Vec<usize>,
     pub point_offset: Option<usize>,
-    /// Alpha channel of the per-record color (Surface.rgba) or opacity field.
+    /// Alpha used by the draw: the opacity field when present (image-like and
+    /// glTF surfaces), otherwise the alpha channel of the per-record rgba color.
     pub data_alpha_offset: Option<usize>,
     pub resolution_offset: Option<usize>,
+    pub closed_axes_offset: Option<usize>,
     /// Depth-only pipeline for the key light's shadow map, for surfaces that
     /// have a shadow shader module.
     pub shadow_pipeline: Option<RenderPipeline>,
@@ -228,13 +230,18 @@ impl Material {
                 fill_alpha_offsets.push(field.offset + 12);
             }
         }
-        let data_alpha_offset = if let Some(field) = data_layout.field("rgba") {
-            Some(field.offset + 12)
+        // glTF triangle meshes carry both fields, but their shader draws
+        // `opacity`; the rgba alpha is only the base-color factor there.
+        let data_alpha_offset = if let Some(field) = data_layout.field("opacity") {
+            Some(field.offset)
         } else {
-            data_layout.field("opacity").map(|field| field.offset)
+            data_layout.field("rgba").map(|field| field.offset + 12)
         };
         let point_offset = data_layout.field("point").map(|field| field.offset);
         let resolution_offset = uniform_layout.field("resolution").map(|field| field.offset);
+        let closed_axes_offset = uniform_layout
+            .field("closed_axes")
+            .map(|field| field.offset);
         let texture_names = desc.texture_names.clone();
 
         Ok(Self {
@@ -251,6 +258,7 @@ impl Material {
             point_offset,
             data_alpha_offset,
             resolution_offset,
+            closed_axes_offset,
             shadow_pipeline,
         })
     }
@@ -327,6 +335,18 @@ impl Material {
         let u = f32::from_le_bytes(uniforms[offset..offset + 4].try_into().unwrap());
         let v = f32::from_le_bytes(uniforms[offset + 4..offset + 8].try_into().unwrap());
         (u as usize, v as usize)
+    }
+
+    pub fn closed_axes(&self, uniforms: &[u8]) -> (bool, bool) {
+        let Some(offset) = self.closed_axes_offset else {
+            return (false, false);
+        };
+        if offset + 8 > uniforms.len() {
+            return (false, false);
+        }
+        let u = f32::from_le_bytes(uniforms[offset..offset + 4].try_into().unwrap());
+        let v = f32::from_le_bytes(uniforms[offset + 4..offset + 8].try_into().unwrap());
+        (u > 0.5, v > 0.5)
     }
 }
 

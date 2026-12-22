@@ -220,6 +220,7 @@ pub struct SurfaceSource<'a> {
     pub point_offset: usize,
     pub normal_offset: Option<usize>,
     pub resolution: (usize, usize),
+    pub closed_axes: (bool, bool),
     pub material: RtInstanceMaterial,
 }
 
@@ -305,32 +306,68 @@ fn interpolate3(a: [f32; 3], b: [f32; 3], c: [f32; 3], wa: f32, wb: f32, wc: f32
     ]
 }
 
-fn grid_normals(vertices: &[[f32; 3]], nu: usize, nv: usize) -> Vec<[f32; 3]> {
+fn length2(v: [f32; 3]) -> f32 {
+    v[0] * v[0] + v[1] * v[1] + v[2] * v[2]
+}
+
+fn grid_local_normal(
+    vertices: &[[f32; 3]],
+    nu: usize,
+    nv: usize,
+    row: isize,
+    column: isize,
+) -> [f32; 3] {
     let point = |row: isize, column: isize| -> [f32; 3] {
         let row = row.clamp(0, nu as isize - 1) as usize;
         let column = column.clamp(0, nv as isize - 1) as usize;
         vertices[row * nv + column]
     };
-    let length2 = |v: [f32; 3]| v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+    let mut du = sub3(point(row + 1, column), point(row - 1, column));
+    let mut dv = sub3(point(row, column + 1), point(row, column - 1));
+    // Match surface_mesh.wgsl at degenerate rows or columns (poles).
+    if length2(du) < 1e-16 {
+        du = sub3(point(row + 1, column + 1), point(row - 1, column + 1));
+    }
+    if length2(du) < 1e-16 {
+        du = sub3(point(row + 1, column - 1), point(row - 1, column - 1));
+    }
+    if length2(dv) < 1e-16 {
+        dv = sub3(point(row + 1, column + 1), point(row + 1, column - 1));
+    }
+    if length2(dv) < 1e-16 {
+        dv = sub3(point(row - 1, column + 1), point(row - 1, column - 1));
+    }
+    normalize3(cross3(du, dv)).unwrap_or([0.0, 0.0, 1.0])
+}
+
+fn grid_normals(
+    vertices: &[[f32; 3]],
+    nu: usize,
+    nv: usize,
+    closed_axes: (bool, bool),
+) -> Vec<[f32; 3]> {
+    let last_row = nu as isize - 1;
+    let last_column = nv as isize - 1;
+    let local = |row: isize, column: isize| grid_local_normal(vertices, nu, nv, row, column);
+    let seam = |first: [f32; 3], last: [f32; 3]| -> [f32; 3] {
+        let sum = [first[0] + last[0], first[1] + last[1], first[2] + last[2]];
+        if length2(sum) > 1e-16 {
+            normalize3(sum).unwrap_or(first)
+        } else {
+            first
+        }
+    };
     let mut normals = Vec::with_capacity(nu * nv);
     for row in 0..nu as isize {
         for column in 0..nv as isize {
-            let mut du = sub3(point(row + 1, column), point(row - 1, column));
-            let mut dv = sub3(point(row, column + 1), point(row, column - 1));
-            // Match surface_mesh.wgsl at degenerate rows or columns (poles).
-            if length2(du) < 1e-16 {
-                du = sub3(point(row + 1, column + 1), point(row - 1, column + 1));
-            }
-            if length2(du) < 1e-16 {
-                du = sub3(point(row + 1, column - 1), point(row - 1, column - 1));
-            }
-            if length2(dv) < 1e-16 {
-                dv = sub3(point(row + 1, column + 1), point(row - 1, column + 1));
-            }
-            if length2(dv) < 1e-16 {
-                dv = sub3(point(row + 1, column - 1), point(row - 1, column - 1));
-            }
-            normals.push(normalize3(cross3(du, dv)).unwrap_or([0.0, 0.0, 1.0]));
+            let normal = if closed_axes.0 && (row == 0 || row == last_row) {
+                seam(local(0, column), local(last_row, column))
+            } else if closed_axes.1 && (column == 0 || column == last_column) {
+                seam(local(row, 0), local(row, last_column))
+            } else {
+                local(row, column)
+            };
+            normals.push(normal);
         }
     }
     normals
@@ -339,17 +376,19 @@ fn grid_normals(vertices: &[[f32; 3]], nu: usize, nv: usize) -> Vec<[f32; 3]> {
 /// Expand the surface records into triangles with shading normals.
 ///
 /// A grid surface (resolution x and y above one) uses the same square table as
-/// `surface_mesh.wgsl`: every square of the grid is two triangles. A
-/// resolution of zero is a plain triangle list, three records per triangle;
-/// a stored normal field is used when present, otherwise each triangle gets
-/// its face normal. Anything else (a grid resolution that does not match the
-/// record count) is left out rather than guessed at.
+/// `surface_mesh.wgsl`: every square of the grid is two triangles, and closed
+/// axes average the normals across their seam. A resolution of zero is a plain
+/// triangle list, three records per triangle; a stored normal field is used
+/// when present, otherwise each triangle gets its face normal. Anything else (a
+/// grid resolution that does not match the record count) is left out rather
+/// than guessed at.
 pub fn expand_mesh_with_normals(
     data: &[u8],
     record_size: usize,
     point_offset: usize,
     normal_offset: Option<usize>,
     resolution: (usize, usize),
+    closed_axes: (bool, bool),
 ) -> TriangleMesh {
     let mut mesh = TriangleMesh::default();
     if record_size == 0 || point_offset + 12 > record_size {
@@ -384,7 +423,7 @@ pub fn expand_mesh_with_normals(
                     .extend_from_slice(&[base + 1, base + down, base + down + 1]);
             }
         }
-        mesh.normals = grid_normals(&mesh.vertices, nu, nv);
+        mesh.normals = grid_normals(&mesh.vertices, nu, nv, closed_axes);
         return mesh;
     }
     // Triangle list: three records per triangle, a remainder is ignored.
@@ -423,7 +462,14 @@ pub fn expand_mesh(
     point_offset: usize,
     resolution: (usize, usize),
 ) -> TriangleMesh {
-    expand_mesh_with_normals(data, record_size, point_offset, None, resolution)
+    expand_mesh_with_normals(
+        data,
+        record_size,
+        point_offset,
+        None,
+        resolution,
+        (false, false),
+    )
 }
 
 fn uniform_f32(uniforms: &[u8], offset: Option<usize>, component: usize) -> Option<f32> {
@@ -528,8 +574,18 @@ pub struct AccelerationStats {
     pub builds: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MeshKey {
+    record_size: usize,
+    point_offset: usize,
+    normal_offset: Option<usize>,
+    resolution: (usize, usize),
+    closed_axes: (bool, bool),
+}
+
 struct BlasEntry {
     data_version: u64,
+    mesh_key: MeshKey,
     triangle_count: u32,
     vertex_count: u32,
     index_count: u32,
@@ -667,10 +723,19 @@ impl AccelerationStructures {
         let mut skipped = 0u32;
         let mut any_rebuild = false;
         for source in sources {
+            let mesh_key = MeshKey {
+                record_size: source.record_size,
+                point_offset: source.point_offset,
+                normal_offset: source.normal_offset,
+                resolution: source.resolution,
+                closed_axes: source.closed_axes,
+            };
             let cached = self.entries.get(&source.draw_id);
             let mut material_update = None;
             let (mesh, counts) = match cached {
-                Some(entry) if entry.data_version == source.data_version => {
+                Some(entry)
+                    if entry.data_version == source.data_version && entry.mesh_key == mesh_key =>
+                {
                     if entry.rt_material != source.material {
                         material_update = Some(source.material);
                     }
@@ -711,6 +776,7 @@ impl AccelerationStructures {
                         source.point_offset,
                         source.normal_offset,
                         source.resolution,
+                        source.closed_axes,
                     );
                     let counts = (
                         mesh.vertices.len() as u32,
@@ -745,6 +811,7 @@ impl AccelerationStructures {
                     queue,
                     source.draw_id,
                     source.data_version,
+                    mesh_key,
                     &mesh,
                     source.material,
                 );
@@ -798,12 +865,14 @@ impl AccelerationStructures {
 
     /// Upload one surface's triangles, reusing buffers and the BLAS object when
     /// their sizes still fit. Returns whether the BLAS has to be rebuilt.
+    #[allow(clippy::too_many_arguments)]
     fn upload(
         &mut self,
         device: &Device,
         queue: &Queue,
         id: u64,
         data_version: u64,
+        mesh_key: MeshKey,
         mesh: &TriangleMesh,
         material: RtInstanceMaterial,
     ) -> bool {
@@ -825,6 +894,7 @@ impl AccelerationStructures {
                 let blas = create_blas(device, triangle_size(vertex_count, index_count, indexed));
                 slot.insert(BlasEntry {
                     data_version,
+                    mesh_key,
                     triangle_count: mesh.triangle_count(),
                     vertex_count,
                     index_count,
@@ -876,6 +946,7 @@ impl AccelerationStructures {
             entry.index_capacity = 0;
         }
         entry.data_version = data_version;
+        entry.mesh_key = mesh_key;
         entry.vertex_count = vertex_count;
         entry.index_count = index_count;
         entry.indexed = indexed;
@@ -1192,7 +1263,8 @@ mod tests {
             data[color_at + 8..color_at + 12].copy_from_slice(&0.1f32.to_le_bytes());
             data[color_at + 12..color_at + 16].copy_from_slice(&1.0f32.to_le_bytes());
         }
-        let mesh = expand_mesh_with_normals(&data, record_size, 0, Some(12), (0, 0));
+        let mesh =
+            expand_mesh_with_normals(&data, record_size, 0, Some(12), (0, 0), (false, false));
         assert_eq!(mesh.triangle_count(), 2);
         assert_eq!(mesh.normals[0], [0.0, 0.0, 1.0]);
         // A zero stored normal falls back to the geometric face normal.
@@ -1237,6 +1309,34 @@ mod tests {
         assert_eq!(first.point, [0.5, 0.5, 0.0]);
         assert_eq!(scene.sample_hit(0, 2, [0.5, 0.5]), None);
         assert_eq!(scene.sample_hit(3, 0, [0.0, 0.0]), None);
+    }
+
+    #[test]
+    fn closed_seam_normals_are_averaged_like_the_shader() {
+        let nu = 5usize;
+        let nv = 2usize;
+        let mut data = Vec::new();
+        for row in 0..nu {
+            let angle = std::f32::consts::TAU * row as f32 / (nu - 1) as f32;
+            for column in 0..nv {
+                for value in [angle.cos(), angle.sin(), column as f32] {
+                    data.extend_from_slice(&value.to_le_bytes());
+                }
+            }
+        }
+        let open = expand_mesh_with_normals(&data, 12, 0, None, (nu, nv), (false, false));
+        let closed = expand_mesh_with_normals(&data, 12, 0, None, (nu, nv), (true, false));
+        let last = (nu - 1) * nv;
+        assert!(open.normals[0][1].abs() > 0.5);
+        assert!(open.normals[last][1].abs() > 0.5);
+        assert_ne!(open.normals[0], open.normals[last]);
+        for index in [0, last] {
+            let normal = closed.normals[index];
+            assert!((normal[0] - 1.0).abs() < 1e-5, "{normal:?}");
+            assert!(normal[1].abs() < 1e-5, "{normal:?}");
+        }
+        // Interior normals keep the local finite-difference rule.
+        assert_eq!(closed.normals[nv], open.normals[nv]);
     }
 
     #[test]

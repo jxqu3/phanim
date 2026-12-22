@@ -30,7 +30,7 @@ COMMON_UNIFORMS = (
     ("pbr_params", 4),
     # Emission color and strength, added after the reflected light.
     ("pbr_emission", 4),
-    # Reserved for the ray-traced tiers: shadows, AO, reflections and a seed.
+    # Ray-traced options: shadows, AO, reflections and a deterministic seed.
     ("pbr_options", 4),
     # Transmission strength (`x`), index of refraction (`y`), and the
     # ray-traced reflection sample count (`z`) for glass/rough reflections.

@@ -138,6 +138,14 @@ class RustEngineRenderer:
 
     def new_generation(self) -> None:
         self.native.new_generation()
+        # Materials may be rebuilt from edited shader files; drop the Python
+        # key table so the next frame registers fresh descriptors. The Rust
+        # shader cache reuses unchanged modules and pipelines.
+        self._material_keys.clear()
+        self._material_by_uid.clear()
+        self._sent_states.clear()
+        self._resolved_cache = None
+        self._resolved_revision = None
 
     def present_to(self, window) -> bool:
         """Present the finished frame on the window's device without a readback.
@@ -149,14 +157,6 @@ class RustEngineRenderer:
         if rust_window is None:
             return False
         return bool(self.native.present_to(rust_window))
-        # Materials may be rebuilt from edited shader files; drop the Python
-        # key table so the next frame registers fresh descriptors. The Rust
-        # shader cache reuses unchanged modules and pipelines.
-        self._material_keys.clear()
-        self._material_by_uid.clear()
-        self._sent_states.clear()
-        self._resolved_cache = None
-        self._resolved_revision = None
 
     def clear_surface_cache(self) -> None:
         self.native.clear_surface_cache()

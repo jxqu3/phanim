@@ -197,7 +197,7 @@ fn pbr_rt_trace_scene(
             return hit;
         }
         let material = rt_instances[hit.instance];
-        if (material.params.w <= 0.5) {
+        if (material.params.w <= PBR_RT_EPSILON) {
             return hit;
         }
         let next_origin = hit.point + direction * PBR_RT_TRACE_OFFSET;
@@ -343,9 +343,10 @@ fn pbr_rt_ambient_visibility(point: vec3f, normal: vec3f) -> f32 {
 pbr_options.x enabled, all three scene lights trace soft shadow rays; with it
 disabled the key light falls back to the raster shadow map and fill/rim stay
 unshadowed. AO always depends on pbr_options.y and scales ambient only.
-pbr_options.z turns on reflection rays for metallic or low-roughness surfaces;
-the ray is jittered once by roughness and falls back to the studio environment
-on a miss. A transmission > 0 material traces one refracted ray through the
+pbr_options.z turns on reflection rays for metallic, low-roughness or
+transmissive surfaces; smooth surfaces trace one ray, rough surfaces average
+rt_reflection_samples golden-angle rays, and a miss falls back to the studio
+environment. A transmission > 0 material traces one refracted ray through the
 interface and blends it with the surface reflection by Fresnel. */
 fn pbr_rt_lighting_ex(
     albedo: vec3f,
@@ -465,7 +466,7 @@ fn pbr_rt_lighting_ex(
     color += (diffuse_ambient + fresnel * reflected)
         * ambient_scale * ambient_visibility;
 
-    if (transmission > 0.001) {
+    if (transmission > PBR_RT_EPSILON) {
         // Orient the interface normal toward the viewer, then enter the
         // medium once from air. A flat pane and a sphere both use this same
         // single-interface approximation; glass hits along the refracted ray

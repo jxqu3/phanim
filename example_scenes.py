@@ -1480,6 +1480,13 @@ class PBRGallery(ThreeDScene):
         )
 
         helmet = GLTFModel("tests/assets/DamagedHelmet.glb").shift(UP*4)
+        animated_sphere = Sphere(radius=0.7, resolution=(48, 24)).shift(DOWN*4)
+        animated_sphere.set_pbr_material(PBRMaterial(
+            metallic=1,
+            roughness=0,
+            specular=1.0,
+            base_color=WHITE,
+        ))
 
         gallery = PBRGroup(
             self._make_floor(),
@@ -1488,7 +1495,7 @@ class PBRGallery(ThreeDScene):
             self._make_side_wall(),
             *self._make_material_spheres(),
             helmet,
-
+            animated_sphere,
             default_material=PBRMaterial(metallic=0.0, roughness=0.88, specular=0.35),
         )
         self.add(gallery)
@@ -1504,6 +1511,7 @@ class PBRGallery(ThreeDScene):
         # A slow orbit shows the material changes under moving highlights.
         self.frame.add_ambient_rotation(0.6 * DEG)
         self.play_bg(helmet.animate.shift(UP*0.5).rotate(PI/2, axis=UP), run_time=6)
+        self.play_bg(animated_sphere.animate.shift(OUT*4+UP*0.5).rotate(PI/2, axis=UP), run_time=6)
         self.wait(6)
 
     def _make_floor(self) -> Square3D:

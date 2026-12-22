@@ -191,6 +191,33 @@ class PBRGroupTests(unittest.TestCase):
         group.remove(sphere)
         np.testing.assert_allclose(sphere.get_pbr(), [0.0, 0.5, 0.5, 0.0])
 
+    def test_group_restores_transmission_and_samples_on_remove(self):
+        sphere = small_sphere()
+        group = PBRGroup(
+            default_material=PBRMaterial(transmission=0.6, ior=1.33)
+        )
+        group.add(sphere)
+        sphere.set_pbr(rt_reflection_samples=12)
+        np.testing.assert_allclose(
+            sphere.uniforms["pbr_transmission"], [0.6, 1.33, 12.0, 0.0]
+        )
+        group.remove(sphere)
+        np.testing.assert_allclose(
+            sphere.uniforms["pbr_transmission"], [0.0, 1.5, 8.0, 0.0]
+        )
+
+    def test_clear_override_restores_transmission_and_samples(self):
+        sphere = small_sphere()
+        sphere.set_pbr(transmission=0.2, ior=1.2, rt_reflection_samples=5)
+        sphere.set_pbr_material(PBRMaterial(transmission=0.9, ior=1.7))
+        np.testing.assert_allclose(
+            sphere.uniforms["pbr_transmission"], [0.9, 1.7, 5.0, 0.0]
+        )
+        sphere.clear_pbr_material()
+        np.testing.assert_allclose(
+            sphere.uniforms["pbr_transmission"], [0.2, 1.2, 5.0, 0.0]
+        )
+
     def test_per_object_material_wins(self):
         sphere = small_sphere()
         sphere.set_pbr_material(PBRMaterial(metallic=0.2))

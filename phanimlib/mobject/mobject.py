@@ -2284,7 +2284,10 @@ class Mobject(object):
             original = getattr(mob, "_pbr_override_original", None)
             if original is not None:
                 mob.set_uniform(
-                    pbr_params=original[0], pbr_emission=original[1], recurse=False
+                    pbr_params=original[0],
+                    pbr_emission=original[1],
+                    pbr_transmission=original[2],
+                    recurse=False,
                 )
                 _restore_pbr_color(mob, original)
                 del mob._pbr_override_original
@@ -2957,7 +2960,7 @@ def _family_members(mobjects) -> list[Mobject]:
 
 def _restore_pbr_color(member: Mobject, original) -> None:
     """Put back the color a PBR material's base_color overwrote, if saved."""
-    rgba = original[2]
+    rgba = original[3]
     if rgba is None or "rgba" not in member.data.dtype.names:
         return
     if member.data["rgba"].shape == rgba.shape:
@@ -2970,6 +2973,7 @@ def _pbr_capture_state(member: Mobject):
     return (
         member.uniforms["pbr_params"].copy(),
         member.uniforms["pbr_emission"].copy(),
+        member.uniforms["pbr_transmission"].copy(),
         member.data["rgba"].copy() if has_rgba else None,
     )
 
@@ -2991,7 +2995,10 @@ def _refresh_pbr_member(member: Mobject) -> None:
         return
     if original is not None:
         member.set_uniform(
-            pbr_params=original[0], pbr_emission=original[1], recurse=False
+            pbr_params=original[0],
+            pbr_emission=original[1],
+            pbr_transmission=original[2],
+            recurse=False,
         )
         _restore_pbr_color(member, original)
         del member._pbr_original
@@ -3009,8 +3016,9 @@ class PBRGroup(Group):
 
     Only 3D surfaces which are not fixed in frame take part. Vector paths,
     text, images and videos keep the legacy lighting; they still write depth as
-    usual. ``ray_tracing`` is ``"auto"``, ``"on"`` or ``"off"``; it is recorded
-    now and used by the ray-traced phases.
+    usual. ``ray_tracing`` is ``"auto"``, ``"on"`` or ``"off"``; when hardware
+    ray queries are available, eligible surfaces use the ray-traced lighting
+    path (see ``set_pbr`` for the RT options).
     """
 
     def __init__(self, *mobjects, default_material=None, ray_tracing="auto", **kwargs):

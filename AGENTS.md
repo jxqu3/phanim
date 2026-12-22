@@ -614,7 +614,8 @@ When new behaviour that is important to keep in mind for future changes is intro
   `PBRGroup` stores the group fallback as `default_material` (the old `material`
   name was removed) and applies it to eligible family members and keeps a
   per-member binding stack (`_pbr_stack`, with the pre-PBR uniforms and the
-  original `rgba` in `_pbr_original`); a member's own material
+  original `rgba` and `pbr_transmission` in `_pbr_original`);
+  a member's own material
   (`set_pbr_material`, tracked by `_pbr_override`, saves its pre-override
   state in `_pbr_override_original` so clearing it without a group restores the
   legacy path) wins. `_pbr_stack`, `_pbr_original`, `_pbr_override_original`
@@ -636,7 +637,8 @@ When new behaviour that is important to keep in mind for future changes is intro
   `pbr_params.w`; `pbr_lighting` normalizes the interpolated normal.
   `surface.wgsl` and `textured_surface.wgsl` flip the normal on back-facing
   fragments (`@builtin(front_facing)`), so an opaque surface seen from behind
-  is lit only from its own side and does not show shadows cast on the far side.
+  is lit only from its own side and does not show shadows cast on the far side
+  (legacy and PBR alike).
   Copies start with an empty stack, so never share
   one between mobjects.
 - Raster shadows (phase 3): `Camera.enable_shadows(resolution, softness)` turns
@@ -804,7 +806,8 @@ When new behaviour that is important to keep in mind for future changes is intro
   per-instance `RtInstanceMaterial` records (base color, metallic, roughness,
   specular, transmission, IOR) and `RtInstanceRange` offsets in TLAS
   custom-index order. `TriangleMesh` now carries one normal per vertex: grid
-  surfaces use the `surface_mesh.wgsl` finite-difference rule, triangle lists
+  surfaces use the `surface_mesh.wgsl` finite-difference rule (closed-axis seam
+  averaging and pole fallbacks included), triangle lists
   use a stored `normal` field when valid or the geometric face normal, and the
   hit scene is rebuilt only when geometry, order or instance material changes.
   Bind group 3 binds the TLAS plus four read-only storage buffers at bindings

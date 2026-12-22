@@ -101,19 +101,10 @@ the code it cites. IDs continue the historical numbering (B-19+, P-17+, S-15+).
 
 ### 7.1 Correctness bugs
 
-#### B-32 — Back-face normal flip on `TexturedSurface` changes the legacy path
-**File:** `phanimlib/shaders/textured_surface.wgsl` (`fs_main`)
-**Problem:** `textured_surface.wgsl` flips the normal with
-`@builtin(front_facing)` for every `TexturedSurface`, including the legacy
-(non-PBR) path: `facing_light` for the two-texture blend and `finalize_color`
-both use the flipped normal. Every existing `TexturedSurface` seen from behind
-therefore changes appearance, which conflicts with the plan rule that only
-opt-in changes may alter the default look. This was added on purpose to stop
-shadows showing through walls, so decide whether to keep it or gate the flip
-behind `mob.pbr_params.w > 0.5`.
-**Fix:** Decide whether the flip stays for all surfaces; if not, apply the flip
-only in the PBR branch and use the original normal for legacy lighting.
-**Size:** S. | **Severity:** 4/10.
+None open. (B-32 was resolved during the Phase 8 pre-revision: the back-face
+normal flip in `surface.wgsl` and `textured_surface.wgsl` is kept for legacy and
+PBR surfaces alike, because an opaque face seen from behind must not be lit or
+shadowed from the far side; AGENTS.md documents it.)
 
 ### 7.2 Performance bottlenecks
 
@@ -141,6 +132,20 @@ None open.
   non-triangle primitive modes are unsupported; non-triangle primitives are
   skipped with a warning.
 
+
+### 7.5 Rendering pipeline limitations (pre-Phase 8 revision)
+
+- ShaderStyle vertex-stage code (surface and textured-surface fill) displaces
+  vertices only in the main shader module. The shadow pass, CPU-built RT
+  geometry and `SurfaceOrder` sorting read the raw record positions, so a
+  displaced surface casts an undisplaced shadow and takes part in ray tracing
+  and depth sorting with its undisplaced shape.
+- RT hit shading is deliberately simplified: secondary hits read the first
+  corner's RGB, metallic/roughness/specular/transmission and IOR only.
+  Textures, normal maps, emission and per-vertex color gradients are not
+  evaluated on hits, transmissive surfaces cast opaque shadows and AO, and
+  refraction steps through at most two transmissive hits before treating the
+  next as opaque.
 
 ## Other known issues with unknown causes:
 - Sometimes scenes randomly freeze permanently. It's not always reproducible: often rerrunning phanim fixes it.
