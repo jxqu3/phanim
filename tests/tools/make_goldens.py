@@ -23,14 +23,26 @@ if str(TESTS) not in sys.path:
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import parity
-from golden_scenes import GOLDEN_SCENES
+_ARGV = sys.argv
+sys.argv = _ARGV[:1]
+try:
+    import parity
+    from golden_scenes import GOLDEN_SCENES
+finally:
+    sys.argv = _ARGV
 
 GOLDENS = TESTS / "goldens"
 SCENES_FILE = TESTS / "golden_scenes.py"
 
 
 def requirement_available(name: str) -> bool:
+    if name == "ray_tracing":
+        try:
+            from phanimlib import Camera
+
+            return bool(Camera(resolution=(8, 8)).renderer.ray_tracing_supported)
+        except Exception:
+            return False
     return shutil.which(name) is not None
 
 

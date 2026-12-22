@@ -640,10 +640,24 @@ mod tests {
         assert_eq!(mesh.vertices.len(), 9);
         assert_eq!(mesh.triangle_count(), 8);
         assert_eq!(mesh.indices.len(), 24);
-        assert_eq!(mesh.vertices[0], [0.0, 0.0, 0.5]);
-        assert_eq!(mesh.vertices[4], [1.0, 1.0, 0.5]);
-        // First square: (0,0) (1,0) (0,1) then (0,1) (1,0) (1,1).
-        assert_eq!(&mesh.indices[0..6], &[0, 3, 1, 1, 3, 4]);
+        for row in 0..3 {
+            for column in 0..3 {
+                assert_eq!(
+                    mesh.vertices[row * 3 + column],
+                    [row as f32, column as f32, 0.5]
+                );
+            }
+        }
+        // Each square: (0,0) (1,0) (0,1) then (0,1) (1,0) (1,1).
+        assert_eq!(
+            mesh.indices,
+            [
+                0, 3, 1, 1, 3, 4, // (0,0)
+                1, 4, 2, 2, 4, 5, // (1,0)
+                3, 6, 4, 4, 6, 7, // (0,1)
+                4, 7, 5, 5, 7, 8, // (1,1)
+            ]
+        );
     }
 
     #[test]
@@ -660,7 +674,9 @@ mod tests {
         assert_eq!(mesh.vertices.len(), 6);
         assert!(mesh.indices.is_empty());
         assert_eq!(mesh.triangle_count(), 2);
-        assert_eq!(mesh.vertices[5], [5.0, 0.0, 0.0]);
+        for index in 0..6 {
+            assert_eq!(mesh.vertices[index], [index as f32, 0.0, 0.0]);
+        }
     }
 
     #[test]

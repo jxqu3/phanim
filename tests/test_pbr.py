@@ -163,6 +163,80 @@ class PBRGroupTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             PBRGroup(ray_tracing="sometimes")
 
+    def test_ray_tracing_falls_back_and_warns_without_support(self):
+        from types import SimpleNamespace
+
+        from phanimlib._engine import hardware_capability, set_hardware_capability
+        from phanimlib.renderer.rust_backend import RustEngineRenderer
+
+        sphere = small_sphere()
+        group = PBRGroup(sphere, ray_tracing="on")
+        previous = hardware_capability("ray_tracing")
+        set_hardware_capability("ray_tracing", False)
+        try:
+            renderer = SimpleNamespace(_rt_warned=set())
+            with self.assertLogs("phanimlib.renderer.rust_backend", level="WARNING"):
+                self.assertFalse(
+                    RustEngineRenderer._ray_tracing_for(renderer, sphere)
+                )
+            self.assertEqual(renderer._rt_warned, {"on"})
+            # Auto silently uses the raster path on an unsupported device.
+            group.ray_tracing = "auto"
+            auto_renderer = SimpleNamespace(_rt_warned=set())
+            self.assertFalse(
+                RustEngineRenderer._ray_tracing_for(auto_renderer, sphere)
+            )
+            self.assertEqual(auto_renderer._rt_warned, set())
+        finally:
+            if previous is None:
+                from phanimlib._engine import _HARDWARE_CAPABILITIES
+
+                _HARDWARE_CAPABILITIES.pop("ray_tracing", None)
+            else:
+                set_hardware_capability("ray_tracing", bool(previous))
+
+    def test_ray_tracing_group_leaves_non_eligible_members_alone(self):
+        from types import SimpleNamespace
+
+        from phanimlib._engine import hardware_capability, set_hardware_capability
+        from phanimlib.renderer.rust_backend import RustEngineRenderer
+
+        sphere = small_sphere()
+        vector = Circle()
+        fixed = small_sphere().fix_in_frame()
+        vector.set_pbr(rt_shadows=False, rt_ao=True, sample_seed=2.0)
+        group = PBRGroup(
+            sphere,
+            vector,
+            fixed,
+            default_material=PBRMaterial(metallic=0.7),
+            ray_tracing="on",
+        )
+        self.assertEqual(sphere.get_pbr()[3], 1.0)
+        self.assertEqual(vector.get_pbr()[3], 0.0)
+        self.assertEqual(fixed.get_pbr()[3], 0.0)
+        np.testing.assert_allclose(
+            vector.uniforms["pbr_options"], [0.0, 1.0, 0.0, 2.0]
+        )
+        np.testing.assert_allclose(
+            fixed.uniforms["pbr_options"], [1.0, 0.0, 0.0, 0.0]
+        )
+
+        previous = hardware_capability("ray_tracing")
+        set_hardware_capability("ray_tracing", True)
+        try:
+            renderer = SimpleNamespace(_rt_warned=set())
+            self.assertTrue(RustEngineRenderer._ray_tracing_for(renderer, sphere))
+            self.assertFalse(RustEngineRenderer._ray_tracing_for(renderer, vector))
+            self.assertFalse(RustEngineRenderer._ray_tracing_for(renderer, fixed))
+        finally:
+            if previous is None:
+                from phanimlib._engine import _HARDWARE_CAPABILITIES
+
+                _HARDWARE_CAPABILITIES.pop("ray_tracing", None)
+            else:
+                set_hardware_capability("ray_tracing", bool(previous))
+
     def test_ray_tracing_resolves_from_the_group_and_support(self):
         from phanimlib.mobject.mobject import _pbr_ray_tracing_group
 

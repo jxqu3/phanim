@@ -53,6 +53,15 @@ GOLDEN_SCENES = (
     {"name": "ShadowGolden", "requires": ()},
     {"name": "SSGIGolden", "requires": ()},
     {
+        "name": "RayTracingGolden",
+        "requires": ("ray_tracing",),
+        "tolerances": {
+            "mean_tolerance": 8 / 255.0,
+            "max_tolerance": 48 / 255.0,
+            "bad_fraction": 0.04,
+        },
+    },
+    {
         "name": "TimelineSeekGolden",
         "requires": (),
         "kind": "seek",
@@ -249,6 +258,30 @@ class SSGIGolden(ThreeDScene):
         sphere.move_to([0.0, 0.0, 0.8])
         sphere.set_pbr(metallic=0.0, roughness=0.7)
         self.add(floor, sphere)
+        self.frame.reorient(20, 65)
+
+
+class RayTracingGolden(ThreeDScene):
+    def construct(self):
+        self.camera.set_lighting(
+            ambient_intensity=0.15,
+            key=Light([-3, -2, 9], color=WHITE, intensity=1.4, radius=0.35),
+            fill=Light([4, 1, 5], color=BLUE_A, intensity=0.45, radius=0.3),
+            rim=Light([0, 4, 5], color=RED_A, intensity=0.5, radius=0.3),
+        )
+        # The raster map stays on so the RT variant has to replace it.
+        self.camera.enable_shadows(resolution=512, softness=0.0)
+        floor = Square3D(side_length=8, resolution=(4, 4), color="#9a9a9a")
+        sphere = Sphere(radius=1.0, resolution=(32, 20), color="#e0e0e0")
+        sphere.move_to([0, 0, 1.2])
+        group = PBRGroup(
+            floor,
+            sphere,
+            default_material=PBRMaterial(metallic=0.0, roughness=0.7, specular=0.5),
+            ray_tracing="on",
+        )
+        group.set_pbr(rt_ao=True)
+        self.add(group)
         self.frame.reorient(20, 65)
 
 

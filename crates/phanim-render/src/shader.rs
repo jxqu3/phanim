@@ -569,6 +569,8 @@ mod tests {
         )
         .unwrap();
         assert!(code.trim_start().starts_with("enable wgpu_ray_query;"));
+        assert!(code.contains("fn trace_occlusion("));
+        assert!(code.contains("return pbr_rt_lighting_ex("));
         validate_wgsl(&code).unwrap();
         let plain = build_shader_source(
             "surface.wgsl",
@@ -582,6 +584,7 @@ mod tests {
         .unwrap();
         assert!(!plain.contains("enable wgpu_ray_query;"));
         assert!(!plain.contains("var tlas: acceleration_structure;"));
+        assert!(!plain.contains("pbr_rt_lighting_ex"));
         validate_wgsl(&plain).unwrap();
     }
 

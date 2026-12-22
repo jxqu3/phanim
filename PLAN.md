@@ -1,6 +1,6 @@
 # Plan: PBR materials, optional ray tracing, glTF import and spectral optics
 
-Status: **approved. Phases 0-5 complete (2026-12-21).**
+Status: **approved. Phases 0-6 complete (2026-12-22).**
 The previous contents of `PLAN.md` were removed on request; this document
 replaces them.
 
@@ -749,7 +749,7 @@ New `crates/phanim-render/src/acceleration.rs`:
 AO; on non-RT hardware the output is identical to the phase 5 result (raster
 shadows and SSGI still apply) and no error is raised.
 
-**Status (2026-12-22): 6A-6D complete; 6E pending.** The renderer and
+**Status (2026-12-22): 6A-6E complete.** The renderer and
 the window presenter request `EXPERIMENTAL_RAY_QUERY` only when the adapter
 reports it (with the adapter's limits, since the defaults leave the
 acceleration-structure counts at zero), the capability reaches Python as
@@ -789,8 +789,26 @@ second marker in `pbr_lighting_ex` replaces the raster lighting sum with
 (0 falls back to the raster key-light shadow). `Light.radius` feeds the new
 `light_radii` frame uniform, `pbr_options` now defaults to `(1, 0, 0, 0)` so
 RT groups shadow by default, and `set_pbr` accepts `rt_shadows`, `rt_ao`,
-`rt_reflections` and `sample_seed`. Naga validates the RT lighting variant;
-6E tests and gate remain.
+`rt_reflections` and `sample_seed`. Naga validates the RT lighting variant.
+
+**6E (2026-12-22):** Rust tests pin all nine vertex positions and all 24 indices
+of a 3x3 grid expansion, the triangle-list passthrough, the budget clamp, and
+naga validation of the plain and PBR+RT variants. Python tests cover RT scope on
+a group (vectors and fixed mobjects keep their own PBR state and never enter
+the RT path) and the unsupported-device fallback (`"on"` warns and falls back,
+`"auto"` is silent); `RayTracingFallbackTests` runs on any GPU, does not require
+native ray queries, and checks zero acceleration instances and
+`ray_tracing_active == False` after a simulated unsupported device.
+`RayTracingAccelerationTests` covers BLAS/TLAS cache invalidation and
+`RayTracingShadingTests` covers RT shadows without a shadow map and
+deterministic AO. `RayTracingGolden` renders a shadowed sphere on a plane with
+RT shadows and AO; it requires `ray_tracing` and compares with generous
+per-scene tolerances (mean 8/255, max 48/255, bad fraction 4%). The golden
+harness checks `Camera.renderer.ray_tracing_supported` for the
+`"ray_tracing"` requirement. The raster goldens (`PBRMaterialGolden`,
+`ShadowGolden`, `SSGIGolden`) still match, and `PBRGallery` enables RT AO while
+non-RT groups and the fallback render path are unchanged. The interactive
+`PBRGallery` window check is manual.
 
 ---
 

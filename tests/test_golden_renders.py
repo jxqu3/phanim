@@ -39,7 +39,9 @@ class GoldenRenderTests(unittest.TestCase):
                     self.assertIsNotNone(rendered)
                     expected = parity.load_image(golden_path)
                     actual = parity.load_image(rendered)
-                ok, report = parity.frames_close(expected, actual)
+                ok, report = parity.frames_close(
+                    expected, actual, **spec.get("tolerances", {})
+                )
                 self.assertTrue(ok, f"{name} differs from golden: {report}")
 
 

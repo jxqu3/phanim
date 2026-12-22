@@ -785,5 +785,19 @@ When new behaviour that is important to keep in mind for future changes is intro
   `sample_seed` (finite check) without changing the PBR model when given alone.
   `Light.radius` is validated finite/non-negative and feeds `light_radii`;
   timeline shadow state also restores the three light radii.
+- RT tests and golden (phase 6E): Rust unit tests cover the 3x3 grid vertex
+  positions and full index list, triangle-list passthrough, budget clamp and
+  naga validation of both PBR variants. Python tests in `test_pbr.py` use a
+  fake renderer to check that `ray_tracing="on"` warns and falls back without
+  support, `"auto"` stays silent, and vectors/fixed mobjects keep their own PBR
+  options and never resolve as RT. `RayTracingFallbackTests` runs with any GPU
+  adapter (no native ray-query requirement) and simulates an unsupported device.
+  `tests/goldens/RayTracingGolden.png` records the shadowed sphere with RT
+  shadows and AO; its `GOLDEN_SCENES` spec requires `ray_tracing` (the harness
+  probes `Camera.renderer.ray_tracing_supported`) and sets generous tolerances
+  that `test_golden_renders.py` passes to `parity.frames_close`. `make_goldens`
+  temporarily hides its `--only`/`--out` arguments while importing `phanimlib`
+  because `phanimlib.config` parses `sys.argv` at import time, then restores
+  them for its own argparse; `--only RayTracingGolden` regenerates the golden.
 
  

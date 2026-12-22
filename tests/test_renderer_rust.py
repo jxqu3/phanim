@@ -611,6 +611,13 @@ class RayTracingAccelerationTests(unittest.TestCase):
         self.assertEqual(self.camera.renderer.acceleration_info["instances"], 1)
         self.assertTrue(self.camera.renderer.ray_tracing_active)
 
+@unittest.skipUnless(HAS_GPU, "no GPU adapter available")
+class RayTracingFallbackTests(unittest.TestCase):
+    def setUp(self):
+        if subsystem_engine("renderer") != "rust":
+            self.skipTest("Rust renderer is not the active renderer")
+        self.camera = Camera(resolution=(32, 32))
+
     def test_on_mode_without_support_falls_back_and_warns(self):
         from phanimlib._engine import hardware_capability, set_hardware_capability
 
@@ -618,13 +625,25 @@ class RayTracingAccelerationTests(unittest.TestCase):
         set_hardware_capability("ray_tracing", False)
         try:
             sphere = Sphere(radius=1.0, resolution=(6, 4))
+            group = PBRGroup(
+                sphere,
+                default_material=PBRMaterial(metallic=0.4),
+                ray_tracing="on",
+            )
             with self.assertLogs("phanimlib.renderer.rust_backend", level="WARNING"):
-                frame(self.camera, self.group(sphere))
+                image = frame(self.camera, group)
+            self.assertEqual(image.shape[:2], (32, 32))
             self.assertEqual(
                 self.camera.renderer.acceleration_info["instances"], 0
             )
+            self.assertFalse(self.camera.renderer.ray_tracing_active)
         finally:
-            set_hardware_capability("ray_tracing", bool(previous))
+            if previous is None:
+                from phanimlib._engine import _HARDWARE_CAPABILITIES
+
+                _HARDWARE_CAPABILITIES.pop("ray_tracing", None)
+            else:
+                set_hardware_capability("ray_tracing", bool(previous))
 
 
 @unittest.skipUnless(HAS_GPU, "no GPU adapter available")
