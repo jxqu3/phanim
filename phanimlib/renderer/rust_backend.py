@@ -9,6 +9,7 @@ buffers, bind groups, render bundles, targets, post-processing and readback.
 from __future__ import annotations
 
 import json
+import logging
 
 import numpy as np
 
@@ -78,14 +79,47 @@ class RustEngineRenderer:
         self._resolved_revision: int | None = None
         self._textures_sent: dict[str, tuple[int, int, int, int]] = {}
         self._image_cache: dict[str, tuple[int, int, np.ndarray]] = {}
+        self._rt_warned: set[str] = set()
         self.drawings: dict[Any, _DrawingInfo] = {}
 
     # -- lifecycle hooks -------------------------------------------------
 
     @property
     def ray_tracing_supported(self) -> bool:
-        """Whether the GPU adapter supports hardware ray queries."""
+        """Whether the GPU device has hardware ray queries enabled."""
         return bool(self.native.ray_tracing_supported())
+
+    @property
+    def acceleration_info(self) -> dict | None:
+        """Acceleration structure counts from the last frame, if ray tracing."""
+        info = self.native.acceleration_info()
+        if info is None:
+            return None
+        instances, blas, triangles, skipped, builds = info
+        return {
+            "instances": int(instances),
+            "blas": int(blas),
+            "triangles": int(triangles),
+            "skipped": int(skipped),
+            "builds": int(builds),
+        }
+
+    def _ray_tracing_for(self, mob: Mobject) -> bool:
+        """Whether this mobject's drawing takes part in hardware ray tracing."""
+        from phanimlib._engine import hardware_capability
+        from phanimlib.mobject.mobject import _pbr_ray_tracing_group
+
+        group = _pbr_ray_tracing_group(mob)
+        if group is None:
+            return False
+        supported = bool(hardware_capability("ray_tracing"))
+        if group.ray_tracing == "on" and not supported and "on" not in self._rt_warned:
+            self._rt_warned.add("on")
+            logging.getLogger(__name__).warning(
+                "PBRGroup(ray_tracing='on') was requested but this GPU does not "
+                "support hardware ray queries; using the raster path."
+            )
+        return group._wants_ray_tracing(supported)
 
     def drop_images(self) -> None:
         self.native.drop_images()
@@ -432,6 +466,7 @@ class RustEngineRenderer:
                 mob.texture_filter,
                 textures,
                 getattr(mob, "_texture_wrap", "clamp,clamp"),
+                self._ray_tracing_for(mob),
             ))
             pending_states[uid] = (material_key, data_version, uniform_version)
             info = infos.get(uid)

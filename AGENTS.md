@@ -91,7 +91,8 @@ cargo fmt --check
   embeds the Typst compiler and SVG exporter, parses SVG paths/shapes/styles,
   and runs the LaTeX/dvisvgm toolchain; `crates/phanim-render/` owns the wgpu
   device, shader/pipeline caches, shared buffers, generic materials,
-  vector/surface passes, render targets, post-processing and readback;
+  vector/surface passes, render targets, post-processing, readback and the
+  ray-query acceleration structures (`acceleration.rs`);
   `crates/phanim-window/` owns the winit window host, pure position/workarea/
   key/input/model modules and the wgpu `present.wgsl` presenter.
   `crates/phanim-python/` holds the PyO3 bindings for `phanimlib._phanim`,
@@ -670,7 +671,10 @@ When new behaviour that is important to keep in mind for future changes is intro
   draws' ids, data/uniform versions and material keys, the shadow resolution
   and a `shadow_key` the camera computes from the shadow matrix and settings.
   Moving the camera alone therefore does not redraw the map or re-run the
-  per-vertex opacity scan (`new_generation` resets the signature).
+  per-vertex opacity scan (`new_generation` resets the signature). The pass
+  still runs, clearing the map, when nothing casts a shadow, and recreating the
+  shadow texture resets the signature: otherwise a removed caster, or shadows
+  turned off and on, keep the old map.
 - glTF/GLB import (phase 4): `crates/phanim-import/src/gltf.rs` parses through
   the `gltf` crate (`import`, `names`, `utils`, `KHR_materials_emissive_strength`),
   returns encoded image bytes (no Rust image decoder) and caches parsed scenes
@@ -693,6 +697,11 @@ When new behaviour that is important to keep in mind for future changes is intro
   emissive factor and strength, `pbr_params` the metallic/roughness factors;
   metallic-roughness is multiplied in G/B, occlusion scales ambient only through
   `pbr_lighting_ex`, and the tangent frame comes from screen-space derivatives.
+  Base color and emissive textures are sRGB, so `gltf_surface.wgsl` decodes
+  those two to linear; metallic-roughness, normal and occlusion stay linear.
+  Base color alpha only decides a MASK discard: `TriangleMeshSurface` imports
+  OPAQUE materials with alpha 1, and the drawn alpha is the mobject's opacity,
+  because BLEND is not sorted yet.
   Rust keeps glTF UVs as stored and Python uses them unchanged (glTF UVs tile
   outside 0..1 and must be sampled with the material's wrap mode).
   `TriangleMeshSurface._texture_wrap` encodes the used textures' sampler wrap
@@ -710,4 +719,29 @@ When new behaviour that is important to keep in mind for future changes is intro
   default; explicit `set_pbr_material`/`material_override` still overrides
   through `_pbr_override`. `GLTFModel` is a `Group`; `ThreeDModel` dispatches
   to it by suffix.
+- Hardware ray queries (`EXPERIMENTAL_RAY_QUERY`) are requested only when the
+  adapter reports them, in both `Renderer::new` and the window presenter, and
+  the device is created with the adapter's limits (the default limits leave the
+  acceleration-structure counts at zero). The wgpu opt-in token is the one
+  `unsafe` call in the workspace; the workspace lint is `deny` (not `forbid`)
+  so it can be allowed at that function. `ray_tracing_supported` reflects the
+  device's enabled features, not the adapter's, because a renderer can share a
+  window device. `engine_info()["ray_tracing"]` is `available`, `unavailable`
+  or `unknown` before a renderer exists.
+- `phanim-render/src/acceleration.rs` expands surface records on the CPU into
+  triangles (grid surfaces use the `SQUARE_CORNERS` order of
+  `surface_mesh.wgsl`; resolution zero is a triangle list, three records per
+  triangle), caches one BLAS per drawing by data version, and builds a TLAS
+  with identity instance transforms and `custom_data` = instance index. Only
+  opaque, depth-tested, non-fixed 3D surfaces whose drawing asked for ray
+  tracing (`PBRGroup.ray_tracing` resolved against hardware support, and
+  `pbr_params.w == 1`) take part. The nearest `PBRGroup` ancestor decides the
+  scope, so a glTF surface which keeps its own material still inherits it; the
+  binding stack only breaks ties between groups at the same distance. A TLAS
+  stores references to its BLASes, so it is rebuilt whenever a BLAS changes.
+  wgpu 31 has no BLAS update/refit, so a changed BLAS is fully rebuilt, reusing
+  its buffers and object while the topology fits. The triangle/memory budget
+  (2M triangles, 128 MB estimate) skips excess surfaces with one warning.
+  `uv sync --reinstall-package phanimgl` is needed after Rust changes to
+  rebuild the extension.
  

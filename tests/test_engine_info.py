@@ -25,6 +25,27 @@ class EngineInfoTests(unittest.TestCase):
             {name: "rust" for name in _engine.SUBSYSTEMS},
         )
 
+    def test_ray_tracing_status_tracks_hardware(self):
+        from phanimlib._engine import (
+            hardware_capability,
+            ray_tracing_status,
+            set_hardware_capability,
+        )
+
+        previous = hardware_capability("ray_tracing")
+        try:
+            set_hardware_capability("ray_tracing", True)
+            self.assertEqual(ray_tracing_status(), "available")
+            self.assertEqual(_engine.engine_info()["ray_tracing"], "available")
+            set_hardware_capability("ray_tracing", False)
+            self.assertEqual(ray_tracing_status(), "unavailable")
+            self.assertEqual(_engine.engine_info()["ray_tracing"], "unavailable")
+        finally:
+            if previous is None:
+                _engine._HARDWARE_CAPABILITIES.pop("ray_tracing", None)
+            else:
+                set_hardware_capability("ray_tracing", previous)
+
     def test_engine_environment_variable_is_ignored(self):
         with patch.dict(os.environ, {"PHANIM_ENGINE": "python"}, clear=False):
             self.assertEqual(_engine.requested_engine(), "rust")

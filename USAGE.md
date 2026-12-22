@@ -311,8 +311,15 @@ self.add(gallery)
 call `group.set_material(...)` or `set_pbr_material(...)` again to apply it.
 Removing a member from a group restores its uniforms and its color.
 `PBRGroup(..., ray_tracing="auto")`
-accepts `"auto"`, `"on"` or `"off"` and records the ray-tracing preference for
-the later ray-traced phases. `clear_pbr_material()` drops a per-object
+accepts `"auto"`, `"on"` or `"off"`. `"auto"` uses hardware ray queries when
+the GPU supports them, `"on"` asks for them explicitly, and `"off"` stays
+raster-only. Asking for ray tracing on an unsupported GPU logs one warning and
+renders normally, so scenes stay portable. When enabled, eligible opaque 3D
+surfaces are gathered into GPU acceleration structures, cached by their data
+version and bounded by a triangle/memory budget; the ray-traced shading itself
+arrives with the later ray-traced phases. `phanimlib._engine.engine_info()`
+reports the capability as `ray_tracing` (`available`, `unavailable`, or
+`unknown` before a renderer exists). `clear_pbr_material()` drops a per-object
 override and returns the member to the group default, or to the legacy path if
 there is no group. Nested or overlapping groups form a stack, with the most
 recently applied group winning. `set_pbr` applies to the mobject and its family

@@ -191,6 +191,56 @@ class ShadowRenderTests(unittest.TestCase):
         # The underside is still drawn, not a blank frame.
         self.assertGreater(float(plain.mean()), 5.0)
 
+    def test_turning_shadows_off_and_on_redraws_the_map(self):
+        camera = Camera(resolution=(96, 96))
+        camera.set_lighting(
+            ambient_intensity=0.1,
+            key=Light([-3, -2, 8], color=WHITE, intensity=1.5),
+        )
+        camera.enable_shadows(True, resolution=256, softness=0.5)
+        floor = Square3D(side_length=8, resolution=(4, 4), color="#999999")
+        floor.set_pbr(metallic=0.0, roughness=0.9)
+        sphere = Sphere(radius=1.0, resolution=(24, 16), color="#cccccc")
+        sphere.move_to([0, 0, 1.2])
+        sphere.set_pbr(metallic=0.0, roughness=0.5)
+
+        def render() -> np.ndarray:
+            camera.capture(floor, sphere)
+            return np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
+
+        first = render()
+        camera.enable_shadows(False)
+        render()
+        camera.enable_shadows(True, resolution=256, softness=0.5)
+        np.testing.assert_array_equal(first, render())
+
+    def test_last_caster_leaving_clears_its_shadow(self):
+        camera = Camera(resolution=(96, 96))
+        camera.set_lighting(
+            ambient_intensity=0.1,
+            key=Light([-3, -2, 8], color=WHITE, intensity=1.5),
+        )
+        camera.enable_shadows(True, resolution=256, softness=0.5)
+        # Receives but never casts: depth_test False keeps it out of the
+        # shadow pass.
+        floor = Square3D(
+            side_length=8, resolution=(4, 4), color="#999999", depth_test=False
+        )
+        floor.set_pbr(metallic=0.0, roughness=0.9)
+        sphere = Sphere(radius=1.0, resolution=(24, 16), color="#cccccc")
+        sphere.move_to([0, 0, 1.2])
+        sphere.set_pbr(metallic=0.0, roughness=0.5)
+
+        camera.capture(floor, sphere)
+        camera.get_image()
+        # The only caster leaves; the floor must not keep its shadow.
+        camera.capture(floor)
+        without = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
+        camera.enable_shadows(False)
+        camera.capture(floor)
+        no_shadows = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
+        np.testing.assert_array_equal(without, no_shadows)
+
 
 @unittest.skipUnless(parity.gpu_available(), "no GPU adapter available")
 class ShadowCacheTests(unittest.TestCase):

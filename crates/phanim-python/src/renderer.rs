@@ -38,6 +38,7 @@ struct ParsedDraw {
     texture_filter: String,
     texture_wrap: String,
     textures: Vec<ParsedTexture>,
+    ray_tracing: bool,
 }
 
 fn optional_bytes(obj: &Bound<'_, PyAny>) -> PyResult<Option<Vec<u8>>> {
@@ -107,6 +108,7 @@ fn parse_draws(list: &Bound<'_, PyAny>) -> PyResult<Vec<ParsedDraw>> {
         let texture_filter: String = item.get_item(11)?.extract()?;
         let textures = parse_textures(&item.get_item(12)?)?;
         let texture_wrap: String = item.get_item(13)?.extract()?;
+        let ray_tracing: bool = item.get_item(14)?.extract()?;
         draws.push(ParsedDraw {
             id,
             material_key,
@@ -122,6 +124,7 @@ fn parse_draws(list: &Bound<'_, PyAny>) -> PyResult<Vec<ParsedDraw>> {
             texture_filter,
             texture_wrap,
             textures,
+            ray_tracing,
         });
     }
     Ok(draws)
@@ -222,10 +225,8 @@ impl RustRenderer {
         let inner = match window {
             Some(window) => {
                 let host = window.host()?;
-                let (device, queue, features) = catch_string(|| host.render_device())?;
-                catch_string(|| {
-                    InnerRenderer::with_device(shader_dir, bundle, device, queue, features)
-                })?
+                let (device, queue) = catch_string(|| host.render_device())?;
+                catch_string(|| InnerRenderer::with_device(shader_dir, bundle, device, queue))?
             }
             None => catch_string(|| InnerRenderer::new(shader_dir, bundle))?,
         };
@@ -253,9 +254,23 @@ impl RustRenderer {
         self.inner.new_generation();
     }
 
-    /// Whether the GPU adapter supports hardware ray queries.
+    /// Whether the GPU device has hardware ray queries enabled.
     fn ray_tracing_supported(&self) -> bool {
         self.inner.ray_tracing_supported()
+    }
+
+    /// `(instances, blas, triangles, skipped, builds)` for the last frame, or
+    /// `None` when ray tracing is unavailable.
+    fn acceleration_info(&self) -> Option<(u32, u32, u64, u32, u64)> {
+        self.inner.acceleration_stats().map(|stats| {
+            (
+                stats.instances,
+                stats.blas,
+                stats.triangles,
+                stats.skipped,
+                stats.builds,
+            )
+        })
     }
 
     fn drop_images(&mut self) {
@@ -370,6 +385,7 @@ impl RustRenderer {
                 texture_filter: &draw.texture_filter,
                 texture_wrap: &draw.texture_wrap,
                 textures,
+                ray_tracing: draw.ray_tracing,
             });
         }
         let frame = FrameInput {

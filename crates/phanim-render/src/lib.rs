@@ -1,5 +1,6 @@
 //! Rust renderer for phanim, built on wgpu.
 
+pub mod acceleration;
 pub mod material;
 pub mod pipeline;
 pub mod postprocess;
@@ -11,6 +12,7 @@ pub mod shared_buffer;
 pub mod surface;
 pub mod targets;
 
+pub use acceleration::*;
 pub use material::*;
 pub use pipeline::*;
 pub use postprocess::*;

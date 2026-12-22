@@ -123,6 +123,47 @@ def _pbr_group_eligible(mob: Mobject) -> bool:
     )
 
 
+def _pbr_ray_tracing_group(mob: Mobject) -> PBRGroup | None:
+    """The PBR group whose ray-tracing scope contains this mobject, or None.
+
+    The nearest group in the tree wins, so a nested group overrides its
+    parent, and a surface which keeps its own material (a glTF primitive) still
+    inherits the scope. Groups at the same distance (a mobject added to several
+    groups) fall back to the material binding stack, whose last entry is the
+    most recently applied scope.
+    """
+    seen = {id(mob)}
+    queue = [(parent, 1) for parent in getattr(mob, "parents", ())]
+    nearest: list[PBRGroup] = []
+    best = None
+    position = 0
+    while position < len(queue):
+        node, depth = queue[position]
+        position += 1
+        if id(node) in seen:
+            continue
+        seen.add(id(node))
+        if isinstance(node, PBRGroup):
+            if best is None or depth < best:
+                best = depth
+                nearest = [node]
+            elif depth == best:
+                nearest.append(node)
+            continue
+        for parent in getattr(node, "parents", ()):
+            queue.append((parent, depth + 1))
+    if not nearest:
+        return None
+    if len(nearest) == 1:
+        return nearest[0]
+    stack = getattr(mob, "_pbr_stack", None) or ()
+    for ref in reversed(stack):
+        group = ref()
+        if group in nearest:
+            return group
+    return nearest[0]
+
+
 def _pbr_same_color(first, second) -> bool:
     if first is None or second is None:
         return first is second
@@ -2887,6 +2928,12 @@ class PBRGroup(Group):
         if value not in ("auto", "on", "off"):
             raise ValueError("ray_tracing must be 'auto', 'on' or 'off'")
         return value
+
+    def _wants_ray_tracing(self, supported: bool) -> bool:
+        """Whether this group uses RT given the device's hardware support."""
+        if self.ray_tracing == "off":
+            return False
+        return bool(supported)
 
     def _bind(self, members) -> None:
         for member in members:

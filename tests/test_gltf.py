@@ -1,8 +1,13 @@
+import base64
+import io
+import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 import numpy as np
+from PIL import Image
 
 TESTS = Path(__file__).parent
 FIXTURES = TESTS / "fixtures"
@@ -12,6 +17,7 @@ if str(TESTS) not in sys.path:
 import parity
 
 from phanimlib import _phanim
+from phanimlib import Light
 from phanimlib.camera.camera import Camera
 from phanimlib.mobject.mobject import PBRGroup, PBRMaterial
 from phanimlib.mobject.types.surface import ThreeDModel
@@ -20,6 +26,58 @@ from phanimlib.scene.scene import Scene
 
 TRIANGLE = str(FIXTURES / "gltf_triangle.gltf")
 CUBE = str(FIXTURES / "gltf_cube.glb")
+
+
+def _write_triangle_gltf(path: Path, material: dict, image_png: bytes | None = None) -> None:
+    """Write a one-triangle glTF with the given material and optional image."""
+    positions = np.array(
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float32
+    )
+    indices = np.array([0, 1, 2], dtype=np.uint16)
+    blob = positions.tobytes() + indices.tobytes()
+    blob += b"\0" * (-len(blob) % 4)
+    views = [
+        {"buffer": 0, "byteOffset": 0, "byteLength": positions.nbytes},
+        {"buffer": 0, "byteOffset": positions.nbytes, "byteLength": indices.nbytes},
+    ]
+    accessors = [
+        {
+            "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+            "min": [0.0, 0.0, 0.0], "max": [1.0, 1.0, 0.0],
+        },
+        {"bufferView": 1, "componentType": 5123, "count": 3, "type": "SCALAR"},
+    ]
+    document = {
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"mesh": 0}],
+        "meshes": [{
+            "primitives": [{
+                "mode": 4,
+                "attributes": {"POSITION": 0},
+                "indices": 1,
+                "material": 0,
+            }],
+        }],
+        "materials": [material],
+        "bufferViews": views,
+        "accessors": accessors,
+    }
+    if image_png is not None:
+        offset = len(blob)
+        blob += image_png
+        views.append({"buffer": 0, "byteOffset": offset, "byteLength": len(image_png)})
+        document["images"] = [{"bufferView": len(views) - 1, "mimeType": "image/png"}]
+        document["textures"] = [{"source": 0}]
+    blob += b"\0" * (-len(blob) % 4)
+    document["buffers"] = [{
+        "byteLength": len(blob),
+        "uri": "data:application/octet-stream;base64,"
+        + base64.b64encode(blob).decode("ascii"),
+    }]
+    path.write_text(json.dumps(document), encoding="utf-8")
+
 
 
 class GLTFParserTests(unittest.TestCase):
@@ -196,6 +254,19 @@ class GLTFModelTests(unittest.TestCase):
         self.assertTrue(Path(normal_path).exists())
         self.assertEqual(Path(normal_path).name, "neutral_NormalTexture.png")
 
+    def test_opaque_material_ignores_base_color_alpha(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "opaque.gltf"
+            _write_triangle_gltf(path, {
+                "alphaMode": "OPAQUE",
+                "pbrMetallicRoughness": {
+                    "baseColorFactor": [1.0, 0.0, 0.0, 0.4],
+                },
+            })
+            surface = GLTFModel(str(path), height=2).submobjects[0]
+            self.assertAlmostEqual(float(surface.data["rgba"][0, 0]), 1.0)
+            self.assertAlmostEqual(float(surface.data["rgba"][0, 3]), 1.0)
+
     def test_cube_two_materials(self):
         model = GLTFModel(CUBE, height=2)
         self.assertEqual(len(model.submobjects), 2)
@@ -328,6 +399,61 @@ class GLTFRenderTests(unittest.TestCase):
         self.assertGreater(float(image.std()), 1.0)
         # Both materials shade differently, so the frame is not a flat block.
         self.assertGreater(len(np.unique(image.reshape(-1, 3), axis=0)), 8)
+
+    def test_mask_material_draws_opaque_once_it_passes_the_cutoff(self):
+        def render(factor_alpha: float) -> np.ndarray:
+            with tempfile.TemporaryDirectory() as temporary:
+                path = Path(temporary) / "mask.gltf"
+                _write_triangle_gltf(path, {
+                    "alphaMode": "MASK",
+                    "alphaCutoff": 0.25,
+                    "pbrMetallicRoughness": {
+                        "baseColorFactor": [1.0, 0.0, 0.0, factor_alpha],
+                        "metallicFactor": 0.0,
+                        "roughnessFactor": 1.0,
+                    },
+                })
+                camera = Camera(resolution=(48, 48))
+                camera.frame.reorient(20, 70)
+                camera.capture(GLTFModel(str(path), height=2))
+                image = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
+                self.assertGreater(int(image.max()), 0)
+                return image
+
+        # 0.5 passes the 0.25 cutoff; the drawn alpha is still binary.
+        np.testing.assert_array_equal(render(1.0), render(0.5))
+
+    def test_emissive_texture_is_decoded_from_srgb(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            buffer = io.BytesIO()
+            Image.new("RGB", (2, 2), (128, 128, 128)).save(buffer, format="PNG")
+            path = Path(temporary) / "emissive.gltf"
+            _write_triangle_gltf(path, {
+                "emissiveFactor": [1.0, 1.0, 1.0],
+                "emissiveTexture": {"index": 0},
+                "pbrMetallicRoughness": {
+                    "baseColorFactor": [0.0, 0.0, 0.0, 1.0],
+                    "metallicFactor": 0.0,
+                    "roughnessFactor": 1.0,
+                },
+            }, image_png=buffer.getvalue())
+            camera = Camera(resolution=(64, 64))
+            camera.frame.reorient(20, 70)
+            # No lights and no ambient: the texture's emission is the whole frame.
+            camera.set_lighting(
+                ambient_intensity=0.0,
+                key=Light([0.0, 0.0, 0.0], intensity=0.0),
+                fill=Light([0.0, 0.0, 0.0], intensity=0.0),
+                rim=Light([0.0, 0.0, 0.0], intensity=0.0),
+            )
+            camera.capture(GLTFModel(str(path), height=2))
+            image = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
+            brightest = int(image.max())
+            # 128 sRGB is ~0.216 linear, which tone maps and encodes to ~153.
+            # Reading it as linear instead put it near 205.
+            self.assertGreater(brightest, 80)
+            self.assertLess(brightest, 180)
+
 
 
 if __name__ == "__main__":

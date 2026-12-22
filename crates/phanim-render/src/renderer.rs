@@ -16,6 +16,9 @@ use wgpu::{
     TextureDimension, TextureUsages, TextureView, TextureViewDescriptor,
 };
 
+use crate::acceleration::{
+    AccelerationBudget, AccelerationStats, AccelerationStructures, SurfaceSource,
+};
 use crate::material::{DrawingKind, Material, MaterialDesc, ShaderCaches};
 use crate::pipeline::{
     COLOR_FORMAT, DEPTH_STENCIL_FORMAT, FRAME_UNIFORM_SIZE, GI_MASK_BIT, PipelineState,
@@ -31,6 +34,15 @@ use crate::targets::RenderTargets;
 const FRAMES_BEFORE_BUNDLING: u32 = 2;
 const DEFAULT_UNIFORM_BLOCKS: u64 = 256;
 const DEFAULT_RECORDS: u64 = 4096;
+
+/// The explicit opt-in wgpu requires before a device may request an
+/// experimental feature such as `EXPERIMENTAL_RAY_QUERY`.
+#[allow(unsafe_code)]
+fn experimental_features() -> wgpu::ExperimentalFeatures {
+    // SAFETY: this only acknowledges wgpu's experimental-feature contract.
+    // The feature itself is requested solely when the adapter reports it.
+    unsafe { wgpu::ExperimentalFeatures::enabled() }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum BufferKey {
@@ -63,6 +75,9 @@ pub struct DrawInput<'a> {
     pub texture_filter: &'a str,
     pub texture_wrap: &'a str,
     pub textures: Vec<TextureInput<'a>>,
+    /// Whether this drawing asked for hardware ray tracing (a ray-tracing
+    /// `PBRGroup` on supported hardware).
+    pub ray_tracing: bool,
 }
 
 pub struct FrameInput<'a> {
@@ -298,6 +313,7 @@ pub struct Renderer {
     bundling: BundlingState,
     samples: u32,
     ray_tracing_supported: bool,
+    acceleration: Option<AccelerationStructures>,
     rebinds: u64,
     readback_rings: HashMap<u64, ReadbackRing>,
     next_ring: u64,
@@ -312,29 +328,48 @@ impl Renderer {
             ..Default::default()
         }))
         .map_err(|e| format!("failed to request GPU adapter: {e}"))?;
-        // Reporting support is safe and always done; actually requesting the
-        // experimental feature is a separate decision (it needs an unsafe
-        // opt-in token from wgpu).
+        // Hardware ray queries are an experimental wgpu feature: the adapter
+        // must report them, and the device descriptor needs the explicit
+        // opt-in token. Without support everything falls back to raster.
         let features = adapter.features();
+        let ray_query = features.contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("phanim"),
+            required_features: if ray_query {
+                wgpu::Features::EXPERIMENTAL_RAY_QUERY
+            } else {
+                wgpu::Features::empty()
+            },
+            // The default limits leave the acceleration structure counts at
+            // zero, so ray tracing has to ask for the adapter's own limits.
+            required_limits: if ray_query {
+                adapter.limits()
+            } else {
+                wgpu::Limits::default()
+            },
+            experimental_features: if ray_query {
+                experimental_features()
+            } else {
+                wgpu::ExperimentalFeatures::disabled()
+            },
             ..Default::default()
         }))
         .map_err(|e| format!("failed to request GPU device: {e}"))?;
-        Self::with_device(shader_dir, bundle, device, queue, features)
+        Self::with_device(shader_dir, bundle, device, queue)
     }
 
     /// Build a renderer on an existing device, for a window whose presenter
-    /// owns one. `features` reports the adapter's capabilities, not the
-    /// features the device was created with.
+    /// owns one. Capabilities are read from the device itself, so sharing a
+    /// device which did not request ray queries reports them as unavailable.
     pub fn with_device(
         shader_dir: PathBuf,
         bundle: bool,
         device: wgpu::Device,
         queue: wgpu::Queue,
-        features: wgpu::Features,
     ) -> Result<Self, String> {
-        let ray_tracing_supported = features.contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
+        let ray_tracing_supported = device
+            .features()
+            .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
 
         let frame_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("phanim frame layout"),
@@ -497,6 +532,8 @@ impl Renderer {
             bundling: BundlingState::new(bundle),
             samples: 1,
             ray_tracing_supported,
+            acceleration: ray_tracing_supported
+                .then(|| AccelerationStructures::new(AccelerationBudget::default())),
             rebinds: 0,
             readback_rings: HashMap::new(),
             next_ring: 1,
@@ -508,14 +545,22 @@ impl Renderer {
         self.caches.new_generation();
         self.bundling.invalidate();
         self.shadow_signature = u64::MAX;
+        if let Some(acceleration) = &mut self.acceleration {
+            acceleration.clear();
+        }
     }
 
-    /// Whether the GPU adapter supports hardware ray queries.
-    ///
-    /// Support is only reported here; the experimental device feature is not
-    /// requested unless the renderer was built with it enabled.
+    /// Whether this renderer's device has hardware ray queries enabled.
     pub fn ray_tracing_supported(&self) -> bool {
         self.ray_tracing_supported
+    }
+
+    /// Acceleration structure counts from the last frame, or `None` when the
+    /// device has no ray-query support.
+    pub fn acceleration_stats(&self) -> Option<AccelerationStats> {
+        self.acceleration
+            .as_ref()
+            .map(AccelerationStructures::stats)
     }
 
     pub fn drop_images(&mut self) {
@@ -590,6 +635,11 @@ impl Renderer {
         self._shadow_texture = texture;
         self.shadow_view = view;
         self.shadow_size = desired;
+        // The texture is new and empty, so whatever it held before is gone:
+        // force the next shadow pass to redraw it, even if the light and the
+        // casters are unchanged (for example when shadows are turned off and on
+        // again).
+        self.shadow_signature = u64::MAX;
         let bind_group = self.device.create_bind_group(&BindGroupDescriptor {
             label: Some("phanim frame bind group"),
             layout: &self.frame_layout,
@@ -655,10 +705,15 @@ impl Renderer {
                 .draws
                 .entry(input.id)
                 .or_insert_with(|| DrawState::new(input));
-            if state.material_key != input.material_key {
+            let material_changed = state.material_key != input.material_key;
+            if material_changed {
                 state.material_key.clear();
                 state.material_key.push_str(input.material_key);
             }
+            // A new material means new pipelines, which a cached render bundle
+            // cannot pick up. This is the per-frame reset of the flag; the first
+            // walk below adds the depth-test change and everything settled there.
+            state.invalidated = material_changed;
             state.sort_to_camera = input.sort_to_camera;
             if let Some(bytes) = input.uniforms
                 && (state.uniform_version != input.uniform_version
@@ -740,7 +795,7 @@ impl Renderer {
 
             {
                 let state = self.draws.get_mut(&input.id).unwrap();
-                state.invalidated = input.depth_test != state.depth_test;
+                state.invalidated |= input.depth_test != state.depth_test;
                 state.depth_test = input.depth_test;
                 let version_changed = state.uniform_version != state.uniform_version_seen;
                 state.uniform_version_seen = state.uniform_version;
@@ -1119,13 +1174,85 @@ impl Renderer {
             self.shadow_batches = shadow_batches;
         }
 
+        // Hardware ray tracing only sees opaque, depth-tested, non-fixed 3D
+        // surfaces which asked for it through a ray-tracing group. The
+        // acceleration structures are refreshed from the display list before
+        // the frame is encoded.
+        if self.acceleration.is_some() {
+            let mut sources = Vec::new();
+            for &index in &order {
+                let input = &frame.draws[index];
+                if !input.ray_tracing || !input.depth_test {
+                    continue;
+                }
+                let Some(material) = self.materials.get(input.material_key) else {
+                    continue;
+                };
+                if material.desc.kind != DrawingKind::Surface {
+                    continue;
+                }
+                let Some(state) = self.draws.get(&input.id) else {
+                    continue;
+                };
+                let record_size = material.desc.record_size as usize;
+                if record_size == 0 || state.data.is_empty() {
+                    continue;
+                }
+                if !material.is_opaque(&state.data, record_size) {
+                    continue;
+                }
+                if let Some(field) = material.uniform_layout.field("is_fixed_in_frame") {
+                    let at = field.offset;
+                    if at + 4 <= state.uniforms.len()
+                        && f32::from_le_bytes(state.uniforms[at..at + 4].try_into().unwrap()) > 0.5
+                    {
+                        continue;
+                    }
+                }
+                // The PBR model flag is the snapshot-consistent truth: the
+                // group binding stack is bookkeeping and may lag a timeline
+                // seek.
+                let legacy = material
+                    .uniform_layout
+                    .field("pbr_params")
+                    .is_some_and(|field| {
+                        let at = field.offset + 12;
+                        at + 4 <= state.uniforms.len()
+                            && f32::from_le_bytes(state.uniforms[at..at + 4].try_into().unwrap())
+                                <= 0.5
+                    });
+                if legacy {
+                    continue;
+                }
+                let Some(point_offset) = material.point_offset else {
+                    continue;
+                };
+                sources.push(SurfaceSource {
+                    draw_id: input.id,
+                    data_version: state.data_version,
+                    data: &state.data,
+                    record_size,
+                    point_offset,
+                    resolution: material.resolution(&state.uniforms),
+                });
+            }
+            if let Some(acceleration) = self.acceleration.as_mut() {
+                acceleration.update(&self.device, &self.queue, &sources);
+            }
+        }
+
         let background = frame.background;
         let mut encoder = self
             .device
             .create_command_encoder(&CommandEncoderDescriptor {
                 label: Some("phanim frame"),
             });
-        if redraw_shadows && !self.shadow_batches.is_empty() {
+        if let Some(acceleration) = self.acceleration.as_mut() {
+            acceleration.encode(&self.device, &mut encoder);
+        }
+        // The pass runs even when nothing casts, since its clear is what
+        // removes the shadows of casters that have left the scene.
+        if redraw_shadows {
             let shadow_depth = RenderPassDepthStencilAttachment {
                 view: &self.shadow_view,
                 depth_ops: Some(Operations {

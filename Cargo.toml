@@ -16,7 +16,9 @@ license = "MIT"
 rust-version = "1.97"
 
 [workspace.lints.rust]
-unsafe_code = "forbid"
+# Denied rather than forbidden: enabling wgpu's experimental ray-query feature
+# needs its unsafe opt-in token, allowed at that one function only.
+unsafe_code = "deny"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }

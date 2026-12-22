@@ -749,6 +749,21 @@ New `crates/phanim-render/src/acceleration.rs`:
 AO; on non-RT hardware the output is identical to the phase 5 result (raster
 shadows and SSGI still apply) and no error is raised.
 
+**Status (2026-12-21): 6A and 6B complete; 6C-6E pending.** The renderer and
+the window presenter request `EXPERIMENTAL_RAY_QUERY` only when the adapter
+reports it (with the adapter's limits, since the defaults leave the
+acceleration-structure counts at zero), the capability reaches Python as
+`ray_tracing_supported` and `engine_info()["ray_tracing"]`, and
+`PBRGroup(ray_tracing="on")` logs and falls back on unsupported hardware.
+`crates/phanim-render/src/acceleration.rs` expands grid and triangle-list
+surfaces on the CPU, caches one BLAS per drawing by data version, rebuilds the
+TLAS when a BLAS changes, and enforces the 2M-triangle / 128 MB budget. wgpu
+31 has no BLAS refit, so changed geometry is fully rebuilt. Rust unit tests
+cover expansion and the budget; `RayTracingAccelerationTests` covers the GPU
+cache and eligibility paths; the extension reports
+`acceleration_info`. Rust checks and the new tests pass, and the Python suite
+keeps the same pre-existing golden and API-fixture mismatches.
+
 ---
 
 ### Phase 7 — RT reflections and refraction

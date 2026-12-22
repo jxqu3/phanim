@@ -31,9 +31,12 @@ from phanimlib import (  # noqa: E402
     Circle,
     ImageMobject,
     Mobject,
+    PBRGroup,
+    PBRMaterial,
     Planet,
     ShaderStyle,
     SpaceSkybox,
+    Sphere,
     Square,
     Star,
     Surface,
@@ -338,6 +341,40 @@ class RustRendererTests(unittest.TestCase):
         self.assertGreater(int(after[32, 32, 0]), 200)
         self.assertLess(int(after[32, 32, 2]), 80)
 
+    def test_switching_to_an_existing_material_updates_a_cached_bundle(self):
+        # A mobject moving onto a material another mobject already registered
+        # used to keep drawing from a cached render bundle recorded with its
+        # old pipeline.
+        code = "color = vec4f(0.0, 1.0, 0.0, color.a);"
+
+        def pair():
+            left = Circle(radius=1.0, fill_color=BLUE, fill_opacity=1, stroke_width=0)
+            left.shift(np.array([-1.6, 0.0, 0.0]))
+            right = Circle(radius=1.0, fill_color=RED, fill_opacity=1, stroke_width=0)
+            right.shift(np.array([1.6, 0.0, 0.0]))
+            return left, right
+
+        camera = Camera(resolution=(48, 48))
+        left, right = pair()
+        # Settle a render bundle with the plain material, then with only the
+        # left circle styled.
+        for _ in range(3):
+            frame(camera, left, right)
+        style = ShaderStyle(code, stage="fragment", target="fill")
+        style.apply(left)
+        for _ in range(3):
+            frame(camera, left, right)
+        # The right circle now switches to the already registered material.
+        style.apply(right)
+        after = frame(camera, left, right)
+
+        fresh_left, fresh_right = pair()
+        fresh_style = ShaderStyle(code, stage="fragment", target="fill")
+        fresh_style.apply(fresh_left)
+        fresh_style.apply(fresh_right)
+        fresh = frame(Camera(resolution=(48, 48)), fresh_left, fresh_right)
+        np.testing.assert_array_equal(after, fresh)
+
     def test_planet_star_and_skybox(self):
         camera = Camera(resolution=(80, 60))
         camera.frame.reorient(15, 70)
@@ -519,6 +556,71 @@ class RustRendererTests(unittest.TestCase):
         drawing = camera.renderer.drawings[mesh]
         self.assertTrue(drawing.ordered)
         self.assertEqual(drawing.order_count, len(mesh.data))
+
+
+@unittest.skipUnless(HAS_GPU, "no GPU adapter available")
+class RayTracingAccelerationTests(unittest.TestCase):
+    def setUp(self):
+        if subsystem_engine("renderer") != "rust":
+            self.skipTest("Rust renderer is not the active renderer")
+        self.camera = Camera(resolution=(32, 32))
+        if not self.camera.renderer.ray_tracing_supported:
+            self.skipTest("hardware ray queries are not supported")
+
+    def group(self, *mobjects, mode="on"):
+        return PBRGroup(
+            *mobjects,
+            default_material=PBRMaterial(metallic=0.4),
+            ray_tracing=mode,
+        )
+
+    def test_acceleration_structures_are_cached_and_rebuilt(self):
+        sphere = Sphere(radius=1.0, resolution=(6, 4))
+        group = self.group(sphere)
+        frame(self.camera, group)
+        first = self.camera.renderer.acceleration_info
+        self.assertEqual(first["instances"], 1)
+        self.assertEqual(first["blas"], 1)
+        self.assertGreater(first["triangles"], 0)
+        frame(self.camera, group)
+        second = self.camera.renderer.acceleration_info
+        self.assertEqual(second["builds"], first["builds"])
+        sphere.shift(np.array([0.25, 0.0, 0.0]))
+        frame(self.camera, group)
+        third = self.camera.renderer.acceleration_info
+        self.assertGreater(third["builds"], second["builds"])
+        self.assertEqual(third["triangles"], first["triangles"])
+
+    def test_vector_and_fixed_mobjects_stay_out(self):
+        sphere = Sphere(radius=1.0, resolution=(6, 4))
+        square = Square(side_length=1.0, fill_color=RED)
+        fixed = Sphere(radius=0.5, resolution=(5, 3)).fix_in_frame()
+        frame(self.camera, self.group(sphere, square, fixed))
+        info = self.camera.renderer.acceleration_info
+        self.assertEqual(info["instances"], 1)
+        self.assertEqual(info["blas"], 1)
+
+    def test_auto_and_off_modes(self):
+        sphere = Sphere(radius=1.0, resolution=(6, 4))
+        frame(self.camera, self.group(sphere, mode="off"))
+        self.assertEqual(self.camera.renderer.acceleration_info["instances"], 0)
+        frame(self.camera, self.group(sphere, mode="auto"))
+        self.assertEqual(self.camera.renderer.acceleration_info["instances"], 1)
+
+    def test_on_mode_without_support_falls_back_and_warns(self):
+        from phanimlib._engine import hardware_capability, set_hardware_capability
+
+        previous = hardware_capability("ray_tracing")
+        set_hardware_capability("ray_tracing", False)
+        try:
+            sphere = Sphere(radius=1.0, resolution=(6, 4))
+            with self.assertLogs("phanimlib.renderer.rust_backend", level="WARNING"):
+                frame(self.camera, self.group(sphere))
+            self.assertEqual(
+                self.camera.renderer.acceleration_info["instances"], 0
+            )
+        finally:
+            set_hardware_capability("ray_tracing", bool(previous))
 
 
 if __name__ == "__main__":

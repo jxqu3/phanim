@@ -146,6 +146,29 @@ class PBRGroupTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             PBRGroup(ray_tracing="sometimes")
 
+    def test_ray_tracing_resolves_from_the_group_and_support(self):
+        from phanimlib.mobject.mobject import _pbr_ray_tracing_group
+
+        sphere = small_sphere()
+        group = PBRGroup(sphere, ray_tracing="on")
+        self.assertIs(_pbr_ray_tracing_group(sphere), group)
+        self.assertTrue(group._wants_ray_tracing(True))
+        self.assertFalse(group._wants_ray_tracing(False))
+        group.ray_tracing = "auto"
+        self.assertTrue(group._wants_ray_tracing(True))
+        self.assertFalse(group._wants_ray_tracing(False))
+        group.ray_tracing = "off"
+        self.assertFalse(group._wants_ray_tracing(True))
+        group.remove(sphere)
+        # The innermost group wins, following the tree.
+        inner = PBRGroup(sphere, ray_tracing="on")
+        outer = PBRGroup(inner, ray_tracing="off")
+        self.assertIs(_pbr_ray_tracing_group(sphere), inner)
+        self.assertTrue(inner._wants_ray_tracing(True))
+        outer.remove(inner)
+        inner.remove(sphere)
+        self.assertIsNone(_pbr_ray_tracing_group(sphere))
+
     def test_remove_restores_base_color(self):
         sphere = small_sphere().set_color(BLUE)
         group = PBRGroup(sphere, default_material=PBRMaterial(base_color=RED))

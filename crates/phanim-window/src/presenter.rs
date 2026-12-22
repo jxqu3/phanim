@@ -18,6 +18,15 @@ use winit::window::Window;
 use crate::math::select_surface_format;
 use crate::overlay::{InteractiveOverlay, OverlayAction, OverlayState};
 
+/// The explicit opt-in wgpu requires before a device may request an
+/// experimental feature such as `EXPERIMENTAL_RAY_QUERY`.
+#[allow(unsafe_code)]
+fn experimental_features() -> wgpu::ExperimentalFeatures {
+    // SAFETY: this only acknowledges wgpu's experimental-feature contract.
+    // The feature itself is requested solely when the adapter reports it.
+    unsafe { wgpu::ExperimentalFeatures::enabled() }
+}
+
 /// Owns only the present pass and surface target. Creation, focus and size live
 /// in the window host.
 pub trait Presenter {
@@ -32,9 +41,6 @@ pub struct WgpuPresenter {
     config: SurfaceConfiguration,
     device: Device,
     queue: wgpu::Queue,
-    /// Capabilities of the adapter the device came from, reported to the
-    /// renderer so it can decide what to request.
-    adapter_features: wgpu::Features,
     pipeline: RenderPipeline,
     layout: BindGroupLayout,
     sampler: wgpu::Sampler,
@@ -58,13 +64,35 @@ impl WgpuPresenter {
             ..Default::default()
         }))
         .map_err(|e| format!("failed to request window adapter: {e}"))?;
+        // The renderer shares this device, so request hardware ray queries
+        // here too when the adapter reports them (an experimental wgpu feature
+        // needs the explicit opt-in token).
+        let ray_query = adapter
+            .features()
+            .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("phanim window"),
+            required_features: if ray_query {
+                wgpu::Features::EXPERIMENTAL_RAY_QUERY
+            } else {
+                wgpu::Features::empty()
+            },
+            // The default limits leave the acceleration structure counts at
+            // zero, so ray tracing has to ask for the adapter's own limits.
+            required_limits: if ray_query {
+                adapter.limits()
+            } else {
+                wgpu::Limits::default()
+            },
+            experimental_features: if ray_query {
+                experimental_features()
+            } else {
+                wgpu::ExperimentalFeatures::disabled()
+            },
             ..Default::default()
         }))
         .map_err(|e| format!("failed to request window device: {e}"))?;
         let caps = surface.get_capabilities(&adapter);
-        let adapter_features = adapter.features();
         let format = select_surface_format(&caps.formats)
             .ok_or_else(|| "window surface has no supported format".to_string())?;
         let size = window.inner_size();
@@ -157,7 +185,6 @@ impl WgpuPresenter {
             config,
             device,
             queue,
-            adapter_features,
             pipeline,
             layout,
             sampler,
@@ -175,11 +202,6 @@ impl WgpuPresenter {
 
     pub fn queue(&self) -> wgpu::Queue {
         self.queue.clone()
-    }
-
-    /// Adapter capabilities, not the features the device was created with.
-    pub fn adapter_features(&self) -> wgpu::Features {
-        self.adapter_features
     }
 
     fn ensure_frame_texture(&mut self, width: u32, height: u32) {

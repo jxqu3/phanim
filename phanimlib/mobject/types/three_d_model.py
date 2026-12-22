@@ -344,6 +344,11 @@ def _build_primitive(
         dtype=np.float64,
     ).reshape(4)
     alpha_mode = str(material.get("alpha_mode", "OPAQUE")).upper()
+    if alpha_mode == "OPAQUE":
+        # glTF ignores base color alpha for OPAQUE, and a leftover value would
+        # sort the surface as transparent and keep it out of the shadow pass.
+        base_color = base_color.copy()
+        base_color[3] = 1.0
     alpha_cutoff = (
         float(material.get("alpha_cutoff", 0.5)) if alpha_mode == "MASK" else 0.0
     )

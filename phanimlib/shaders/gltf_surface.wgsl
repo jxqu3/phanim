@@ -87,6 +87,15 @@ fn gltf_tangent_frame(point: vec3f, uv: vec2f, normal: vec3f) -> mat3x3f {
     return mat3x3f(tangent, bitangent, normal);
 }
 
+/* Base color and emissive textures are sRGB encoded (glTF spec), while the
+lighting below works in linear light. Metallic-roughness, normal and occlusion
+textures are linear and are read as stored. */
+fn gltf_srgb_to_linear(color: vec3f) -> vec3f {
+    let low = color / 12.92;
+    let high = pow((color + vec3f(0.055)) / 1.055, vec3f(2.4));
+    return select(high, low, color <= vec3f(0.04045));
+}
+
 @fragment
 fn fs_main(
     in: VertexOutput,
@@ -109,10 +118,15 @@ fn fs_main(
     let double_sided = mob.gltf_options.x > 0.5;
     if (!double_sided && !front_facing) { discard; }
 
-    let base = base_sample * in.color;
-    let alpha = base.a * in.opacity;
+    // The texture is sRGB, the base color factor in in.color is linear.
+    let base = vec4f(gltf_srgb_to_linear(base_sample.rgb), base_sample.a) * in.color;
+    let source_alpha = base.a * in.opacity;
     let cutoff = mob.gltf_options.y;
-    if (cutoff > 0.0 && alpha < cutoff) { discard; }
+    if (cutoff > 0.0 && source_alpha < cutoff) { discard; }
+    // Base color alpha only decides a MASK discard: OPAQUE ignores it, MASK is
+    // binary once it passes, and BLEND is drawn opaque until sorted
+    // transparency exists. The mobject's own opacity still applies.
+    let alpha = in.opacity;
 
     // glTF metallic-roughness: roughness in G, metallic in B, multiplied by
     // the material factors in pbr_params.
@@ -131,7 +145,7 @@ fn fs_main(
         clamp(mob.gltf_options.w, 0.0, 1.0),
     );
     let emission = vec4f(
-        emissive_sample.rgb * mob.pbr_emission.rgb,
+        gltf_srgb_to_linear(emissive_sample.rgb) * mob.pbr_emission.rgb,
         mob.pbr_emission.a,
     );
     let lit = pbr_lighting_ex(

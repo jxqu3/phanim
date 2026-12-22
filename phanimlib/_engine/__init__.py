@@ -78,6 +78,14 @@ def hardware_capability(name: str) -> bool | None:
     return _HARDWARE_CAPABILITIES.get(str(name))
 
 
+def ray_tracing_status() -> str:
+    """`available`, `unavailable`, or `unknown` before a renderer exists."""
+    supported = hardware_capability("ray_tracing")
+    if supported is None:
+        return "unknown"
+    return "available" if supported else "unavailable"
+
+
 def resolve_engines(requested: str | None = None) -> dict[str, str]:
     """Resolve the active engine per subsystem."""
     available = extension_available()
@@ -103,6 +111,7 @@ def engine_info() -> dict:
         "extension_version": extension_version(),
         "capabilities": capability_flags(),
         "hardware": dict(_HARDWARE_CAPABILITIES),
+        "ray_tracing": ray_tracing_status(),
         "engines": resolve_engines(),
     }
 
@@ -113,6 +122,7 @@ __all__ = [
     "RUST_CAPABILITIES",
     "capability_flags",
     "hardware_capability",
+    "ray_tracing_status",
     "set_hardware_capability",
     "engine_info",
     "extension_available",

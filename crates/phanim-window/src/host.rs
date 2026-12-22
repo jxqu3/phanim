@@ -100,7 +100,7 @@ enum Command {
     },
     /// Hand the renderer the device the surface and overlay use.
     RenderDevice {
-        done: Sender<Result<(wgpu::Device, wgpu::Queue, wgpu::Features), String>>,
+        done: Sender<Result<(wgpu::Device, wgpu::Queue), String>>,
     },
     Close,
 }
@@ -202,11 +202,7 @@ impl App {
                 }
                 Command::RenderDevice { done } => {
                     let result = match &self.presenter {
-                        Some(presenter) => Ok((
-                            presenter.device(),
-                            presenter.queue(),
-                            presenter.adapter_features(),
-                        )),
+                        Some(presenter) => Ok((presenter.device(), presenter.queue())),
                         None => Err("window presenter is not ready".to_string()),
                     };
                     let _ = done.send(result);
@@ -762,9 +758,9 @@ impl WindowHost {
             .map_err(|_| "window host stopped while presenting".to_string())?
     }
 
-    /// The device, queue and adapter capabilities the surface and overlay use,
-    /// so a renderer can draw into the same device and present directly.
-    pub fn render_device(&self) -> Result<(wgpu::Device, wgpu::Queue, wgpu::Features), String> {
+    /// The device and queue the surface and overlay use, so a renderer can
+    /// draw into the same device and present directly.
+    pub fn render_device(&self) -> Result<(wgpu::Device, wgpu::Queue), String> {
         let (done_tx, done_rx) = mpsc::channel();
         self.send(Command::RenderDevice { done: done_tx })?;
         done_rx
