@@ -457,7 +457,9 @@ class Mobject(object):
         # material rather than a perfect mirror.
         self.uniforms["pbr_params"] = np.array([0.0, 0.5, 0.5, 0.0])
         self.uniforms["pbr_emission"] = np.zeros(4)
-        self.uniforms["pbr_options"] = np.zeros(4)
+        # (rt_shadows, rt_ao, rt_reflections, sample_seed). RT groups trace
+        # shadows by default; AO and reflections stay opt-in.
+        self.uniforms["pbr_options"] = np.array([1.0, 0.0, 0.0, 0.0])
 
     def init_colors(self):
         self.set_color(self.color, self.opacity)
@@ -2096,6 +2098,10 @@ class Mobject(object):
         emission: ManimColor | Vect3 | None = None,
         emission_strength: float | None = None,
         recurse: bool = True,
+        rt_shadows: bool | None = None,
+        rt_ao: bool | None = None,
+        rt_reflections: bool | None = None,
+        sample_seed: float | None = None,
     ) -> Self:
         """Set the PBR material fields used instead of the legacy lighting.
 
@@ -2104,6 +2110,11 @@ class Mobject(object):
         ``specular`` scales the dielectric reflectance from 0 to 0.08, so 0.5
         is the usual glass-like 0.04. ``emission`` is a color (or RGB vector)
         added after the reflected light, scaled by ``emission_strength``.
+
+        ``rt_shadows``, ``rt_ao``, ``rt_reflections`` and ``sample_seed`` set
+        ``pbr_options`` for ray-traced materials. They do not change the PBR
+        model on their own; ray-traced shadows are on by default and AO is
+        opt-in. ``sample_seed`` seeds the deterministic ray hash.
         """
         # Validate every value before writing, so a rejected call leaves the
         # mobject exactly as it was.
@@ -2118,11 +2129,23 @@ class Mobject(object):
                 raise ValueError(
                     "PBR emission strength must be finite and non-negative"
                 )
-        if enabled is None:
-            enabled = any(
-                value is not None
-                for value in (metallic, roughness, specular, emission)
-            ) or (strength_value is not None and strength_value > 0)
+        seed_value = None
+        if sample_seed is not None:
+            seed_value = float(sample_seed)
+            if not np.isfinite(seed_value):
+                raise ValueError("PBR sample_seed must be finite")
+        options_given = any(
+            value is not None
+            for value in (rt_shadows, rt_ao, rt_reflections, seed_value)
+        )
+        material_given = any(
+            value is not None
+            for value in (metallic, roughness, specular, emission)
+        ) or (strength_value is not None and strength_value > 0)
+        if enabled is None and not options_given:
+            enabled = material_given
+        elif enabled is None and material_given:
+            enabled = True
         for mob in self.get_family(recurse):
             # PBR is world-space lighting, so a fixed-in-frame mobject stays
             # on the legacy path even if it has a surface drawing class.
@@ -2146,6 +2169,18 @@ class Mobject(object):
                 if strength_value is not None:
                     values[3] = strength_value
                 mob.set_uniform(pbr_emission=values, recurse=False)
+
+            if options_given:
+                values = mob.uniforms["pbr_options"].copy()
+                if rt_shadows is not None:
+                    values[0] = 1.0 if rt_shadows else 0.0
+                if rt_ao is not None:
+                    values[1] = 1.0 if rt_ao else 0.0
+                if rt_reflections is not None:
+                    values[2] = 1.0 if rt_reflections else 0.0
+                if seed_value is not None:
+                    values[3] = seed_value
+                mob.set_uniform(pbr_options=values, recurse=False)
         return self
 
     def set_pbr_material(

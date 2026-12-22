@@ -316,8 +316,17 @@ the GPU supports them, `"on"` asks for them explicitly, and `"off"` stays
 raster-only. Asking for ray tracing on an unsupported GPU logs one warning and
 renders normally, so scenes stay portable. When enabled, eligible opaque 3D
 surfaces are gathered into GPU acceleration structures, cached by their data
-version and bounded by a triangle/memory budget; the ray-traced shading itself
-arrives with the later ray-traced phases. `phanimlib._engine.engine_info()`
+version and bounded by a triangle/memory budget. Surfaces in an RT group trace
+ray-traced shadows from the key, fill and rim lights, replacing the raster
+shadow map for those surfaces, and can optionally trace ambient occlusion with
+`set_pbr(rt_ao=True)` (or `group.set_pbr(rt_ao=True)` for every eligible member).
+AO uses four cosine-weighted hemisphere rays and scales only the ambient term;
+its fixed per-fragment hash is seeded by `sample_seed` (`pbr_options.w`), so
+renders are reproducible. Ray-traced shadows use four fixed disk samples over
+the light's radius and are on by default for RT materials;
+`set_pbr(rt_shadows=False)` keeps the RT material but falls back to the raster
+key-light shadow. `Light(radius=...)` sets the light radius in scene units for
+soft shadows; 0 gives hard shadows. `phanimlib._engine.engine_info()`
 reports the capability as `ray_tracing` (`available`, `unavailable`, or
 `unknown` before a renderer exists). `clear_pbr_material()` drops a per-object
 override and returns the member to the group default, or to the legacy path if
@@ -401,8 +410,10 @@ The key `Light` shapes its shadow map: `shadow=True` (default) lets it cast,
 half-angle in degrees (default 60), `shadow_distance` is the far plane in scene
 units (default 100), `shadow_bias` is extra compare bias in shadow-map depth
 units (default 0), and `shadow_target` is the point the light aims at (default
-`ORIGIN`). This raster shadow tier works on every GPU; ray-traced shadows come
-in a later phase.
+`ORIGIN`). `radius` is the light's radius in scene units for ray-traced soft
+shadows (default 0, a hard point light). This raster shadow tier works on every
+GPU; in a `PBRGroup` with ray tracing enabled, ray-traced shadows replace the
+shadow-map lookup and shadow all three scene lights.
 
 ## Background animations
 
@@ -1175,7 +1186,7 @@ uv run phanim path/to/scenes.py MyScene
 
 Saving the scene file restarts the preview. The saved code must compile; if it has a syntax error, the current preview stays open until you save a valid edit.
 
-The preview timeline supports play/pause (`space` or `p`), rewind (`0` or `home`), left/right seek, frame step (`,` and `.`), and segment navigation (`[` and `]`). The transport bar at the bottom of the window is clickable and scrubbable; `tab` shows or hides it, `F11` toggles the FPS counter, and `F12` opens the debug panel. Audio added with `self.add_sound(...)` follows timeline playback and seeking.
+The preview timeline supports play/pause (`space` or `p`), rewind (`0` or `home`), left/right seek, frame step (`,` and `.`), and segment navigation (`[` and `]`). The transport bar at the bottom of the window is clickable and scrubbable; `tab` shows or hides it, `F11` toggles the FPS counter, and `F12` opens the debug panel. The debug panel shows whether the current scene frame uses ray tracing (`ray tracing  on/off`), which confirms when `PBRGroup(ray_tracing="auto")` is active. Audio added with `self.add_sound(...)` follows timeline playback and seeking.
 
 ## Performance notes (phase 6 cleanup)
 

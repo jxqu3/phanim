@@ -24,6 +24,7 @@ class LightShadowTests(unittest.TestCase):
         self.assertEqual(light.shadow_angle, 60.0)
         self.assertEqual(light.shadow_distance, 100.0)
         self.assertEqual(light.shadow_bias, 0.0)
+        self.assertEqual(light.radius, 0.0)
         np.testing.assert_array_equal(light.shadow_target, [0.0, 0.0, 0.0])
 
     def test_invalid_shadow_fields_are_rejected(self):
@@ -37,6 +38,10 @@ class LightShadowTests(unittest.TestCase):
             Light([0, 0, 5], shadow_bias=float("nan"))
         with self.assertRaises(ValueError):
             Light([0, 0, 5], shadow_target=[0.0, float("inf"), 0.0])
+        with self.assertRaises(ValueError):
+            Light([0, 0, 5], radius=-0.1)
+        with self.assertRaises(ValueError):
+            Light([0, 0, 5], radius=float("nan"))
 
     def test_matrix_centers_the_target_and_increases_depth_with_distance(self):
         light = Light([-3, -2, 8])
@@ -105,6 +110,19 @@ class CameraShadowTests(unittest.TestCase):
     def test_frame_uniform_size_matches_the_rust_const(self):
         self.assertEqual(FRAME_DTYPE.itemsize, _phanim.frame_uniform_size())
 
+    def test_light_radii_are_uploaded_as_frame_uniforms(self):
+        camera = Camera(resolution=(32, 32))
+        camera.set_lighting(
+            key=Light([-3, -2, 8], radius=0.25),
+            fill=Light([2, 1, 5], radius=0.5),
+            rim=Light([0, -4, 6], radius=0.75),
+        )
+        camera.refresh_uniforms()
+        np.testing.assert_allclose(
+            camera.gpu.frame_uniforms["light_radii"],
+            [0.25, 0.5, 0.75, 0.0],
+        )
+
     def test_close_light_does_not_clip_a_near_surface(self):
         matrix = shadow_view_projection(
             [0.0, 0.0, 0.0], [0.0, 0.0, -1.0], 60.0, 100.0,
@@ -139,6 +157,20 @@ class ShadowTimelineTests(unittest.TestCase):
         self.assertAlmostEqual(scene.camera.shadow_softness, 0.0)
         scene.seek(0.75)
         self.assertFalse(scene.camera.shadows_enabled)
+
+    def test_timeline_seek_restores_light_radii(self):
+        scene = ShadowSeekScene(
+            camera_config={"fps": 10},
+            file_writer_config={"write_to_movie": False, "quiet": True},
+        )
+        scene.setup()
+        scene.camera.key_light.radius = 0.4
+        scene.timeline.begin_recording()
+        scene.construct()
+        scene.timeline.finish_recording()
+        scene.camera.key_light.radius = 1.5
+        scene.seek(0.25)
+        self.assertAlmostEqual(scene.camera.key_light.radius, 0.4)
 
 
 def _shadow_scene(shadows, key_shadow=True, from_below=False):

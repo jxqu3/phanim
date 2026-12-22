@@ -19,7 +19,9 @@ class Light:
     ``Camera.enable_shadows()`` is on. ``shadow_angle`` is the half-angle of the
     light's cone in degrees (default 60, so a 120 degree cone), ``shadow_distance``
     is the far plane in scene units, and ``shadow_bias`` is extra compare bias in
-    shadow-map depth units (0 to 1, default 0). Only the key light casts shadows.
+    shadow-map depth units (0 to 1, default 0). Only the key light casts raster
+    shadows. ``radius`` is the light's radius in scene units for ray-traced
+    soft shadows; 0 is a hard point light.
     """
 
     def __init__(
@@ -32,6 +34,7 @@ class Light:
         shadow_distance: float = 100.0,
         shadow_bias: float = 0.0,
         shadow_target=(0.0, 0.0, 0.0),
+        radius: float = 0.0,
     ):
         self.position = np.asarray(position, dtype=float).reshape(3).copy()
         self.color = self._color_array(color)
@@ -41,6 +44,7 @@ class Light:
         self.shadow_distance = float(shadow_distance)
         self.shadow_bias = float(shadow_bias)
         self.shadow_target = np.asarray(shadow_target, dtype=float).reshape(3).copy()
+        self.radius = float(radius)
         self._validate()
 
     def _validate(self) -> None:
@@ -58,6 +62,8 @@ class Light:
             raise ValueError("Light shadow_bias must be finite")
         if not np.all(np.isfinite(self.shadow_target)):
             raise ValueError("Light shadow_target must contain finite values")
+        if not np.isfinite(self.radius) or self.radius < 0:
+            raise ValueError("Light radius must be a finite, non-negative value")
 
     @staticmethod
     def _color_array(color) -> np.ndarray:
@@ -77,6 +83,11 @@ class Light:
 
     def set_intensity(self, intensity: float) -> Light:
         self.intensity = float(intensity)
+        self._validate()
+        return self
+
+    def set_radius(self, radius: float) -> Light:
+        self.radius = float(radius)
         self._validate()
         return self
 

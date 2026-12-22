@@ -516,7 +516,7 @@ pub fn build_shadow_pipeline(
 }
 
 /// Size of the frame uniform block mirroring `FRAME_UNIFORMS`.
-pub const FRAME_UNIFORM_SIZE: usize = 304;
+pub const FRAME_UNIFORM_SIZE: usize = 320;
 
 pub fn buffer_size_nonzero(size: u64) -> Option<wgpu::BufferSize> {
     std::num::NonZeroU64::new(size)

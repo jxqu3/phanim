@@ -177,6 +177,10 @@ class TimelineTests(unittest.TestCase):
         self.assertAlmostEqual(state["total_time"], tl.duration, places=5)
         self.assertEqual(state["frame_count"], len(tl.frames))
         self.assertEqual(state["scene_title"], "AnimatedDemoScene")
+        self.assertFalse(state["ray_tracing"])
+        scene.camera.renderer._ray_tracing_active = True
+        self.assertTrue(tl.overlay_state()["ray_tracing"])
+        scene.camera.renderer._ray_tracing_active = False
         expected_segments = [
             tl._overlay_fraction(segment.start_time) for segment in tl.segments
         ]

@@ -113,16 +113,19 @@ class WindowRustTests(unittest.TestCase):
             "slides": [0.75],
             "frame_index": 4,
             "frame_count": 9,
+            "ray_tracing": True,
             "scene_title": "Demo",
         })
         self.assertTrue(calls[0]["visible"])
         self.assertTrue(calls[0]["playing"])
         self.assertEqual(calls[0]["segments"], [0.25])
         self.assertEqual(calls[0]["slides"], [0.75])
+        self.assertTrue(calls[0]["ray_tracing"])
         self.assertEqual(calls[0]["scene_title"], "Demo")
 
         window.set_overlay_state(None)
         self.assertFalse(calls[1]["visible"])
+        self.assertFalse(calls[1]["ray_tracing"])
         self.assertEqual(calls[1]["current_time"], 0.0)
 
     def test_window_dispatches_overlay_events(self):

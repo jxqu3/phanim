@@ -172,7 +172,7 @@ impl RustWindow {
     #[pyo3(signature = (
         visible=false, playing=false, current_time=0.0, total_time=0.0, progress=0.0,
         segments=Vec::new(), slides=Vec::new(), frame_index=-1, frame_count=0,
-        scene_title=String::new()
+        ray_tracing=false, scene_title=String::new()
     ))]
     #[allow(clippy::too_many_arguments)]
     fn set_overlay_state(
@@ -186,6 +186,7 @@ impl RustWindow {
         slides: Vec<f64>,
         frame_index: i64,
         frame_count: i64,
+        ray_tracing: bool,
         scene_title: String,
     ) -> PyResult<()> {
         let host = self.host()?;
@@ -199,6 +200,7 @@ impl RustWindow {
             slides,
             frame_index,
             frame_count,
+            ray_tracing,
             scene_title,
         };
         catch_string(|| host.set_overlay_state(state))

@@ -548,7 +548,15 @@ mod tests {
         let (directives, body) = split_enable_directives(&rt_source);
         assert!(directives.contains("enable wgpu_ray_query;"));
         assert!(body.contains("@group(3) @binding(0) var tlas: acceleration_structure;"));
-        let replacements = vec![("///// INSERT PBR RAY TRACING /////".to_string(), body)];
+        let replacements = vec![
+            ("///// INSERT PBR RAY TRACING /////".to_string(), body),
+            (
+                "///// INSERT PBR RAY TRACING LIGHTING /////".to_string(),
+                "return pbr_rt_lighting_ex(albedo, metallic, roughness_in, \
+                 specular, point, normal_in, ambient_scale);"
+                    .to_string(),
+            ),
+        ];
         let code = build_shader_source_with_directives(
             "surface.wgsl",
             &dir,

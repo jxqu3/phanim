@@ -80,6 +80,7 @@ class RustEngineRenderer:
         self._textures_sent: dict[str, tuple[int, int, int, int]] = {}
         self._image_cache: dict[str, tuple[int, int, np.ndarray]] = {}
         self._rt_warned: set[str] = set()
+        self._ray_tracing_active = False
         self.drawings: dict[Any, _DrawingInfo] = {}
 
     # -- lifecycle hooks -------------------------------------------------
@@ -103,6 +104,11 @@ class RustEngineRenderer:
             "skipped": int(skipped),
             "builds": int(builds),
         }
+
+    @property
+    def ray_tracing_active(self) -> bool:
+        """Whether the last rendered frame used any ray-traced material."""
+        return self._ray_tracing_active
 
     def _ray_tracing_for(self, mob: Mobject) -> bool:
         """Whether this mobject's drawing takes part in hardware ray tracing."""
@@ -437,9 +443,12 @@ class RustEngineRenderer:
         sent_states = self._sent_states
         materials_by_uid = self._material_by_uid
         infos = self._infos
+        pending_ray_tracing_active = False
         from phanimlib.mobject.mobject import _pbr_eligible
         for mob, drawing_class, uid, _ in active:
             ray_tracing = self._ray_tracing_for(mob)
+            if ray_tracing:
+                pending_ray_tracing_active = True
             gi_mask = bool(_pbr_eligible(mob))
             cached = materials_by_uid.get(uid)
             if (
@@ -525,6 +534,7 @@ class RustEngineRenderer:
         )
 
         # Commit only after the frame succeeded.
+        self._ray_tracing_active = pending_ray_tracing_active
         self._sent_states = pending_states
         self._textures_sent.update(pending_textures)
         for key in evicted_textures:

@@ -38,6 +38,8 @@ pub struct OverlayState {
     pub slides: Vec<f64>,
     pub frame_index: i64,
     pub frame_count: i64,
+    /// Whether the last presented scene frame used a ray-traced PBR material.
+    pub ray_tracing: bool,
     pub scene_title: String,
 }
 
@@ -318,6 +320,7 @@ mod tests {
         assert!(!state.playing);
         assert_eq!(state.progress, 0.0);
         assert!(state.segments.is_empty());
+        assert!(!state.ray_tracing);
     }
 
     #[test]

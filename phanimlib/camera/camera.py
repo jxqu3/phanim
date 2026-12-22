@@ -50,6 +50,7 @@ FRAME_UNIFORMS = (
     ("shadow_enabled", 1),
     ("shadow_bias", 1),
     ("shadow_softness", 1),
+    ("light_radii", 4),
 )
 FRAME_DTYPE = uniform_block_dtype(*FRAME_UNIFORMS)
 
@@ -405,15 +406,27 @@ class Camera(object):
             float(key.shadow_distance),
             float(key.shadow_bias),
             tuple(float(value) for value in key.shadow_target),
+            float(key.radius),
+            float(self.fill_light.radius),
+            float(self.rim_light.radius),
         )
 
     def _restore_timeline_shadow_state(self, state) -> None:
         if state is None:
             return
-        (
-            enabled, resolution, softness, key_shadow,
-            angle, distance, bias, target,
-        ) = state
+        if len(state) == 8:
+            (
+                enabled, resolution, softness, key_shadow,
+                angle, distance, bias, target,
+            ) = state
+            radii = None
+        else:
+            (
+                enabled, resolution, softness, key_shadow,
+                angle, distance, bias, target,
+                key_radius, fill_radius, rim_radius,
+            ) = state
+            radii = (key_radius, fill_radius, rim_radius)
         self.shadows_enabled = bool(enabled)
         self.shadow_resolution = int(resolution)
         self.shadow_softness = float(softness)
@@ -422,6 +435,10 @@ class Camera(object):
         self.key_light.shadow_distance = float(distance)
         self.key_light.shadow_bias = float(bias)
         self.key_light.shadow_target = np.asarray(target, dtype=float).reshape(3).copy()
+        if radii is not None:
+            self.key_light.radius = float(radii[0])
+            self.fill_light.radius = float(radii[1])
+            self.rim_light.radius = float(radii[2])
 
     def get_attachments(self) -> dict:
         """Compatibility no-op; the Rust renderer owns its attachments."""
@@ -607,6 +624,12 @@ class Camera(object):
             shadow_enabled=1.0 if shadows_active else 0.0,
             shadow_bias=self.key_light.shadow_bias,
             shadow_softness=self.shadow_softness,
+            light_radii=(
+                self.key_light.radius,
+                self.fill_light.radius,
+                self.rim_light.radius,
+                0.0,
+            ),
         )
 
 

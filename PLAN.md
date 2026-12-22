@@ -749,7 +749,7 @@ New `crates/phanim-render/src/acceleration.rs`:
 AO; on non-RT hardware the output is identical to the phase 5 result (raster
 shadows and SSGI still apply) and no error is raised.
 
-**Status (2026-12-22): 6A-6C complete; 6D-6E pending.** The renderer and
+**Status (2026-12-22): 6A-6D complete; 6E pending.** The renderer and
 the window presenter request `EXPERIMENTAL_RAY_QUERY` only when the adapter
 reports it (with the adapter's limits, since the defaults leave the
 acceleration-structure counts at zero), the capability reaches Python as
@@ -774,8 +774,23 @@ sets group 3 only for RT materials; render bundles are disabled while an RT
 material is active because the group 3 bind group changes with the TLAS.
 `phanim-python` `register_material` and `Drawing.key` include the flag so the
 RT and non-RT variants cache separately; `PBRGroup(ray_tracing=...)` only sets
-it for eligible PBR surfaces. Naga validation covers both variants. 6D-6E
-(ray queries, soft shadows, AO and their tests/gate) remain.
+it for eligible PBR surfaces. Naga validation covers both variants.
+
+**6D (2026-12-22):** `inserts/pbr_rt.wgsl` implements `trace_occlusion`
+(rayQuery with `RAY_FLAG_TERMINATE_ON_FIRST_HIT`, the naga name for DXR's
+ACCEPT_FIRST_HIT_AND_END_SEARCH, 0xFF cull mask and an epsilon), ray-traced
+soft shadows for all three scene lights and cosine-weighted hemisphere AO.
+Each light traces four fixed disk samples over `frame.light_radii` with a
+deterministic per-fragment rotation, normal-offset origins and a `t_max` at
+the sample distance; AO traces four rays, scales ambient only, is opt-in via
+`pbr_options.y`, and hashes the fragment position with `pbr_options.w`. A
+second marker in `pbr_lighting_ex` replaces the raster lighting sum with
+`pbr_rt_lighting_ex` in the RT variant; `pbr_options.x` selects RT shadows
+(0 falls back to the raster key-light shadow). `Light.radius` feeds the new
+`light_radii` frame uniform, `pbr_options` now defaults to `(1, 0, 0, 0)` so
+RT groups shadow by default, and `set_pbr` accepts `rt_shadows`, `rt_ao`,
+`rt_reflections` and `sample_seed`. Naga validates the RT lighting variant;
+6E tests and gate remain.
 
 ---
 

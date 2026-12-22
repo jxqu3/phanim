@@ -248,6 +248,10 @@ fn debug_panel(
             "playing",
             if state.playing { "yes" } else { "no" }.to_string(),
         ),
+        (
+            "ray tracing",
+            if state.ray_tracing { "on" } else { "off" }.to_string(),
+        ),
         ("segments", state.segments.len().to_string()),
         ("slides", state.slides.len().to_string()),
         ("surface", format!("{}x{}", target_size.0, target_size.1)),
@@ -305,6 +309,7 @@ mod tests {
             slides: vec![0.75],
             frame_index: 3,
             frame_count: 10,
+            ray_tracing: true,
             scene_title: "Demo".to_string(),
         };
         let run = |actions: &mut Vec<OverlayAction>| {

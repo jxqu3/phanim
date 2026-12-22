@@ -30,6 +30,7 @@ from phanimlib import (  # noqa: E402
     Camera,
     Circle,
     ImageMobject,
+    Light,
     Mobject,
     PBRGroup,
     PBRMaterial,
@@ -38,6 +39,7 @@ from phanimlib import (  # noqa: E402
     SpaceSkybox,
     Sphere,
     Square,
+    Square3D,
     Star,
     Surface,
     TexturedGeometry,
@@ -604,8 +606,10 @@ class RayTracingAccelerationTests(unittest.TestCase):
         sphere = Sphere(radius=1.0, resolution=(6, 4))
         frame(self.camera, self.group(sphere, mode="off"))
         self.assertEqual(self.camera.renderer.acceleration_info["instances"], 0)
+        self.assertFalse(self.camera.renderer.ray_tracing_active)
         frame(self.camera, self.group(sphere, mode="auto"))
         self.assertEqual(self.camera.renderer.acceleration_info["instances"], 1)
+        self.assertTrue(self.camera.renderer.ray_tracing_active)
 
     def test_on_mode_without_support_falls_back_and_warns(self):
         from phanimlib._engine import hardware_capability, set_hardware_capability
@@ -621,6 +625,68 @@ class RayTracingAccelerationTests(unittest.TestCase):
             )
         finally:
             set_hardware_capability("ray_tracing", bool(previous))
+
+
+@unittest.skipUnless(HAS_GPU, "no GPU adapter available")
+class RayTracingShadingTests(unittest.TestCase):
+    def setUp(self):
+        if subsystem_engine("renderer") != "rust":
+            self.skipTest("Rust renderer is not the active renderer")
+        probe = Camera(resolution=(32, 32))
+        if not probe.renderer.ray_tracing_supported:
+            self.skipTest("hardware ray queries are not supported")
+
+    @staticmethod
+    def _render(*, rt_shadows=True, rt_ao=False, lights=True, seed=0.0):
+        camera = Camera(resolution=(96, 96))
+        if lights:
+            camera.set_lighting(
+                ambient_intensity=0.1,
+                key=Light([-3, -2, 8], color=WHITE, intensity=1.5, radius=0.3),
+                fill=Light([3, -1, 5], color=BLUE, intensity=0.4, radius=0.3),
+                rim=Light([0, 4, 6], color=WHITE, intensity=0.4, radius=0.3),
+            )
+        else:
+            camera.set_lighting(
+                ambient_intensity=0.5,
+                key=Light([0, 0, 5], intensity=0.0),
+                fill=Light([0, 0, 5], intensity=0.0),
+                rim=Light([0, 0, 5], intensity=0.0),
+            )
+        floor = Square3D(side_length=8, resolution=(4, 4), color="#999999")
+        sphere = Sphere(radius=1.0, resolution=(24, 16), color="#cccccc")
+        sphere.move_to([0, 0, 1.2])
+        group = PBRGroup(
+            floor,
+            sphere,
+            default_material=PBRMaterial(metallic=0.0, roughness=0.7),
+            ray_tracing="on",
+        )
+        group.set_pbr(
+            rt_shadows=rt_shadows,
+            rt_ao=rt_ao,
+            sample_seed=seed,
+        )
+        camera.capture(group)
+        return np.asarray(camera.get_image().convert("RGB"), dtype=np.int16), camera, group
+
+    def test_rt_shadows_darken_the_floor_without_a_shadow_map(self):
+        plain, _, _ = self._render(rt_shadows=False)
+        traced, _, _ = self._render(rt_shadows=True)
+        difference = np.abs(plain - traced).max(axis=2)
+        changed = difference > 10
+        self.assertGreater(int(changed.sum()), 50)
+        self.assertLess(float(traced[changed].mean()), float(plain[changed].mean()))
+
+    def test_rt_ao_darkens_ambient_deterministically(self):
+        plain, _, _ = self._render(lights=False, rt_ao=False)
+        occluded, camera, group = self._render(lights=False, rt_ao=True)
+        difference = np.abs(plain - occluded).max(axis=2)
+        self.assertGreater(int((difference > 5).sum()), 50)
+        self.assertLess(float(occluded.mean()), float(plain.mean()))
+        camera.capture(group)
+        again = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
+        np.testing.assert_array_equal(occluded, again)
 
 
 if __name__ == "__main__":

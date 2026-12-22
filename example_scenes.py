@@ -1464,9 +1464,9 @@ class PBRGallery(ThreeDScene):
         self.camera.set_lighting(
             ambient_intensity=0.18,
             ambient_color="#fff4e6",
-            key=Light([-5, -2, 7], color="#ffd9b0", intensity=1.3),
-            fill=Light([6, -4, 3], color="#8fb8ff", intensity=0.5),
-            rim=Light([0, 4.5, 6], color="#ff8fd0", intensity=0.8),
+            key=Light([-5, -2, 7], color="#ffd9b0", intensity=1.3, radius=0.35),
+            fill=Light([6, -4, 3], color="#8fb8ff", intensity=0.5, radius=0.6),
+            rim=Light([0, 4.5, 6], color="#ff8fd0", intensity=0.8, radius=0.5),
         )
         self.camera.enable_shadows(resolution=2048, softness=1.0)
         self.add_post_processing_effect(SSGI(sample_count=16, radius=0.8, intensity=1.0, half_resolution=False, denoise_steps=3))
@@ -1492,6 +1492,9 @@ class PBRGallery(ThreeDScene):
             default_material=PBRMaterial(metallic=0.0, roughness=0.88, specular=0.35),
         )
         self.add(gallery)
+        # The option is inert on the raster path and gives RT groups ambient
+        # occlusion without changing the non-RT gallery.
+        gallery.set_pbr(rt_ao=True)
         self.add(Square(color=RED).shift(UP*4+LEFT*3).rotate(PI/4))
         title = Text("PBR Gallery", font_size=36, color=WHITE)
         title.fix_in_frame()

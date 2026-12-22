@@ -154,6 +154,15 @@ impl Material {
                     "///// INSERT PBR RAY TRACING /////".to_string(),
                     rt_body.clone(),
                 ));
+                // Switch the lighting entry points to the ray-traced sum. The
+                // marker is a comment in the raster variant, so its shadow-map
+                // path compiles unchanged.
+                replacements.push((
+                    "///// INSERT PBR RAY TRACING LIGHTING /////".to_string(),
+                    "return pbr_rt_lighting_ex(albedo, metallic, roughness_in, \
+                     specular, point, normal_in, ambient_scale);"
+                        .to_string(),
+                ));
                 directives = rt_directives.clone();
             }
             let source = build_shader_source_with_directives(

@@ -26,6 +26,7 @@ struct FrameUniforms {
     shadow_enabled: f32,
     shadow_bias: f32,
     shadow_softness: f32,
+    light_radii: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;

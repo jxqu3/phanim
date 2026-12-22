@@ -211,6 +211,7 @@ class Window(object):
             slides=[float(value) for value in state.get("slides", ())],
             frame_index=int(state.get("frame_index", -1)),
             frame_count=int(state.get("frame_count", 0)),
+            ray_tracing=bool(state.get("ray_tracing", False)),
             scene_title=str(state.get("scene_title", "")),
         )
 

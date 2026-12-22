@@ -212,6 +212,7 @@ fn pbr_lighting_ex(
     normal_in: vec3f,
     ambient_scale: f32,
 ) -> vec3f {
+    ///// INSERT PBR RAY TRACING LIGHTING /////
     // Surface normals are interpolated across the fragment, so their length is
     // not one between vertices. The PBR terms assume a unit normal.
     let normal = pbr_safe_normal(normal_in, vec3f(0.0, 0.0, 1.0));

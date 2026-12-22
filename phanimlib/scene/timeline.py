@@ -553,6 +553,9 @@ class SceneTimeline:
 
     def overlay_state(self) -> dict:
         """Snapshot for the Rust ``InteractiveOverlay`` transport bar."""
+        camera = getattr(self.scene, "camera", None)
+        renderer = getattr(camera, "renderer", None)
+        ray_tracing = bool(getattr(renderer, "ray_tracing_active", False))
         return {
             "visible": self.should_show_overlay(),
             "playing": self.is_playing,
@@ -571,6 +574,7 @@ class SceneTimeline:
             ],
             "frame_index": self.current_index,
             "frame_count": len(self.frames),
+            "ray_tracing": ray_tracing,
             "scene_title": type(self.scene).__name__,
         }
 

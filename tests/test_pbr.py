@@ -66,6 +66,23 @@ class PBRUniformTests(unittest.TestCase):
             clone.uniforms["pbr_emission"], mob.uniforms["pbr_emission"]
         )
 
+    def test_ray_traced_options_are_set_without_changing_the_model(self):
+        mob = Sphere(radius=0.5, resolution=(4, 3))
+        mob.set_pbr(metallic=0.4, roughness=0.2)
+        mob.set_pbr(rt_shadows=False, rt_ao=True, sample_seed=3.5)
+        np.testing.assert_allclose(mob.get_pbr(), [0.4, 0.2, 0.5, 1.0])
+        np.testing.assert_allclose(mob.uniforms["pbr_options"], [0.0, 1.0, 0.0, 3.5])
+
+    def test_ray_traced_options_do_not_enable_pbr_alone(self):
+        mob = Sphere(radius=0.5, resolution=(4, 3))
+        mob.set_pbr(rt_ao=True)
+        self.assertEqual(mob.get_pbr()[3], 0.0)
+        np.testing.assert_allclose(mob.uniforms["pbr_options"], [1.0, 1.0, 0.0, 0.0])
+
+    def test_non_finite_sample_seed_is_rejected(self):
+        with self.assertRaises(ValueError):
+            Circle().set_pbr(sample_seed=float("inf"))
+
     def test_negative_emission_strength_is_rejected(self):
         with self.assertRaises(ValueError):
             Circle().set_pbr(emission_strength=-1.0)
