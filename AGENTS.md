@@ -895,4 +895,40 @@ When new behaviour that is important to keep in mind for future changes is intro
   MSAA; the shader validation test includes `rt_denoise.wgsl` and
   `depth_copy.wgsl`.
 
- 
+ - HDR rendering (phase 8A) is opt-in through `Camera.enable_hdr(exposure=...)`.
+  `RenderTargets.format` is `Rgba16Float` in HDR and `Rgba8Unorm` otherwise;
+  the output texture, readback, video and the window presenter stay
+  `Rgba8Unorm`. Material pipelines are keyed by target format
+  (`PipelineKey.format`), so LDR and HDR variants cache separately. HDR PBR
+  materials replace `///// INSERT PBR FINISH OVERRIDE /////` in `pbr_finish` to
+  return linear radiance instead of tone mapping and gamma encoding.
+  `EffectDesc::Display` is appended internally and runs two full-screen draws
+  against the scene depth-stencil: `DISPLAY_LEGACY` (stencil NotEqual) copies
+  non-PBR pixels, which are already display-referred, and `GI_COMPOSITE`
+  (stencil Equal) applies exposure, ACES and gamma to PBR pixels. Fixed-in-frame
+  vector overlays are split out of the HDR scene pass and recorded in that same
+  display pass after tone mapping, so text and HUD shapes keep their exact
+  display colors instead of blending against linear radiance; fixed images and
+  videos stay in the scene pass (a skybox is fixed in frame too). HDR frames
+  therefore do not use a render bundle, and split overlays do not take part in
+  bloom or GI for that frame. Multisampled HDR frames use
+  `RenderTargets.display_msaa` (RGBA8) and resolve into the output. Do not tone
+  map inside the HDR PBR variant, and keep the LDR effect order and formats
+  unchanged.
+- Spectral RT (phase 8B): `pbr_transmission.w` is the Abbe number (0
+  disables), `pbr_rt_samples.z` the band count (1..16, default 8 when Abbe is
+  set) and `.w` the absorption. `pbr_rt.wgsl` derives each band's Cauchy IOR
+  from the d-line `ior` and Abbe number over 380-780 nm, traces one refracted
+  ray per band, and combines the band radiances as a photopic-weighted average
+  (CIE 1931 y, from the Wyman multilobe Gaussian fit). Do not integrate the RGB
+  bands as if they were a spectrum through XYZ and normalize by the
+  equal-energy white point: that amplifies saturated colors (red by about
+  2.6x) and tints warm light pink, which clips into neon primaries. The
+  weighted average returns the input color exactly when every band sees the
+  same thing, and stays bounded otherwise. Spectral rays use at least four
+  bands because two or three undersample the matching functions. Only the
+  transmitted ray is spectral: direct lighting, shadows and the achromatic
+  surface reflection are unchanged. One band (or Abbe 0) takes the existing
+  non-spectral refraction branch, which a test pins against the plain path.
+  `set_pbr(abbe=..., absorption=..., spectral_samples=...)` writes these
+  fields; none of them enables PBR alone.

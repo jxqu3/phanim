@@ -17,9 +17,10 @@ use wgpu::{
 
 use crate::pipeline::{
     COLOR_FORMAT, FRAME_UNIFORM_SIZE, GI_DEPTH_FORMAT, GI_MASK_BIT, GI_TARGET_FORMAT,
-    PipelineState, build_depth_resolve_pipeline, build_postprocess_pipeline,
-    build_postprocess_pipeline_with, depth_stencil_state,
+    HDR_COLOR_FORMAT, PipelineState, build_depth_resolve_pipeline,
+    build_postprocess_pipeline_entry, build_postprocess_pipeline_with, depth_stencil_state,
 };
+use crate::renderer::{DrawBatch, record_batches};
 use crate::shader::{read_shader_file, validate_wgsl};
 use crate::targets::RenderTargets;
 
@@ -62,6 +63,9 @@ pub enum EffectDesc {
         spatial_sigma: f32,
         color_floor: f32,
     },
+    /// Internal final pass for HDR frames: tone map PBR pixels and copy the
+    /// rest unchanged into the RGBA8 output.
+    Display { exposure: f32 },
 }
 
 impl EffectDesc {
@@ -102,6 +106,7 @@ struct BloomSlot {
     resolution_scale: u32,
     width: u32,
     height: u32,
+    format: wgpu::TextureFormat,
     _bright_texture: Texture,
     bright_view: TextureView,
     _blur_texture: Texture,
@@ -152,6 +157,7 @@ struct RtDenoiseSlot {
     generation: u64,
     width: u32,
     height: u32,
+    format: wgpu::TextureFormat,
     _textures: Vec<Texture>,
     views: Vec<TextureView>,
 }
@@ -202,19 +208,22 @@ pub struct PostProcessCache {
     gi_pipeline_layout: PipelineLayout,
     gi_composite_pipeline_layout: PipelineLayout,
     sampler: Sampler,
-    bright_pipeline: RenderPipeline,
-    blur_pipeline: RenderPipeline,
-    composite_pipeline: RenderPipeline,
+    bright_pipelines: HashMap<wgpu::TextureFormat, RenderPipeline>,
+    blur_pipelines: HashMap<wgpu::TextureFormat, RenderPipeline>,
+    composite_pipelines: HashMap<wgpu::TextureFormat, RenderPipeline>,
     custom_template: String,
-    custom_pipelines: HashMap<String, RenderPipeline>,
+    custom_pipelines: HashMap<(String, wgpu::TextureFormat), RenderPipeline>,
     gi_accumulate_pipeline: RenderPipeline,
     gi_blur_pipeline: RenderPipeline,
     gi_composite_module: ShaderModule,
-    gi_composite_pipelines: HashMap<u32, RenderPipeline>,
+    gi_composite_pipelines: HashMap<(u32, wgpu::TextureFormat), RenderPipeline>,
     copy_module: ShaderModule,
-    copy_pipelines: HashMap<u32, RenderPipeline>,
+    copy_pipelines: HashMap<(u32, wgpu::TextureFormat), RenderPipeline>,
     rt_denoise_module: ShaderModule,
-    rt_denoise_pipelines: HashMap<u32, RenderPipeline>,
+    rt_denoise_pipelines: HashMap<(u32, wgpu::TextureFormat), RenderPipeline>,
+    display_module: ShaderModule,
+    /// (sample count, tone map vs passthrough).
+    display_pipelines: HashMap<(u32, bool), RenderPipeline>,
     depth_resolve_pipeline: RenderPipeline,
     depth_copy_pipeline: RenderPipeline,
     gi_frame_buffer: Buffer,
@@ -286,6 +295,7 @@ impl PostProcessCache {
             &gi_common,
         );
         let copy_source = read_shader_file("postprocess/copy.wgsl", shader_dir)?;
+        let display_source = read_shader_file("postprocess/display.wgsl", shader_dir)?;
         let depth_resolve_source = read_shader_file("postprocess/depth_resolve.wgsl", shader_dir)?;
         let depth_copy_source = read_shader_file("postprocess/depth_copy.wgsl", shader_dir)?;
         for source in [
@@ -297,6 +307,7 @@ impl PostProcessCache {
             &gi_composite_source,
             &rt_denoise_source,
             &copy_source,
+            &display_source,
             &depth_resolve_source,
             &depth_copy_source,
         ] {
@@ -551,15 +562,47 @@ impl PostProcessCache {
                 source: ShaderSource::Wgsl(source.into()),
             })
         };
-        let bright_pipeline =
-            build_postprocess_pipeline(device, &single_pipeline_layout, &module(&bright_source));
-        let blur_pipeline =
-            build_postprocess_pipeline(device, &single_pipeline_layout, &module(&blur_source));
-        let composite_pipeline = build_postprocess_pipeline(
-            device,
-            &composite_pipeline_layout,
-            &module(&composite_source),
-        );
+        let bright_module = module(&bright_source);
+        let blur_module = module(&blur_source);
+        let composite_module = module(&composite_source);
+        let mut bright_pipelines = HashMap::new();
+        let mut blur_pipelines = HashMap::new();
+        let mut composite_pipelines = HashMap::new();
+        for format in [COLOR_FORMAT, HDR_COLOR_FORMAT] {
+            bright_pipelines.insert(
+                format,
+                build_postprocess_pipeline_with(
+                    device,
+                    &single_pipeline_layout,
+                    &bright_module,
+                    format,
+                    1,
+                    None,
+                ),
+            );
+            blur_pipelines.insert(
+                format,
+                build_postprocess_pipeline_with(
+                    device,
+                    &single_pipeline_layout,
+                    &blur_module,
+                    format,
+                    1,
+                    None,
+                ),
+            );
+            composite_pipelines.insert(
+                format,
+                build_postprocess_pipeline_with(
+                    device,
+                    &composite_pipeline_layout,
+                    &composite_module,
+                    format,
+                    1,
+                    None,
+                ),
+            );
+        }
         let gi_accumulate_pipeline = build_postprocess_pipeline_with(
             device,
             &gi_pipeline_layout,
@@ -579,6 +622,7 @@ impl PostProcessCache {
         let gi_composite_module = module(&gi_composite_source);
         let rt_denoise_module = module(&rt_denoise_source);
         let copy_module = module(&copy_source);
+        let display_module = module(&display_source);
         let depth_resolve_pipeline = build_depth_resolve_pipeline(
             device,
             &depth_resolve_pipeline_layout,
@@ -605,9 +649,9 @@ impl PostProcessCache {
             gi_pipeline_layout,
             gi_composite_pipeline_layout,
             sampler,
-            bright_pipeline,
-            blur_pipeline,
-            composite_pipeline,
+            bright_pipelines,
+            blur_pipelines,
+            composite_pipelines,
             custom_template,
             custom_pipelines: HashMap::new(),
             gi_accumulate_pipeline,
@@ -616,6 +660,8 @@ impl PostProcessCache {
             gi_composite_pipelines: HashMap::new(),
             rt_denoise_module,
             rt_denoise_pipelines: HashMap::new(),
+            display_module,
+            display_pipelines: HashMap::new(),
             copy_module,
             copy_pipelines: HashMap::new(),
             depth_resolve_pipeline,
@@ -652,11 +698,15 @@ impl PostProcessCache {
         width: u32,
         height: u32,
         resolution_scale: u32,
+        format: wgpu::TextureFormat,
     ) {
         let scale = resolution_scale.max(1);
         let need = match self.bloom_slots.get(index).and_then(Option::as_ref) {
             Some(slot) => {
-                slot.resolution_scale != scale || slot.width != width || slot.height != height
+                slot.resolution_scale != scale
+                    || slot.width != width
+                    || slot.height != height
+                    || slot.format != format
             }
             None => true,
         };
@@ -675,7 +725,7 @@ impl PostProcessCache {
                     mip_level_count: 1,
                     sample_count: 1,
                     dimension: TextureDimension::D2,
-                    format: COLOR_FORMAT,
+                    format,
                     usage,
                     view_formats: &[],
                     texture_binding_view_dimension: None,
@@ -691,6 +741,7 @@ impl PostProcessCache {
                 resolution_scale: scale,
                 width,
                 height,
+                format,
                 _bright_texture: bright_texture,
                 bright_view,
                 _blur_texture: blur_texture,
@@ -746,9 +797,16 @@ impl PostProcessCache {
         }
     }
 
-    fn ensure_rt_denoise_slot(&mut self, device: &Device, index: usize, width: u32, height: u32) {
+    fn ensure_rt_denoise_slot(
+        &mut self,
+        device: &Device,
+        index: usize,
+        width: u32,
+        height: u32,
+        format: wgpu::TextureFormat,
+    ) {
         let need = match self.rt_denoise_slots.get(index).and_then(Option::as_ref) {
-            Some(slot) => slot.width != width || slot.height != height,
+            Some(slot) => slot.width != width || slot.height != height || slot.format != format,
             None => true,
         };
         if need {
@@ -765,7 +823,7 @@ impl PostProcessCache {
                     mip_level_count: 1,
                     sample_count: 1,
                     dimension: TextureDimension::D2,
-                    format: COLOR_FORMAT,
+                    format,
                     usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
                     texture_binding_view_dimension: None,
@@ -779,6 +837,7 @@ impl PostProcessCache {
                 generation: self.next_rt_denoise_generation,
                 width,
                 height,
+                format,
                 _textures: textures,
                 views,
             };
@@ -820,8 +879,14 @@ impl PostProcessCache {
         }
     }
 
-    fn copy_pipeline(&mut self, device: &Device, samples: u32) -> RenderPipeline {
-        if let Some(pipeline) = self.copy_pipelines.get(&samples) {
+    fn copy_pipeline(
+        &mut self,
+        device: &Device,
+        samples: u32,
+        format: wgpu::TextureFormat,
+    ) -> RenderPipeline {
+        let key = (samples, format);
+        if let Some(pipeline) = self.copy_pipelines.get(&key) {
             return pipeline.clone();
         }
         let module = self.copy_module.clone();
@@ -829,16 +894,22 @@ impl PostProcessCache {
             device,
             &self.single_pipeline_layout,
             &module,
-            COLOR_FORMAT,
+            format,
             samples,
             None,
         );
-        self.copy_pipelines.insert(samples, pipeline.clone());
+        self.copy_pipelines.insert(key, pipeline.clone());
         pipeline
     }
 
-    fn masked_composite_pipeline(&mut self, device: &Device, samples: u32) -> RenderPipeline {
-        if let Some(pipeline) = self.gi_composite_pipelines.get(&samples) {
+    fn masked_composite_pipeline(
+        &mut self,
+        device: &Device,
+        samples: u32,
+        format: wgpu::TextureFormat,
+    ) -> RenderPipeline {
+        let key = (samples, format);
+        if let Some(pipeline) = self.gi_composite_pipelines.get(&key) {
             return pipeline.clone();
         }
         let module = self.gi_composite_module.clone();
@@ -846,17 +917,22 @@ impl PostProcessCache {
             device,
             &self.gi_composite_pipeline_layout,
             &module,
-            COLOR_FORMAT,
+            format,
             samples,
             Some(depth_stencil_state(PipelineState::GI_COMPOSITE)),
         );
-        self.gi_composite_pipelines
-            .insert(samples, pipeline.clone());
+        self.gi_composite_pipelines.insert(key, pipeline.clone());
         pipeline
     }
 
-    fn rt_denoise_pipeline(&mut self, device: &Device, samples: u32) -> RenderPipeline {
-        if let Some(pipeline) = self.rt_denoise_pipelines.get(&samples) {
+    fn rt_denoise_pipeline(
+        &mut self,
+        device: &Device,
+        samples: u32,
+        format: wgpu::TextureFormat,
+    ) -> RenderPipeline {
+        let key = (samples, format);
+        if let Some(pipeline) = self.rt_denoise_pipelines.get(&key) {
             return pipeline.clone();
         }
         let module = self.rt_denoise_module.clone();
@@ -864,11 +940,44 @@ impl PostProcessCache {
             device,
             &self.gi_pipeline_layout,
             &module,
-            COLOR_FORMAT,
+            format,
             samples,
             Some(depth_stencil_state(PipelineState::GI_COMPOSITE)),
         );
-        self.rt_denoise_pipelines.insert(samples, pipeline.clone());
+        self.rt_denoise_pipelines.insert(key, pipeline.clone());
+        pipeline
+    }
+
+    fn display_pipeline(
+        &mut self,
+        device: &Device,
+        samples: u32,
+        tone_map: bool,
+    ) -> RenderPipeline {
+        let key = (samples, tone_map);
+        if let Some(pipeline) = self.display_pipelines.get(&key) {
+            return pipeline.clone();
+        }
+        let module = self.display_module.clone();
+        let state = if tone_map {
+            PipelineState::GI_COMPOSITE
+        } else {
+            PipelineState::DISPLAY_LEGACY
+        };
+        let pipeline = build_postprocess_pipeline_entry(
+            device,
+            &self.single_pipeline_layout,
+            &module,
+            if tone_map {
+                "fs_tone"
+            } else {
+                "fs_passthrough"
+            },
+            COLOR_FORMAT,
+            samples,
+            Some(depth_stencil_state(state)),
+        );
+        self.display_pipelines.insert(key, pipeline.clone());
         pipeline
     }
 
@@ -877,12 +986,14 @@ impl PostProcessCache {
         device: &Device,
         wgsl_code: &str,
         helpers: &str,
+        format: wgpu::TextureFormat,
     ) -> Result<RenderPipeline, String> {
         let source = self
             .custom_template
             .replace("///// INSERT POSTPROCESS FUNCTIONS HERE /////", helpers)
             .replace("///// INSERT POSTPROCESS COLOR HERE /////", wgsl_code);
-        if let Some(pipeline) = self.custom_pipelines.get(&source) {
+        let key = (source.clone(), format);
+        if let Some(pipeline) = self.custom_pipelines.get(&key) {
             return Ok(pipeline.clone());
         }
         validate_wgsl(&source)?;
@@ -890,16 +1001,22 @@ impl PostProcessCache {
             label: Some("phanim postprocess shader"),
             source: ShaderSource::Wgsl(source.clone().into()),
         });
-        let pipeline = build_postprocess_pipeline(device, &self.single_pipeline_layout, &module);
-        self.custom_pipelines
-            .insert(source.clone(), pipeline.clone());
+        let pipeline = build_postprocess_pipeline_with(
+            device,
+            &self.single_pipeline_layout,
+            &module,
+            format,
+            1,
+            None,
+        );
+        self.custom_pipelines.insert(key, pipeline.clone());
         Ok(pipeline)
     }
 
     /// Record the post-processing chain into `encoder`. If the chain is empty,
     /// nothing is recorded and the output remains the scene color texture.
     #[allow(clippy::too_many_arguments)]
-    pub fn record(
+    pub(crate) fn record(
         &mut self,
         device: &Device,
         queue: &Queue,
@@ -907,6 +1024,8 @@ impl PostProcessCache {
         targets: &RenderTargets,
         effects: &[EffectDesc],
         frame_uniforms: &[u8],
+        overlay_batches: &[DrawBatch],
+        frame_bind_group: &BindGroup,
     ) -> Result<(), String> {
         if effects.is_empty() {
             return Ok(());
@@ -914,6 +1033,7 @@ impl PostProcessCache {
         let width = targets.width;
         let height = targets.height;
         let effect_count = effects.len();
+        let format = targets.format;
         // GI and RT denoise both read depth and the frame uniforms, so both
         // need the MSAA depth resolve before the effect chain runs.
         let has_depth_reader = effects.iter().any(EffectDesc::is_depth_reader);
@@ -1006,14 +1126,16 @@ impl PostProcessCache {
                 EffectDesc::Bloom {
                     resolution_scale, ..
                 } => {
-                    self.ensure_bloom_slot(device, index, width, height, *resolution_scale);
+                    self.ensure_bloom_slot(device, index, width, height, *resolution_scale, format);
                 }
                 EffectDesc::Gi {
                     half_resolution, ..
                 } => {
                     self.ensure_gi_slot(device, index, width, height, *half_resolution);
                 }
-                EffectDesc::Shader { .. } | EffectDesc::RtDenoise { .. } => {}
+                EffectDesc::Shader { .. }
+                | EffectDesc::RtDenoise { .. }
+                | EffectDesc::Display { .. } => {}
             }
             self.ensure_params(device, index);
         }
@@ -1166,9 +1288,21 @@ impl PostProcessCache {
                             pass.set_bind_group(0, bg, &[]);
                             pass.draw(0..3, 0..1);
                         };
-                    clear_pass(&bright_view, &self.bright_pipeline, &bloom_bgs.bright);
-                    clear_pass(&blur_view, &self.blur_pipeline, &bloom_bgs.blur);
-                    clear_pass(&output_view, &self.composite_pipeline, &bloom_bgs.composite);
+                    let bright_pipeline = self
+                        .bright_pipelines
+                        .get(&format)
+                        .ok_or("bloom bright pipeline missing")?;
+                    let blur_pipeline = self
+                        .blur_pipelines
+                        .get(&format)
+                        .ok_or("bloom blur pipeline missing")?;
+                    let composite_pipeline = self
+                        .composite_pipelines
+                        .get(&format)
+                        .ok_or("bloom composite pipeline missing")?;
+                    clear_pass(&bright_view, bright_pipeline, &bloom_bgs.bright);
+                    clear_pass(&blur_view, blur_pipeline, &bloom_bgs.blur);
+                    clear_pass(&output_view, composite_pipeline, &bloom_bgs.composite);
                 }
                 EffectDesc::Gi {
                     kind,
@@ -1225,7 +1359,8 @@ impl PostProcessCache {
                     helper_functions,
                     params,
                 } => {
-                    let pipeline = self.custom_pipeline(device, wgsl_code, helper_functions)?;
+                    let pipeline =
+                        self.custom_pipeline(device, wgsl_code, helper_functions, format)?;
                     let resources = &self.pass_resources[index];
                     queue.write_buffer(&resources.params_buffer, 0, bytemuck::cast_slice(params));
                     let cache = &mut self.pass_bind_groups[index];
@@ -1276,6 +1411,96 @@ impl PostProcessCache {
                     pass.set_bind_group(0, bind_group, &[]);
                     pass.draw(0..3, 0..1);
                 }
+                EffectDesc::Display { exposure } => {
+                    let tone_pipeline = self.display_pipeline(device, targets.samples, true);
+                    let legacy_pipeline = self.display_pipeline(device, targets.samples, false);
+                    let resources = &self.pass_resources[index];
+                    queue.write_buffer(
+                        &resources.params_buffer,
+                        0,
+                        bytemuck::cast_slice(&[*exposure, 0.0, 0.0, 0.0]),
+                    );
+                    let cache = &mut self.pass_bind_groups[index];
+                    if cache.shader.is_none() || cache.shader_generation != targets.generation {
+                        let bind_group = device.create_bind_group(&BindGroupDescriptor {
+                            label: Some("phanim display bg"),
+                            layout: &self.single_layout,
+                            entries: &[
+                                BindGroupEntry {
+                                    binding: 0,
+                                    resource: BindingResource::TextureView(&source_view),
+                                },
+                                BindGroupEntry {
+                                    binding: 1,
+                                    resource: BindingResource::Sampler(&self.sampler),
+                                },
+                                BindGroupEntry {
+                                    binding: 2,
+                                    resource: BindingResource::Buffer(BufferBinding {
+                                        buffer: &resources.params_buffer,
+                                        offset: 0,
+                                        size: None,
+                                    }),
+                                },
+                            ],
+                        });
+                        cache.shader = Some(bind_group);
+                        cache.shader_generation = targets.generation;
+                    }
+                    let bind_group = cache.shader.as_ref().unwrap();
+                    let (color_view, resolve_target) = if targets.samples > 1 {
+                        (
+                            targets
+                                .display_msaa_view
+                                .as_ref()
+                                .ok_or("display MSAA target missing")?,
+                            Some(&targets.output_view),
+                        )
+                    } else {
+                        (&targets.output_view, None)
+                    };
+                    let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                        label: Some("phanim display"),
+                        color_attachments: &[Some(RenderPassColorAttachment {
+                            view: color_view,
+                            depth_slice: None,
+                            resolve_target,
+                            ops: Operations {
+                                load: LoadOp::Clear(Color::TRANSPARENT),
+                                store: StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+                            view: &targets.depth_view,
+                            depth_ops: Some(Operations {
+                                load: LoadOp::Load,
+                                store: StoreOp::Store,
+                            }),
+                            stencil_ops: Some(Operations {
+                                load: LoadOp::Load,
+                                store: StoreOp::Store,
+                            }),
+                        }),
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    pass.set_stencil_reference(GI_MASK_BIT);
+                    pass.set_bind_group(0, bind_group, &[]);
+                    // Non-PBR pixels are already display-referred.
+                    pass.set_pipeline(&legacy_pipeline);
+                    pass.draw(0..3, 0..1);
+                    pass.set_pipeline(&tone_pipeline);
+                    pass.draw(0..3, 0..1);
+                    // Fixed-in-frame overlays are composited after tone
+                    // mapping, in display space, instead of blending against
+                    // linear radiance in the HDR scene pass. Their material
+                    // pipelines expect the frame bind group at group 0.
+                    if !overlay_batches.is_empty() {
+                        pass.set_bind_group(0, frame_bind_group, &[]);
+                        record_batches(&mut pass, overlay_batches, None);
+                    }
+                }
             }
         }
         Ok(())
@@ -1319,8 +1544,8 @@ impl PostProcessCache {
             0,
             bytemuck::cast_slice(&[0.0f32; 4]),
         );
-        let pipeline = self.rt_denoise_pipeline(device, targets.samples);
-        let copy_pipeline = self.copy_pipeline(device, targets.samples);
+        let pipeline = self.rt_denoise_pipeline(device, targets.samples, targets.format);
+        let copy_pipeline = self.copy_pipeline(device, targets.samples, targets.format);
         let depth_view = self
             .gi_depth
             .as_ref()
@@ -1328,7 +1553,13 @@ impl PostProcessCache {
             .view
             .clone();
         let (slot_generation, slot_views) = if passes > 1 {
-            self.ensure_rt_denoise_slot(device, index, targets.width, targets.height);
+            self.ensure_rt_denoise_slot(
+                device,
+                index,
+                targets.width,
+                targets.height,
+                targets.format,
+            );
             let slot = self.rt_denoise_slots[index]
                 .as_ref()
                 .ok_or("rt denoise slot missing")?;
@@ -1545,8 +1776,9 @@ impl PostProcessCache {
             0,
             bytemuck::cast_slice(&params),
         );
-        let copy_pipeline = self.copy_pipeline(device, targets.samples);
-        let composite_pipeline = self.masked_composite_pipeline(device, targets.samples);
+        let copy_pipeline = self.copy_pipeline(device, targets.samples, targets.format);
+        let composite_pipeline =
+            self.masked_composite_pipeline(device, targets.samples, targets.format);
         let (slot_generation, slot_views) = {
             let slot = self
                 .gi_slots
@@ -1821,6 +2053,7 @@ mod tests {
             "postprocess/ssgi_blur.wgsl",
             "postprocess/ssgi_composite.wgsl",
             "postprocess/rt_denoise.wgsl",
+            "postprocess/display.wgsl",
             "postprocess/copy.wgsl",
             "postprocess/depth_resolve.wgsl",
             "postprocess/depth_copy.wgsl",

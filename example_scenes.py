@@ -1478,6 +1478,7 @@ class PBRGallery(ThreeDScene):
             direction=np.array([5.0, -12.0, 5.0]),
             animate=False,
         )
+        self.camera.enable_hdr(exposure=1.0)
 
         self.add_post_processing_effect(RTDenoise(
             passes=3,          # 1-4
@@ -1489,7 +1490,7 @@ class PBRGallery(ThreeDScene):
             enabled=True,      # False gives raw ray-traced output
         ))
 
-        helmet = GLTFModel("tests/assets/DamagedHelmet.glb").shift(UP*4)
+        helmet = GLTFModel("tests/assets/DamagedHelmet.glb").shift(UP*5)
         animated_sphere = Sphere(radius=0.7, resolution=(48, 24)).shift(DOWN*4)
         animated_sphere.set_pbr_material(PBRMaterial(
             metallic=1,
@@ -1504,6 +1505,7 @@ class PBRGallery(ThreeDScene):
             self._make_back_wall(),
             self._make_side_wall(),
             *self._make_material_spheres(),
+            self._make_prism(),
             helmet,
             animated_sphere,
             ray_tracing_settings=RayTracingSettings(
@@ -1565,6 +1567,27 @@ class PBRGallery(ThreeDScene):
         wall.rotate(PI / 2, axis=UP)
         wall.set_shading(0.20, 0.08, 0.30)
         return wall.move_to([-9, 0, 4])
+
+    def _make_prism(self) -> TriangularPrism:
+        """A dispersive glass prism, standing on the floor behind the spheres."""
+        prism = TriangularPrism(
+            width=1.6,
+            height=2.2,
+            depth=1.5,
+            color="#e8f4ff",
+        )
+        prism.move_to([0.4, 2.4, -0.9])
+        prism.set_pbr_material(PBRMaterial(
+            metallic=0.0,
+            roughness=0.03,
+            specular=0.5,
+            transmission=1.0,
+            ior=1.5,
+            base_color="#e8f4ff",
+        ))
+        # Abbe number drives the per-band IOR, so the prism splits light.
+        prism.set_pbr(abbe=28, spectral_samples=8, absorption=0.03)
+        return prism
 
     def _make_material_spheres(self) -> list[Sphere]:
         spheres = []

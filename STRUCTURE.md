@@ -234,7 +234,7 @@ with the Python-side bind groups.
 | `shaders/inserts/quad_corners.wgsl` | Shared quad corner coordinates. |
 | `shaders/inserts/read_data.wgsl` | Helpers for reading packed object data. |
 | `shaders/inserts/surface_mesh.wgsl` | Shared surface mesh logic. |
-| `shaders/postprocess/*.wgsl` | Full-screen post-process shaders: bloom bright/blur/composite, custom shader template, SSGI/SSAO trace and bilateral blur with shared depth helpers (`gi_common.wgsl`), GI stencil composite, copy and MSAA depth resolve. |
+| `shaders/postprocess/*.wgsl` | Full-screen post-process shaders: bloom bright/blur/composite, custom shader template, SSGI/SSAO trace and bilateral blur with shared depth helpers (`gi_common.wgsl`), GI stencil composite, RT denoise, the HDR display pass (`display.wgsl`), copy and MSAA depth resolve. |
 
 #### `phanimlib/utils/`: reusable infrastructure
 

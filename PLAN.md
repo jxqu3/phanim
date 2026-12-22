@@ -1,6 +1,6 @@
 # Plan: PBR materials, optional ray tracing, glTF import and spectral optics
 
-Status: **approved. Phases 0-7 complete (2026-12-22).**
+Status: **approved. Phases 0-7 complete; 8A-8B complete (2026-12-22).**
 The previous contents of `PLAN.md` were removed on request; this document
 replaces them.
 
@@ -935,6 +935,109 @@ illustrative layer. They are not presented as ray-tracing output.
 
 **Gate:** a prism rainbow and a grating demo look right and are documented as
 approximations; no claim of true diffraction.
+
+#### Detailed implementation plan (proposed 2026-12-22)
+
+**Readiness.** Phases 0-7 are complete, so nothing blocks phase 8. Phase 8 is
+opt-in; the LDR path must stay bit-identical. The seven pre-existing golden
+mismatches are unrelated and remain the baseline.
+
+**Current state (verified).** `COLOR_FORMAT` is `Rgba8Unorm`
+(`crates/phanim-render/src/pipeline.rs`). `RenderTargets` creates every scene
+and post-processing texture from it (`targets.rs`). PBR tone maps and gamma
+encodes in `pbr_finish` (`phanimlib/shaders/inserts/pbr.wgsl`). `readback.rs`
+and `ReadbackRing` assume 4 bytes per pixel, and the window presenter's frame
+texture is `Rgba8Unorm` (`presenter.rs`). There is no HDR/exposure setting.
+
+**8A steps (first gate, do only this until it passes):**
+
+1. Add an opt-in camera API: `Camera.enable_hdr(exposure=1.0)` /
+   `disable_hdr()`, stored on `Camera` and passed with each draw call to
+   `RustEngineRenderer` (a new `hdr`/`exposure` argument through
+   `phanim-python`). Default off.
+2. Add `HDR_COLOR_FORMAT = Rgba16Float`; `RenderTargets::new` takes the scene
+   format. In HDR mode the scene, MSAA and post textures are `Rgba16Float`;
+   the final output texture stays `Rgba8Unorm` so readback, video, present and
+   goldens keep their 4-byte contract. Depth/stencil is unchanged.
+3. PBR: add an HDR shader variant selected by a code replacement (the material
+   key includes it). `pbr_finish` adds emission and returns linear radiance
+   with no ACES/gamma in HDR; the LDR variant stays byte-identical.
+4. Add a final display pass (`EffectDesc::Display` or a dedicated pass after
+   user effects) from the HDR scene/post output into the RGBA8 output. It
+   applies exposure, ACES and gamma. Recommended: use the PBR stencil bit so
+   PBR pixels are tone mapped from linear while legacy 2D/text pixels pass
+   through unchanged; decide this before coding.
+5. Bloom and GI run before the display pass on HDR values. Bloom's threshold
+   then means linear radiance; document the change and keep LDR thresholds
+   identical. All effect intermediate textures use the HDR format in HDR mode.
+6. Tests: LDR goldens byte-identical; a new HDR golden with an emissive/mirror
+   scene; Rust unit tests for format selection and the display-pass math;
+   Python tests for the camera toggle, material-variant cache key and timeline
+   snapshot of the setting. Run the full suite, `cargo test`, clippy and fmt.
+
+**Status (2026-12-22): 8A complete.** `Camera.enable_hdr(exposure=...)`,
+`disable_hdr()` and `set_hdr_exposure(...)` are in. Scene/post targets use
+`Rgba16Float` in HDR (`RenderTargets.format`); output, readback, video and
+present stay `Rgba8Unorm`. HDR PBR materials return linear radiance through the
+`pbr_finish` marker, and the internal `EffectDesc::Display` pass tone maps only
+PBR pixels (stencil mask) with exposure, ACES and gamma while copying legacy
+pixels through. Fixed-in-frame vector overlays (text, HUD shapes) are split out
+of the HDR scene pass and drawn in the display pass after tone mapping, so they
+keep their exact display colors instead of blending against linear radiance.
+MSAA HDR frames resolve through an RGBA8 display target. LDR goldens are
+unchanged; `HDRGolden` is recorded, and `HDRRenderTests` covers the toggle,
+exposure, legacy passthrough, fixed overlays, MSAA and HDR+RT.
+
+**8B steps (after 8A):**
+
+1. Add a spectral RT material variant with N bands (default 8, uniform), a
+   CIE 1931 LUT (small 1D/2D texture or storage buffer in group 3), and a
+   per-band accumulation to linear RGB.
+2. Refraction traces one refracted ray per band with Cauchy IOR
+   (`A + B/λ²`) or an Abbe number; add wavelength absorption. Reuse the
+   existing two-transmissive-hit approximation and document it.
+3. Reflection/refraction weights use per-band Fresnel; the primary surface
+   still shades once. Keep the deterministic sample sequence.
+4. Python API: `set_pbr(dispersion=..., abbe=..., absorption=...)` plus a
+   `DispersionMaterial`. Tests: band count, IOR curve, determinism, HDR
+   accumulation, non-spectral path unchanged.
+
+**Status (2026-12-22): 8B complete.** Spectral refraction is driven by
+`set_pbr(abbe=..., absorption=..., spectral_samples=...)`: `pbr_transmission.w`
+holds the Abbe number, `pbr_rt_samples.z` the band count and `.w` the
+absorption. `pbr_rt.wgsl` samples 380-780 nm, derives a Cauchy IOR per band
+from the d-line index and Abbe number, weights each band by the CIE 1931
+photopic response (Wyman multilobe fit) and averages the band radiances in RGB
+(spectral rays use at least four bands). Averaging keeps a constant spectrum
+equal to the input color; an XYZ integration normalized by the equal-energy
+white point amplified saturated colors and clipped them into neon primaries.
+Only the transmitted ray is spectral; one band or Abbe 0 takes the unchanged
+achromatic branch. Tests cover the uniform validation/clamping, dispersion
+changing the glass image deterministically, and the one-band equivalence. The
+CIE fit replaces the planned LUT texture to avoid a new binding; it is an
+analytic approximation.
+
+**8C steps:**
+
+1. `DispersionMaterial(ior, abbe, absorption)` and
+   `ThinFilmMaterial(thickness, ior)` as PBR material value objects.
+2. `GratingMaterial(spacing, orders, efficiency)` spawning RT rays into
+   grating orders (`mλ = d(sin θi − sin θm)`).
+3. Shader hooks, USAGE examples, showcase scene, GPU tests with generous
+   tolerances.
+
+**8D steps (separate layer, not RT):**
+
+1. A small 2D analytic/interference layer (double slit, Airy) composited and
+   clearly labeled as illustrative.
+2. No claims of wave-optics simulation from the RT path.
+
+**Decisions (confirmed 2026-12-22):**
+
+1. HDR is camera-level opt-in, matching `enable_shadows`.
+2. The display pass tone maps PBR pixels only, using the stencil mask; 2D and
+   text pass through.
+3. Work stops at the 8A gate before 8B.
 
 ---
 

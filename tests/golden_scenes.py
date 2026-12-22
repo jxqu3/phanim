@@ -50,6 +50,15 @@ GOLDEN_SCENES = (
     {"name": "FieldLinesGolden", "requires": ()},
     {"name": "ImplicitSurfaceGolden", "requires": ()},
     {"name": "PBRMaterialGolden", "requires": ()},
+    {
+        "name": "HDRGolden",
+        "requires": (),
+        "tolerances": {
+            "mean_tolerance": 6 / 255.0,
+            "max_tolerance": 40 / 255.0,
+            "bad_fraction": 0.03,
+        },
+    },
     {"name": "ShadowGolden", "requires": ()},
     {"name": "SSGIGolden", "requires": ()},
     {
@@ -219,6 +228,28 @@ class PBRMaterialGolden(ThreeDScene):
         metal.set_pbr(metallic=1.0, roughness=0.2)
         self.add(Group(rough, metal).arrange(RIGHT, buff=1.2))
         self.frame.reorient(15, 70)
+
+
+class HDRGolden(ThreeDScene):
+    def construct(self):
+        self.camera.enable_hdr(exposure=1.6)
+        self.add_bloom(threshold=0.55, intensity=1.1, radius=4)
+        self.camera.set_lighting(
+            ambient_intensity=0.18,
+            key=Light([-4, -3, 7], color=WHITE, intensity=1.2),
+            fill=Light([5, -2, 3], color=BLUE_A, intensity=0.35),
+            rim=Light([0, 4, 5], color=RED_A, intensity=0.4),
+        )
+        floor = Square3D(side_length=6, resolution=(4, 4), color="#8a8a8a")
+        floor.set_pbr(metallic=0.0, roughness=0.6)
+        mirror = Sphere(radius=0.8, resolution=(24, 16), color="#ffffff")
+        mirror.move_to([-1.1, 0, 0.9])
+        mirror.set_pbr(metallic=1.0, roughness=0.08)
+        lamp = Sphere(radius=0.35, resolution=(16, 12), color=ORANGE)
+        lamp.move_to([1.2, 0.2, 1.0])
+        lamp.set_pbr(emission=ORANGE, emission_strength=5.0, roughness=0.4)
+        self.add(floor, mirror, lamp)
+        self.frame.reorient(18, 65)
 
 
 class ShadowGolden(ThreeDScene):

@@ -61,6 +61,9 @@ pub struct MaterialDesc {
     /// Whether this material uses the ray-query shader variant and binds the
     /// TLAS at bind group 3.
     pub ray_tracing: bool,
+    /// Whether this material renders into the HDR target and leaves PBR
+    /// radiance unclamped for the final display pass.
+    pub hdr: bool,
 }
 
 impl MaterialDesc {
@@ -167,6 +170,14 @@ impl Material {
                         .to_string(),
                 ));
                 directives = rt_directives.clone();
+            }
+            if desc.hdr {
+                // Keep PBR radiance linear and unclamped; the final display
+                // pass tone maps only the PBR pixels.
+                replacements.push((
+                    "///// INSERT PBR FINISH OVERRIDE /////".to_string(),
+                    "return vec4f(color, alpha);".to_string(),
+                ));
             }
             let source = build_shader_source_with_directives(
                 &spec.filename,
@@ -371,6 +382,7 @@ mod tests {
             modules: Vec::new(),
             gi_mask: false,
             ray_tracing: false,
+            hdr: false,
         }
     }
 
@@ -475,6 +487,7 @@ pub struct PipelineKey {
     pub source: String,
     pub state: PipelineState,
     pub samples: u32,
+    pub format: wgpu::TextureFormat,
 }
 
 pub struct ShaderCaches {
@@ -521,6 +534,7 @@ impl ShaderCaches {
         Ok(module)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn pipeline(
         &mut self,
         device: &Device,
@@ -528,6 +542,7 @@ impl ShaderCaches {
         module_name: &str,
         state: PipelineState,
         samples: u32,
+        format: wgpu::TextureFormat,
     ) -> Result<RenderPipeline, String> {
         let source = material.module_source(module_name)?;
         let key = PipelineKey {
@@ -535,6 +550,7 @@ impl ShaderCaches {
             source: source.to_string(),
             state,
             samples,
+            format,
         };
         if let Some(pipeline) = self.pipelines.get(&key) {
             return Ok(pipeline.clone());
@@ -543,7 +559,14 @@ impl ShaderCaches {
         let pipeline = if let Some(pipeline) = self.previous_pipelines.remove(&key) {
             pipeline
         } else {
-            build_pipeline(device, &material.pipeline_layout, &module, state, samples)
+            build_pipeline(
+                device,
+                &material.pipeline_layout,
+                &module,
+                state,
+                samples,
+                format,
+            )
         };
         self.pipelines.insert(key, pipeline.clone());
         Ok(pipeline)

@@ -17,12 +17,19 @@ pub struct RenderTargets {
     pub height: u32,
     pub samples: u32,
     pub effect_count: usize,
+    /// Scene and post-processing format: `COLOR_FORMAT` in LDR mode and
+    /// `HDR_COLOR_FORMAT` when the camera asks for HDR.
+    pub format: TextureFormat,
     pub color_texture: Texture,
     pub color_view: TextureView,
     pub resolve_view: Option<TextureView>,
     pub output_texture: Texture,
     pub output_view: TextureView,
     pub multisample_texture: Option<Texture>,
+    /// Multisampled RGBA8 target for the final display pass when the scene is
+    /// HDR and multisampled; the display pass resolves it into the output.
+    pub display_msaa_texture: Option<Texture>,
+    pub display_msaa_view: Option<TextureView>,
     pub post_textures: Vec<Texture>,
     pub post_views: Vec<TextureView>,
     pub depth_texture: Texture,
@@ -31,7 +38,13 @@ pub struct RenderTargets {
     pub depth_sample_view: TextureView,
 }
 
-fn make_target_texture(device: &Device, width: u32, height: u32, samples: u32) -> Texture {
+fn make_target_texture(
+    device: &Device,
+    width: u32,
+    height: u32,
+    samples: u32,
+    format: TextureFormat,
+) -> Texture {
     device.create_texture(&TextureDescriptor {
         label: Some("phanim target"),
         size: Extent3d {
@@ -42,7 +55,7 @@ fn make_target_texture(device: &Device, width: u32, height: u32, samples: u32) -
         mip_level_count: 1,
         sample_count: samples,
         dimension: TextureDimension::D2,
-        format: COLOR_FORMAT,
+        format,
         usage: TextureUsages::RENDER_ATTACHMENT
             | TextureUsages::COPY_SRC
             | TextureUsages::TEXTURE_BINDING,
@@ -58,7 +71,7 @@ fn view(device: &Device, texture: &Texture) -> TextureView {
 
 impl RenderTargets {
     pub fn empty(device: &Device) -> Self {
-        Self::new(device, 1, 1, 1, 0)
+        Self::new(device, 1, 1, 1, 0, COLOR_FORMAT)
     }
 
     pub fn new(
@@ -67,13 +80,14 @@ impl RenderTargets {
         height: u32,
         samples: u32,
         effect_count: usize,
+        format: TextureFormat,
     ) -> Self {
         let width = width.max(1);
         let height = height.max(1);
         let samples = samples.max(1);
-        let color_texture = make_target_texture(device, width, height, 1);
+        let color_texture = make_target_texture(device, width, height, 1, format);
         let (multisample_texture, color_view, resolve_view) = if samples > 1 {
-            let msaa = make_target_texture(device, width, height, samples);
+            let msaa = make_target_texture(device, width, height, samples, format);
             let msaa_view = view(device, &msaa);
             let resolve = view(device, &color_texture);
             (Some(msaa), msaa_view, Some(resolve))
@@ -81,17 +95,28 @@ impl RenderTargets {
             let single = view(device, &color_texture);
             (None, single, None)
         };
-        let (output_texture, output_view) = if effect_count > 0 {
-            let texture = make_target_texture(device, width, height, 1);
+        // Readback, video and the window all take RGBA8. HDR frames end with a
+        // display pass into that output; the LDR path keeps sharing the scene
+        // texture when there are no effects.
+        let needs_output = effect_count > 0 || format != COLOR_FORMAT;
+        let (output_texture, output_view) = if needs_output {
+            let texture = make_target_texture(device, width, height, 1, COLOR_FORMAT);
             let view = view(device, &texture);
             (texture, view)
         } else {
             (color_texture.clone(), view(device, &color_texture))
         };
+        let (display_msaa_texture, display_msaa_view) = if samples > 1 && format != COLOR_FORMAT {
+            let texture = make_target_texture(device, width, height, samples, COLOR_FORMAT);
+            let view = view(device, &texture);
+            (Some(texture), Some(view))
+        } else {
+            (None, None)
+        };
         let mut post_textures = Vec::new();
         let mut post_views = Vec::new();
         for _ in 0..effect_count.saturating_sub(1) {
-            let texture = make_target_texture(device, width, height, 1);
+            let texture = make_target_texture(device, width, height, 1, format);
             let view = view(device, &texture);
             post_textures.push(texture);
             post_views.push(view);
@@ -122,12 +147,15 @@ impl RenderTargets {
             height,
             samples,
             effect_count,
+            format,
             color_texture,
             color_view,
             resolve_view,
             output_texture,
             output_view,
             multisample_texture,
+            display_msaa_texture,
+            display_msaa_view,
             post_textures,
             post_views,
             depth_texture,

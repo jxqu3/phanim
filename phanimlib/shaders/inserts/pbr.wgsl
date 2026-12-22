@@ -272,9 +272,12 @@ fn pbr_aces_tonemap(color_in: vec3f) -> vec3f {
     return clamp(mapped, vec3f(0.0), vec3f(1.0));
 }
 
-/* Add emission, then tone map and gamma encode into the 8-bit unorm target. */
+/* Add emission, then tone map and gamma encode into the 8-bit unorm target.
+The HDR material variant replaces the marker with an early return of the
+linear radiance, so the final display pass can tone map only PBR pixels. */
 fn pbr_finish(color_in: vec3f, emission: vec4f, alpha: f32) -> vec4f {
     var color = color_in + emission.rgb * max(emission.a, 0.0);
+    ///// INSERT PBR FINISH OVERRIDE /////
     color = pbr_aces_tonemap(color);
     color = pow(max(color, vec3f(0.0)), vec3f(1.0 / 2.2));
     return vec4f(clamp(color, vec3f(0.0), vec3f(1.0)), alpha);

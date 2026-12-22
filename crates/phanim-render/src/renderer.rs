@@ -21,8 +21,7 @@ use crate::acceleration::{
 };
 use crate::material::{DrawingKind, Material, MaterialDesc, ShaderCaches, make_ray_tracing_layout};
 use crate::pipeline::{
-    COLOR_FORMAT, DEPTH_STENCIL_FORMAT, FRAME_UNIFORM_SIZE, GI_MASK_BIT, PipelineState,
-    SHADOW_DEPTH_FORMAT,
+    DEPTH_STENCIL_FORMAT, FRAME_UNIFORM_SIZE, GI_MASK_BIT, PipelineState, SHADOW_DEPTH_FORMAT,
 };
 use crate::postprocess::{EffectDesc, PostProcessCache};
 use crate::readback::{ReadbackRing, ReadbackScratch, read_output_rgba};
@@ -95,6 +94,10 @@ pub struct FrameInput<'a> {
     /// Hash of the light matrix and shadow settings, from the camera. The
     /// shadow map is skipped while this and the shadow draws are unchanged.
     pub shadow_key: u64,
+    /// Whether the scene and post targets are HDR and end in a display pass.
+    pub hdr: bool,
+    /// Exposure applied by the display pass before tone mapping.
+    pub exposure: f32,
 }
 
 struct DrawState {
@@ -182,7 +185,7 @@ impl BundlingState {
     }
 }
 
-struct DrawBatch {
+pub(crate) struct DrawBatch {
     uniform_bg: BindGroup,
     uniform_offset: DynamicOffset,
     resource_bg: BindGroup,
@@ -227,7 +230,7 @@ fn create_shadow_target(device: &wgpu::Device, size: u32) -> (Texture, TextureVi
     (texture, view)
 }
 
-trait Recorder {
+pub(crate) trait Recorder {
     fn set_pipeline(&mut self, pipeline: &RenderPipeline);
     fn set_bind_group(&mut self, index: u32, bind_group: &BindGroup, offsets: &[DynamicOffset]);
     fn set_index_buffer(&mut self, buffer: &Buffer, format: IndexFormat);
@@ -500,7 +503,7 @@ impl Renderer {
             }],
         });
         let ray_tracing_layout = ray_tracing_supported.then(|| make_ray_tracing_layout(&device));
-        let targets = RenderTargets::new(&device, 1, 1, 1, 0);
+        let targets = RenderTargets::new(&device, 1, 1, 1, 0, crate::pipeline::COLOR_FORMAT);
         let post = PostProcessCache::new(&device, &shader_dir)?;
         Ok(Self {
             _instance: None,
@@ -705,10 +708,9 @@ impl Renderer {
             .iter()
             .find(|effect| matches!(effect, EffectDesc::RtDenoise { .. }))
             .cloned();
-        let normalized_effects;
-        let effects: &[EffectDesc] = if ray_tracing_active {
+        let mut effects: Vec<EffectDesc> = if ray_tracing_active {
             let selected = explicit_denoise.unwrap_or_else(EffectDesc::default_rt_denoise);
-            let mut combined = Vec::with_capacity(frame.effects.len() + 1);
+            let mut combined = Vec::with_capacity(frame.effects.len() + 2);
             if selected.rt_denoise_active() {
                 combined.push(selected);
             }
@@ -719,30 +721,35 @@ impl Renderer {
                     .filter(|effect| !matches!(effect, EffectDesc::RtDenoise { .. }))
                     .cloned(),
             );
-            normalized_effects = combined;
-            &normalized_effects
-        } else if frame
-            .effects
-            .iter()
-            .any(|effect| matches!(effect, EffectDesc::RtDenoise { .. }))
-        {
-            normalized_effects = frame
+            combined
+        } else {
+            frame
                 .effects
                 .iter()
                 .filter(|effect| !matches!(effect, EffectDesc::RtDenoise { .. }))
                 .cloned()
-                .collect();
-            &normalized_effects
-        } else {
-            &frame.effects
+                .collect()
         };
+        effects.retain(|effect| !matches!(effect, EffectDesc::Display { .. }));
+        if frame.hdr {
+            effects.push(EffectDesc::Display {
+                exposure: frame.exposure,
+            });
+        }
         let effect_count = effects.len();
+        let format = crate::pipeline::scene_format(frame.hdr);
+        if self.targets.format != format {
+            // A recorded bundle carries the old color target format.
+            self.bundling.invalidate();
+        }
         if self.targets.width != width
             || self.targets.height != height
             || self.targets.samples != samples
             || self.targets.effect_count != effect_count
+            || self.targets.format != format
         {
-            self.targets = RenderTargets::new(&self.device, width, height, samples, effect_count);
+            self.targets =
+                RenderTargets::new(&self.device, width, height, samples, effect_count, format);
         }
         if self.samples != samples {
             self.bundling.invalidate();
@@ -1196,30 +1203,40 @@ impl Renderer {
         }
 
         // Every stencil state uses the same reference value (the GI mask bit),
-        // so a pre-recorded render bundle is still valid on GI frames. The bundle
-        // only has to be re-recorded when GI turns on or off, because the extra
-        // depth-tested fill mask pass is part of the batch list.
-        let gi_active = effects.iter().any(EffectDesc::is_gi);
+        // so a pre-recorded render bundle is still valid on masked frames. The
+        // bundle only has to be re-recorded when the mask turns on or off,
+        // because the extra depth-tested fill mask pass is part of the batch
+        // list. HDR frames read the same mask in the display pass.
+        let gi_active = effects.iter().any(EffectDesc::is_gi) || frame.hdr;
         if self.bundling.gi_active != gi_active {
             self.bundling.gi_active = gi_active;
             self.bundling.invalidate();
         }
         let mut batches = None;
-        if self.bundling.stale {
+        let mut overlay_batches = Vec::new();
+        if frame.hdr {
+            // Overlays are drawn in the display pass, so the main and overlay
+            // batch lists are built separately. HDR frames do not use a bundle.
+            let (main, overlay) = self.build_draw_batches(gi_active, true)?;
+            batches = Some(main);
+            overlay_batches = overlay;
+        } else if self.bundling.stale {
             self.bundling.stale = false;
             self.bundling.settled = 0;
             self.bundling.bundle = None;
         } else {
             self.bundling.settled += 1;
             if self.bundling.bundle.is_none() {
-                batches = Some(self.build_draw_batches(gi_active)?);
+                let (main, _) = self.build_draw_batches(gi_active, false)?;
+                batches = Some(main);
                 if self.bundling.allowed && self.bundling.settled >= FRAMES_BEFORE_BUNDLING {
                     self.bundling.bundle = Some(self.record_bundle(batches.as_ref().unwrap()));
                 }
             }
         }
         if batches.is_none() && self.bundling.bundle.is_none() {
-            batches = Some(self.build_draw_batches(gi_active)?);
+            let (main, _) = self.build_draw_batches(gi_active, false)?;
+            batches = Some(main);
         }
         // The shadow map only depends on the light and the shadow-casting
         // draws, not on the camera, so skip the pass (and the per-vertex
@@ -1464,8 +1481,10 @@ impl Renderer {
                 &self.queue,
                 &mut encoder,
                 &self.targets,
-                effects,
+                &effects,
                 frame.frame_uniforms,
+                &overlay_batches,
+                &self.frame_bind_group,
             )?;
         }
         self.queue.submit([encoder.finish()]);
@@ -1581,11 +1600,16 @@ impl Renderer {
         Ok(true)
     }
 
-    fn build_draw_batches(&mut self, gi_active: bool) -> Result<Vec<DrawBatch>, String> {
+    fn build_draw_batches(
+        &mut self,
+        gi_active: bool,
+        split_overlay: bool,
+    ) -> Result<(Vec<DrawBatch>, Vec<DrawBatch>), String> {
         let runs = self.runs.clone();
         let ordered = self.ordered_ids.clone();
         let samples = self.samples;
         let mut batches = Vec::with_capacity(runs.len());
+        let mut overlay_batches = Vec::new();
         for run in runs {
             let leader_id = ordered[run[0]];
             let needs = {
@@ -1670,6 +1694,18 @@ impl Renderer {
                     state
                 }
             };
+            // HDR vector overlays (text, HUD shapes) are drawn in the display
+            // pass, after tone mapping, so their pipelines target the RGBA8
+            // output. Fixed images and videos stay in the scene pass: a
+            // skybox is fixed in frame too, and moving it after the room
+            // would paint it over everything.
+            let split_this_overlay =
+                split_overlay && overlay && material.desc.kind == DrawingKind::Vector;
+            let target_format = if split_this_overlay {
+                crate::pipeline::COLOR_FORMAT
+            } else {
+                self.targets.format
+            };
             match material.desc.kind {
                 DrawingKind::Generic => {
                     let vertices = material.desc.vertex_count(records as u32);
@@ -1687,6 +1723,7 @@ impl Renderer {
                         main_state,
                         vertices,
                         samples,
+                        target_format,
                     )?;
                 }
                 DrawingKind::Surface => {
@@ -1706,6 +1743,7 @@ impl Renderer {
                                 main_state,
                                 order_count,
                                 samples,
+                                target_format,
                             )?;
                             if let Some(last) = passes.last_mut() {
                                 last.indexed = Some((buffer, order_count));
@@ -1722,6 +1760,7 @@ impl Renderer {
                             main_state,
                             vertices,
                             samples,
+                            target_format,
                         )?;
                     }
                 }
@@ -1744,6 +1783,7 @@ impl Renderer {
                             overlay_state(PipelineState::STROKE.resolved(depth_test)),
                             stroke_vertices,
                             samples,
+                            target_format,
                         )?;
                     }
                     if has_fill {
@@ -1756,6 +1796,7 @@ impl Renderer {
                             PipelineState::WINDING_COUNT,
                             fill_vertices,
                             samples,
+                            target_format,
                         )?;
                         add_pass(
                             &mut self.caches,
@@ -1766,6 +1807,7 @@ impl Renderer {
                             overlay_state(PipelineState::FILL_BORDER.resolved(depth_test)),
                             border_vertices,
                             samples,
+                            target_format,
                         )?;
                         add_pass(
                             &mut self.caches,
@@ -1776,6 +1818,7 @@ impl Renderer {
                             overlay_state(PipelineState::WINDING_COVER.resolved(depth_test)),
                             fill_vertices,
                             samples,
+                            target_format,
                         )?;
                         if gi_active {
                             // The cover pass only resets the winding bits, so
@@ -1790,6 +1833,7 @@ impl Renderer {
                                 PipelineState::GI_MASK_CLEAR.resolved(depth_test),
                                 fill_vertices,
                                 samples,
+                                target_format,
                             )?;
                         }
                     }
@@ -1803,6 +1847,7 @@ impl Renderer {
                             overlay_state(PipelineState::STROKE.resolved(depth_test)),
                             stroke_vertices,
                             samples,
+                            target_format,
                         )?;
                     }
                 }
@@ -1810,16 +1855,21 @@ impl Renderer {
             if passes.is_empty() {
                 continue;
             }
-            batches.push(DrawBatch {
+            let batch = DrawBatch {
                 uniform_bg,
                 uniform_offset: uniform_offset as DynamicOffset,
                 resource_bg,
                 data_offset: data_offset as DynamicOffset,
                 passes,
                 ray_tracing: material.desc.ray_tracing,
-            });
+            };
+            if split_this_overlay {
+                overlay_batches.push(batch);
+            } else {
+                batches.push(batch);
+            }
         }
-        Ok(batches)
+        Ok((batches, overlay_batches))
     }
 
     /// Fill the key light's depth-only shadow pass draw list: every opaque,
@@ -1901,7 +1951,7 @@ impl Renderer {
             self.device
                 .create_render_bundle_encoder(&RenderBundleEncoderDescriptor {
                     label: Some("phanim bundle"),
-                    color_formats: &[Some(COLOR_FORMAT)],
+                    color_formats: &[Some(self.targets.format)],
                     depth_stencil: Some(RenderBundleDepthStencil {
                         format: DEPTH_STENCIL_FORMAT,
                         depth_read_only: false,
@@ -1996,11 +2046,12 @@ fn add_pass(
     state: PipelineState,
     vertices: u32,
     samples: u32,
+    format: wgpu::TextureFormat,
 ) -> Result<(), String> {
     if vertices == 0 {
         return Ok(());
     }
-    let pipeline = caches.pipeline(device, material, module, state, samples)?;
+    let pipeline = caches.pipeline(device, material, module, state, samples, format)?;
     passes.push(PassDraw {
         pipeline,
         vertices,
@@ -2010,7 +2061,7 @@ fn add_pass(
     Ok(())
 }
 
-fn record_batches<R: Recorder>(
+pub(crate) fn record_batches<R: Recorder>(
     recorder: &mut R,
     batches: &[DrawBatch],
     ray_tracing_bind_group: Option<&BindGroup>,

@@ -45,6 +45,13 @@ const PBR_RT_AO_RADIUS: f32 = 1.5;
 const PBR_RT_TAU: f32 = 6.28318530718;
 // Golden angle spreads the fixed sample sequence evenly over a disk.
 const PBR_RT_GOLDEN_ANGLE: f32 = 2.39996323;
+// Visible spectrum and the Fraunhofer lines an Abbe number is defined at.
+const PBR_RT_LAMBDA_MIN: f32 = 380.0;
+const PBR_RT_LAMBDA_MAX: f32 = 780.0;
+const PBR_RT_LAMBDA_D: f32 = 587.56;
+const PBR_RT_LAMBDA_F: f32 = 486.13;
+const PBR_RT_LAMBDA_C: f32 = 656.27;
+const PBR_RT_MAX_SPECTRAL_SAMPLES: i32 = 16;
 
 struct PbrRtHit {
     // 1.0 when a triangle was hit, 0.0 otherwise. A float keeps the struct a
@@ -53,6 +60,7 @@ struct PbrRtHit {
     instance: u32,
     point: vec3f,
     normal: vec3f,
+    distance: f32,
 }
 
 /* Any opaque hit between origin and t_max blocks the ray. Naga names the
@@ -103,7 +111,7 @@ the committed result is the nearest confirmed triangle. The instance's
 range maps the BLAS primitive index to three global vertex indices, and the
 barycentrics interpolate both position and the stored shading normal. */
 fn pbr_rt_trace(origin: vec3f, direction: vec3f, t_min: f32, t_max: f32) -> PbrRtHit {
-    var result = PbrRtHit(0.0, 0u, vec3f(0.0), vec3f(0.0, 0.0, 1.0));
+    var result = PbrRtHit(0.0, 0u, vec3f(0.0), vec3f(0.0, 0.0, 1.0), 0.0);
     let direction_length2 = dot(direction, direction);
     if (t_max <= t_min || direction_length2 < 1e-12) {
         return result;
@@ -174,6 +182,7 @@ fn pbr_rt_trace(origin: vec3f, direction: vec3f, t_min: f32, t_max: f32) -> PbrR
     result.instance = instance;
     result.point = origin + unit_direction * intersection.t;
     result.normal = normal;
+    result.distance = intersection.t;
     return result;
 }
 
@@ -260,6 +269,115 @@ fn pbr_rt_reflection_direction(
 fn pbr_rt_dielectric_f0(ior: f32) -> f32 {
     let ratio = (ior - 1.0) / (ior + 1.0);
     return ratio * ratio;
+}
+
+/* Multilobe Gaussian fit of the CIE 1931 color matching functions
+(Wyman, Sloan and Shirley, 2013). It is an approximation, but it avoids a
+lookup texture and is deterministic across adapters. */
+fn pbr_rt_cie_g(x: f32, mu: f32, s1: f32, s2: f32) -> f32 {
+    let t = (x - mu) / select(s2, s1, x < mu);
+    return exp(-0.5 * t * t);
+}
+
+fn pbr_rt_cie_xyz(lambda_nm: f32) -> vec3f {
+    let x = 1.056 * pbr_rt_cie_g(lambda_nm, 599.8, 37.9, 31.0)
+        + 0.362 * pbr_rt_cie_g(lambda_nm, 442.0, 16.0, 26.7)
+        - 0.065 * pbr_rt_cie_g(lambda_nm, 501.1, 20.4, 26.2);
+    let y = 0.821 * pbr_rt_cie_g(lambda_nm, 568.8, 46.9, 40.5)
+        + 0.286 * pbr_rt_cie_g(lambda_nm, 530.9, 16.3, 31.1);
+    let z = 1.217 * pbr_rt_cie_g(lambda_nm, 437.0, 11.8, 36.0)
+        + 0.681 * pbr_rt_cie_g(lambda_nm, 459.0, 26.0, 13.8);
+    return vec3f(x, y, z);
+}
+
+fn pbr_rt_xyz_to_rgb(xyz: vec3f) -> vec3f {
+    return vec3f(
+        3.2406 * xyz.x - 1.5372 * xyz.y - 0.4986 * xyz.z,
+        -0.9689 * xyz.x + 1.8758 * xyz.y + 0.0415 * xyz.z,
+        0.0557 * xyz.x - 0.2040 * xyz.y + 1.0570 * xyz.z,
+    );
+}
+
+/* Cauchy IOR from the d-line index and an Abbe number. Abbe 0 keeps the
+index constant. Wavelengths are in nanometres. */
+fn pbr_rt_cauchy_ior(ior_d: f32, abbe: f32, lambda_nm: f32) -> f32 {
+    if (abbe <= 0.0 || lambda_nm <= 0.0) {
+        return ior_d;
+    }
+    let spread = 1.0 / (PBR_RT_LAMBDA_F * PBR_RT_LAMBDA_F)
+        - 1.0 / (PBR_RT_LAMBDA_C * PBR_RT_LAMBDA_C);
+    let b = ((ior_d - 1.0) / abbe) / spread;
+    let a = ior_d - b / (PBR_RT_LAMBDA_D * PBR_RT_LAMBDA_D);
+    return a + b / (lambda_nm * lambda_nm);
+}
+
+fn pbr_rt_trace_transmitted(
+    point: vec3f,
+    face_normal: vec3f,
+    view_dir: vec3f,
+    ior: f32,
+    roughness: f32,
+    absorption: f32,
+) -> vec3f {
+    let incident = -view_dir;
+    let refracted = refract(incident, face_normal, 1.0 / ior);
+    if (dot(refracted, refracted) <= 0.5) {
+        return vec3f(0.0);
+    }
+    let direction = normalize(refracted);
+    let origin = point - face_normal * PBR_RT_TRACE_OFFSET;
+    let hit = pbr_rt_trace_scene(origin, direction, PBR_RT_MAX_DISTANCE, true);
+    if (hit.hit > 0.5) {
+        let attenuation = exp(-max(absorption, 0.0) * max(hit.distance, 0.0));
+        return pbr_rt_shade_hit(hit, -direction) * attenuation;
+    }
+    return pbr_environment(direction, roughness);
+}
+
+/* Average the transmitted radiance over the visible spectrum, weighted by the
+photopic (CIE y) response. Each band already carries a full RGB radiance, so a
+weighted average is the only reconstruction that returns the input color when
+every band sees the same thing. Integrating the RGB bands as if they were a
+spectrum and converting XYZ back to RGB instead amplifies saturated colors
+(red by about 2.6x) and tints warm light pink, which clips into neon primaries.
+The returned alpha is the average dielectric Fresnel term used to mix in the
+achromatic surface reflection. */
+fn pbr_rt_spectral_transmitted(
+    point: vec3f,
+    face_normal: vec3f,
+    view_dir: vec3f,
+    ior_d: f32,
+    abbe: f32,
+    band_count: i32,
+    roughness: f32,
+    absorption: f32,
+) -> vec4f {
+    // Two or three bands undersample the matching functions, so a spectral
+    // ray uses at least four.
+    let bands = max(band_count, 4);
+    var radiance_total = vec3f(0.0);
+    var weight_total = 0.0;
+    var fresnel_total = 0.0;
+    let n_dot_v = max(dot(face_normal, view_dir), 0.0);
+    for (var index: i32 = 0; index < bands; index = index + 1) {
+        let fraction = (f32(index) + 0.5) / f32(bands);
+        let lambda_nm = mix(PBR_RT_LAMBDA_MIN, PBR_RT_LAMBDA_MAX, fraction);
+        let weight = max(pbr_rt_cie_xyz(lambda_nm).y, 0.0);
+        let ior = pbr_rt_cauchy_ior(ior_d, abbe, lambda_nm);
+        let radiance = pbr_rt_trace_transmitted(
+            point, face_normal, view_dir, ior, roughness, absorption,
+        );
+        radiance_total += radiance * weight;
+        weight_total += weight;
+        let f0 = pbr_rt_dielectric_f0(ior);
+        fresnel_total += clamp(
+            pbr_fresnel_schlick(n_dot_v, vec3f(f0)).x, 0.0, 1.0,
+        );
+    }
+    return vec4f(
+        radiance_total / max(weight_total, 1e-4),
+        fresnel_total / f32(bands),
+    );
 }
 
 /* Fraction of a disk-shaped light visible from point. A zero radius casts one
@@ -477,30 +595,48 @@ fn pbr_rt_lighting_ex(
         // single-interface approximation; glass hits along the refracted ray
         // are stepped through by `pbr_rt_trace_scene`.
         let face_normal = select(-normal, normal, dot(normal, view_dir) >= 0.0);
-        let incident = -view_dir;
-        let refracted = refract(incident, face_normal, 1.0 / ior);
+        let abbe = max(mob.pbr_transmission.w, 0.0);
+        let band_setting = select(
+            8.0, mob.pbr_rt_samples.z, mob.pbr_rt_samples.z >= 1.0,
+        );
+        let band_count = i32(clamp(
+            band_setting, 1.0, f32(PBR_RT_MAX_SPECTRAL_SAMPLES),
+        ));
+        let absorption = max(mob.pbr_rt_samples.w, 0.0);
         var transmitted = reflected;
-        if (dot(refracted, refracted) > 0.5) {
-            let refracted_dir = normalize(refracted);
-            let origin = point - face_normal * PBR_SHADOW_NORMAL_OFFSET;
-            let hit = pbr_rt_trace_scene(
-                origin, refracted_dir, PBR_RT_MAX_DISTANCE, true,
-            );
-            if (hit.hit > 0.5) {
-                transmitted = pbr_rt_shade_hit(hit, -refracted_dir);
-            } else {
-                transmitted = pbr_environment(refracted_dir, roughness);
-            }
-        }
-        let glass_f0 = pbr_rt_dielectric_f0(ior);
-        let glass_fresnel = clamp(
+        var glass_fresnel = clamp(
             pbr_fresnel_schlick(
                 max(dot(face_normal, view_dir), 0.0),
-                vec3f(glass_f0),
+                vec3f(pbr_rt_dielectric_f0(ior)),
             ).x,
             0.0,
             1.0,
         );
+        if (abbe > 0.0 && band_count > 1) {
+            // Each band refracts with its own IOR, which is what separates a
+            // prism's rainbow, and is weighted by the CIE matching functions.
+            let spectral = pbr_rt_spectral_transmitted(
+                point, face_normal, view_dir, ior, abbe, band_count,
+                roughness, absorption,
+            );
+            transmitted = spectral.rgb;
+            glass_fresnel = clamp(spectral.a, 0.0, 1.0);
+        } else {
+            let incident = -view_dir;
+            let refracted = refract(incident, face_normal, 1.0 / ior);
+            if (dot(refracted, refracted) > 0.5) {
+                let refracted_dir = normalize(refracted);
+                let origin = point - face_normal * PBR_SHADOW_NORMAL_OFFSET;
+                let hit = pbr_rt_trace_scene(
+                    origin, refracted_dir, PBR_RT_MAX_DISTANCE, true,
+                );
+                if (hit.hit > 0.5) {
+                    transmitted = pbr_rt_shade_hit(hit, -refracted_dir);
+                } else {
+                    transmitted = pbr_environment(refracted_dir, roughness);
+                }
+            }
+        }
         let glass = mix(transmitted * albedo, reflected, glass_fresnel);
         color = mix(color, glass, transmission);
     }

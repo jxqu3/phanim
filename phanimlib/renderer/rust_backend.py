@@ -195,6 +195,7 @@ class RustEngineRenderer:
         uid: int,
         ray_tracing: bool,
         gi_mask: bool,
+        hdr: bool,
     ) -> str:
         cached = self._material_by_uid.get(uid)
         if (
@@ -204,9 +205,10 @@ class RustEngineRenderer:
             and cached[3] is mobject.shader_file
             and cached[4] == gi_mask
             and cached[5] == ray_tracing
+            and cached[6] == hdr
         ):
             return cached[0]
-        key = (drawing_class.key(mobject, ray_tracing), gi_mask)
+        key = (drawing_class.key(mobject, ray_tracing, hdr), gi_mask)
         existing = self._material_keys.get(key)
         if existing is not None:
             self._material_by_uid[uid] = (
@@ -216,6 +218,7 @@ class RustEngineRenderer:
                 mobject.shader_file,
                 gi_mask,
                 ray_tracing,
+                hdr,
             )
             return existing
         material_key = f"m{self._next_material}"
@@ -249,6 +252,7 @@ class RustEngineRenderer:
             modules,
             gi_mask,
             ray_tracing,
+            hdr,
         )
         self._material_keys[key] = material_key
         self._material_by_uid[uid] = (
@@ -258,6 +262,7 @@ class RustEngineRenderer:
             mobject.shader_file,
             gi_mask,
             ray_tracing,
+            hdr,
         )
         return material_key
 
@@ -455,6 +460,7 @@ class RustEngineRenderer:
         materials_by_uid = self._material_by_uid
         infos = self._infos
         pending_ray_tracing_active = False
+        hdr = bool(getattr(camera, "hdr_enabled", False))
         from phanimlib.mobject.mobject import _pbr_eligible
         for mob, drawing_class, uid, _ in active:
             ray_tracing = self._ray_tracing_for(mob)
@@ -469,11 +475,12 @@ class RustEngineRenderer:
                 and cached[3] is mob.shader_file
                 and cached[4] == gi_mask
                 and cached[5] == ray_tracing
+                and cached[6] == hdr
             ):
                 material_key = cached[0]
             else:
                 material_key = self._material_for(
-                    mob, drawing_class, uid, ray_tracing, gi_mask
+                    mob, drawing_class, uid, ray_tracing, gi_mask, hdr
                 )
             data_version = mob.data.version
             uniform_version = mob.uniforms.version
@@ -542,6 +549,8 @@ class RustEngineRenderer:
             shadows_active,
             int(camera.shadow_resolution),
             shadow_key,
+            hdr,
+            float(getattr(camera, "hdr_exposure", 1.0)),
         )
 
         # Commit only after the frame succeeded.

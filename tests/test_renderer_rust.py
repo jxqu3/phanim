@@ -23,6 +23,7 @@ for entry in (TESTS, TESTS / "tools"):
 import parity  # noqa: E402
 from phanimlib import (  # noqa: E402
     BLUE,
+    OUT,
     RED,
     TEAL,
     WHITE,
@@ -35,6 +36,7 @@ from phanimlib import (  # noqa: E402
     PBRGroup,
     PBRMaterial,
     Planet,
+    RayTracingSettings,
     ShaderStyle,
     SpaceSkybox,
     Sphere,
@@ -45,6 +47,7 @@ from phanimlib import (  # noqa: E402
     TexturedGeometry,
     TexturedSurface,
     Torus,
+    TriangularPrism,
     VideoMobject,
 )
 from phanimlib._engine import subsystem_engine  # noqa: E402
@@ -152,8 +155,23 @@ class FractalDescriptorTests(unittest.TestCase):
         self.assertEqual(fractal.verts_per_record, 6)
         self.assertEqual(fractal.vertices, 6)
         self.assertEqual(len(fractal.data), 4)
-        self.assertEqual(Drawing.key(fractal)[-2], 6)
+        self.assertEqual(Drawing.key(fractal)[6], 6)
         self.assertNotEqual(Drawing.key(fractal), Drawing.key(FewerVertices(plane)))
+
+
+class TriangularPrismTests(unittest.TestCase):
+    def test_triangular_prism_is_a_triangle_list_surface(self):
+        from phanimlib import TriangularPrism
+
+        prism = TriangularPrism(width=2.0, height=3.0, depth=4.0)
+        self.assertEqual(prism.get_resolution(), (0, 0))
+        self.assertEqual(prism.verts_per_record, 1)
+        # 8 triangles (2 caps + 3 quads split in two), 3 vertices each.
+        self.assertEqual(len(prism.data), 24)
+        box = prism.get_bounding_box()
+        np.testing.assert_allclose(
+            box[2] - box[0], [2.0, 4.0, 3.0], atol=1e-5
+        )
 
 
 class TexturedSurfaceTests(unittest.TestCase):
@@ -648,6 +666,128 @@ class RayTracingFallbackTests(unittest.TestCase):
 
 
 @unittest.skipUnless(HAS_GPU, "no GPU adapter available")
+class HDRRenderTests(unittest.TestCase):
+    @staticmethod
+    def _emissive_camera(**kwargs) -> tuple[Camera, Sphere]:
+        camera = Camera(resolution=(64, 64), **kwargs)
+        sphere = Sphere(radius=1.0, resolution=(16, 10))
+        sphere.set_pbr(emission=WHITE, emission_strength=2.0)
+        return camera, sphere
+
+    def test_hdr_is_off_by_default_and_validates_exposure(self):
+        camera = Camera(resolution=(32, 32))
+        self.assertFalse(camera.hdr_enabled)
+        self.assertEqual(camera.hdr_exposure, 1.0)
+        camera.enable_hdr(exposure=2.0)
+        self.assertTrue(camera.hdr_enabled)
+        self.assertEqual(camera.hdr_exposure, 2.0)
+        camera.set_hdr_exposure(0.5)
+        self.assertEqual(camera.hdr_exposure, 0.5)
+        with self.assertRaises(ValueError):
+            camera.enable_hdr(exposure=0.0)
+        with self.assertRaises(ValueError):
+            camera.set_hdr_exposure(float("nan"))
+        camera.disable_hdr()
+        self.assertFalse(camera.hdr_enabled)
+
+    def test_hdr_exposure_brightens_pbr_output(self):
+        camera, sphere = self._emissive_camera()
+        camera.capture(sphere)
+        ldr = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
+        camera.enable_hdr(exposure=1.0)
+        camera.capture(sphere)
+        hdr = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
+        # At exposure 1 the display pass applies the same ACES + gamma the
+        # LDR PBR shader used, so the two paths agree up to rounding.
+        self.assertLessEqual(int(np.abs(ldr - hdr).max()), 1)
+        camera.enable_hdr(exposure=2.0)
+        camera.capture(sphere)
+        bright = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
+        self.assertGreater(float(bright.mean()), float(hdr.mean()))
+
+    def test_hdr_passes_legacy_draws_through(self):
+        camera = Camera(resolution=(64, 64))
+        circle = Circle(radius=1.0, color=RED)
+        camera.capture(circle)
+        ldr = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
+        self.assertGreater(float(ldr.mean()), 0.1)
+        camera.enable_hdr()
+        camera.capture(circle)
+        hdr = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
+        # Legacy draws are already display-referred; only float->8-bit
+        # rounding may differ.
+        self.assertLessEqual(int(np.abs(ldr - hdr).max()), 1)
+
+    def test_hdr_overlay_over_pbr_is_not_tone_mapped(self):
+        camera = Camera(resolution=(64, 64))
+        sphere = Sphere(radius=1.2, resolution=(16, 10), color=WHITE)
+        sphere.set_pbr(metallic=0.0, roughness=0.5)
+        circle = Circle(radius=0.5, color=RED)
+        circle.set_fill(RED, opacity=1.0)
+        camera.capture(sphere, circle)
+        ldr = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
+        camera.enable_hdr()
+        camera.capture(sphere, circle)
+        hdr = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
+        center = (32, 32)
+        self.assertLessEqual(
+            int(np.abs(ldr[center] - hdr[center]).max()), 1
+        )
+
+    def test_hdr_fixed_vector_overlay_is_composited_after_tonemap(self):
+        def shot(hdr):
+            camera = Camera(resolution=(96, 96))
+            sphere = Sphere(radius=2.0, resolution=(16, 10), color=WHITE)
+            sphere.set_pbr(metallic=0.0, roughness=0.5)
+            square = Square(side_length=1.4, color=RED)
+            square.set_fill(RED, opacity=1.0)
+            square.fix_in_frame()
+            if hdr:
+                camera.enable_hdr()
+            camera.capture(sphere, square)
+            return np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
+
+        ldr = shot(False)
+        hdr = shot(True)
+        self.assertLessEqual(int(np.abs(ldr - hdr).max()), 1)
+
+    def test_hdr_renders_with_msaa(self):
+        camera, sphere = self._emissive_camera(samples=4)
+        camera.enable_hdr()
+        camera.capture(sphere)
+        image = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
+        self.assertEqual(image.shape, (64, 64, 3))
+        self.assertGreater(float(image.mean()), 0.0)
+
+    def test_hdr_with_ray_tracing_and_group_settings(self):
+        camera = Camera(resolution=(64, 64))
+        if not camera.renderer.ray_tracing_supported:
+            self.skipTest("hardware ray queries are not supported")
+        floor = Square3D(side_length=6, resolution=(4, 4), color="#999999")
+        sphere = Sphere(radius=0.9, resolution=(20, 14), color="#f0f0f0")
+        sphere.move_to([0, 0, 1.0])
+        sphere.set_pbr_material(
+            PBRMaterial(metallic=1.0, roughness=0.05, base_color="#f0f0f0")
+        )
+        group = PBRGroup(
+            floor,
+            sphere,
+            default_material=PBRMaterial(metallic=0.0, roughness=0.7),
+            ray_tracing="on",
+            ray_tracing_settings=RayTracingSettings(
+                ao=True, reflections=True, shadows=True
+            ),
+        )
+        camera.enable_hdr()
+        camera.capture(group)
+        image = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
+        self.assertEqual(image.shape, (64, 64, 3))
+        self.assertGreater(float(image.mean()), 0.0)
+        # The override member receives the group's RT options.
+        self.assertEqual(sphere.uniforms["pbr_options"][2], 1.0)
+
+
+@unittest.skipUnless(HAS_GPU, "no GPU adapter available")
 class RayTracingShadingTests(unittest.TestCase):
     def setUp(self):
         if subsystem_engine("renderer") != "rust":
@@ -709,6 +849,21 @@ class RayTracingShadingTests(unittest.TestCase):
         np.testing.assert_array_equal(occluded, again)
 
     @staticmethod
+    def _make_striped_floor(stripes: int = 24, width: float = 0.6):
+        colors = ["#e23c3c", "#3ce23c", "#3c5ce2", "#e2d23c"]
+        start = -0.5 * (stripes - 1) * width
+        floor = []
+        for index in range(stripes):
+            stripe = Square3D(
+                side_length=width, resolution=(2, 2),
+                color=colors[index % len(colors)],
+            )
+            stripe.set_height(6, stretch=True)
+            stripe.move_to([start + index * width, 0.0, 0.0])
+            floor.append(stripe)
+        return floor
+
+    @staticmethod
     def _render_secondary(
         *,
         rt_reflections=False,
@@ -723,8 +878,15 @@ class RayTracingShadingTests(unittest.TestCase):
         samples=1,
         resolution=(128, 128),
         post_effect=None,
+        abbe=None,
+        spectral_samples=None,
+        dispersion_bench=False,
     ):
         camera = Camera(resolution=resolution, samples=samples)
+        if dispersion_bench:
+            # Zoom in: the per-band direction split is a fraction of a degree,
+            # so it only spans pixels when the prism fills the frame.
+            camera.frame.set_height(3.0)
         camera.set_lighting(
             ambient_intensity=0.18,
             key=Light([-4, -3, 8], color=WHITE, intensity=1.3, radius=0.3),
@@ -736,9 +898,24 @@ class RayTracingShadingTests(unittest.TestCase):
         wall.rotate(np.pi / 2, axis=np.array([1.0, 0.0, 0.0]))
         wall.move_to([0.0, 3.0, 2.0])
         if glass:
-            focus = Sphere(radius=1.0, resolution=(32, 20), color="#f4fbff")
-            focus.move_to([0.0, 0.0, 1.1])
+            if dispersion_bench:
+                # A prism has slanted faces, so the per-band IOR spread
+                # actually bends the rays apart; a sphere seen near its
+                # centre is close to normal incidence and barely disperses.
+                focus = TriangularPrism(
+                    width=2.4, height=2.4, depth=1.5, color="#f4fbff",
+                )
+                focus.move_to([0.0, 0.0, 1.1])
+                focus.rotate(np.pi / 5, axis=OUT)
+            else:
+                focus = Sphere(radius=1.0, resolution=(32, 20), color="#f4fbff")
+                focus.move_to([0.0, 0.0, 1.1])
             members = [floor, wall, focus]
+            if dispersion_bench:
+                # A uniform backdrop hides dispersion: the bands land on the
+                # same color, so the image barely changes. Stripes behind the
+                # prism turn the band spread into visible color fringes.
+                members = [*RayTracingShadingTests._make_striped_floor(), focus]
             material = PBRMaterial(
                 metallic=0.0,
                 roughness=0.04,
@@ -775,6 +952,10 @@ class RayTracingShadingTests(unittest.TestCase):
             }
         if reflection_samples is not None:
             options["rt_reflection_samples"] = reflection_samples
+        if abbe is not None:
+            options["abbe"] = abbe
+        if spectral_samples is not None:
+            options["spectral_samples"] = spectral_samples
         group = PBRGroup(
             *members,
             default_material=PBRMaterial(metallic=0.0, roughness=0.7),
@@ -814,6 +995,44 @@ class RayTracingShadingTests(unittest.TestCase):
         camera.capture(group)
         again = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
         np.testing.assert_array_equal(blurred, again)
+
+    def test_dispersion_changes_refraction_and_is_deterministic(self):
+        plain, _, _ = self._render_secondary(
+            glass=True,
+            rt_reflections=True,
+            transmission=1.0,
+            ior=1.6,
+            dispersion_bench=True,
+        )
+        dispersed, camera, group = self._render_secondary(
+            glass=True,
+            rt_reflections=True,
+            transmission=1.0,
+            ior=1.6,
+            abbe=20,
+            dispersion_bench=True,
+        )
+        difference = np.abs(plain - dispersed).max(axis=2)
+        # Each spectral band refracts with its own IOR. The stripes give the
+        # refracted image edges, so the band spread shows as color fringes.
+        self.assertGreater(int((difference > 4).sum()), 100)
+        camera.capture(group)
+        again = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
+        np.testing.assert_array_equal(dispersed, again)
+
+    def test_one_spectral_band_matches_the_plain_refraction(self):
+        plain, _, _ = self._render_secondary(
+            glass=True, rt_reflections=True, transmission=1.0, ior=1.6
+        )
+        one_band, _, _ = self._render_secondary(
+            glass=True,
+            rt_reflections=True,
+            transmission=1.0,
+            ior=1.6,
+            abbe=20,
+            spectral_samples=1,
+        )
+        np.testing.assert_array_equal(plain, one_band)
 
     def test_rt_refraction_changes_glass_and_is_deterministic(self):
         opaque, _, _ = self._render_secondary(

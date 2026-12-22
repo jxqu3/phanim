@@ -474,11 +474,16 @@ def _capture_rt_state(mob: Mobject):
 
 
 def _restore_rt_state(mob: Mobject, state) -> None:
+    # Only the fields RayTracingSettings owns are restored: transmission,
+    # IOR, spectral settings and the other reserved slots are material state.
     transmission = mob.uniforms["pbr_transmission"].copy()
     transmission[2] = state[2]
+    samples = mob.uniforms["pbr_rt_samples"].copy()
+    samples[0] = state[1][0]
+    samples[1] = state[1][1]
     mob.set_uniform(
         pbr_options=state[0].copy(),
-        pbr_rt_samples=state[1].copy(),
+        pbr_rt_samples=samples,
         pbr_transmission=transmission,
         recurse=False,
     )
@@ -2370,6 +2375,9 @@ class Mobject(object):
         rt_reflection_samples: int | None = None,
         rt_shadow_samples: int | None = None,
         rt_ao_samples: int | None = None,
+        abbe: float | None = None,
+        absorption: float | None = None,
+        spectral_samples: int | None = None,
     ) -> Self:
         """Set the PBR material fields used instead of the legacy lighting.
 
@@ -2390,6 +2398,13 @@ class Mobject(object):
         the PBR model on their own; ray-traced shadows are on by default and
         AO and reflections are opt-in. ``sample_seed`` seeds the deterministic
         ray hash.
+
+        ``abbe`` enables spectral refraction for ray-traced transmission: the
+        IOR follows a Cauchy curve derived from the d-line ``ior`` and the Abbe
+        number (0 disables it). ``spectral_samples`` (clamped to 1..16, default
+        8) is the number of wavelength bands per ray, and ``absorption``
+        attenuates transmitted light with distance. These are inert without
+        ray tracing and transmission.
         """
         # Validate every value before writing, so a rejected call leaves the
         # mobject exactly as it was.
@@ -2433,6 +2448,22 @@ class Mobject(object):
             if not np.isfinite(ao_samples):
                 raise ValueError("PBR rt_ao_samples must be finite")
             ao_samples_value = int(min(max(round(ao_samples), 1), 32))
+        abbe_value = None
+        if abbe is not None:
+            abbe_value = float(abbe)
+            if not np.isfinite(abbe_value) or abbe_value < 0:
+                raise ValueError("PBR abbe must be finite and non-negative")
+        absorption_value = None
+        if absorption is not None:
+            absorption_value = float(absorption)
+            if not np.isfinite(absorption_value) or absorption_value < 0:
+                raise ValueError("PBR absorption must be finite and non-negative")
+        spectral_samples_value = None
+        if spectral_samples is not None:
+            bands = float(spectral_samples)
+            if not np.isfinite(bands):
+                raise ValueError("PBR spectral_samples must be finite")
+            spectral_samples_value = int(min(max(round(bands), 1), 16))
         options_given = any(
             value is not None
             for value in (
@@ -2464,7 +2495,13 @@ class Mobject(object):
             )
             or (strength_value is not None and strength_value > 0)
         )
-        if enabled is None and not options_given:
+        inert_options_given = (
+            options_given
+            or abbe_value is not None
+            or absorption_value is not None
+            or spectral_samples_value is not None
+        )
+        if enabled is None and not inert_options_given:
             enabled = material_given
         elif enabled is None and material_given:
             enabled = True
@@ -2496,6 +2533,7 @@ class Mobject(object):
                 transmission_value is not None
                 or ior_value is not None
                 or reflection_samples_value is not None
+                or abbe_value is not None
             ):
                 values = mob.uniforms["pbr_transmission"].copy()
                 if transmission_value is not None:
@@ -2504,14 +2542,29 @@ class Mobject(object):
                     values[1] = ior_value
                 if reflection_samples_value is not None:
                     values[2] = float(reflection_samples_value)
+                if abbe_value is not None:
+                    values[3] = abbe_value
                 mob.set_uniform(pbr_transmission=values, recurse=False)
 
-            if shadow_samples_value is not None or ao_samples_value is not None:
+            needs_samples = (
+                shadow_samples_value is not None
+                or ao_samples_value is not None
+                or spectral_samples_value is not None
+                or absorption_value is not None
+                or (abbe_value is not None and mob.uniforms["pbr_rt_samples"][2] < 1.0)
+            )
+            if needs_samples:
                 values = mob.uniforms["pbr_rt_samples"].copy()
                 if shadow_samples_value is not None:
                     values[0] = float(shadow_samples_value)
                 if ao_samples_value is not None:
                     values[1] = float(ao_samples_value)
+                if spectral_samples_value is not None:
+                    values[2] = float(spectral_samples_value)
+                elif abbe_value is not None and values[2] < 1.0:
+                    values[2] = 8.0
+                if absorption_value is not None:
+                    values[3] = absorption_value
                 mob.set_uniform(pbr_rt_samples=values, recurse=False)
 
             if options_given:

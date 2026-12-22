@@ -11,6 +11,9 @@ use wgpu::{
 };
 
 pub const COLOR_FORMAT: TextureFormat = TextureFormat::Rgba8Unorm;
+/// Scene and post-processing target format when the camera asks for HDR.
+/// Readback, video and present still end in `COLOR_FORMAT`.
+pub const HDR_COLOR_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 pub const DEPTH_STENCIL_FORMAT: TextureFormat = TextureFormat::Depth24PlusStencil8;
 pub const SHADOW_DEPTH_FORMAT: TextureFormat = TextureFormat::Depth32Float;
 pub const GI_TARGET_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
@@ -18,6 +21,11 @@ pub const GI_DEPTH_FORMAT: TextureFormat = TextureFormat::Depth24Plus;
 
 /// Stencil bit written by PBR surfaces and tested by the SSGI/SSAO composite.
 pub const GI_MASK_BIT: u32 = 0x80;
+
+/// The scene/post target format for a frame.
+pub fn scene_format(hdr: bool) -> TextureFormat {
+    if hdr { HDR_COLOR_FORMAT } else { COLOR_FORMAT }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum StencilOp {
@@ -236,6 +244,21 @@ impl PipelineState {
         stencil_reference: GI_MASK_BIT,
     };
 
+    /// Final HDR display pass for non-PBR pixels: they are already in display
+    /// space, so they are copied unchanged outside the PBR stencil mask.
+    pub const DISPLAY_LEGACY: Self = Self {
+        depth_test: Some(false),
+        depth_write: false,
+        depth_bias: 0,
+        color_write: true,
+        stencil_compare: StencilCompare::NotEqual,
+        front: KEEP,
+        back: KEEP,
+        stencil_read_mask: GI_MASK_BIT,
+        stencil_write_mask: 0,
+        stencil_reference: GI_MASK_BIT,
+    };
+
     pub fn resolved(self, depth_test: bool) -> Self {
         if self.depth_test.is_some() {
             self
@@ -330,6 +353,7 @@ pub fn build_pipeline(
     module: &ShaderModule,
     state: PipelineState,
     samples: u32,
+    format: TextureFormat,
 ) -> RenderPipeline {
     let depth_stencil = depth_stencil_state(state);
     device.create_render_pipeline(&RenderPipelineDescriptor {
@@ -356,7 +380,7 @@ pub fn build_pipeline(
             entry_point: Some("fs_main"),
             compilation_options: Default::default(),
             targets: &[Some(ColorTargetState {
-                format: COLOR_FORMAT,
+                format,
                 blend: Some(blend_state()),
                 write_mask: if state.color_write {
                     ColorWrites::ALL
@@ -389,6 +413,27 @@ pub fn build_postprocess_pipeline_with(
     samples: u32,
     depth_stencil: Option<DepthStencilState>,
 ) -> RenderPipeline {
+    build_postprocess_pipeline_entry(
+        device,
+        layout,
+        module,
+        "fs_main",
+        format,
+        samples,
+        depth_stencil,
+    )
+}
+
+/// Like `build_postprocess_pipeline_with`, with an explicit fragment entry.
+pub fn build_postprocess_pipeline_entry(
+    device: &Device,
+    layout: &PipelineLayout,
+    module: &ShaderModule,
+    fragment_entry: &str,
+    format: TextureFormat,
+    samples: u32,
+    depth_stencil: Option<DepthStencilState>,
+) -> RenderPipeline {
     device.create_render_pipeline(&RenderPipelineDescriptor {
         label: Some("phanim postprocess pipeline"),
         layout: Some(layout),
@@ -409,7 +454,7 @@ pub fn build_postprocess_pipeline_with(
         },
         fragment: Some(FragmentState {
             module,
-            entry_point: Some("fs_main"),
+            entry_point: Some(fragment_entry),
             compilation_options: Default::default(),
             targets: &[Some(ColorTargetState {
                 format,

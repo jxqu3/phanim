@@ -772,6 +772,65 @@ class Prism(Cube):
             self.rescale_to_fit(value, dim, stretch=True)
 
 
+class TriangularPrism(Surface):
+    """A triangular prism drawn as a triangle list.
+
+    Unlike :class:`Prism`, which is a scaled cube, this has real triangular
+    end caps and slanted sides. It is a single :class:`Surface` with
+    ``resolution=(0, 0)``, so it takes the usual PBR and ray-traced materials.
+    """
+
+    pbr_eligible = True
+    verts_per_record = 1
+
+    def __init__(
+        self,
+        width: float = 1.5,
+        height: float = 1.4,
+        depth: float = 1.5,
+        **kwargs,
+    ):
+        self.width = float(width)
+        self.height = float(height)
+        self.depth = float(depth)
+        kwargs.setdefault("depth_test", True)
+        super().__init__(
+            resolution=(0, 0),
+            closed_axes=(False, False),
+            **kwargs,
+        )
+
+    def init_points(self):
+        half_width = 0.5 * self.width
+        half_height = 0.5 * self.height
+        half_depth = 0.5 * self.depth
+        front = np.array([
+            [-half_width, -half_depth, -half_height],
+            [half_width, -half_depth, -half_height],
+            [0.0, -half_depth, half_height],
+        ])
+        back = front + np.array([0.0, 2.0 * half_depth, 0.0])
+        points = np.vstack([front, back])
+        center = points.mean(axis=0)
+        faces = (
+            (0, 1, 2),        # front cap
+            (3, 5, 4),        # back cap
+            (0, 3, 4, 1),     # bottom
+            (2, 5, 3, 0),     # left slope
+            (1, 4, 5, 2),     # right slope
+        )
+        vertices = []
+        for face in faces:
+            polygon = points[list(face)]
+            for index in range(1, len(polygon) - 1):
+                triangle = np.array([polygon[0], polygon[index], polygon[index + 1]])
+                normal = np.cross(triangle[1] - triangle[0], triangle[2] - triangle[0])
+                if np.dot(normal, triangle.mean(axis=0) - center) < 0:
+                    triangle = triangle[[0, 2, 1]]
+                vertices.extend(triangle)
+        self.set_points(np.array(vertices, dtype=float))
+
+
 class VGroup3D(VGroup):
     def __init__(
         self,

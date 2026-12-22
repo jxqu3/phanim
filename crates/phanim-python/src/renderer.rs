@@ -298,7 +298,7 @@ impl RustRenderer {
         key, kind, verts_per_record, vertices, record_size, uniform_size,
         data_layout_json, uniform_layout_json,
         texture_names, texture_kinds, merges, records_between, modules, gi_mask,
-        ray_tracing=false
+        ray_tracing=false, hdr=false
     ))]
     fn register_material(
         &mut self,
@@ -317,6 +317,7 @@ impl RustRenderer {
         modules: Vec<(String, String, Vec<(String, String)>)>,
         gi_mask: bool,
         ray_tracing: bool,
+        hdr: bool,
     ) -> PyResult<()> {
         let kind = DrawingKind::parse(&kind).map_err(PyValueError::new_err)?;
         let modules = modules
@@ -343,6 +344,7 @@ impl RustRenderer {
             modules,
             gi_mask,
             ray_tracing,
+            hdr,
         };
         catch_string(|| self.inner.register_material(desc))
     }
@@ -351,7 +353,7 @@ impl RustRenderer {
     #[pyo3(signature = (
         width, height, samples, background, frame_uniforms, effects, draws,
         bundle=true, together=true, shadows=false, shadow_resolution=2048,
-        shadow_key=0
+        shadow_key=0, hdr=false, exposure=1.0
     ))]
     #[allow(clippy::type_complexity)]
     fn render_frame(
@@ -368,6 +370,8 @@ impl RustRenderer {
         shadows: bool,
         shadow_resolution: u32,
         shadow_key: u64,
+        hdr: bool,
+        exposure: f32,
     ) -> PyResult<Vec<String>> {
         let frame_slice = frame_uniforms.as_slice().map_err(|e| {
             PyValueError::new_err(format!("frame uniforms must be contiguous: {e}"))
@@ -420,6 +424,8 @@ impl RustRenderer {
             shadows,
             shadow_resolution,
             shadow_key,
+            hdr,
+            exposure,
         };
         catch_string(|| self.inner.render_frame(&frame))
     }

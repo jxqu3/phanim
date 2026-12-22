@@ -153,6 +153,8 @@ class Camera(object):
         self.shadows_enabled = False
         self.shadow_resolution = 2048
         self.shadow_softness = 1.0
+        self.hdr_enabled = False
+        self.hdr_exposure = 1.0
         self._use_legacy_key_position = True
         self.animation_time = 0.0
         self.samples = samples
@@ -396,6 +398,34 @@ class Camera(object):
 
     def _shadows_active(self) -> bool:
         return bool(self.shadows_enabled and self.key_light.shadow)
+
+    def enable_hdr(self, exposure: float = 1.0) -> Camera:
+        """Render into a half-float target and tone map PBR pixels at the end.
+
+        Off by default, so existing scenes keep the exact 8-bit path. PBR
+        surfaces write linear radiance without tone mapping; the final display
+        pass applies ``exposure``, ACES tone mapping and gamma only to PBR
+        pixels, while 2D, text and other legacy draws pass through unchanged.
+        """
+        value = float(exposure)
+        if not np.isfinite(value) or value <= 0:
+            raise ValueError("HDR exposure must be finite and positive")
+        self.hdr_enabled = True
+        self.hdr_exposure = value
+        return self
+
+    def disable_hdr(self) -> Camera:
+        """Return to the default 8-bit LDR pipeline."""
+        self.hdr_enabled = False
+        return self
+
+    def set_hdr_exposure(self, exposure: float) -> Camera:
+        """Change the exposure used by the HDR display pass."""
+        value = float(exposure)
+        if not np.isfinite(value) or value <= 0:
+            raise ValueError("HDR exposure must be finite and positive")
+        self.hdr_exposure = value
+        return self
 
     def _timeline_shadow_state(self):
         """The shadow settings a timeline snapshot has to restore."""

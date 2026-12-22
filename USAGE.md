@@ -373,6 +373,29 @@ sphere shows the room behind it. Nested glass and multiple internal bounces
 are approximations; without hardware ray tracing or outside an RT group,
 transmission and IOR are ignored and the surface stays opaque.
 
+Ray-traced glass can also disperse light. Give an Abbe number with
+`set_pbr(abbe=...)`; a lower Abbe number means more dispersion, and 0 disables
+it. Optional band count and absorption tune the cost and tint:
+
+```python
+prism.set_pbr(
+    transmission=1.0,
+    ior=1.55,
+    abbe=25,             # 0 disables spectral refraction
+    spectral_samples=8,  # wavelength bands, 1-16 (default 8)
+    absorption=0.05,     # attenuation per scene unit of travel
+)
+```
+
+Each transmitted ray is split into `spectral_samples` wavelength bands spread
+over the visible spectrum. Each band refracts with its own Cauchy IOR derived
+from the d-line `ior` and the Abbe number, and the band radiances are combined
+with weights from the CIE 1931 photopic response. `absorption` applies
+Beer-Lambert attenuation over the distance the ray travels. One band, or Abbe
+0, takes the ordinary achromatic refraction path. This is an approximation: a
+single interface, no full path tracing, and an analytic CIE fit rather than a
+measured lookup table.
+
 Ray-traced frames also run an automatic edge-preserving denoise before
 post-processing: a deterministic multi-pass bilateral filter (default two
 passes, 5x5 taps per pass) weighted by depth, surface normal and color. It
@@ -414,7 +437,10 @@ recently applied group winning. `set_pbr` applies to the mobject and its family
 but skips fixed-in-frame mobjects, which stay on the legacy path.
 
 PBR applies to 3D surfaces (`Surface` and subclasses such as `Sphere`, `Cube`
-faces, `ImplicitSurface`, `Planet` and `Star`). 2D vector mobjects, text,
+faces, `TriangularPrism`, `ImplicitSurface`, `Planet` and `Star`).
+`TriangularPrism(width, height, depth)` is a real triangular prism (unlike the
+scaled-cube `Prism`) drawn as one triangle-list surface, so it takes glass,
+dispersion and ray-traced materials directly. 2D vector mobjects, text,
 images and videos keep the legacy lighting, so their appearance does not
 change. The path uses the scene's key/fill/rim lights from
 `camera.set_lighting(...)` plus ambient, and shades surfaces per fragment.
@@ -496,6 +522,34 @@ units (default 0), and `shadow_target` is the point the light aims at (default
 shadows (default 0, a hard point light). This raster shadow tier works on every
 GPU; in a `PBRGroup` with ray tracing enabled, ray-traced shadows replace the
 shadow-map lookup and shadow all three scene lights.
+
+## HDR rendering
+
+By default frames render into an 8-bit target and PBR surfaces tone map inside
+their own shader. `camera.enable_hdr(exposure=1.0)` is an opt-in mode that
+switches the scene and post-processing targets to half-float and moves PBR tone
+mapping to a final display pass:
+
+```python
+self.camera.enable_hdr(exposure=1.2)
+# ...
+self.camera.set_hdr_exposure(0.8)
+self.camera.disable_hdr()   # back to the default 8-bit path
+```
+
+In HDR mode PBR surfaces keep linear radiance above 1.0, so bloom, GI and
+ray-traced reflections see real highlights before tone mapping. The display
+pass applies `exposure`, ACES tone mapping and gamma only to PBR pixels (using
+the existing PBR stencil mask). Fixed-in-frame vector overlays (text, HUD
+shapes) are composited after tone mapping in their own display colors, so they
+do not blend against linear radiance; other legacy draws pass through the mask
+unchanged. Those split overlays do not take part in bloom or GI for that HDR
+frame. The final output is still RGBA8, so readback, video encoding, the window
+and golden tests are unchanged. The exposure must be finite and positive.
+Multisampling is supported, and the HDR mode is a camera setting, not a
+timeline-animated property. Bloom thresholds and `RTDenoise` color sigma now
+see linear radiance rather than tone-mapped colors, so retune them for HDR
+scenes (a threshold of 1.0 means "above white").
 
 ## Background animations
 

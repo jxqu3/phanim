@@ -145,6 +145,27 @@ class PBRUniformTests(unittest.TestCase):
             mob.set_pbr(rt_reflection_samples=float("nan"))
         self.assertEqual(mob.uniforms["pbr_transmission"][2], 32.0)
 
+    def test_spectral_options_configure_and_clamp(self):
+        mob = Sphere(radius=0.5, resolution=(4, 3))
+        mob.set_pbr(abbe=60)
+        self.assertEqual(mob.uniforms["pbr_transmission"][3], 60.0)
+        self.assertEqual(mob.uniforms["pbr_rt_samples"][2], 8.0)
+        self.assertEqual(mob.get_pbr()[3], 0.0)
+        mob.set_pbr(spectral_samples=0, absorption=0.25)
+        self.assertEqual(mob.uniforms["pbr_rt_samples"][2], 1.0)
+        self.assertEqual(mob.uniforms["pbr_rt_samples"][3], 0.25)
+        mob.set_pbr(spectral_samples=100)
+        self.assertEqual(mob.uniforms["pbr_rt_samples"][2], 16.0)
+        with self.assertRaises(ValueError):
+            mob.set_pbr(abbe=-1.0)
+        with self.assertRaises(ValueError):
+            mob.set_pbr(absorption=float("nan"))
+        with self.assertRaises(ValueError):
+            mob.set_pbr(spectral_samples=float("inf"))
+        # A rejected call leaves the previous values in place.
+        self.assertEqual(mob.uniforms["pbr_transmission"][3], 60.0)
+        self.assertEqual(mob.uniforms["pbr_rt_samples"][2], 16.0)
+
     def test_shadow_and_ao_samples_configure_and_clamp(self):
         mob = Sphere(radius=0.5, resolution=(4, 3))
         mob.set_pbr(rt_shadow_samples=16, rt_ao_samples=12)
