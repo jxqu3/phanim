@@ -1479,6 +1479,16 @@ class PBRGallery(ThreeDScene):
             animate=False,
         )
 
+        self.add_post_processing_effect(RTDenoise(
+            passes=3,          # 1-4
+            radius=2,          # 1-4
+            color_sigma=0.15,
+            spatial_sigma=0.8,
+            color_floor=0.2,
+            strength=0.8,
+            enabled=True,      # False gives raw ray-traced output
+        ))
+
         helmet = GLTFModel("tests/assets/DamagedHelmet.glb").shift(UP*4)
         animated_sphere = Sphere(radius=0.7, resolution=(48, 24)).shift(DOWN*4)
         animated_sphere.set_pbr_material(PBRMaterial(
@@ -1496,12 +1506,16 @@ class PBRGallery(ThreeDScene):
             *self._make_material_spheres(),
             helmet,
             animated_sphere,
+            ray_tracing_settings=RayTracingSettings(
+                ao=True,
+                reflections=True,
+                shadows=True,
+            ),
             default_material=PBRMaterial(metallic=0.0, roughness=0.88, specular=0.35),
         )
         self.add(gallery)
         # The options are inert on the raster path and give RT groups ambient
         # occlusion and traced reflections without changing the non-RT gallery.
-        gallery.set_pbr(rt_ao=True, rt_reflections=True)
         self.add(Square(color=RED).shift(UP*4+LEFT*3).rotate(PI/4))
         title = Text("PBR Gallery", font_size=36, color=WHITE)
         title.fix_in_frame()

@@ -641,6 +641,21 @@ When new behaviour that is important to keep in mind for future changes is intro
   (legacy and PBR alike).
   Copies start with an empty stack, so never share
   one between mobjects.
+  `PBRGroup.ray_tracing_settings` is an optional `RayTracingSettings`
+  (shadows/AO/reflections, seed and the three sample counts). RT binding is
+  separate from material binding: `_rt_stack`/`_rt_bound` cover every
+  ray-eligible member, including ones with a `set_pbr_material` override or
+  `_keeps_pbr_material`, while `_pbr_stack`/`_bound` still skip overrides for
+  the material. Group settings are the defaults; a member's own `set_pbr` RT
+  fields are recorded in the `_rt_explicit` bitmask and win field by field,
+  and `clear_ray_tracing_settings` drops them. `_rt_original` restores the
+  pre-group RT state when the last RT group unbinds. `PBRGroup.set_pbr` routes
+  RT keywords to `ray_tracing_settings` instead of marking members explicit.
+  `_rt_stack`/`_rt_original` are in `_SNAPSHOT_SKIP_ATTRS`; `_rt_explicit` is a
+  plain int so copy and snapshots keep it. `PBRMaterial` does not carry RT
+  options. `_pbr_capture_state` also saves `pbr_options`, so removing a member
+  or clearing an override restores the previous RT switches, not just the
+  material and sample counts.
 - Raster shadows (phase 3): `Camera.enable_shadows(resolution, softness)` turns
   them on; off by default. `Light` holds `shadow`, `shadow_angle` (cone
   half-angle in degrees), `shadow_distance`, `shadow_bias` and `shadow_target`,
@@ -776,15 +791,23 @@ When new behaviour that is important to keep in mind for future changes is intro
   `pbr_lighting_ex` with an early return to `pbr_rt_lighting_ex`; the raster
   variant leaves the marker as a comment and runs the unchanged shadow-map
   path, and the early return leaves the raster tail unreachable (valid WGSL).
-  Shadows trace 4 fixed golden-angle disk samples per contributing key/fill/rim
-  light over `frame.light_radii` with a per-fragment hash rotation seeded by
-  `pbr_options.w`; radius 0 does one hard ray. `pbr_options.x` selects RT
-  shadows (0 falls back to raster key-only shadows); `pbr_options.y` is AO
-  strength (0 skips AO rays, 1 full), tracing 4 cosine-weighted hemisphere rays
-  within 1.5 units and scaling ambient only. `pbr_options` defaults to
-  `(1, 0, 0, 0)` so RT groups shadow by default; non-RT shaders never read it.
-  `Mobject.set_pbr` accepts `rt_shadows`, `rt_ao`, `rt_reflections` and
-  `sample_seed` (finite check) without changing the PBR model when given alone.
+  Shadows trace `pbr_rt_samples.x` fixed golden-angle disk samples per
+  contributing key/fill/rim light over `frame.light_radii` with a per-fragment
+  hash rotation seeded by `pbr_options.w`; radius 0 does one hard ray.
+  `pbr_options.x` selects RT shadows (0 falls back to raster key-only shadows);
+  `pbr_options.y` is AO strength (0 skips AO rays, 1 full), tracing
+  `pbr_rt_samples.y` cosine-weighted hemisphere rays within 1.5 units and
+  scaling ambient only. `pbr_rt_samples` `(shadow_samples, ao_samples,
+  reserved, reserved)` is a common uniform appended after `pbr_transmission`
+  (so it shifted every shader-specific uniform field by 16 bytes; update
+  `shader.rs` hardcoded offsets if you add another common field), with
+  defaults `(8, 8, 0, 0)`. `pbr_options` defaults to `(1, 0, 0, 0)` so RT groups
+  shadow by default; non-RT shaders never read it. `Mobject.set_pbr` accepts
+  `rt_shadows`, `rt_ao`, `rt_reflections`, `rt_shadow_samples`,
+  `rt_ao_samples`, `rt_reflection_samples` and `sample_seed` (finite checks,
+  sample counts clamped to 1..32) without changing the PBR model when given
+  alone; `_pbr_capture_state` saves `pbr_rt_samples` so removing a group or
+  override restores the sample counts.
   `Light.radius` is validated finite/non-negative and feeds `light_radii`;
   timeline shadow state also restores the three light radii.
 - RT tests and golden (phase 6E): Rust unit tests cover the 3x3 grid vertex
@@ -819,13 +842,14 @@ When new behaviour that is important to keep in mind for future changes is intro
   `rt_reflection_samples` golden-angle disk samples over a roughness-sized cone
   (one ray per sample, deterministic per-point rotation). Each ray uses the
   hit color or the studio environment on a miss. The sample count is clamped
-  to 1..32 (default 8) and is stored in `pbr_transmission.z`; it is set by
+  to 1..32 (default 16) and is stored in `pbr_transmission.z`; it is set by
   `set_pbr(rt_reflection_samples=...)` and does not enable PBR or reflections
-  alone. `COMMON_UNIFORMS` ends with `pbr_transmission`
-  `(transmission, ior, reflection_sample_count, 0)`; it is appended after the
-  existing common fields
-  (which shifts every shader-specific field by 16 bytes, so update
-  `shader.rs` hardcoded offsets if you add another common field). `set_pbr`
+  alone. `COMMON_UNIFORMS` has `pbr_transmission`
+  `(transmission, ior, reflection_sample_count, 0)` followed by
+  `pbr_rt_samples` `(shadow_sample_count, ao_sample_count, 0, 0)`; each
+  appended common field shifts every shader-specific uniform field by 16
+  bytes, so update `shader.rs` hardcoded offsets if you add another common
+  field. `set_pbr`
   and `PBRMaterial` validate/clamp `transmission` and require finite
   `ior >= 1.0`; raster shaders ignore the uniform so RT-off output is unchanged.
   The RT shader traces one refracted ray through an interface and skips up to
@@ -834,5 +858,41 @@ When new behaviour that is important to keep in mind for future changes is intro
   `RayTracingShadingTests` checks reflection, hit-instance color, refraction,
   determinism and the non-RT transparent fallback. `RayTracingShowcase` in
   `example_scenes.py` is the manual mirror/glass showcase.
+- RT denoise (phase 7): `Renderer::render_frame` inserts an internal
+  `EffectDesc::RtDenoise` at the front of the effect list whenever any active
+  material has `ray_tracing`. An explicit `RtDenoise` from Python configures it
+  (it is moved to the front, and a disabled/zero-strength one removes it so the
+  raw ray-traced output shows); without one the defaults are used; non-RT
+  frames ignore and strip any explicit effect and otherwise keep the exact
+  effect list and output. The variant fields are `strength`, `passes`, `radius`,
+  `color_sigma`, `spatial_sigma` and `color_floor`, with defaults `(1.0, 2, 2,
+  0.15, 1.3, 0.0)`. The pass is `postprocess/rt_denoise.wgsl` (with
+  `gi_common.wgsl` helpers and the existing `gi_layout`/`gi_frame_buffer`): one
+  deterministic edge-aware bilateral iteration at runtime `radius` (clamped
+  1..4) with depth tangent-plane and relative-depth weights (tolerances scaled
+  by the pixel footprint), the reconstructed normal and a color-range weight
+  (floor 0 keeps texture edges sharp). `params.a = (strength, color_sigma,
+  spatial_sigma, color_floor)` and `params.b.x = radius`. `PostProcessCache`
+  chains `passes` (clamped 1..4) iterations: intermediate passes ping-pong
+  through two single-sample `RtDenoiseSlot` textures, and the final pass writes
+  the effect output. Each pass first copies its input into the target (preserving
+  non-PBR pixels), then runs the stencil-masked `PipelineState::GI_COMPOSITE`
+  pipeline built for the target sample count so only PBR-masked pixels change.
+  MSAA frames resolve depth into `gi_depth` with `depth_resolve.wgsl`, while
+  single-sample frames copy depth with `depth_copy.wgsl` because the denoise
+  pass attaches the scene depth-stencil for the stencil test; MSAA passes use
+  `color_view` with the resolved single-sample ping-pong/output target as
+  `resolve_target`. `EffectDesc::is_depth_reader` covers GI and denoise;
+  `rt_denoise` runs before all user effects (GI included). Python exposes
+  `RTDenoise` in `phanimlib.renderer.postprocess` (also exported from
+  `phanimlib`) with `set_passes`, `set_radius`, `set_color_sigma`,
+  `set_spatial_sigma`, `set_color_floor`, `set_strength`, `set_enabled`,
+  `set_params`, `get_params` and timeline state; `RustEngineRenderer._effects`
+  sends `("rt_denoise", strength or 0 when disabled, passes, radius,
+  color_sigma, spatial_sigma, color_floor)` and `parse_effects` converts it.
+  `RayTracingShadingTests` covers noise smoothing on a rough mirror, explicit
+  tuning/disable/non-RT ignore, deterministic MSAA with SSGI and multi-pass
+  MSAA; the shader validation test includes `rt_denoise.wgsl` and
+  `depth_copy.wgsl`.
 
  

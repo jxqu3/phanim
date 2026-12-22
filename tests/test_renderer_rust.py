@@ -52,6 +52,7 @@ from phanimlib.camera.camera import FrameStream  # noqa: E402
 from phanimlib.renderer.texture import LayeredPixels  # noqa: E402
 from phanimlib.renderer.postprocess import (  # noqa: E402
     Bloom,
+    RTDenoise,
     ShaderPostProcessingEffect,
 )
 
@@ -718,8 +719,12 @@ class RayTracingShadingTests(unittest.TestCase):
         target_color="#e23c3c",
         mirror_roughness=0.02,
         reflection_samples=None,
+        rt_ao=False,
+        samples=1,
+        resolution=(128, 128),
+        post_effect=None,
     ):
-        camera = Camera(resolution=(128, 128))
+        camera = Camera(resolution=resolution, samples=samples)
         camera.set_lighting(
             ambient_intensity=0.18,
             key=Light([-4, -3, 8], color=WHITE, intensity=1.3, radius=0.3),
@@ -744,7 +749,7 @@ class RayTracingShadingTests(unittest.TestCase):
             focus.set_pbr_material(material)
             options = {
                 "rt_reflections": rt_reflections,
-                "rt_ao": False,
+                "rt_ao": rt_ao,
                 "rt_shadows": True,
             }
         else:
@@ -765,7 +770,7 @@ class RayTracingShadingTests(unittest.TestCase):
             )
             options = {
                 "rt_reflections": rt_reflections,
-                "rt_ao": False,
+                "rt_ao": rt_ao,
                 "rt_shadows": True,
             }
         if reflection_samples is not None:
@@ -776,6 +781,8 @@ class RayTracingShadingTests(unittest.TestCase):
             ray_tracing=mode,
         )
         group.set_pbr(**options)
+        if post_effect is not None:
+            camera.add_post_processing_effect(post_effect)
         camera.capture(group)
         image = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16).copy()
         return image, camera, group
@@ -820,6 +827,107 @@ class RayTracingShadingTests(unittest.TestCase):
         camera.capture(group)
         again = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
         np.testing.assert_array_equal(glass, again)
+
+    def test_rt_denoise_smooths_rough_mirror_noise(self):
+        image, _, _ = self._render_secondary(
+            rt_reflections=True,
+            mirror_roughness=0.35,
+            reflection_samples=1,
+            resolution=(192, 192),
+            rt_ao=True,
+        )
+        luma = image.astype(np.float32).mean(axis=2) / 255.0
+        laplacian = np.abs(
+            4 * luma[1:-1, 1:-1]
+            - luma[:-2, 1:-1]
+            - luma[2:, 1:-1]
+            - luma[1:-1, :-2]
+            - luma[1:-1, 2:]
+        )
+        mirror_noise = float(laplacian[40:130, 45:115].mean())
+        self.assertGreater(mirror_noise, 0.0)
+        # Without the denoise pass this crop is about 0.073.
+        self.assertLess(mirror_noise, 0.055)
+
+    def test_rt_denoise_settings_are_adjustable_and_disableable(self):
+        def noise(image: np.ndarray) -> float:
+            luma = image.astype(np.float32).mean(axis=2) / 255.0
+            laplacian = np.abs(
+                4 * luma[1:-1, 1:-1]
+                - luma[:-2, 1:-1]
+                - luma[2:, 1:-1]
+                - luma[1:-1, :-2]
+                - luma[1:-1, 2:]
+            )
+            return float(laplacian[30:100, 35:90].mean())
+
+        common = dict(
+            rt_reflections=True,
+            mirror_roughness=0.35,
+            reflection_samples=1,
+            rt_ao=True,
+            resolution=(144, 144),
+        )
+        default_image, _, _ = self._render_secondary(**common)
+        disabled_image, _, _ = self._render_secondary(
+            **common, post_effect=RTDenoise(enabled=False)
+        )
+        tuned_image, camera, group = self._render_secondary(
+            **common,
+            post_effect=RTDenoise(
+                passes=3,
+                radius=3,
+                color_sigma=0.2,
+                spatial_sigma=1.6,
+                color_floor=0.1,
+            ),
+        )
+        self.assertLess(noise(default_image), noise(disabled_image))
+        self.assertFalse(np.array_equal(default_image, tuned_image))
+        camera.capture(group)
+        again = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
+        np.testing.assert_array_equal(tuned_image, again)
+
+        plain, _, _ = self._render_secondary(mode="off", resolution=(64, 64))
+        ignored, _, _ = self._render_secondary(
+            mode="off", resolution=(64, 64), post_effect=RTDenoise(passes=3)
+        )
+        np.testing.assert_array_equal(plain, ignored)
+
+    def test_rt_denoise_multipass_msaa_is_deterministic(self):
+        image, camera, group = self._render_secondary(
+            rt_reflections=True,
+            mirror_roughness=0.35,
+            reflection_samples=8,
+            rt_ao=True,
+            samples=4,
+            resolution=(96, 96),
+            post_effect=RTDenoise(passes=3, radius=3, color_sigma=0.2),
+        )
+        self.assertGreater(int(image.max()), 0)
+        camera.capture(group)
+        again = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
+        np.testing.assert_array_equal(image, again)
+
+    def test_rt_denoise_msaa_and_post_effects_are_deterministic(self):
+        from phanimlib import SSGI
+
+        image, camera, group = self._render_secondary(
+            rt_reflections=True,
+            mirror_roughness=0.35,
+            reflection_samples=8,
+            rt_ao=True,
+            samples=4,
+            resolution=(96, 96),
+            post_effect=SSGI(
+                radius=0.75, intensity=1.0, sample_count=4, denoise_steps=1
+            ),
+        )
+        self.assertTrue(camera.renderer.ray_tracing_active)
+        self.assertGreater(int(image.max()), 0)
+        camera.capture(group)
+        again = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
+        np.testing.assert_array_equal(image, again)
 
     def test_transparent_material_stays_opaque_without_rt(self):
         clear, camera0, _ = self._render_secondary(

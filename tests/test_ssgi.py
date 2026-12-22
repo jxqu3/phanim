@@ -33,6 +33,7 @@ from phanimlib import (  # noqa: E402
 from phanimlib.renderer.postprocess import (  # noqa: E402
     Bloom,
     Posterize,
+    RTDenoise,
     SSAO,
     SSGI,
 )
@@ -97,6 +98,56 @@ class ScreenSpaceGIStateTests(unittest.TestCase):
         self.assertEqual(ssgi[1:], (0.75, 2.0, 0.65, 6, True, 2))
         ssao = next(effect for effect in effects if effect[0] == "ssao")
         self.assertEqual(ssao[1:], (0.5, 0.7, 0.0, 4, True, 1))
+
+    def test_rt_denoise_defaults_setters_tuple_and_timeline(self):
+        from phanimlib.renderer.rust_backend import RustEngineRenderer
+
+        effect = RTDenoise()
+        self.assertTrue(effect.enabled)
+        self.assertEqual(effect.passes, 2)
+        self.assertEqual(effect.radius, 2)
+        self.assertEqual(effect.strength, 1.0)
+        self.assertEqual(effect.color_sigma, 0.15)
+        self.assertEqual(effect.spatial_sigma, 1.3)
+        self.assertEqual(effect.color_floor, 0.0)
+        self.assertIs(effect.set_passes(9), effect)
+        effect.set_radius(0).set_color_sigma(0.0).set_spatial_sigma(100.0)
+        effect.set_color_floor(2.0).set_strength(-1.0).set_enabled(False)
+        self.assertEqual(effect.passes, 4)
+        self.assertEqual(effect.radius, 1)
+        self.assertEqual(effect.color_sigma, 0.005)
+        self.assertEqual(effect.spatial_sigma, 8.0)
+        self.assertEqual(effect.color_floor, 1.0)
+        self.assertEqual(effect.strength, 0.0)
+        self.assertFalse(effect.enabled)
+        with self.assertRaises(ValueError):
+            effect.set_passes(float("nan"))
+        with self.assertRaises(ValueError):
+            effect.set_color_sigma(float("inf"))
+
+        tuned = RTDenoise(
+            passes=3,
+            radius=2,
+            color_sigma=0.2,
+            spatial_sigma=1.5,
+            color_floor=0.1,
+            strength=0.8,
+        )
+        renderer = object.__new__(RustEngineRenderer)
+        renderer.camera = SimpleNamespace(
+            post_processing_effects=[Bloom(intensity=1.0), tuned]
+        )
+        effects = renderer._effects()
+        denoise = next(effect for effect in effects if effect[0] == "rt_denoise")
+        self.assertEqual(denoise[1:], (0.8, 3, 2, 0.2, 1.5, 0.1))
+        state = tuned._timeline_state()
+        tuned.set_params(passes=1, radius=4, enabled=False)
+        tuned._restore_timeline_state(state)
+        self.assertEqual(tuned.get_params(), state)
+
+        renderer.camera = SimpleNamespace(post_processing_effects=[effect])
+        disabled = renderer._effects()[0]
+        self.assertEqual(disabled[1], 0.0)
 
     def test_timeline_state_round_trip(self):
         for effect, changes in (

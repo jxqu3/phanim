@@ -146,6 +146,14 @@ None open.
   evaluated on hits, transmissive surfaces cast opaque shadows and AO, and
   refraction steps through at most two transmissive hits before treating the
   next as opaque.
+- RT denoise is spatial only: a deterministic multi-pass edge-aware bilateral
+  filter over PBR pixels (default two passes, radius 2, color-sigma 0.15),
+  with no temporal history. Very low RT sample counts can still look noisy,
+  and increasing denoise passes/radius/color sigma can soften texture detail;
+  raise `rt_shadow_samples`, `rt_ao_samples` or `rt_reflection_samples`, or
+  tune `RTDenoise` in Python. In a frame mixing RT and raster PBR groups the
+  pass also filters the raster PBR pixels (non-PBR pixels are left untouched
+  by the PBR stencil mask).
 
 ## Other known issues with unknown causes:
 - Sometimes scenes randomly freeze permanently. It's not always reproducible: often rerrunning phanim fixes it.

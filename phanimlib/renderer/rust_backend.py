@@ -333,6 +333,7 @@ class RustEngineRenderer:
     def _effects(self) -> list[tuple]:
         from phanimlib.renderer.postprocess import (
             Bloom,
+            RTDenoise,
             SSAO,
             SSGI,
             ShaderPostProcessingEffect,
@@ -351,7 +352,17 @@ class RustEngineRenderer:
                 ordered.insert(first_bloom, effect)
         effects: list[tuple] = []
         for effect in ordered:
-            if isinstance(effect, (SSGI, SSAO)):
+            if isinstance(effect, RTDenoise):
+                effects.append((
+                    "rt_denoise",
+                    float(effect.strength) if effect.enabled else 0.0,
+                    int(effect.passes),
+                    int(effect.radius),
+                    float(effect.color_sigma),
+                    float(effect.spatial_sigma),
+                    float(effect.color_floor),
+                ))
+            elif isinstance(effect, (SSGI, SSAO)):
                 effects.append((
                     "ssgi" if isinstance(effect, SSGI) else "ssao",
                     float(effect.radius),

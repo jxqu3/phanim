@@ -4,7 +4,12 @@ import numpy as np
 
 from phanimlib.constants import BLUE, RED
 from phanimlib.mobject.geometry import Circle
-from phanimlib.mobject.mobject import Group, PBRGroup, PBRMaterial
+from phanimlib.mobject.mobject import (
+    Group,
+    PBRGroup,
+    PBRMaterial,
+    RayTracingSettings,
+)
 from phanimlib.mobject.three_dimensions import Sphere
 from phanimlib.scene.scene import Scene
 from phanimlib.utils.color import color_to_rgb
@@ -20,7 +25,10 @@ class PBRUniformTests(unittest.TestCase):
         self.assertEqual(model, 0.0)
         np.testing.assert_array_equal(mob.uniforms["pbr_emission"], np.zeros(4))
         np.testing.assert_allclose(
-            mob.uniforms["pbr_transmission"], [0.0, 1.5, 8.0, 0.0]
+            mob.uniforms["pbr_transmission"], [0.0, 1.5, 16.0, 0.0]
+        )
+        np.testing.assert_allclose(
+            mob.uniforms["pbr_rt_samples"], [8.0, 8.0, 0.0, 0.0]
         )
 
     def test_transmission_and_ior_set_the_uniforms(self):
@@ -28,7 +36,7 @@ class PBRUniformTests(unittest.TestCase):
         mob.set_pbr(transmission=0.8, ior=1.33)
         self.assertEqual(mob.get_pbr()[3], 1.0)
         np.testing.assert_allclose(
-            mob.uniforms["pbr_transmission"], [0.8, 1.33, 8.0, 0.0]
+            mob.uniforms["pbr_transmission"], [0.8, 1.33, 16.0, 0.0]
         )
         mob.set_pbr(transmission=2.0)
         self.assertEqual(mob.uniforms["pbr_transmission"][0], 1.0)
@@ -40,7 +48,7 @@ class PBRUniformTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             mob.set_pbr(transmission=0.9, ior=0.5)
         np.testing.assert_allclose(
-            mob.uniforms["pbr_transmission"], [0.5, 1.4, 8.0, 0.0]
+            mob.uniforms["pbr_transmission"], [0.5, 1.4, 16.0, 0.0]
         )
         with self.assertRaises(ValueError):
             mob.set_pbr(ior=float("inf"))
@@ -137,6 +145,29 @@ class PBRUniformTests(unittest.TestCase):
             mob.set_pbr(rt_reflection_samples=float("nan"))
         self.assertEqual(mob.uniforms["pbr_transmission"][2], 32.0)
 
+    def test_shadow_and_ao_samples_configure_and_clamp(self):
+        mob = Sphere(radius=0.5, resolution=(4, 3))
+        mob.set_pbr(rt_shadow_samples=16, rt_ao_samples=12)
+        self.assertEqual(mob.get_pbr()[3], 0.0)
+        np.testing.assert_allclose(
+            mob.uniforms["pbr_rt_samples"], [16.0, 12.0, 0.0, 0.0]
+        )
+        mobile = Circle()
+        mobile.set_pbr(rt_shadow_samples=0, rt_ao_samples=100)
+        np.testing.assert_allclose(
+            mobile.uniforms["pbr_rt_samples"], [1.0, 32.0, 0.0, 0.0]
+        )
+        with self.assertRaises(ValueError):
+            mobile.set_pbr(rt_shadow_samples=float("nan"), rt_ao_samples=4)
+        np.testing.assert_allclose(
+            mobile.uniforms["pbr_rt_samples"], [1.0, 32.0, 0.0, 0.0]
+        )
+        with self.assertRaises(ValueError):
+            mobile.set_pbr(rt_ao_samples=float("inf"))
+        np.testing.assert_allclose(
+            mobile.uniforms["pbr_rt_samples"], [1.0, 32.0, 0.0, 0.0]
+        )
+
     def test_ray_traced_options_do_not_enable_pbr_alone(self):
         mob = Sphere(radius=0.5, resolution=(4, 3))
         mob.set_pbr(rt_ao=True)
@@ -163,6 +194,63 @@ def small_sphere() -> Sphere:
     return Sphere(radius=0.5, resolution=(8, 6))
 
 
+class RayTracingSettingsTests(unittest.TestCase):
+    def test_defaults_match_the_uniform_defaults(self):
+        self.assertEqual(
+            RayTracingSettings().get_params(),
+            {
+                "shadows": True,
+                "ao": False,
+                "reflections": False,
+                "sample_seed": 0.0,
+                "shadow_samples": 8,
+                "ao_samples": 8,
+                "reflection_samples": 16,
+            },
+        )
+
+    def test_values_are_validated_and_clamped(self):
+        settings = RayTracingSettings(
+            shadow_samples=0, ao_samples=100, reflection_samples=12.6
+        )
+        self.assertEqual(settings.shadow_samples, 1)
+        self.assertEqual(settings.ao_samples, 32)
+        self.assertEqual(settings.reflection_samples, 13)
+        with self.assertRaises(ValueError):
+            RayTracingSettings(ao_samples=float("nan"))
+        with self.assertRaises(ValueError):
+            RayTracingSettings(sample_seed=float("inf"))
+
+    def test_apply_writes_the_options_without_enabling_pbr(self):
+        sphere = small_sphere()
+        RayTracingSettings(
+            shadows=False,
+            ao=True,
+            reflections=True,
+            sample_seed=2.0,
+            shadow_samples=16,
+            ao_samples=12,
+            reflection_samples=24,
+        ).apply(sphere)
+        self.assertEqual(sphere.get_pbr()[3], 0.0)
+        np.testing.assert_allclose(
+            sphere.uniforms["pbr_options"], [0.0, 1.0, 1.0, 2.0]
+        )
+        np.testing.assert_allclose(
+            sphere.uniforms["pbr_rt_samples"], [16.0, 12.0, 0.0, 0.0]
+        )
+        self.assertEqual(sphere.uniforms["pbr_transmission"][2], 24.0)
+
+    def test_copy_is_independent(self):
+        settings = RayTracingSettings(ao=True, shadow_samples=4)
+        clone = settings.copy()
+        self.assertEqual(settings, clone)
+        self.assertIsNot(settings, clone)
+        clone.shadow_samples = 9
+        self.assertNotEqual(settings, clone)
+        self.assertIn("shadow_samples=4", repr(settings))
+
+
 class PBRGroupTests(unittest.TestCase):
     def test_group_applies_to_3d_members_only(self):
         sphere = small_sphere()
@@ -177,11 +265,11 @@ class PBRGroupTests(unittest.TestCase):
         self.assertEqual(sphere.get_pbr()[0], 0.7)
         self.assertEqual(sphere.get_pbr()[3], 1.0)
         np.testing.assert_allclose(
-            sphere.uniforms["pbr_transmission"], [0.6, 1.33, 8.0, 0.0]
+            sphere.uniforms["pbr_transmission"], [0.6, 1.33, 16.0, 0.0]
         )
         self.assertEqual(vector.get_pbr()[3], 0.0)
         np.testing.assert_allclose(
-            vector.uniforms["pbr_transmission"], [0.0, 1.5, 8.0, 0.0]
+            vector.uniforms["pbr_transmission"], [0.0, 1.5, 16.0, 0.0]
         )
 
     def test_group_restores_on_remove(self):
@@ -203,7 +291,7 @@ class PBRGroupTests(unittest.TestCase):
         )
         group.remove(sphere)
         np.testing.assert_allclose(
-            sphere.uniforms["pbr_transmission"], [0.0, 1.5, 8.0, 0.0]
+            sphere.uniforms["pbr_transmission"], [0.0, 1.5, 16.0, 0.0]
         )
 
     def test_clear_override_restores_transmission_and_samples(self):
@@ -216,6 +304,19 @@ class PBRGroupTests(unittest.TestCase):
         sphere.clear_pbr_material()
         np.testing.assert_allclose(
             sphere.uniforms["pbr_transmission"], [0.2, 1.2, 5.0, 0.0]
+        )
+
+    def test_clear_override_restores_ray_tracing_options(self):
+        sphere = small_sphere()
+        sphere.set_pbr(rt_ao=True, sample_seed=2.0)
+        sphere.set_pbr_material(PBRMaterial(metallic=0.8))
+        sphere.set_pbr(rt_reflections=True, rt_shadow_samples=4)
+        sphere.clear_pbr_material()
+        np.testing.assert_allclose(
+            sphere.uniforms["pbr_options"], [1.0, 1.0, 0.0, 2.0]
+        )
+        np.testing.assert_allclose(
+            sphere.uniforms["pbr_rt_samples"], [8.0, 8.0, 0.0, 0.0]
         )
 
     def test_per_object_material_wins(self):
@@ -252,6 +353,118 @@ class PBRGroupTests(unittest.TestCase):
         group = PBRGroup(sphere, default_material=PBRMaterial(metallic=0.1))
         group.set_material(PBRMaterial(metallic=0.6))
         self.assertEqual(sphere.get_pbr()[0], 0.6)
+
+    def test_ray_tracing_settings_apply_to_current_and_later_members(self):
+        sphere = small_sphere()
+        group = PBRGroup(
+            sphere,
+            ray_tracing="on",
+            ray_tracing_settings={"ao": True, "shadow_samples": 16},
+        )
+        np.testing.assert_allclose(
+            sphere.uniforms["pbr_options"], [1.0, 1.0, 0.0, 0.0]
+        )
+        np.testing.assert_allclose(
+            sphere.uniforms["pbr_rt_samples"], [16.0, 8.0, 0.0, 0.0]
+        )
+        later = small_sphere()
+        group.add(later)
+        np.testing.assert_allclose(
+            later.uniforms["pbr_rt_samples"], [16.0, 8.0, 0.0, 0.0]
+        )
+        group.set_ray_tracing_settings(reflections=True, reflection_samples=24)
+        np.testing.assert_allclose(
+            sphere.uniforms["pbr_options"], [1.0, 1.0, 1.0, 0.0]
+        )
+        self.assertEqual(sphere.uniforms["pbr_transmission"][2], 24.0)
+        np.testing.assert_allclose(
+            later.uniforms["pbr_rt_samples"], [16.0, 8.0, 0.0, 0.0]
+        )
+
+    def test_group_set_pbr_rt_options_are_defaults_not_member_overrides(self):
+        group = PBRGroup()
+        group.set_pbr(rt_ao=True, rt_shadow_samples=16)
+        self.assertEqual(group.ray_tracing_settings.ao, True)
+        sphere = small_sphere()
+        group.add(sphere)
+        np.testing.assert_allclose(
+            sphere.uniforms["pbr_options"], [1.0, 1.0, 0.0, 0.0]
+        )
+        np.testing.assert_allclose(
+            sphere.uniforms["pbr_rt_samples"], [16.0, 8.0, 0.0, 0.0]
+        )
+        # A member field still wins over a later group change.
+        sphere.set_pbr(rt_ao_samples=3)
+        group.set_pbr(rt_ao_samples=12)
+        self.assertEqual(sphere.uniforms["pbr_rt_samples"][1], 3.0)
+
+    def test_ray_tracing_settings_restore_on_remove(self):
+        sphere = small_sphere()
+        sphere.set_pbr(
+            rt_shadows=False, rt_ao=True, sample_seed=1.5, rt_ao_samples=4
+        )
+        original = (
+            sphere.uniforms["pbr_options"].copy(),
+            sphere.uniforms["pbr_rt_samples"].copy(),
+            sphere.uniforms["pbr_transmission"].copy(),
+        )
+        group = PBRGroup(
+            sphere,
+            ray_tracing="on",
+            ray_tracing_settings=RayTracingSettings(
+                shadows=True, ao=False, sample_seed=0.0, shadow_samples=12
+            ),
+        )
+        # Every pbr_options field was set explicitly, so the group cannot win
+        # there; the sample count it did not set changes.
+        np.testing.assert_allclose(sphere.uniforms["pbr_options"], original[0])
+        self.assertEqual(sphere.uniforms["pbr_rt_samples"][0], 12.0)
+        self.assertEqual(sphere.uniforms["pbr_rt_samples"][1], original[1][1])
+        group.remove(sphere)
+        np.testing.assert_allclose(sphere.uniforms["pbr_options"], original[0])
+        np.testing.assert_allclose(
+            sphere.uniforms["pbr_rt_samples"], original[1]
+        )
+        np.testing.assert_allclose(
+            sphere.uniforms["pbr_transmission"], original[2]
+        )
+
+    def test_member_field_overrides_group_default_and_can_be_cleared(self):
+        sphere = small_sphere()
+        sphere.set_pbr_material(PBRMaterial(metallic=0.9))
+        sphere.set_pbr(rt_ao_samples=3)
+        group = PBRGroup(
+            sphere,
+            ray_tracing_settings=RayTracingSettings(
+                ao_samples=20, reflections=True
+            ),
+        )
+        # The explicit field wins; the ones the member did not set come from
+        # the group, even around a material override.
+        self.assertEqual(sphere.uniforms["pbr_rt_samples"][1], 3.0)
+        self.assertEqual(sphere.uniforms["pbr_options"][2], 1.0)
+        group.set_ray_tracing_settings(ao_samples=24)
+        self.assertEqual(sphere.uniforms["pbr_rt_samples"][1], 3.0)
+        sphere.clear_ray_tracing_settings("ao_samples")
+        self.assertEqual(sphere.uniforms["pbr_rt_samples"][1], 24.0)
+        group.remove(sphere)
+
+    def test_ray_tracing_settings_copy_and_become(self):
+        group = PBRGroup(
+            small_sphere(),
+            ray_tracing_settings=RayTracingSettings(ao=True, shadow_samples=5),
+        )
+        clone = group.copy()
+        self.assertEqual(clone.ray_tracing_settings, group.ray_tracing_settings)
+        self.assertIsNot(clone.ray_tracing_settings, group.ray_tracing_settings)
+        target = PBRGroup()
+        target.become(group)
+        self.assertEqual(target.ray_tracing_settings, group.ray_tracing_settings)
+        sphere = small_sphere()
+        target.add(sphere)
+        self.assertEqual(sphere.uniforms["pbr_rt_samples"][0], 5.0)
+        with self.assertRaises(TypeError):
+            group.set_ray_tracing_settings(not_a_setting=1)
 
     def test_clear_override_returns_to_group(self):
         sphere = small_sphere()
@@ -473,7 +686,9 @@ class PBRSeekScene(Scene):
         self.add(self.group)
         self.wait(0.5)
         self.group.set_material(PBRMaterial(metallic=0.9))
+        self.group.set_ray_tracing_settings(ao_samples=24)
         self.wait(0.5)
+        self.group.set_ray_tracing_settings(ao_samples=4)
 
 
 class PBRSnapshotTests(unittest.TestCase):
@@ -488,10 +703,14 @@ class PBRSnapshotTests(unittest.TestCase):
         scene.timeline.finish_recording()
         scene.seek(0.25)
         self.assertAlmostEqual(scene.sphere.get_pbr()[0], 0.2, places=5)
+        self.assertEqual(scene.sphere.uniforms["pbr_rt_samples"][1], 8.0)
         scene.seek(0.75)
         self.assertAlmostEqual(scene.sphere.get_pbr()[0], 0.9, places=5)
+        self.assertEqual(scene.sphere.uniforms["pbr_rt_samples"][1], 24.0)
+        self.assertEqual(scene.group.ray_tracing_settings.ao_samples, 24)
         scene.seek(0.25)
         self.assertAlmostEqual(scene.sphere.get_pbr()[0], 0.2, places=5)
+        self.assertEqual(scene.sphere.uniforms["pbr_rt_samples"][1], 8.0)
 
 
 if __name__ == "__main__":

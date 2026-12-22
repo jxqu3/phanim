@@ -38,8 +38,7 @@ const PBR_RT_EPSILON: f32 = 0.001;
 const PBR_RT_TRACE_OFFSET: f32 = 0.004;
 const PBR_RT_MAX_DISTANCE: f32 = 1000.0;
 const PBR_RT_CULL_MASK: u32 = 0xFFu;
-const PBR_RT_SHADOW_SAMPLES: i32 = 4;
-const PBR_RT_AO_SAMPLES: i32 = 4;
+const PBR_RT_MAX_SAMPLES: i32 = 32;
 const PBR_RT_MAX_REFLECTION_SAMPLES: i32 = 32;
 const PBR_RT_ROUGH_REFLECTION_THRESHOLD: f32 = 0.05;
 const PBR_RT_AO_RADIUS: f32 = 1.5;
@@ -291,9 +290,12 @@ fn pbr_rt_shadow_visibility(
     let basis = pbr_rt_basis(light_dir);
     let tangent = basis[0];
     let bitangent = basis[1];
+    let sample_count = i32(clamp(
+        mob.pbr_rt_samples.x, 1.0, f32(PBR_RT_MAX_SAMPLES),
+    ));
     var visible = 0.0;
-    for (var i: i32 = 0; i < PBR_RT_SHADOW_SAMPLES; i = i + 1) {
-        let radial = sqrt((f32(i) + 0.5) / f32(PBR_RT_SHADOW_SAMPLES)) * light_radius;
+    for (var i: i32 = 0; i < sample_count; i = i + 1) {
+        let radial = sqrt((f32(i) + 0.5) / f32(sample_count)) * light_radius;
         let angle = f32(i) * PBR_RT_GOLDEN_ANGLE + rotation;
         let sample_position = light_position
             + (tangent * cos(angle) + bitangent * sin(angle)) * radial;
@@ -308,7 +310,7 @@ fn pbr_rt_shadow_visibility(
             visible += 1.0;
         }
     }
-    return visible / f32(PBR_RT_SHADOW_SAMPLES);
+    return visible / f32(sample_count);
 }
 
 /* Cosine-weighted hemisphere visibility around the normal. pbr_options.y is
@@ -322,9 +324,12 @@ fn pbr_rt_ambient_visibility(point: vec3f, normal: vec3f) -> f32 {
     let rotation = pbr_rt_hash(point, mob.pbr_options.w + 19.19) * PBR_RT_TAU;
     let basis = pbr_rt_basis(normal);
     let origin = point + normal * PBR_SHADOW_NORMAL_OFFSET;
+    let sample_count = i32(clamp(
+        mob.pbr_rt_samples.y, 1.0, f32(PBR_RT_MAX_SAMPLES),
+    ));
     var visible = 0.0;
-    for (var i: i32 = 0; i < PBR_RT_AO_SAMPLES; i = i + 1) {
-        let radial = sqrt((f32(i) + 0.5) / f32(PBR_RT_AO_SAMPLES));
+    for (var i: i32 = 0; i < sample_count; i = i + 1) {
+        let radial = sqrt((f32(i) + 0.5) / f32(sample_count));
         let angle = f32(i) * PBR_RT_GOLDEN_ANGLE + rotation;
         let local = vec3f(
             cos(angle) * radial,
@@ -336,7 +341,7 @@ fn pbr_rt_ambient_visibility(point: vec3f, normal: vec3f) -> f32 {
             visible += 1.0;
         }
     }
-    return mix(1.0, visible / f32(PBR_RT_AO_SAMPLES), strength);
+    return mix(1.0, visible / f32(sample_count), strength);
 }
 
 /* The ray-traced replacement for the raster lighting sum. With

@@ -306,8 +306,8 @@ self.add(gallery)
 
 `PBRMaterial` takes `metallic`, `roughness`, `specular`, `emission`,
 `emission_strength`, `base_color`, `transmission` and `ior`. RT options such
-as `rt_reflections` and `rt_reflection_samples` are set with `set_pbr` on a
-mobject or `PBRGroup`. The group stores this fallback in
+as `rt_reflections`, `rt_reflection_samples`, `rt_shadow_samples` and
+`rt_ao_samples` are set with `set_pbr` on a mobject or `PBRGroup`. The group stores this fallback in
 `group.default_material`. A material applies its values when passed to
 `PBRGroup` or `set_pbr_material`; if you change a field on the material later,
 call `group.set_material(...)` or `set_pbr_material(...)` again to apply it.
@@ -322,24 +322,89 @@ version and bounded by a triangle/memory budget. Surfaces in an RT group trace
 ray-traced shadows from the key, fill and rim lights, replacing the raster
 shadow map for those surfaces, and can optionally trace ambient occlusion with
 `set_pbr(rt_ao=True)` (or `group.set_pbr(rt_ao=True)` for every eligible member).
-AO uses four cosine-weighted hemisphere rays and scales only the ambient term;
-its fixed per-fragment hash is seeded by `sample_seed` (`pbr_options.w`), so
-renders are reproducible. Ray-traced shadows use four fixed disk samples over
-the light's radius and are on by default for RT materials;
+AO uses `rt_ao_samples` cosine-weighted hemisphere rays (clamped to 1..32,
+default 8) and scales only the ambient term; its fixed per-fragment hash is
+seeded by `sample_seed` (`pbr_options.w`), so renders are reproducible.
+Ray-traced shadows use `rt_shadow_samples` fixed disk samples over the light's
+radius (clamped to 1..32, default 8) and are on by default for RT materials;
 `set_pbr(rt_shadows=False)` keeps the RT material but falls back to the raster
 key-light shadow. `set_pbr(rt_reflections=True)` enables traced reflections for
 metallic and low-roughness surfaces. Rough surfaces average
-`rt_reflection_samples` rays (clamped to 1..32, default 8) over a cone sized by
-roughness; smooth surfaces use one ray. Each ray returns the hit color or the
-studio environment on a miss. Higher sample counts give smoother rough
-reflections at a higher render cost; `set_pbr(rt_reflection_samples=16)` changes
-the count without enabling PBR or reflections by itself. Ray-traced glass
-uses `set_pbr(transmission=1.0, ior=1.5)` or the same fields on `PBRMaterial`:
-the shader traces one refracted ray, blends it with the surface reflection by
-Fresnel, and ignores up to two transmissive hits so a glass sphere shows the
-room behind it. Nested glass and multiple internal bounces are approximations;
-without hardware ray tracing or outside an RT group, transmission and IOR are
-ignored and the surface stays opaque. `Light(radius=...)` sets the light radius
+`rt_reflection_samples` rays (clamped to 1..32, default 16) over a cone sized
+by roughness; smooth surfaces use one ray. Each ray returns the hit color or
+the studio environment on a miss. Higher sample counts give smoother rough
+reflections, shadows and AO at a higher render cost;
+`set_pbr(rt_shadow_samples=16, rt_ao_samples=16, rt_reflection_samples=24)`
+changes the counts without enabling PBR or reflections by itself. The RT
+keywords passed to `PBRGroup.set_pbr` become group defaults instead of
+per-member overrides. `RayTracingSettings` is the explicit form:
+
+```python
+gallery = PBRGroup(
+    room, mirror, glass,
+    ray_tracing="on",
+    ray_tracing_settings=RayTracingSettings(
+        shadows=True,
+        ao=True,
+        reflections=True,
+        shadow_samples=16,
+        ao_samples=12,
+        reflection_samples=24,
+    ),
+)
+gallery.set_ray_tracing_settings(ao_samples=20)  # update one field
+```
+
+`RayTracingSettings` takes `shadows`, `ao`, `reflections`, `sample_seed`,
+`shadow_samples`, `ao_samples` and `reflection_samples` (counts clamped to
+1..32), and a group also accepts a plain dict of those fields. Its settings are
+applied after the group's default material to every eligible member, including
+members added later and members with a per-object `set_pbr_material` override,
+and are reverted when a member leaves the group. A field a member sets itself
+with `set_pbr` overrides the group default for that member only:
+`sphere.set_pbr(rt_ao_samples=24)` keeps 24 while the group's other RT fields
+still apply. `sphere.clear_ray_tracing_settings("ao_samples")` (or with no
+argument for every field) drops those overrides so the group values apply
+again. Ray-traced
+glass uses `set_pbr(transmission=1.0, ior=1.5)` or the same fields on
+`PBRMaterial`: the shader traces one refracted ray, blends it with the surface
+reflection by Fresnel, and ignores up to two transmissive hits so a glass
+sphere shows the room behind it. Nested glass and multiple internal bounces
+are approximations; without hardware ray tracing or outside an RT group,
+transmission and IOR are ignored and the surface stays opaque.
+
+Ray-traced frames also run an automatic edge-preserving denoise before
+post-processing: a deterministic multi-pass bilateral filter (default two
+passes, 5x5 taps per pass) weighted by depth, surface normal and color. It
+keeps silhouettes and texture/shadow edges sharp and skips non-PBR pixels, and
+RT-off output is unchanged. The filter is adjustable in Python: add one
+`RTDenoise` effect to the camera to tune it or set `enabled=False` to turn it
+off:
+
+```python
+from phanimlib import RTDenoise
+
+self.add_post_processing_effect(RTDenoise(
+    passes=3,           # 1-4 bilateral passes (default 2)
+    radius=2,           # 1-4 pixels per pass (default 2)
+    color_sigma=0.15,   # color edge tolerance (default 0.15)
+    spatial_sigma=1.3,  # spatial falloff (default 1.3)
+    color_floor=0.0,    # minimum color weight; 0 keeps edges sharp
+    strength=1.0,       # blend with the raw frame, 0-1
+))
+```
+
+`RTDenoise` has `set_passes`, `set_radius`, `set_color_sigma`,
+`set_spatial_sigma`, `set_color_floor`, `set_strength`, `set_enabled` and
+`set_params(...)`; `get_params()` returns all settings as a dictionary. More
+passes, or a wider radius or color sigma, smooth more noise at a higher cost
+and can soften texture detail; the defaults aim for sharp textures and clean
+rough reflections. `RTDenoise` always runs before other post-processing
+(including SSGI and bloom), is deterministic (no temporal history), and is
+ignored on frames without ray tracing. Its settings serialize for timeline
+seeking. Very low sample counts can still look noisy; raise
+`rt_reflection_samples`, `rt_shadow_samples` or `rt_ao_samples` to trade speed
+for quality. `Light(radius=...)` sets the light radius
 in scene units for soft shadows; 0 gives hard shadows. `phanimlib._engine.engine_info()`
 reports the capability as `ray_tracing` (`available`, `unavailable`, or
 `unknown` before a renderer exists). `clear_pbr_material()` drops a per-object

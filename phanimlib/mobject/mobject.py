@@ -79,7 +79,7 @@ _SNAPSHOT_SKIP_ATTRS = frozenset({
     "_has_updaters_in_family", "_has_time_based_updaters_in_family",
     "updating_suspended", "_is_animating", "skip_box_interpolation",
     "_engine_handle", "_pbr_stack", "_pbr_original",
-    "_pbr_override_original", "_pbr_syncing",
+    "_pbr_override_original", "_pbr_syncing", "_rt_stack", "_rt_original",
 })
 
 
@@ -289,6 +289,233 @@ class PBRMaterial:
         )
 
 
+class RayTracingSettings:
+    """Ray-tracing quality options a PBRGroup applies to its 3D members.
+
+    The fields mirror the ray-traced options of ``Mobject.set_pbr``: which
+    secondary rays run (``shadows``, ``ao``, ``reflections``), the ray hash
+    ``sample_seed`` and the sample counts for soft shadows, ambient occlusion
+    and rough reflections. A group applies its settings after its default
+    material, to every eligible member, including members added later. A field
+    a member sets itself with ``set_pbr`` overrides the group default for that
+    member; ``Mobject.clear_ray_tracing_settings`` drops the override.
+
+    Like ``PBRMaterial``, changing a field after the settings were applied
+    does not reach the members; call ``PBRGroup.set_ray_tracing_settings``
+    again. The settings are inert unless the group's ``ray_tracing`` mode
+    resolves to on.
+    """
+
+    MAX_SAMPLES = 32
+    FIELDS = (
+        "shadows",
+        "ao",
+        "reflections",
+        "sample_seed",
+        "shadow_samples",
+        "ao_samples",
+        "reflection_samples",
+    )
+    FIELD_BITS = {name: 1 << index for index, name in enumerate(FIELDS)}
+
+    def __init__(
+        self,
+        shadows: bool = True,
+        ao: bool = False,
+        reflections: bool = False,
+        sample_seed: float = 0.0,
+        shadow_samples: int = 8,
+        ao_samples: int = 8,
+        reflection_samples: int = 16,
+    ):
+        self.shadows = bool(shadows)
+        self.ao = bool(ao)
+        self.reflections = bool(reflections)
+        seed = float(sample_seed)
+        if not np.isfinite(seed):
+            raise ValueError("Ray tracing sample_seed must be finite")
+        self.sample_seed = seed
+        self.shadow_samples = self._sample_count(shadow_samples, "shadow_samples")
+        self.ao_samples = self._sample_count(ao_samples, "ao_samples")
+        self.reflection_samples = self._sample_count(
+            reflection_samples, "reflection_samples"
+        )
+
+    @classmethod
+    def _sample_count(cls, value, name: str) -> int:
+        count = float(value)
+        if not np.isfinite(count):
+            raise ValueError(f"Ray tracing {name} must be finite")
+        return int(min(max(round(count), 1), cls.MAX_SAMPLES))
+
+    def apply(self, mob: Mobject) -> Mobject:
+        """Write these options into one mobject's uniforms.
+
+        This writes the uniforms directly instead of going through
+        ``set_pbr``, so a group default never marks the child's fields as
+        explicit overrides.
+        """
+        if mob.is_fixed_in_frame():
+            return mob
+        options = mob.uniforms["pbr_options"].copy()
+        options[0] = 1.0 if self.shadows else 0.0
+        options[1] = 1.0 if self.ao else 0.0
+        options[2] = 1.0 if self.reflections else 0.0
+        options[3] = self.sample_seed
+        samples = mob.uniforms["pbr_rt_samples"].copy()
+        samples[0] = float(self.shadow_samples)
+        samples[1] = float(self.ao_samples)
+        transmission = mob.uniforms["pbr_transmission"].copy()
+        transmission[2] = float(self.reflection_samples)
+        mob.set_uniform(
+            pbr_options=options,
+            pbr_rt_samples=samples,
+            pbr_transmission=transmission,
+            recurse=False,
+        )
+        return mob
+
+    def get_params(self) -> dict:
+        return {
+            "shadows": self.shadows,
+            "ao": self.ao,
+            "reflections": self.reflections,
+            "sample_seed": self.sample_seed,
+            "shadow_samples": self.shadow_samples,
+            "ao_samples": self.ao_samples,
+            "reflection_samples": self.reflection_samples,
+        }
+
+    def copy(self) -> RayTracingSettings:
+        return RayTracingSettings(**self.get_params())
+
+    def __eq__(self, other) -> bool:
+        if not isinstance(other, RayTracingSettings):
+            return NotImplemented
+        return self.get_params() == other.get_params()
+
+    def __repr__(self) -> str:
+        params = ", ".join(f"{name}={value!r}" for name, value in self.get_params().items())
+        return f"RayTracingSettings({params})"
+
+
+def _mark_rt_explicit(mob: Mobject, fields) -> None:
+    """Remember which RT fields this mobject set by itself."""
+    mask = int(getattr(mob, "_rt_explicit", 0))
+    for name in fields:
+        mask |= RayTracingSettings.FIELD_BITS[name]
+    mob._rt_explicit = mask
+
+
+def _rt_explicit_values(mob: Mobject) -> dict:
+    """The RT values this mobject set explicitly, read from its uniforms."""
+    mask = int(getattr(mob, "_rt_explicit", 0))
+    if not mask:
+        return {}
+    bits = RayTracingSettings.FIELD_BITS
+    options = mob.uniforms["pbr_options"]
+    samples = mob.uniforms["pbr_rt_samples"]
+    transmission = mob.uniforms["pbr_transmission"]
+    values = {}
+    if mask & bits["shadows"]:
+        values["shadows"] = bool(options[0] > 0.5)
+    if mask & bits["ao"]:
+        values["ao"] = bool(options[1] > 0.5)
+    if mask & bits["reflections"]:
+        values["reflections"] = bool(options[2] > 0.5)
+    if mask & bits["sample_seed"]:
+        values["sample_seed"] = float(options[3])
+    if mask & bits["shadow_samples"]:
+        values["shadow_samples"] = int(round(float(samples[0])))
+    if mask & bits["ao_samples"]:
+        values["ao_samples"] = int(round(float(samples[1])))
+    if mask & bits["reflection_samples"]:
+        values["reflection_samples"] = int(round(float(transmission[2])))
+    return values
+
+
+def _write_rt_values(mob: Mobject, values: dict) -> None:
+    """Write only the given RT fields, keeping everything else untouched."""
+    if not values or mob.is_fixed_in_frame():
+        return
+    options = mob.uniforms["pbr_options"].copy()
+    samples = mob.uniforms["pbr_rt_samples"].copy()
+    transmission = mob.uniforms["pbr_transmission"].copy()
+    for name, value in values.items():
+        if name == "shadows":
+            options[0] = 1.0 if value else 0.0
+        elif name == "ao":
+            options[1] = 1.0 if value else 0.0
+        elif name == "reflections":
+            options[2] = 1.0 if value else 0.0
+        elif name == "sample_seed":
+            options[3] = float(value)
+        elif name == "shadow_samples":
+            samples[0] = float(value)
+        elif name == "ao_samples":
+            samples[1] = float(value)
+        elif name == "reflection_samples":
+            transmission[2] = float(value)
+    mob.set_uniform(
+        pbr_options=options,
+        pbr_rt_samples=samples,
+        pbr_transmission=transmission,
+        recurse=False,
+    )
+
+
+def _capture_rt_state(mob: Mobject):
+    """The RT uniforms a group binding replaces (transmission keeps x/y)."""
+    return (
+        mob.uniforms["pbr_options"].copy(),
+        mob.uniforms["pbr_rt_samples"].copy(),
+        float(mob.uniforms["pbr_transmission"][2]),
+    )
+
+
+def _restore_rt_state(mob: Mobject, state) -> None:
+    transmission = mob.uniforms["pbr_transmission"].copy()
+    transmission[2] = state[2]
+    mob.set_uniform(
+        pbr_options=state[0].copy(),
+        pbr_rt_samples=state[1].copy(),
+        pbr_transmission=transmission,
+        recurse=False,
+    )
+
+
+def _refresh_rt_member(mob: Mobject) -> None:
+    """Resolve a member's RT fields from its group stack and explicit values."""
+    stack = getattr(mob, "_rt_stack", None)
+    original = getattr(mob, "_rt_original", None)
+    if not stack or original is None:
+        return
+    explicit = _rt_explicit_values(mob)
+    _restore_rt_state(mob, original)
+    settings = None
+    for ref in reversed(stack):
+        group = ref()
+        if group is None:
+            continue
+        candidate = getattr(group, "ray_tracing_settings", None)
+        if candidate is not None:
+            settings = candidate
+            break
+    if settings is not None:
+        settings.apply(mob)
+    _write_rt_values(mob, explicit)
+
+
+def _release_rt_member(mob: Mobject) -> None:
+    """Restore a member's pre-group RT state once its last group leaves."""
+    original = getattr(mob, "_rt_original", None)
+    if original is not None:
+        _restore_rt_state(mob, original)
+        del mob._rt_original
+    if hasattr(mob, "_rt_stack"):
+        del mob._rt_stack
+
+
 class Mobject(object):
     """
     Mathematical Object
@@ -428,7 +655,7 @@ class Mobject(object):
         for attr, value in self.__dict__.items():
             if attr in ("_engine_handle", "submobjects", "parents", "family"):
                 continue
-            if attr == "_pbr_stack":
+            if attr in ("_pbr_stack", "_rt_stack"):
                 # Bindings belong to the live groups, not to the copy.
                 result.__dict__[attr] = []
                 continue
@@ -482,7 +709,10 @@ class Mobject(object):
         self.uniforms["pbr_options"] = np.array([1.0, 0.0, 0.0, 0.0])
         # (transmission, ior, reflection samples, reserved). Raster shaders
         # ignore this.
-        self.uniforms["pbr_transmission"] = np.array([0.0, 1.5, 8.0, 0.0])
+        self.uniforms["pbr_transmission"] = np.array([0.0, 1.5, 16.0, 0.0])
+        # (shadow samples, AO samples, reserved, reserved). Raster shaders
+        # ignore this.
+        self.uniforms["pbr_rt_samples"] = np.array([8.0, 8.0, 0.0, 0.0])
 
     def init_colors(self):
         self.set_color(self.color, self.opacity)
@@ -1136,6 +1366,14 @@ class Mobject(object):
                 None if value is None else value.copy()
                 for value in self._pbr_override_original
             )
+        if hasattr(self, "_rt_stack"):
+            result._rt_stack = []
+        if hasattr(self, "_rt_original"):
+            result._rt_original = (
+                self._rt_original[0].copy(),
+                self._rt_original[1].copy(),
+                self._rt_original[2],
+            )
         if hasattr(self, "_shader_style_slots"):
             result._shader_style_slots = set(self._shader_style_slots)
         if hasattr(self, "_shader_style_owners"):
@@ -1256,6 +1494,8 @@ class Mobject(object):
                 del sm1._pbr_override
                 if hasattr(sm1, "_pbr_override_original"):
                     del sm1._pbr_override_original
+            if hasattr(sm1, "_rt_explicit") and not hasattr(sm2, "_rt_explicit"):
+                del sm1._rt_explicit
             # Restore extra Python state captured by copy(): ndarray attributes
             # and simple immutable values (custom subclasses rely on these for
             # timeline snapshots and restore).
@@ -2128,6 +2368,8 @@ class Mobject(object):
         transmission: float | None = None,
         ior: float | None = None,
         rt_reflection_samples: int | None = None,
+        rt_shadow_samples: int | None = None,
+        rt_ao_samples: int | None = None,
     ) -> Self:
         """Set the PBR material fields used instead of the legacy lighting.
 
@@ -2141,11 +2383,13 @@ class Mobject(object):
 
         ``rt_shadows``, ``rt_ao``, ``rt_reflections`` and ``sample_seed`` set
         ``pbr_options`` for ray-traced materials. ``rt_reflection_samples``
-        (clamped to 1..32, default 8) sets how many reflection rays a rough
-        surface averages; smooth surfaces use one ray. These options do not
-        change the PBR model on their own; ray-traced shadows are on by
-        default and AO and reflections are opt-in. ``sample_seed`` seeds the
-        deterministic ray hash.
+        (clamped to 1..32, default 16) sets how many reflection rays a rough
+        surface averages; smooth surfaces use one ray. ``rt_shadow_samples``
+        and ``rt_ao_samples`` (clamped to 1..32, default 8) set the soft
+        shadow and ambient occlusion ray counts. These options do not change
+        the PBR model on their own; ray-traced shadows are on by default and
+        AO and reflections are opt-in. ``sample_seed`` seeds the deterministic
+        ray hash.
         """
         # Validate every value before writing, so a rejected call leaves the
         # mobject exactly as it was.
@@ -2177,6 +2421,18 @@ class Mobject(object):
             reflection_samples_value = int(
                 min(max(round(reflection_samples), 1), 32)
             )
+        shadow_samples_value = None
+        if rt_shadow_samples is not None:
+            shadow_samples = float(rt_shadow_samples)
+            if not np.isfinite(shadow_samples):
+                raise ValueError("PBR rt_shadow_samples must be finite")
+            shadow_samples_value = int(min(max(round(shadow_samples), 1), 32))
+        ao_samples_value = None
+        if rt_ao_samples is not None:
+            ao_samples = float(rt_ao_samples)
+            if not np.isfinite(ao_samples):
+                raise ValueError("PBR rt_ao_samples must be finite")
+            ao_samples_value = int(min(max(round(ao_samples), 1), 32))
         options_given = any(
             value is not None
             for value in (
@@ -2184,9 +2440,23 @@ class Mobject(object):
                 rt_ao,
                 rt_reflections,
                 reflection_samples_value,
+                shadow_samples_value,
+                ao_samples_value,
                 seed_value,
             )
         )
+        explicit_fields = []
+        for name, value in (
+            ("shadows", rt_shadows),
+            ("ao", rt_ao),
+            ("reflections", rt_reflections),
+            ("sample_seed", seed_value),
+            ("shadow_samples", shadow_samples_value),
+            ("ao_samples", ao_samples_value),
+            ("reflection_samples", reflection_samples_value),
+        ):
+            if value is not None:
+                explicit_fields.append(name)
         material_given = (
             any(
                 value is not None
@@ -2236,6 +2506,14 @@ class Mobject(object):
                     values[2] = float(reflection_samples_value)
                 mob.set_uniform(pbr_transmission=values, recurse=False)
 
+            if shadow_samples_value is not None or ao_samples_value is not None:
+                values = mob.uniforms["pbr_rt_samples"].copy()
+                if shadow_samples_value is not None:
+                    values[0] = float(shadow_samples_value)
+                if ao_samples_value is not None:
+                    values[1] = float(ao_samples_value)
+                mob.set_uniform(pbr_rt_samples=values, recurse=False)
+
             if options_given:
                 values = mob.uniforms["pbr_options"].copy()
                 if rt_shadows is not None:
@@ -2247,6 +2525,41 @@ class Mobject(object):
                 if seed_value is not None:
                     values[3] = seed_value
                 mob.set_uniform(pbr_options=values, recurse=False)
+            if explicit_fields:
+                _mark_rt_explicit(mob, explicit_fields)
+        return self
+
+    def clear_ray_tracing_settings(self, fields=None, recurse: bool = True) -> Self:
+        """Drop explicit RT fields so a surrounding group default applies.
+
+        ``fields`` is one field name, an iterable of names, or None for every
+        field. Without a surrounding group the current uniform values stay;
+        there is no earlier state to restore them from.
+        """
+        if fields is None:
+            names = list(RayTracingSettings.FIELDS)
+        elif isinstance(fields, str):
+            names = [fields]
+        else:
+            names = [str(name) for name in fields]
+        unknown = sorted(set(names) - set(RayTracingSettings.FIELDS))
+        if unknown:
+            raise ValueError(
+                "Unknown ray tracing field(s): " + ", ".join(unknown)
+            )
+        mask = 0
+        for name in names:
+            mask |= RayTracingSettings.FIELD_BITS[name]
+        for mob in self.get_family(recurse):
+            current = getattr(mob, "_rt_explicit", None)
+            if current is None:
+                continue
+            remaining = int(current) & ~mask
+            if remaining:
+                mob._rt_explicit = remaining
+            else:
+                del mob._rt_explicit
+            _refresh_rt_member(mob)
         return self
 
     def set_pbr_material(
@@ -2287,6 +2600,8 @@ class Mobject(object):
                     pbr_params=original[0],
                     pbr_emission=original[1],
                     pbr_transmission=original[2],
+                    pbr_rt_samples=original[3],
+                    pbr_options=original[5],
                     recurse=False,
                 )
                 _restore_pbr_color(mob, original)
@@ -2960,7 +3275,7 @@ def _family_members(mobjects) -> list[Mobject]:
 
 def _restore_pbr_color(member: Mobject, original) -> None:
     """Put back the color a PBR material's base_color overwrote, if saved."""
-    rgba = original[3]
+    rgba = original[4]
     if rgba is None or "rgba" not in member.data.dtype.names:
         return
     if member.data["rgba"].shape == rgba.shape:
@@ -2974,12 +3289,15 @@ def _pbr_capture_state(member: Mobject):
         member.uniforms["pbr_params"].copy(),
         member.uniforms["pbr_emission"].copy(),
         member.uniforms["pbr_transmission"].copy(),
+        member.uniforms["pbr_rt_samples"].copy(),
         member.data["rgba"].copy() if has_rgba else None,
+        member.uniforms["pbr_options"].copy(),
     )
 
 
 def _refresh_pbr_member(member: Mobject) -> None:
     """Re-apply the top binding of one member, or restore its original state."""
+    _refresh_rt_member(member)
     if getattr(member, "_pbr_override", False):
         return
     original = getattr(member, "_pbr_original", None)
@@ -2991,13 +3309,16 @@ def _refresh_pbr_member(member: Mobject) -> None:
         # not inherit the color of the group that was just removed.
         if original is not None:
             _restore_pbr_color(member, original)
-        stack[-1]().default_material.apply(member)
+        group = stack[-1]()
+        group.default_material.apply(member)
         return
     if original is not None:
         member.set_uniform(
             pbr_params=original[0],
             pbr_emission=original[1],
             pbr_transmission=original[2],
+            pbr_rt_samples=original[3],
+            pbr_options=original[5],
             recurse=False,
         )
         _restore_pbr_color(member, original)
@@ -3019,17 +3340,103 @@ class PBRGroup(Group):
     usual. ``ray_tracing`` is ``"auto"``, ``"on"`` or ``"off"``; when hardware
     ray queries are available, eligible surfaces use the ray-traced lighting
     path (see ``set_pbr`` for the RT options).
+
+    ``ray_tracing_settings`` is an optional ``RayTracingSettings`` (or a dict
+    of its fields) with the group-wide RT quality options. It is applied after
+    the default material to every eligible member, including members added
+    later and members with a material override. A field a member sets itself
+    with ``set_pbr`` overrides the group default for that member;
+    ``Mobject.clear_ray_tracing_settings`` drops those overrides again.
     """
 
-    def __init__(self, *mobjects, default_material=None, ray_tracing="auto", **kwargs):
+    def __init__(
+        self,
+        *mobjects,
+        default_material=None,
+        ray_tracing="auto",
+        ray_tracing_settings=None,
+        **kwargs,
+    ):
         self.default_material = (
             PBRMaterial() if default_material is None else default_material
         )
         self.ray_tracing = self._check_ray_tracing(ray_tracing)
+        self.ray_tracing_settings = self._coerce_ray_tracing_settings(
+            ray_tracing_settings
+        )
         self._bound = weakref.WeakSet()
+        self._rt_bound = weakref.WeakSet()
         super().__init__(**kwargs)
         if mobjects:
             self.add(*mobjects)
+
+    @staticmethod
+    def _coerce_ray_tracing_settings(value):
+        if value is None:
+            return None
+        if isinstance(value, RayTracingSettings):
+            return value.copy()
+        if isinstance(value, dict):
+            return RayTracingSettings(**value)
+        raise TypeError(
+            "ray_tracing_settings must be a RayTracingSettings, a dict or None"
+        )
+
+    def set_ray_tracing_settings(
+        self, settings=None, **kwargs
+    ) -> PBRGroup:
+        """Replace or update the group-wide RT quality options.
+
+        ``settings`` is a ``RayTracingSettings`` or a dict of its fields;
+        keyword arguments update individual fields on top of the current
+        settings. Every eligible member is re-applied at once, and members
+        added later receive the same settings.
+        """
+        if settings is not None:
+            self.ray_tracing_settings = self._coerce_ray_tracing_settings(settings)
+        if kwargs:
+            base = self.ray_tracing_settings or RayTracingSettings()
+            params = base.get_params()
+            unknown = sorted(set(kwargs) - set(params))
+            if unknown:
+                raise TypeError(
+                    "Unknown ray tracing setting(s): " + ", ".join(unknown)
+                )
+            params.update(kwargs)
+            self.ray_tracing_settings = RayTracingSettings(**params)
+        for member in list(self._rt_bound):
+            _refresh_rt_member(member)
+        return self
+
+    def set_pbr(self, *args, **kwargs):
+        """Set material fields, with the RT options treated as group defaults.
+
+        The ray-traced keywords (``rt_shadows``, ``rt_ao``,
+        ``rt_reflections``, ``sample_seed`` and the three sample counts)
+        update ``ray_tracing_settings`` instead of marking every member as an
+        explicit override. Material keywords keep ``Mobject.set_pbr``
+        behaviour.
+        """
+        rt_names = {
+            "rt_shadows": "shadows",
+            "rt_ao": "ao",
+            "rt_reflections": "reflections",
+            "sample_seed": "sample_seed",
+            "rt_shadow_samples": "shadow_samples",
+            "rt_ao_samples": "ao_samples",
+            "rt_reflection_samples": "reflection_samples",
+        }
+        updates = {}
+        for keyword, name in rt_names.items():
+            if keyword in kwargs:
+                value = kwargs.pop(keyword)
+                if value is not None:
+                    updates[name] = value
+        if updates:
+            self.set_ray_tracing_settings(**updates)
+        if args or kwargs:
+            return super().set_pbr(*args, **kwargs)
+        return self
 
     @staticmethod
     def _check_ray_tracing(value) -> str:
@@ -3044,26 +3451,61 @@ class PBRGroup(Group):
             return False
         return bool(supported)
 
+    def _bind_rt(self, member: Mobject) -> None:
+        """Bind this group's RT settings, even around a material override."""
+        stack = getattr(member, "_rt_stack", None)
+        if stack is None:
+            stack = []
+            member._rt_stack = stack
+        if not hasattr(member, "_rt_original"):
+            member._rt_original = _capture_rt_state(member)
+        stack[:] = [
+            group for group in stack
+            if group() is not None and group() is not self
+        ]
+        stack.append(weakref.ref(self))
+        self._rt_bound.add(member)
+        _refresh_rt_member(member)
+
+    def _unbind_rt(self, member: Mobject) -> None:
+        stack = getattr(member, "_rt_stack", None)
+        if stack is None:
+            return
+        stack[:] = [
+            group for group in stack
+            if group() is not None and group() is not self
+        ]
+        self._rt_bound.discard(member)
+        if stack:
+            _refresh_rt_member(member)
+        else:
+            _release_rt_member(member)
+
     def _bind(self, members) -> None:
         for member in members:
-            if not _pbr_group_eligible(member):
+            if not _pbr_eligible(member):
                 continue
-            stack = getattr(member, "_pbr_stack", None)
-            if stack is None:
-                stack = []
-                member._pbr_stack = stack
-            if not hasattr(member, "_pbr_original"):
-                member._pbr_original = _pbr_capture_state(member)
-            stack[:] = [
-                group for group in stack
-                if group() is not None and group() is not self
-            ]
-            stack.append(weakref.ref(self))
-            self._bound.add(member)
-            _refresh_pbr_member(member)
+            if _pbr_group_eligible(member):
+                stack = getattr(member, "_pbr_stack", None)
+                if stack is None:
+                    stack = []
+                    member._pbr_stack = stack
+                if not hasattr(member, "_pbr_original"):
+                    # Capture before the RT settings write anything, so the
+                    # material restore also restores the pre-group RT state.
+                    member._pbr_original = _pbr_capture_state(member)
+                stack[:] = [
+                    group for group in stack
+                    if group() is not None and group() is not self
+                ]
+                stack.append(weakref.ref(self))
+                self._bound.add(member)
+                _refresh_pbr_member(member)
+            self._bind_rt(member)
 
     def _unbind(self, members) -> None:
         for member in members:
+            self._unbind_rt(member)
             stack = getattr(member, "_pbr_stack", None)
             if stack is not None:
                 stack[:] = [
@@ -3083,6 +3525,9 @@ class PBRGroup(Group):
         try:
             family = self.get_family()
             inside = {id(member) for member in family}
+            for member in list(self._rt_bound):
+                if id(member) not in inside:
+                    self._unbind_rt(member)
             for member in list(self._bound):
                 if id(member) not in inside:
                     self._unbind([member])
@@ -3092,9 +3537,13 @@ class PBRGroup(Group):
                     # Bindings copied with the tree (for example by copy(deep=True))
                     # are already on the member's stack; make sure _bound knows too.
                     self._bound.add(member)
-                    continue
-                if _pbr_group_eligible(member):
+                elif _pbr_group_eligible(member):
                     self._bind([member])
+                rt_stack = getattr(member, "_rt_stack", ())
+                if any(group() is self for group in rt_stack):
+                    self._rt_bound.add(member)
+                elif _pbr_eligible(member):
+                    self._bind_rt(member)
         finally:
             self._pbr_syncing = False
 
@@ -3164,20 +3613,33 @@ class PBRGroup(Group):
         result = super().copy(deep=deep)
         result.default_material = self.default_material.copy()
         result.ray_tracing = self.ray_tracing
+        result.ray_tracing_settings = (
+            None
+            if self.ray_tracing_settings is None
+            else self.ray_tracing_settings.copy()
+        )
         result._bound = weakref.WeakSet()
+        result._rt_bound = weakref.WeakSet()
         result._sync()
         return result
 
     def __deepcopy__(self, memo) -> PBRGroup:
         result = super().__deepcopy__(memo)
         result._bound = weakref.WeakSet()
+        result._rt_bound = weakref.WeakSet()
         result._sync()
         return result
 
     def _snapshot_finish_shell(self, shell, mapping):
         super()._snapshot_finish_shell(shell, mapping)
         shell.default_material = self.default_material.copy()
+        shell.ray_tracing_settings = (
+            None
+            if self.ray_tracing_settings is None
+            else self.ray_tracing_settings.copy()
+        )
         shell._bound = weakref.WeakSet()
+        shell._rt_bound = weakref.WeakSet()
 
     def _snapshot_extra_equal(self, snapshot_mob: Mobject) -> bool:
         if not super()._snapshot_extra_equal(snapshot_mob):
@@ -3187,6 +3649,8 @@ class PBRGroup(Group):
         return (
             self.default_material == snapshot_mob.default_material
             and self.ray_tracing == snapshot_mob.ray_tracing
+            and self.ray_tracing_settings
+            == getattr(snapshot_mob, "ray_tracing_settings", None)
         )
 
     def become(self, mobject: Mobject, match_updaters: bool = False) -> PBRGroup:
@@ -3194,7 +3658,13 @@ class PBRGroup(Group):
         if isinstance(mobject, PBRGroup):
             self.default_material = mobject.default_material.copy()
             self.ray_tracing = mobject.ray_tracing
+            self.ray_tracing_settings = (
+                None
+                if mobject.ray_tracing_settings is None
+                else mobject.ray_tracing_settings.copy()
+            )
             self._bound = weakref.WeakSet()
+            self._rt_bound = weakref.WeakSet()
             self._sync()
         return self
 

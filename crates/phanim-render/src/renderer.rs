@@ -690,7 +690,53 @@ impl Renderer {
         let width = frame.width.max(1);
         let height = frame.height.max(1);
         let samples = frame.samples.max(1);
-        let effect_count = frame.effects.len();
+        // Ray-traced frames get an internal edge-aware denoise chain before
+        // user post-processing. An explicit RTDenoise in the effect list
+        // configures it and is moved to the front; without one the defaults
+        // are inserted. A disabled denoise leaves the raw ray-traced output,
+        // and non-RT frames keep their exact effect chain and output.
+        let ray_tracing_active = frame.draws.iter().any(|input| {
+            self.materials
+                .get(input.material_key)
+                .is_some_and(|material| material.desc.ray_tracing)
+        });
+        let explicit_denoise = frame
+            .effects
+            .iter()
+            .find(|effect| matches!(effect, EffectDesc::RtDenoise { .. }))
+            .cloned();
+        let normalized_effects;
+        let effects: &[EffectDesc] = if ray_tracing_active {
+            let selected = explicit_denoise.unwrap_or_else(EffectDesc::default_rt_denoise);
+            let mut combined = Vec::with_capacity(frame.effects.len() + 1);
+            if selected.rt_denoise_active() {
+                combined.push(selected);
+            }
+            combined.extend(
+                frame
+                    .effects
+                    .iter()
+                    .filter(|effect| !matches!(effect, EffectDesc::RtDenoise { .. }))
+                    .cloned(),
+            );
+            normalized_effects = combined;
+            &normalized_effects
+        } else if frame
+            .effects
+            .iter()
+            .any(|effect| matches!(effect, EffectDesc::RtDenoise { .. }))
+        {
+            normalized_effects = frame
+                .effects
+                .iter()
+                .filter(|effect| !matches!(effect, EffectDesc::RtDenoise { .. }))
+                .cloned()
+                .collect();
+            &normalized_effects
+        } else {
+            &frame.effects
+        };
+        let effect_count = effects.len();
         if self.targets.width != width
             || self.targets.height != height
             || self.targets.samples != samples
@@ -773,11 +819,6 @@ impl Renderer {
         // Ray-traced materials bind the TLAS at group 3 and those bind groups
         // change with the acceleration structures, so a cached render bundle
         // cannot be reused while any of them is active.
-        let ray_tracing_active = order.iter().any(|&index| {
-            self.materials
-                .get(frame.draws[index].material_key)
-                .is_some_and(|material| material.desc.ray_tracing)
-        });
         if ray_tracing_active {
             self.bundling.allowed = false;
             self.bundling.invalidate();
@@ -1158,7 +1199,7 @@ impl Renderer {
         // so a pre-recorded render bundle is still valid on GI frames. The bundle
         // only has to be re-recorded when GI turns on or off, because the extra
         // depth-tested fill mask pass is part of the batch list.
-        let gi_active = frame.effects.iter().any(EffectDesc::is_gi);
+        let gi_active = effects.iter().any(EffectDesc::is_gi);
         if self.bundling.gi_active != gi_active {
             self.bundling.gi_active = gi_active;
             self.bundling.invalidate();
@@ -1417,13 +1458,13 @@ impl Renderer {
                 record_batches(&mut pass, batches, self.ray_tracing_bind_group.as_ref());
             }
         }
-        if !frame.effects.is_empty() {
+        if !effects.is_empty() {
             self.post.record(
                 &self.device,
                 &self.queue,
                 &mut encoder,
                 &self.targets,
-                &frame.effects,
+                effects,
                 frame.frame_uniforms,
             )?;
         }

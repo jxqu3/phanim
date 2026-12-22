@@ -36,6 +36,9 @@ COMMON_UNIFORMS = (
     # ray-traced reflection sample count (`z`) for glass/rough reflections.
     # The last component is reserved.
     ("pbr_transmission", 4),
+    # Ray-traced sample counts: soft shadow samples (`x`) and ambient
+    # occlusion samples (`y`). The last two components are reserved.
+    ("pbr_rt_samples", 4),
     ("clip_plane0", 4),
     ("clip_plane1", 4),
     ("clip_plane2", 4),

@@ -780,16 +780,21 @@ it for eligible PBR surfaces. Naga validation covers both variants.
 (rayQuery with `RAY_FLAG_TERMINATE_ON_FIRST_HIT`, the naga name for DXR's
 ACCEPT_FIRST_HIT_AND_END_SEARCH, 0xFF cull mask and an epsilon), ray-traced
 soft shadows for all three scene lights and cosine-weighted hemisphere AO.
-Each light traces four fixed disk samples over `frame.light_radii` with a
-deterministic per-fragment rotation, normal-offset origins and a `t_max` at
-the sample distance; AO traces four rays, scales ambient only, is opt-in via
-`pbr_options.y`, and hashes the fragment position with `pbr_options.w`. A
+Each light traces `pbr_rt_samples.x` fixed disk samples over
+`frame.light_radii` with a deterministic per-fragment rotation, normal-offset
+origins and a `t_max` at the sample distance; AO traces `pbr_rt_samples.y`
+rays, scales ambient only, is opt-in via `pbr_options.y`, and hashes the
+fragment position with `pbr_options.w`. `Light.radius` feeds the new
 second marker in `pbr_lighting_ex` replaces the raster lighting sum with
 `pbr_rt_lighting_ex` in the RT variant; `pbr_options.x` selects RT shadows
 (0 falls back to the raster key-light shadow). `Light.radius` feeds the new
-`light_radii` frame uniform, `pbr_options` now defaults to `(1, 0, 0, 0)` so
-RT groups shadow by default, and `set_pbr` accepts `rt_shadows`, `rt_ao`,
-`rt_reflections` and `sample_seed`. Naga validates the RT lighting variant.
+(existing `light_radii` frame uniform), `pbr_options` defaults to
+`(1, 0, 0, 0)` so RT groups shadow by default, and `set_pbr` accepts
+`rt_shadows`, `rt_ao`, `rt_reflections`, `sample_seed` and the sample counts.
+The counts live in the `pbr_rt_samples` common uniform `(shadow, AO, 0, 0)`
+with defaults `(8, 8, 0, 0)`; adding it after `pbr_transmission` shifts every
+shader-specific uniform field by 16 bytes. Naga validates the RT lighting
+variant.
 
 **6E (2026-12-22):** Rust tests pin all nine vertex positions and all 24 indices
 of a 3x3 grid expansion, the triangle-list passthrough, the budget clamp, and
@@ -850,8 +855,10 @@ hit normal, and shades with simplified direct light plus ambient (no secondary
 shadow rays). `pbr_options.z` enables deterministic reflection rays for
 metallic or low-roughness surfaces: smooth surfaces use one ray, and rough
 surfaces average a configurable number of disk samples over a roughness-sized
-cone (`set_pbr(rt_reflection_samples=...)`, clamped to 1..32, default 8) with
-the studio environment on a miss. `pbr_transmission` (new common uniform, set
+cone (`set_pbr(rt_reflection_samples=...)`, clamped to 1..32, default 16) with
+the studio environment on a miss. `set_pbr(rt_shadow_samples=...)` and
+`set_pbr(rt_ao_samples=...)` (also 1..32) select the shadow and AO counts in
+`pbr_rt_samples`. `pbr_transmission` (new common uniform, set
 by `set_pbr(transmission=..., ior=...)` and `PBRMaterial`, with the sample
 count in its third component) traces one refracted ray
 through a single interface with Fresnel blending and skips up to two
@@ -862,6 +869,31 @@ blurring, glass refraction, determinism and the non-RT transparent fallback. `ex
 manual mirror/glass showcase; a headless snapshot was checked and shows the
 mirror reflecting the room and neighbouring spheres and the glass sphere
 refracting the wall and floor. The interactive window check is manual.
+
+RT frames also run an automatic deterministic edge-preserving spatial denoise
+before user post-processing: `postprocess/rt_denoise.wgsl` runs one edge-aware
+bilateral iteration guided by depth (tangent-plane and relative depth,
+tolerances scaled by pixel footprint), reconstructed normal and color range,
+masked to PBR pixels with the existing stencil bit. `Renderer::render_frame`
+inserts an internal `EffectDesc::RtDenoise` at the front of the effect chain
+while ray tracing is active; an explicit Python `RTDenoise` settings effect
+configures it (and a disabled one removes it for raw RT output), and non-RT
+frames ignore it. Defaults are two passes, radius 2, color sigma 0.15,
+spatial sigma 1.3, color floor 0 and strength 1. `PostProcessCache` chains the
+passes through two single-sample ping-pong textures; each pass copies its input
+so non-PBR pixels stay unchanged, and the final pass writes the effect output.
+MSAA frames resolve depth into the GI depth target and use the MSAA color
+attachment with the single-sample ping-pong/output view as the resolve target;
+single-sample frames copy depth with `depth_copy.wgsl`, because the filter pass
+attaches the scene depth-stencil for the stencil test. The pass is deterministic
+(no temporal history) and keeps RT-off frames unchanged. Python exposes
+`RTDenoise(passes, radius, color_sigma, spatial_sigma, color_floor, strength,
+enabled)` with setters, `get_params`, timeline state and `phanimlib` export;
+ray sample counts are adjustable through `set_pbr(rt_shadow_samples=...,
+rt_ao_samples=..., rt_reflection_samples=...)` (defaults 8/8/16).
+`RayTracingShadingTests` checks rough-mirror smoothing, explicit tuning and
+disable, non-RT ignore, and determinism with MSAA, multi-pass passes and SSGI;
+`RayTracingGolden` is recorded with the new defaults.
 
 ---
 

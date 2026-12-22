@@ -51,11 +51,49 @@ pub enum EffectDesc {
         helper_functions: String,
         params: [f32; 4],
     },
+    /// Internal edge-aware spatial filter for ray-traced PBR output. It is
+    /// inserted by the renderer when ray tracing is active, or moved to the
+    /// front when the scene supplies one to tune it.
+    RtDenoise {
+        strength: f32,
+        passes: u32,
+        radius: u32,
+        color_sigma: f32,
+        spatial_sigma: f32,
+        color_floor: f32,
+    },
 }
 
 impl EffectDesc {
+    pub fn default_rt_denoise() -> Self {
+        Self::RtDenoise {
+            strength: 1.0,
+            passes: 2,
+            radius: 2,
+            color_sigma: 0.15,
+            spatial_sigma: 1.3,
+            color_floor: 0.0,
+        }
+    }
+
+    pub fn rt_denoise_active(&self) -> bool {
+        matches!(
+            self,
+            Self::RtDenoise {
+                strength,
+                passes,
+                radius,
+                ..
+            } if *strength > 0.0 && *passes > 0 && *radius > 0
+        )
+    }
+
     pub fn is_gi(&self) -> bool {
         matches!(self, Self::Gi { .. })
+    }
+
+    pub fn is_depth_reader(&self) -> bool {
+        matches!(self, Self::Gi { .. } | Self::RtDenoise { .. })
     }
 }
 
@@ -110,6 +148,23 @@ struct GiBindGroups {
     copy: BindGroup,
 }
 
+struct RtDenoiseSlot {
+    generation: u64,
+    width: u32,
+    height: u32,
+    _textures: Vec<Texture>,
+    views: Vec<TextureView>,
+}
+
+struct RtDenoiseBindGroups {
+    targets_generation: u64,
+    slot_generation: u64,
+    /// Denoise bind groups for the scene source and each ping-pong view.
+    denoise: Vec<BindGroup>,
+    /// Copy bind groups for the scene source and each ping-pong view.
+    copy: Vec<BindGroup>,
+}
+
 /// Bind groups for one effect index. They stay valid while the target views
 /// and the auxiliary slot views keep the same generation.
 struct PassBindGroups {
@@ -119,6 +174,7 @@ struct PassBindGroups {
     bloom: Option<BloomBindGroups>,
     shader: Option<BindGroup>,
     gi: Option<GiBindGroups>,
+    rt_denoise: Option<RtDenoiseBindGroups>,
 }
 
 impl PassBindGroups {
@@ -130,6 +186,7 @@ impl PassBindGroups {
             bloom: None,
             shader: None,
             gi: None,
+            rt_denoise: None,
         }
     }
 }
@@ -140,7 +197,9 @@ pub struct PostProcessCache {
     gi_layout: BindGroupLayout,
     gi_composite_layout: BindGroupLayout,
     depth_resolve_layout: BindGroupLayout,
+    depth_copy_layout: BindGroupLayout,
     single_pipeline_layout: PipelineLayout,
+    gi_pipeline_layout: PipelineLayout,
     gi_composite_pipeline_layout: PipelineLayout,
     sampler: Sampler,
     bright_pipeline: RenderPipeline,
@@ -154,12 +213,17 @@ pub struct PostProcessCache {
     gi_composite_pipelines: HashMap<u32, RenderPipeline>,
     copy_module: ShaderModule,
     copy_pipelines: HashMap<u32, RenderPipeline>,
+    rt_denoise_module: ShaderModule,
+    rt_denoise_pipelines: HashMap<u32, RenderPipeline>,
     depth_resolve_pipeline: RenderPipeline,
+    depth_copy_pipeline: RenderPipeline,
     gi_frame_buffer: Buffer,
     bloom_slots: Vec<Option<BloomSlot>>,
     next_bloom_generation: u64,
     gi_slots: Vec<Option<GiSlot>>,
     next_gi_generation: u64,
+    rt_denoise_slots: Vec<Option<RtDenoiseSlot>>,
+    next_rt_denoise_generation: u64,
     gi_depth: Option<GiDepth>,
     pass_resources: Vec<PassResources>,
     pass_bind_groups: Vec<PassBindGroups>,
@@ -217,8 +281,13 @@ impl PostProcessCache {
             &gi_common,
         );
         let gi_composite_source = read_shader_file("postprocess/ssgi_composite.wgsl", shader_dir)?;
+        let rt_denoise_source = with_gi_common(
+            &read_shader_file("postprocess/rt_denoise.wgsl", shader_dir)?,
+            &gi_common,
+        );
         let copy_source = read_shader_file("postprocess/copy.wgsl", shader_dir)?;
         let depth_resolve_source = read_shader_file("postprocess/depth_resolve.wgsl", shader_dir)?;
+        let depth_copy_source = read_shader_file("postprocess/depth_copy.wgsl", shader_dir)?;
         for source in [
             &bright_source,
             &blur_source,
@@ -226,8 +295,10 @@ impl PostProcessCache {
             &gi_accumulate_source,
             &gi_blur_source,
             &gi_composite_source,
+            &rt_denoise_source,
             &copy_source,
             &depth_resolve_source,
+            &depth_copy_source,
         ] {
             validate_wgsl(source)?;
         }
@@ -414,6 +485,20 @@ impl PostProcessCache {
             label: Some("phanim gi depth resolve layout"),
             entries: &depth_resolve_entries,
         });
+        let depth_copy_entries = [BindGroupLayoutEntry {
+            binding: 0,
+            visibility: ShaderStages::FRAGMENT,
+            ty: BindingType::Texture {
+                sample_type: TextureSampleType::Depth,
+                view_dimension: TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        }];
+        let depth_copy_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("phanim depth copy layout"),
+            entries: &depth_copy_entries,
+        });
         let single_pipeline_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
             label: Some("phanim postprocess single pipeline layout"),
             bind_group_layouts: &[Some(&single_layout)],
@@ -441,6 +526,11 @@ impl PostProcessCache {
                 bind_group_layouts: &[Some(&depth_resolve_layout)],
                 immediate_size: 0,
             });
+        let depth_copy_pipeline_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some("phanim depth copy pipeline layout"),
+            bind_group_layouts: &[Some(&depth_copy_layout)],
+            immediate_size: 0,
+        });
         let sampler = device.create_sampler(&SamplerDescriptor {
             label: Some("phanim postprocess sampler"),
             address_mode_u: AddressMode::ClampToEdge,
@@ -487,11 +577,17 @@ impl PostProcessCache {
             None,
         );
         let gi_composite_module = module(&gi_composite_source);
+        let rt_denoise_module = module(&rt_denoise_source);
         let copy_module = module(&copy_source);
         let depth_resolve_pipeline = build_depth_resolve_pipeline(
             device,
             &depth_resolve_pipeline_layout,
             &module(&depth_resolve_source),
+        );
+        let depth_copy_pipeline = build_depth_resolve_pipeline(
+            device,
+            &depth_copy_pipeline_layout,
+            &module(&depth_copy_source),
         );
         let gi_frame_buffer = uniform_buffer_size(
             device,
@@ -504,7 +600,9 @@ impl PostProcessCache {
             gi_layout,
             gi_composite_layout,
             depth_resolve_layout,
+            depth_copy_layout,
             single_pipeline_layout,
+            gi_pipeline_layout,
             gi_composite_pipeline_layout,
             sampler,
             bright_pipeline,
@@ -516,14 +614,19 @@ impl PostProcessCache {
             gi_blur_pipeline,
             gi_composite_module,
             gi_composite_pipelines: HashMap::new(),
+            rt_denoise_module,
+            rt_denoise_pipelines: HashMap::new(),
             copy_module,
             copy_pipelines: HashMap::new(),
             depth_resolve_pipeline,
+            depth_copy_pipeline,
             gi_frame_buffer,
             bloom_slots: Vec::new(),
             next_bloom_generation: 0,
             gi_slots: Vec::new(),
             next_gi_generation: 0,
+            rt_denoise_slots: Vec::new(),
+            next_rt_denoise_generation: 0,
             gi_depth: None,
             pass_resources: Vec::new(),
             pass_bind_groups: Vec::new(),
@@ -643,6 +746,49 @@ impl PostProcessCache {
         }
     }
 
+    fn ensure_rt_denoise_slot(&mut self, device: &Device, index: usize, width: u32, height: u32) {
+        let need = match self.rt_denoise_slots.get(index).and_then(Option::as_ref) {
+            Some(slot) => slot.width != width || slot.height != height,
+            None => true,
+        };
+        if need {
+            let mut textures = Vec::with_capacity(2);
+            let mut views = Vec::with_capacity(2);
+            for label in ["phanim rt denoise ping a", "phanim rt denoise ping b"] {
+                let texture = device.create_texture(&TextureDescriptor {
+                    label: Some(label),
+                    size: Extent3d {
+                        width: width.max(1),
+                        height: height.max(1),
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: TextureDimension::D2,
+                    format: COLOR_FORMAT,
+                    usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                    texture_binding_view_dimension: None,
+                });
+                let view = texture.create_view(&TextureViewDescriptor::default());
+                textures.push(texture);
+                views.push(view);
+            }
+            self.next_rt_denoise_generation += 1;
+            let slot = RtDenoiseSlot {
+                generation: self.next_rt_denoise_generation,
+                width,
+                height,
+                _textures: textures,
+                views,
+            };
+            while self.rt_denoise_slots.len() <= index {
+                self.rt_denoise_slots.push(None);
+            }
+            self.rt_denoise_slots[index] = Some(slot);
+        }
+    }
+
     fn ensure_gi_depth(&mut self, device: &Device, width: u32, height: u32) {
         let need = match &self.gi_depth {
             Some(depth) => depth.width != width || depth.height != height,
@@ -709,6 +855,23 @@ impl PostProcessCache {
         pipeline
     }
 
+    fn rt_denoise_pipeline(&mut self, device: &Device, samples: u32) -> RenderPipeline {
+        if let Some(pipeline) = self.rt_denoise_pipelines.get(&samples) {
+            return pipeline.clone();
+        }
+        let module = self.rt_denoise_module.clone();
+        let pipeline = build_postprocess_pipeline_with(
+            device,
+            &self.gi_pipeline_layout,
+            &module,
+            COLOR_FORMAT,
+            samples,
+            Some(depth_stencil_state(PipelineState::GI_COMPOSITE)),
+        );
+        self.rt_denoise_pipelines.insert(samples, pipeline.clone());
+        pipeline
+    }
+
     fn custom_pipeline(
         &mut self,
         device: &Device,
@@ -751,8 +914,13 @@ impl PostProcessCache {
         let width = targets.width;
         let height = targets.height;
         let effect_count = effects.len();
-        let has_gi = effects.iter().any(EffectDesc::is_gi);
-        if has_gi {
+        // GI and RT denoise both read depth and the frame uniforms, so both
+        // need the MSAA depth resolve before the effect chain runs.
+        let has_depth_reader = effects.iter().any(EffectDesc::is_depth_reader);
+        let has_rt_denoise = effects
+            .iter()
+            .any(|effect| matches!(effect, EffectDesc::RtDenoise { .. }));
+        if has_depth_reader {
             if frame_uniforms.len() != FRAME_UNIFORM_SIZE {
                 return Err(format!(
                     "frame uniforms have {} bytes, expected {FRAME_UNIFORM_SIZE}",
@@ -794,6 +962,43 @@ impl PostProcessCache {
                 pass.set_pipeline(&self.depth_resolve_pipeline);
                 pass.set_bind_group(0, &source_bg, &[]);
                 pass.draw(0..3, 0..1);
+            } else if has_rt_denoise {
+                // The denoise pass tests the PBR stencil mask in the scene
+                // depth-stencil attachment, so it reads depth from a copy to
+                // avoid sampling the texture in the same pass.
+                self.ensure_gi_depth(device, width, height);
+                let depth_view = self
+                    .gi_depth
+                    .as_ref()
+                    .ok_or("rt denoise depth target missing")?
+                    .view
+                    .clone();
+                let source_bg = device.create_bind_group(&BindGroupDescriptor {
+                    label: Some("phanim depth copy bg"),
+                    layout: &self.depth_copy_layout,
+                    entries: &[BindGroupEntry {
+                        binding: 0,
+                        resource: BindingResource::TextureView(&targets.depth_sample_view),
+                    }],
+                });
+                let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                    label: Some("phanim depth copy"),
+                    color_attachments: &[],
+                    depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+                        view: &depth_view,
+                        depth_ops: Some(Operations {
+                            load: LoadOp::Clear(1.0),
+                            store: StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_pipeline(&self.depth_copy_pipeline);
+                pass.set_bind_group(0, &source_bg, &[]);
+                pass.draw(0..3, 0..1);
             }
         }
         for (index, effect) in effects.iter().enumerate() {
@@ -808,7 +1013,7 @@ impl PostProcessCache {
                 } => {
                     self.ensure_gi_slot(device, index, width, height, *half_resolution);
                 }
-                EffectDesc::Shader { .. } => {}
+                EffectDesc::Shader { .. } | EffectDesc::RtDenoise { .. } => {}
             }
             self.ensure_params(device, index);
         }
@@ -991,6 +1196,30 @@ impl PostProcessCache {
                         &output_view,
                     )?;
                 }
+                EffectDesc::RtDenoise {
+                    strength,
+                    passes,
+                    radius,
+                    color_sigma,
+                    spatial_sigma,
+                    color_floor,
+                } => {
+                    self.record_rt_denoise(
+                        device,
+                        queue,
+                        encoder,
+                        targets,
+                        index,
+                        *strength,
+                        *passes,
+                        *radius,
+                        *color_sigma,
+                        *spatial_sigma,
+                        *color_floor,
+                        &source_view,
+                        &output_view,
+                    )?;
+                }
                 EffectDesc::Shader {
                     wgsl_code,
                     helper_functions,
@@ -1047,6 +1276,229 @@ impl PostProcessCache {
                     pass.set_bind_group(0, bind_group, &[]);
                     pass.draw(0..3, 0..1);
                 }
+            }
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn record_rt_denoise(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        encoder: &mut CommandEncoder,
+        targets: &RenderTargets,
+        index: usize,
+        strength: f32,
+        passes: u32,
+        radius: u32,
+        color_sigma: f32,
+        spatial_sigma: f32,
+        color_floor: f32,
+        source_view: &TextureView,
+        output_view: &TextureView,
+    ) -> Result<(), String> {
+        let passes = passes.clamp(1, 4) as usize;
+        let params: [f32; 8] = [
+            strength.clamp(0.0, 1.0),
+            color_sigma.clamp(0.005, 2.0),
+            spatial_sigma.clamp(0.25, 8.0),
+            color_floor.clamp(0.0, 1.0),
+            radius.clamp(1, 4) as f32,
+            0.0,
+            0.0,
+            0.0,
+        ];
+        queue.write_buffer(
+            &self.pass_resources[index].gi_params,
+            0,
+            bytemuck::cast_slice(&params),
+        );
+        queue.write_buffer(
+            &self.pass_resources[index].params_buffer,
+            0,
+            bytemuck::cast_slice(&[0.0f32; 4]),
+        );
+        let pipeline = self.rt_denoise_pipeline(device, targets.samples);
+        let copy_pipeline = self.copy_pipeline(device, targets.samples);
+        let depth_view = self
+            .gi_depth
+            .as_ref()
+            .ok_or("rt denoise depth target missing")?
+            .view
+            .clone();
+        let (slot_generation, slot_views) = if passes > 1 {
+            self.ensure_rt_denoise_slot(device, index, targets.width, targets.height);
+            let slot = self.rt_denoise_slots[index]
+                .as_ref()
+                .ok_or("rt denoise slot missing")?;
+            (slot.generation, slot.views.clone())
+        } else {
+            (0, Vec::new())
+        };
+        let needs_bind_groups = match &self.pass_bind_groups[index].rt_denoise {
+            Some(groups) => {
+                groups.targets_generation != targets.generation
+                    || groups.slot_generation != slot_generation
+                    || groups.denoise.len() != 1 + slot_views.len()
+            }
+            None => true,
+        };
+        if needs_bind_groups {
+            let resources = &self.pass_resources[index];
+            let make_denoise = |label: &str, view: &TextureView| {
+                device.create_bind_group(&BindGroupDescriptor {
+                    label: Some(label),
+                    layout: &self.gi_layout,
+                    entries: &[
+                        BindGroupEntry {
+                            binding: 0,
+                            resource: BindingResource::TextureView(view),
+                        },
+                        BindGroupEntry {
+                            binding: 1,
+                            resource: BindingResource::Sampler(&self.sampler),
+                        },
+                        BindGroupEntry {
+                            binding: 2,
+                            resource: BindingResource::TextureView(&depth_view),
+                        },
+                        BindGroupEntry {
+                            binding: 3,
+                            resource: BindingResource::Buffer(BufferBinding {
+                                buffer: &resources.gi_params,
+                                offset: 0,
+                                size: None,
+                            }),
+                        },
+                        BindGroupEntry {
+                            binding: 4,
+                            resource: BindingResource::Buffer(BufferBinding {
+                                buffer: &self.gi_frame_buffer,
+                                offset: 0,
+                                size: None,
+                            }),
+                        },
+                    ],
+                })
+            };
+            let make_copy = |label: &str, view: &TextureView| {
+                device.create_bind_group(&BindGroupDescriptor {
+                    label: Some(label),
+                    layout: &self.single_layout,
+                    entries: &[
+                        BindGroupEntry {
+                            binding: 0,
+                            resource: BindingResource::TextureView(view),
+                        },
+                        BindGroupEntry {
+                            binding: 1,
+                            resource: BindingResource::Sampler(&self.sampler),
+                        },
+                        BindGroupEntry {
+                            binding: 2,
+                            resource: BindingResource::Buffer(BufferBinding {
+                                buffer: &resources.params_buffer,
+                                offset: 0,
+                                size: None,
+                            }),
+                        },
+                    ],
+                })
+            };
+            let mut denoise = vec![make_denoise("phanim rt denoise source bg", source_view)];
+            let mut copy = vec![make_copy("phanim rt denoise source copy bg", source_view)];
+            for (slot_index, view) in slot_views.iter().enumerate() {
+                denoise.push(make_denoise(
+                    &format!("phanim rt denoise ping {slot_index} bg"),
+                    view,
+                ));
+                copy.push(make_copy(
+                    &format!("phanim rt denoise ping {slot_index} copy bg"),
+                    view,
+                ));
+            }
+            self.pass_bind_groups[index].rt_denoise = Some(RtDenoiseBindGroups {
+                targets_generation: targets.generation,
+                slot_generation,
+                denoise,
+                copy,
+            });
+        }
+        let groups = self.pass_bind_groups[index]
+            .rt_denoise
+            .as_ref()
+            .ok_or("rt denoise bind groups missing")?;
+        let target_is_msaa = targets.samples > 1;
+        for pass_index in 0..passes {
+            let is_last = pass_index + 1 == passes;
+            let bg_index = if pass_index == 0 {
+                0
+            } else {
+                1 + (pass_index - 1) % 2
+            };
+            let pass_target = if is_last {
+                output_view
+            } else {
+                &slot_views[pass_index % 2]
+            };
+            let (copy_target, resolve_target) = if target_is_msaa {
+                (&targets.color_view, Some(pass_target))
+            } else {
+                (pass_target, None)
+            };
+            {
+                let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                    label: Some("phanim rt denoise copy"),
+                    color_attachments: &[Some(RenderPassColorAttachment {
+                        view: copy_target,
+                        depth_slice: None,
+                        resolve_target,
+                        ops: Operations {
+                            load: LoadOp::Clear(Color::TRANSPARENT),
+                            store: StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_pipeline(&copy_pipeline);
+                pass.set_bind_group(0, &groups.copy[bg_index], &[]);
+                pass.draw(0..3, 0..1);
+            }
+            {
+                let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                    label: Some("phanim rt denoise"),
+                    color_attachments: &[Some(RenderPassColorAttachment {
+                        view: copy_target,
+                        depth_slice: None,
+                        resolve_target,
+                        ops: Operations {
+                            load: LoadOp::Load,
+                            store: StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+                        view: &targets.depth_view,
+                        depth_ops: Some(Operations {
+                            load: LoadOp::Load,
+                            store: StoreOp::Store,
+                        }),
+                        stencil_ops: Some(Operations {
+                            load: LoadOp::Load,
+                            store: StoreOp::Store,
+                        }),
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_stencil_reference(GI_MASK_BIT);
+                pass.set_pipeline(&pipeline);
+                pass.set_bind_group(0, &groups.denoise[bg_index], &[]);
+                pass.draw(0..3, 0..1);
             }
         }
         Ok(())
@@ -1368,8 +1820,10 @@ mod tests {
             "postprocess/ssgi_accumulate.wgsl",
             "postprocess/ssgi_blur.wgsl",
             "postprocess/ssgi_composite.wgsl",
+            "postprocess/rt_denoise.wgsl",
             "postprocess/copy.wgsl",
             "postprocess/depth_resolve.wgsl",
+            "postprocess/depth_copy.wgsl",
         ] {
             let source = with_gi_common(
                 &read_shader_file(file, &dir).unwrap_or_else(|e| panic!("{file}: {e}")),
