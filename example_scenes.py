@@ -1450,7 +1450,7 @@ GALLERY_MATERIALS = (
     },
     {
         "name": "Emissive",
-        "color": "#ff7a3d",
+        "color": "#FF00FF",
         "metallic": 0.0,
         "roughness": 1.0,
     },

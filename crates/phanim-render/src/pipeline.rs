@@ -307,12 +307,16 @@ pub fn pipeline_layout(
     frame_layout: &BindGroupLayout,
     mobject_layout: &BindGroupLayout,
     resource_layout: &BindGroupLayout,
+    ray_tracing_layout: Option<&BindGroupLayout>,
 ) -> PipelineLayout {
-    let layouts = [
+    let mut layouts = vec![
         Some(frame_layout),
         Some(mobject_layout),
         Some(resource_layout),
     ];
+    if let Some(layout) = ray_tracing_layout {
+        layouts.push(Some(layout));
+    }
     device.create_pipeline_layout(&PipelineLayoutDescriptor {
         label: Some("phanim pipeline layout"),
         bind_group_layouts: &layouts,

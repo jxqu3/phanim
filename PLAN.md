@@ -749,7 +749,7 @@ New `crates/phanim-render/src/acceleration.rs`:
 AO; on non-RT hardware the output is identical to the phase 5 result (raster
 shadows and SSGI still apply) and no error is raised.
 
-**Status (2026-12-21): 6A and 6B complete; 6C-6E pending.** The renderer and
+**Status (2026-12-22): 6A-6C complete; 6D-6E pending.** The renderer and
 the window presenter request `EXPERIMENTAL_RAY_QUERY` only when the adapter
 reports it (with the adapter's limits, since the defaults leave the
 acceleration-structure counts at zero), the capability reaches Python as
@@ -763,6 +763,19 @@ cover expansion and the budget; `RayTracingAccelerationTests` covers the GPU
 cache and eligibility paths; the extension reports
 `acceleration_info`. Rust checks and the new tests pass, and the Python suite
 keeps the same pre-existing golden and API-fixture mismatches.
+
+**6C (2026-12-22):** `MaterialDesc.ray_tracing` selects the RT shader variant
+and a pipeline layout with bind group 3 (one acceleration-structure entry);
+RT materials insert `inserts/pbr_rt.wgsl` (`enable wgpu_ray_query;` hoisted to
+the module top, and `var tlas: acceleration_structure;` at group 3 binding 0)
+into the `///// INSERT PBR RAY TRACING /////` marker in `pbr.wgsl`. The renderer
+creates a fresh TLAS bind group after building each frame and `record_batches`
+sets group 3 only for RT materials; render bundles are disabled while an RT
+material is active because the group 3 bind group changes with the TLAS.
+`phanim-python` `register_material` and `Drawing.key` include the flag so the
+RT and non-RT variants cache separately; `PBRGroup(ray_tracing=...)` only sets
+it for eligible PBR surfaces. Naga validation covers both variants. 6D-6E
+(ray queries, soft shadows, AO and their tests/gate) remain.
 
 ---
 

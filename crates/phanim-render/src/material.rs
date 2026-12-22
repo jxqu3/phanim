@@ -11,7 +11,7 @@ use wgpu::{
 
 use crate::pipeline::{PipelineState, build_pipeline};
 use crate::resources::TextureKind;
-use crate::shader::{ShaderLayout, build_shader_source};
+use crate::shader::{ShaderLayout, build_shader_source_with_directives};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DrawingKind {
@@ -57,6 +57,9 @@ pub struct MaterialDesc {
     pub modules: Vec<ModuleSpec>,
     /// Whether this material's main pass writes the GI stencil mask bit.
     pub gi_mask: bool,
+    /// Whether this material uses the ray-query shader variant and binds the
+    /// TLAS at bind group 3.
+    pub ray_tracing: bool,
 }
 
 impl MaterialDesc {
@@ -99,7 +102,14 @@ impl Material {
         frame_layout: &BindGroupLayout,
         shadow_frame_layout: &BindGroupLayout,
         mobject_layout: &BindGroupLayout,
+        ray_tracing_layout: Option<&BindGroupLayout>,
     ) -> Result<Self, String> {
+        if desc.ray_tracing && ray_tracing_layout.is_none() {
+            return Err(format!(
+                "material '{}' requests ray tracing, but the device has no ray-query support",
+                desc.key
+            ));
+        }
         let data_layout =
             ShaderLayout::from_json(&desc.data_layout_json, desc.record_size as usize)?;
         let uniform_layout =
@@ -109,19 +119,52 @@ impl Material {
         for kind in &desc.texture_kinds {
             texture_kinds.push(TextureKind::parse(kind)?);
         }
-        let (resource_layout, pipeline_layout) =
-            make_layouts(device, frame_layout, mobject_layout, &texture_kinds);
+        let material_rt_layout = if desc.ray_tracing {
+            ray_tracing_layout
+        } else {
+            None
+        };
+        let (resource_layout, pipeline_layout) = make_layouts(
+            device,
+            frame_layout,
+            mobject_layout,
+            &texture_kinds,
+            material_rt_layout,
+        );
+
+        // The RT variant inserts pbr_rt.wgsl at the marker in pbr.wgsl. Its
+        // `enable` directive has to sit before every declaration, so pull it
+        // out and let the source builder prepend it.
+        let rt_insert = if desc.ray_tracing {
+            let source = crate::shader::read_shader_file("inserts/pbr_rt.wgsl", shader_dir)?;
+            let (directives, body) = crate::shader::split_enable_directives(&source);
+            Some((directives, body))
+        } else {
+            None
+        };
 
         let mut module_sources = HashMap::new();
         for spec in &desc.modules {
-            let source = build_shader_source(
+            let mut replacements = spec.replacements.clone();
+            let mut directives = String::new();
+            if let Some((rt_directives, rt_body)) = &rt_insert
+                && spec.name != "shadow"
+            {
+                replacements.push((
+                    "///// INSERT PBR RAY TRACING /////".to_string(),
+                    rt_body.clone(),
+                ));
+                directives = rt_directives.clone();
+            }
+            let source = build_shader_source_with_directives(
                 &spec.filename,
                 shader_dir,
                 &data_layout,
                 &uniform_layout,
                 &desc.texture_names,
                 &desc.texture_kinds,
-                &spec.replacements,
+                &replacements,
+                &directives,
             )?;
             module_sources.insert(spec.name.clone(), source);
         }
@@ -156,6 +199,7 @@ impl Material {
                         shadow_frame_layout,
                         mobject_layout,
                         &resource_layout,
+                        None,
                     );
                     Some(crate::pipeline::build_shadow_pipeline(
                         device, &layout, &module,
@@ -270,6 +314,7 @@ mod tests {
             records_between: 0,
             modules: Vec::new(),
             gi_mask: false,
+            ray_tracing: false,
         }
     }
 
@@ -289,11 +334,27 @@ pub fn texture_kinds_key(kinds: &[TextureKind]) -> String {
         .join(",")
 }
 
+/// Layout for bind group 3: one TLAS binding used by ray-query materials.
+pub fn make_ray_tracing_layout(device: &Device) -> BindGroupLayout {
+    device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+        label: Some("phanim ray tracing layout"),
+        entries: &[BindGroupLayoutEntry {
+            binding: 0,
+            visibility: ShaderStages::FRAGMENT,
+            ty: BindingType::AccelerationStructure {
+                vertex_return: false,
+            },
+            count: None,
+        }],
+    })
+}
+
 pub fn make_layouts(
     device: &Device,
     frame_layout: &BindGroupLayout,
     mobject_layout: &BindGroupLayout,
     texture_kinds: &[TextureKind],
+    ray_tracing_layout: Option<&BindGroupLayout>,
 ) -> (BindGroupLayout, PipelineLayout) {
     let mut entries = vec![BindGroupLayoutEntry {
         binding: 0,
@@ -329,8 +390,13 @@ pub fn make_layouts(
         label: Some("phanim resource layout"),
         entries: &entries,
     });
-    let pipeline_layout =
-        crate::pipeline::pipeline_layout(device, frame_layout, mobject_layout, &resource_layout);
+    let pipeline_layout = crate::pipeline::pipeline_layout(
+        device,
+        frame_layout,
+        mobject_layout,
+        &resource_layout,
+        ray_tracing_layout,
+    );
     (resource_layout, pipeline_layout)
 }
 

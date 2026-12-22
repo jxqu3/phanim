@@ -23,6 +23,8 @@ const PBR_SHADOW_NORMAL_OFFSET: f32 = 0.02;
 @group(0) @binding(1) var shadow_sampler: sampler_comparison;
 @group(0) @binding(2) var shadow_map: texture_depth_2d;
 
+///// INSERT PBR RAY TRACING /////
+
 fn pbr_safe_normal(direction: vec3f, fallback: vec3f) -> vec3f {
     let length2 = dot(direction, direction);
     if (length2 < 1e-12) {

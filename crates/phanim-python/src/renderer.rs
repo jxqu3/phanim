@@ -281,7 +281,8 @@ impl RustRenderer {
     #[pyo3(signature = (
         key, kind, verts_per_record, vertices, record_size, uniform_size,
         data_layout_json, uniform_layout_json,
-        texture_names, texture_kinds, merges, records_between, modules, gi_mask
+        texture_names, texture_kinds, merges, records_between, modules, gi_mask,
+        ray_tracing=false
     ))]
     fn register_material(
         &mut self,
@@ -299,6 +300,7 @@ impl RustRenderer {
         records_between: u32,
         modules: Vec<(String, String, Vec<(String, String)>)>,
         gi_mask: bool,
+        ray_tracing: bool,
     ) -> PyResult<()> {
         let kind = DrawingKind::parse(&kind).map_err(PyValueError::new_err)?;
         let modules = modules
@@ -324,6 +326,7 @@ impl RustRenderer {
             records_between,
             modules,
             gi_mask,
+            ray_tracing,
         };
         catch_string(|| self.inner.register_material(desc))
     }

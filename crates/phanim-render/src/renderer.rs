@@ -19,7 +19,7 @@ use wgpu::{
 use crate::acceleration::{
     AccelerationBudget, AccelerationStats, AccelerationStructures, SurfaceSource,
 };
-use crate::material::{DrawingKind, Material, MaterialDesc, ShaderCaches};
+use crate::material::{DrawingKind, Material, MaterialDesc, ShaderCaches, make_ray_tracing_layout};
 use crate::pipeline::{
     COLOR_FORMAT, DEPTH_STENCIL_FORMAT, FRAME_UNIFORM_SIZE, GI_MASK_BIT, PipelineState,
     SHADOW_DEPTH_FORMAT,
@@ -188,6 +188,7 @@ struct DrawBatch {
     resource_bg: BindGroup,
     data_offset: DynamicOffset,
     passes: Vec<PassDraw>,
+    ray_tracing: bool,
 }
 
 struct PassDraw {
@@ -298,6 +299,8 @@ pub struct Renderer {
     shadow_batches: Vec<ShadowDraw>,
     shadow_signature: u64,
     mobject_layout: BindGroupLayout,
+    ray_tracing_layout: Option<BindGroupLayout>,
+    ray_tracing_bind_group: Option<BindGroup>,
     shared_resource_layout: BindGroupLayout,
     caches: ShaderCaches,
     materials: HashMap<String, Material>,
@@ -496,6 +499,7 @@ impl Renderer {
                 count: None,
             }],
         });
+        let ray_tracing_layout = ray_tracing_supported.then(|| make_ray_tracing_layout(&device));
         let targets = RenderTargets::new(&device, 1, 1, 1, 0);
         let post = PostProcessCache::new(&device, &shader_dir)?;
         Ok(Self {
@@ -517,6 +521,8 @@ impl Renderer {
             shadow_batches: Vec::new(),
             shadow_signature: u64::MAX,
             mobject_layout,
+            ray_tracing_layout,
+            ray_tracing_bind_group: None,
             shared_resource_layout,
             caches: ShaderCaches::new(),
             materials: HashMap::new(),
@@ -545,6 +551,7 @@ impl Renderer {
         self.caches.new_generation();
         self.bundling.invalidate();
         self.shadow_signature = u64::MAX;
+        self.ray_tracing_bind_group = None;
         if let Some(acceleration) = &mut self.acceleration {
             acceleration.clear();
         }
@@ -585,6 +592,7 @@ impl Renderer {
             &self.frame_layout,
             &self.shadow_frame_layout,
             &self.mobject_layout,
+            self.ray_tracing_layout.as_ref(),
         )?;
         self.materials.insert(key, material);
         self.bundling.invalidate();
@@ -757,6 +765,19 @@ impl Renderer {
             self.previous_order.extend_from_slice(&ordered_ids);
         }
         self.ordered_ids = ordered_ids;
+
+        // Ray-traced materials bind the TLAS at group 3 and those bind groups
+        // change with the acceleration structures, so a cached render bundle
+        // cannot be reused while any of them is active.
+        let ray_tracing_active = order.iter().any(|&index| {
+            self.materials
+                .get(frame.draws[index].material_key)
+                .is_some_and(|material| material.desc.ray_tracing)
+        });
+        if ray_tracing_active {
+            self.bundling.allowed = false;
+            self.bundling.invalidate();
+        }
 
         for buffer in self.shared_buffers.values_mut() {
             buffer.reset();
@@ -1237,6 +1258,9 @@ impl Renderer {
                 });
             }
             if let Some(acceleration) = self.acceleration.as_mut() {
+                if ray_tracing_active {
+                    acceleration.ensure_tlas(&self.device);
+                }
                 acceleration.update(&self.device, &self.queue, &sources);
             }
         }
@@ -1250,6 +1274,33 @@ impl Renderer {
         if let Some(acceleration) = self.acceleration.as_mut() {
             acceleration.encode(&self.device, &mut encoder);
         }
+        let bind_group = if ray_tracing_active {
+            match (
+                self.ray_tracing_layout.as_ref(),
+                self.acceleration.as_ref().and_then(|a| a.tlas()),
+            ) {
+                (Some(layout), Some(tlas)) => {
+                    Some(self.device.create_bind_group(&BindGroupDescriptor {
+                        label: Some("phanim ray tracing bind group"),
+                        layout,
+                        entries: &[BindGroupEntry {
+                            binding: 0,
+                            resource: BindingResource::AccelerationStructure(tlas),
+                        }],
+                    }))
+                }
+                _ => {
+                    return Err(
+                        "ray tracing material requires an acceleration structure, but none is \
+                         available"
+                            .to_string(),
+                    );
+                }
+            }
+        } else {
+            None
+        };
+        self.ray_tracing_bind_group = bind_group;
         // The pass runs even when nothing casts, since its clear is what
         // removes the shadows of casters that have left the scene.
         if redraw_shadows {
@@ -1316,7 +1367,7 @@ impl Renderer {
             if let Some(bundle) = &self.bundling.bundle {
                 pass.execute_bundles([bundle]);
             } else if let Some(batches) = batches.as_deref() {
-                record_batches(&mut pass, batches);
+                record_batches(&mut pass, batches, self.ray_tracing_bind_group.as_ref());
             }
         }
         if !frame.effects.is_empty() {
@@ -1677,6 +1728,7 @@ impl Renderer {
                 resource_bg,
                 data_offset: data_offset as DynamicOffset,
                 passes,
+                ray_tracing: material.desc.ray_tracing,
             });
         }
         Ok(batches)
@@ -1771,7 +1823,7 @@ impl Renderer {
                     multiview: None,
                 });
         encoder.set_bind_group(0, &self.frame_bind_group, &[]);
-        record_batches(&mut encoder, batches);
+        record_batches(&mut encoder, batches, None);
         encoder.finish(&RenderBundleDescriptor {
             label: Some("phanim bundle"),
         })
@@ -1870,10 +1922,19 @@ fn add_pass(
     Ok(())
 }
 
-fn record_batches<R: Recorder>(recorder: &mut R, batches: &[DrawBatch]) {
+fn record_batches<R: Recorder>(
+    recorder: &mut R,
+    batches: &[DrawBatch],
+    ray_tracing_bind_group: Option<&BindGroup>,
+) {
     for batch in batches {
         recorder.set_bind_group(1, &batch.uniform_bg, &[batch.uniform_offset]);
         recorder.set_bind_group(2, &batch.resource_bg, &[batch.data_offset]);
+        if batch.ray_tracing
+            && let Some(group) = ray_tracing_bind_group
+        {
+            recorder.set_bind_group(3, group, &[]);
+        }
         for pass in &batch.passes {
             recorder.set_pipeline(&pass.pipeline);
             recorder.set_stencil_reference(pass.stencil_reference);

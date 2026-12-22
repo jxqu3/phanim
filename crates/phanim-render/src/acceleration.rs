@@ -260,6 +260,27 @@ impl AccelerationStructures {
         }
     }
 
+    /// The current top level acceleration structure, when one exists.
+    pub fn tlas(&self) -> Option<&Tlas> {
+        self.tlas.as_ref()
+    }
+
+    /// Make sure a TLAS exists for a material which binds group 3, even when
+    /// the scene has no eligible geometry yet. An empty TLAS is valid and is
+    /// built on the next `encode`.
+    pub fn ensure_tlas(&mut self, device: &Device) {
+        if self.tlas.is_none() {
+            self.tlas = Some(device.create_tlas(&CreateTlasDescriptor {
+                label: Some("phanim tlas"),
+                max_instances: 1,
+                flags: AccelerationStructureFlags::PREFER_FAST_BUILD,
+                update_mode: AccelerationStructureUpdateMode::Build,
+            }));
+            self.tlas_instances = 1;
+            self.tlas_pending = true;
+        }
+    }
+
     /// Drop every cached BLAS and the TLAS. The next frame rebuilds them.
     pub fn clear(&mut self) {
         self.entries.clear();
@@ -531,23 +552,28 @@ impl AccelerationStructures {
 
     fn prepare_tlas(&mut self, device: &Device) {
         let count = self.order.len() as u32;
-        if count == 0 {
-            self.tlas = None;
+        if self.tlas.is_none() && count == 0 {
             self.tlas_instances = 0;
             return;
         }
-        if self.tlas.is_none() || self.tlas_instances != count {
+        let capacity = count.max(1);
+        if self.tlas.is_none() || self.tlas_instances != capacity {
             self.tlas = Some(device.create_tlas(&CreateTlasDescriptor {
                 label: Some("phanim tlas"),
-                max_instances: count,
+                max_instances: capacity,
                 flags: AccelerationStructureFlags::PREFER_FAST_BUILD,
                 update_mode: AccelerationStructureUpdateMode::Build,
             }));
-            self.tlas_instances = count;
+            self.tlas_instances = capacity;
         }
         let order = std::mem::take(&mut self.order);
         {
             let tlas = self.tlas.as_mut().unwrap();
+            // Slots above the active count must be cleared when the instance
+            // list shrinks but the capacity does not change.
+            for index in order.len()..self.tlas_instances as usize {
+                tlas[index] = None;
+            }
             for (index, id) in order.iter().enumerate() {
                 let entry = &self.entries[id];
                 // The custom index identifies the instance to a hit shader;

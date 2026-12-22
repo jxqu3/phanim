@@ -27,7 +27,7 @@ class Drawing(object):
         return bool(mobject.shader_file)
 
     @classmethod
-    def key(cls, mobject: Mobject) -> tuple:
+    def key(cls, mobject: Mobject, ray_tracing: bool = False) -> tuple:
         """What two mobjects have to agree about to share one material."""
         return (
             cls,
@@ -38,6 +38,7 @@ class Drawing(object):
             tuple(mobject.shader_code_replacements.items()),
             mobject.verts_per_record,
             mobject.vertices,
+            bool(ray_tracing),
         )
 
     @classmethod
@@ -71,8 +72,8 @@ class VDrawing(Drawing):
         return True
 
     @classmethod
-    def key(cls, mobject: Mobject) -> tuple:
-        return (*super().key(mobject), mobject.shader_code_target)
+    def key(cls, mobject: Mobject, ray_tracing: bool = False) -> tuple:
+        return (*super().key(mobject, ray_tracing), mobject.shader_code_target)
 
     @classmethod
     def module_specs(cls, mobject: Mobject) -> list[tuple[str, str, dict[str, str]]]:

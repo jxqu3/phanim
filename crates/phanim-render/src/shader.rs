@@ -119,6 +119,24 @@ pub fn int_constant(source: &str, name: &str) -> Option<u32> {
     None
 }
 
+/// Pull `enable ...;` directives out of a source fragment so they can be
+/// placed before any declaration in the assembled module. WGSL only allows
+/// directives before global declarations.
+pub fn split_enable_directives(source: &str) -> (String, String) {
+    let mut directives = String::new();
+    let mut body = String::with_capacity(source.len());
+    for line in source.split_inclusive('\n') {
+        let trimmed = line.trim();
+        if trimmed.starts_with("enable ") && trimmed.ends_with(';') {
+            directives.push_str(trimmed);
+            directives.push('\n');
+        } else {
+            body.push_str(line);
+        }
+    }
+    (directives, body)
+}
+
 /// Compile a shader source with inserted layout descriptors and replacements.
 pub fn build_shader_source(
     filename: &str,
@@ -129,6 +147,31 @@ pub fn build_shader_source(
     texture_kinds: &[String],
     replacements: &[(String, String)],
 ) -> Result<String, String> {
+    build_shader_source_with_directives(
+        filename,
+        shader_dir,
+        data_layout,
+        uniform_layout,
+        texture_names,
+        texture_kinds,
+        replacements,
+        "",
+    )
+}
+
+/// Compile a shader source and prepend module-level directives such as the
+/// ray-query extension enable before any declarations.
+#[allow(clippy::too_many_arguments)]
+pub fn build_shader_source_with_directives(
+    filename: &str,
+    shader_dir: &Path,
+    data_layout: &ShaderLayout,
+    uniform_layout: &ShaderLayout,
+    texture_names: &[String],
+    texture_kinds: &[String],
+    replacements: &[(String, String)],
+    directives: &str,
+) -> Result<String, String> {
     let mut code = read_shader_file(filename, shader_dir)?;
     code = code.replace("// DATA_LAYOUT", &data_layout.data_layout_code);
     code = code.replace("// MOBJECT_UNIFORMS", &uniform_layout.uniform_block_code);
@@ -138,6 +181,15 @@ pub fn build_shader_source(
     );
     for (old, new) in replacements {
         code = code.replace(old, new);
+    }
+    if !directives.is_empty() {
+        let mut assembled = String::with_capacity(directives.len() + code.len() + 1);
+        assembled.push_str(directives);
+        if !directives.ends_with('\n') {
+            assembled.push('\n');
+        }
+        assembled.push_str(&code);
+        code = assembled;
     }
     validate_wgsl(&code)?;
     Ok(code)
@@ -469,6 +521,60 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{file}: {e}"));
             validate_wgsl(&code).unwrap_or_else(|e| panic!("{file}: {e}"));
         }
+    }
+
+    #[test]
+    fn pbr_ray_tracing_variant_validates() {
+        let dir = shader_dir();
+        let common_uniforms = [
+            ("is_fixed_in_frame", 0usize, 4usize, &[1usize][..]),
+            ("shading", 16, 12, &[3][..]),
+            ("pbr_params", 32, 16, &[4][..]),
+            ("pbr_emission", 48, 16, &[4][..]),
+            ("pbr_options", 64, 16, &[4][..]),
+            ("clip_plane0", 80, 16, &[4][..]),
+            ("clip_plane1", 96, 16, &[4][..]),
+            ("clip_plane2", 112, 16, &[4][..]),
+            ("clip_plane3", 128, 16, &[4][..]),
+            ("style_params", 144, 16, &[4][..]),
+            ("style_params_extra", 160, 48, &[3, 4][..]),
+        ];
+        let mut surface_uniforms = common_uniforms.to_vec();
+        surface_uniforms.push(("resolution", 208, 8, &[2][..]));
+        surface_uniforms.push(("closed_axes", 216, 8, &[2][..]));
+        let surface_layout = layout(28, &[("point", 0, 12, &[3]), ("rgba", 12, 16, &[4])]);
+        let surface_u = layout(224, &surface_uniforms);
+        let rt_source = read_shader_file("inserts/pbr_rt.wgsl", &dir).unwrap();
+        let (directives, body) = split_enable_directives(&rt_source);
+        assert!(directives.contains("enable wgpu_ray_query;"));
+        assert!(body.contains("@group(3) @binding(0) var tlas: acceleration_structure;"));
+        let replacements = vec![("///// INSERT PBR RAY TRACING /////".to_string(), body)];
+        let code = build_shader_source_with_directives(
+            "surface.wgsl",
+            &dir,
+            &surface_layout,
+            &surface_u,
+            &[],
+            &[],
+            &replacements,
+            &directives,
+        )
+        .unwrap();
+        assert!(code.trim_start().starts_with("enable wgpu_ray_query;"));
+        validate_wgsl(&code).unwrap();
+        let plain = build_shader_source(
+            "surface.wgsl",
+            &dir,
+            &surface_layout,
+            &surface_u,
+            &[],
+            &[],
+            &[],
+        )
+        .unwrap();
+        assert!(!plain.contains("enable wgpu_ray_query;"));
+        assert!(!plain.contains("var tlas: acceleration_structure;"));
+        validate_wgsl(&plain).unwrap();
     }
 
     #[test]

@@ -71,7 +71,7 @@ class RustEngineRenderer:
         self._next_material = 1
         self._ids: dict[Any, int] = {}
         self._material_keys: dict[Any, str] = {}
-        self._material_by_uid: dict[int, tuple[str, type, Any, Any]] = {}
+        self._material_by_uid: dict[int, tuple[str, type, Any, Any, bool, bool]] = {}
         self._sent_states: dict[int, tuple[str, int, int]] = {}
         self._infos: dict[int, _DrawingInfo] = {}
         self._resolved_cache: list[tuple[Mobject, type, int, bool]] | None = None
@@ -107,7 +107,7 @@ class RustEngineRenderer:
     def _ray_tracing_for(self, mob: Mobject) -> bool:
         """Whether this mobject's drawing takes part in hardware ray tracing."""
         from phanimlib._engine import hardware_capability
-        from phanimlib.mobject.mobject import _pbr_ray_tracing_group
+        from phanimlib.mobject.mobject import _pbr_eligible, _pbr_ray_tracing_group
 
         group = _pbr_ray_tracing_group(mob)
         if group is None:
@@ -119,7 +119,11 @@ class RustEngineRenderer:
                 "PBRGroup(ray_tracing='on') was requested but this GPU does not "
                 "support hardware ray queries; using the raster path."
             )
-        return group._wants_ray_tracing(supported)
+        if not group._wants_ray_tracing(supported):
+            return False
+        # Only eligible 3D PBR surfaces have a TLAS binding to reach. Vectors,
+        # images and fixed-in-frame mobjects stay on the raster material.
+        return bool(_pbr_eligible(mob))
 
     def drop_images(self) -> None:
         self.native.drop_images()
@@ -178,20 +182,25 @@ class RustEngineRenderer:
             return "surface"
         return "generic"
 
-    def _material_for(self, mobject: Mobject, drawing_class: type, uid: int) -> str:
-        from phanimlib.mobject.mobject import _pbr_eligible
-
-        gi_mask = bool(_pbr_eligible(mobject))
+    def _material_for(
+        self,
+        mobject: Mobject,
+        drawing_class: type,
+        uid: int,
+        ray_tracing: bool,
+        gi_mask: bool,
+    ) -> str:
         cached = self._material_by_uid.get(uid)
         if (
             cached is not None
             and cached[1] is drawing_class
             and cached[2] is mobject.shader_code_replacements
             and cached[3] is mobject.shader_file
-            and cached[4] is gi_mask
+            and cached[4] == gi_mask
+            and cached[5] == ray_tracing
         ):
             return cached[0]
-        key = (drawing_class.key(mobject), gi_mask)
+        key = (drawing_class.key(mobject, ray_tracing), gi_mask)
         existing = self._material_keys.get(key)
         if existing is not None:
             self._material_by_uid[uid] = (
@@ -200,6 +209,7 @@ class RustEngineRenderer:
                 mobject.shader_code_replacements,
                 mobject.shader_file,
                 gi_mask,
+                ray_tracing,
             )
             return existing
         material_key = f"m{self._next_material}"
@@ -232,6 +242,7 @@ class RustEngineRenderer:
             int(getattr(drawing_class, "records_between", 0)),
             modules,
             gi_mask,
+            ray_tracing,
         )
         self._material_keys[key] = material_key
         self._material_by_uid[uid] = (
@@ -240,6 +251,7 @@ class RustEngineRenderer:
             mobject.shader_code_replacements,
             mobject.shader_file,
             gi_mask,
+            ray_tracing,
         )
         return material_key
 
@@ -425,17 +437,24 @@ class RustEngineRenderer:
         sent_states = self._sent_states
         materials_by_uid = self._material_by_uid
         infos = self._infos
+        from phanimlib.mobject.mobject import _pbr_eligible
         for mob, drawing_class, uid, _ in active:
+            ray_tracing = self._ray_tracing_for(mob)
+            gi_mask = bool(_pbr_eligible(mob))
             cached = materials_by_uid.get(uid)
             if (
                 cached is not None
                 and cached[1] is drawing_class
                 and cached[2] is mob.shader_code_replacements
                 and cached[3] is mob.shader_file
+                and cached[4] == gi_mask
+                and cached[5] == ray_tracing
             ):
                 material_key = cached[0]
             else:
-                material_key = self._material_for(mob, drawing_class, uid)
+                material_key = self._material_for(
+                    mob, drawing_class, uid, ray_tracing, gi_mask
+                )
             data_version = mob.data.version
             uniform_version = mob.uniforms.version
             last = sent_states.get(uid)
@@ -466,7 +485,7 @@ class RustEngineRenderer:
                 mob.texture_filter,
                 textures,
                 getattr(mob, "_texture_wrap", "clamp,clamp"),
-                self._ray_tracing_for(mob),
+                ray_tracing,
             ))
             pending_states[uid] = (material_key, data_version, uniform_version)
             info = infos.get(uid)

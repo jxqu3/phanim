@@ -744,4 +744,22 @@ When new behaviour that is important to keep in mind for future changes is intro
   (2M triangles, 128 MB estimate) skips excess surfaces with one warning.
   `uv sync --reinstall-package phanimgl` is needed after Rust changes to
   rebuild the extension.
+- RT material variant (phase 6C): `MaterialDesc.ray_tracing` makes
+  `make_layouts` append bind group 3 (one
+  `BindingType::AccelerationStructure` entry from `make_ray_tracing_layout`)
+  and makes `Material::build` insert `inserts/pbr_rt.wgsl` at the
+  `///// INSERT PBR RAY TRACING /////` marker in `pbr.wgsl`. WGSL only allows
+  `enable` directives before declarations, so `split_enable_directives` pulls
+  `enable wgpu_ray_query;` out of the insert and
+  `build_shader_source_with_directives` prepends it to the module; keep the RT
+  insert's declarations out of the shadow module, which has no group 3.
+  `Drawing.key` includes the RT flag so the two variants cache separately, and
+  `RustEngineRenderer._ray_tracing_for` only enables it for `_pbr_eligible`
+  surfaces. The renderer creates `ray_tracing_bind_group` after
+  `AccelerationStructures::encode` (using `ensure_tlas` for an empty TLAS when
+  no eligible geometry exists yet) and `record_batches` sets group 3 only for
+  RT batches. Render bundles are disabled while any RT material is active
+  because the TLAS bind group changes each frame; a non-RT frame can still
+  bundle. `AccelerationStructures::prepare_tlas` keeps a one-slot empty
+  capacity instead of dropping the TLAS when the active instance count is 0.
  
