@@ -5,10 +5,13 @@ import numpy as np
 from phanimlib.constants import BLUE, RED
 from phanimlib.mobject.geometry import Circle
 from phanimlib.mobject.mobject import (
+    DispersionMaterial,
+    GratingMaterial,
     Group,
     PBRGroup,
     PBRMaterial,
     RayTracingSettings,
+    ThinFilmMaterial,
 )
 from phanimlib.mobject.three_dimensions import Sphere
 from phanimlib.scene.scene import Scene
@@ -29,6 +32,10 @@ class PBRUniformTests(unittest.TestCase):
         )
         np.testing.assert_allclose(
             mob.uniforms["pbr_rt_samples"], [8.0, 8.0, 0.0, 0.0]
+        )
+        np.testing.assert_allclose(mob.uniforms["pbr_optics"], np.zeros(4))
+        np.testing.assert_allclose(
+            mob.uniforms["pbr_optics_extra"], [1.5, 0.0, 0.0, 0.0]
         )
 
     def test_transmission_and_ior_set_the_uniforms(self):
@@ -165,6 +172,71 @@ class PBRUniformTests(unittest.TestCase):
         # A rejected call leaves the previous values in place.
         self.assertEqual(mob.uniforms["pbr_transmission"][3], 60.0)
         self.assertEqual(mob.uniforms["pbr_rt_samples"][2], 16.0)
+
+    def test_optics_uniforms_configure_and_clamp(self):
+        mob = Sphere(radius=0.5, resolution=(4, 3))
+        mob.set_pbr(
+            grating_spacing=1200.0,
+            grating_orders=9,
+            grating_efficiency=2.0,
+            thin_film_thickness=300.0,
+            thin_film_ior=1.38,
+        )
+        np.testing.assert_allclose(
+            mob.uniforms["pbr_optics"], [1200.0, 3.0, 1.0, 300.0]
+        )
+        self.assertEqual(mob.uniforms["pbr_optics_extra"][0], 1.38)
+        # Optical fields alone do not turn the PBR model on.
+        self.assertEqual(mob.get_pbr()[3], 0.0)
+        mob.set_pbr(grating_orders=-2)
+        self.assertEqual(mob.uniforms["pbr_optics"][1], 0.0)
+        with self.assertRaises(ValueError):
+            mob.set_pbr(grating_spacing=float("nan"))
+        with self.assertRaises(ValueError):
+            mob.set_pbr(thin_film_thickness=-1.0)
+        with self.assertRaises(ValueError):
+            mob.set_pbr(thin_film_ior=0.9)
+        # A rejected call leaves the previous values in place.
+        np.testing.assert_allclose(
+            mob.uniforms["pbr_optics"], [1200.0, 0.0, 1.0, 300.0]
+        )
+        self.assertEqual(mob.uniforms["pbr_optics_extra"][0], 1.38)
+
+    def test_optical_materials_set_their_fields(self):
+        mob = Sphere(radius=0.5, resolution=(4, 3))
+        dispersion = DispersionMaterial(ior=1.55, abbe=25, absorption=0.05)
+        self.assertEqual(dispersion.transmission, 1.0)
+        mob.set_pbr_material(dispersion)
+        np.testing.assert_allclose(
+            mob.uniforms["pbr_transmission"], [1.0, 1.55, 16.0, 25.0]
+        )
+        self.assertEqual(mob.uniforms["pbr_rt_samples"][2], 8.0)
+        self.assertEqual(mob.uniforms["pbr_rt_samples"][3], 0.05)
+
+        ThinFilmMaterial(thickness=420, ior=1.33).apply(mob)
+        self.assertEqual(mob.uniforms["pbr_optics"][3], 420.0)
+        self.assertEqual(mob.uniforms["pbr_optics_extra"][0], 1.33)
+
+        GratingMaterial(spacing=900, orders=2, efficiency=0.4).apply(mob)
+        np.testing.assert_allclose(
+            mob.uniforms["pbr_optics"][:3], [900.0, 2.0, 0.4]
+        )
+
+    def test_optical_materials_validate_copy_and_compare(self):
+        material = DispersionMaterial(ior=1.6, abbe=20, absorption=0.1)
+        duplicate = material.copy()
+        self.assertIsInstance(duplicate, DispersionMaterial)
+        self.assertEqual(material, duplicate)
+        self.assertNotEqual(material, DispersionMaterial(ior=1.6, abbe=21))
+        blend = material.interpolate(DispersionMaterial(abbe=40), 0.5)
+        self.assertAlmostEqual(blend.abbe, 30.0)
+        self.assertAlmostEqual(blend.absorption, 0.05)
+        self.assertEqual(GratingMaterial(orders=9).grating_orders, 3)
+        self.assertEqual(GratingMaterial(efficiency=2.0).grating_efficiency, 1.0)
+        with self.assertRaises(ValueError):
+            ThinFilmMaterial(thickness=-5)
+        with self.assertRaises(ValueError):
+            GratingMaterial(spacing=float("inf"))
 
     def test_shadow_and_ao_samples_configure_and_clamp(self):
         mob = Sphere(radius=0.5, resolution=(4, 3))

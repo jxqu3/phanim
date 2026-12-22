@@ -920,15 +920,39 @@ When new behaviour that is important to keep in mind for future changes is intro
   set) and `.w` the absorption. `pbr_rt.wgsl` derives each band's Cauchy IOR
   from the d-line `ior` and Abbe number over 380-780 nm, traces one refracted
   ray per band, and combines the band radiances as a photopic-weighted average
-  (CIE 1931 y, from the Wyman multilobe Gaussian fit). Do not integrate the RGB
+  (CIE 1931 y, from the Wyman multilobe Gaussian fit) multiplied by a spectral
+  tint. The tint is the CMF-weighted spectrum of the band luminances,
+  white-balanced and normalized to the average luminance, then gamut mapped
+  (lift negatives, scale the peak); it is white for a constant hit color, so
+  dispersion only adds color where the bands differ. Do not integrate the RGB
   bands as if they were a spectrum through XYZ and normalize by the
   equal-energy white point: that amplifies saturated colors (red by about
   2.6x) and tints warm light pink, which clips into neon primaries. The
-  weighted average returns the input color exactly when every band sees the
-  same thing, and stays bounded otherwise. Spectral rays use at least four
+  average returns the input color when every band sees the same thing, and
+  both factors stay bounded. Spectral rays use at least four
   bands because two or three undersample the matching functions. Only the
   transmitted ray is spectral: direct lighting, shadows and the achromatic
   surface reflection are unchanged. One band (or Abbe 0) takes the existing
   non-spectral refraction branch, which a test pins against the plain path.
   `set_pbr(abbe=..., absorption=..., spectral_samples=...)` writes these
   fields; none of them enables PBR alone.
+- Optical materials (phase 8C): `pbr_optics` holds grating spacing (nm),
+  highest grating order, grating efficiency and thin-film thickness (nm);
+  `pbr_optics_extra.x` is the thin-film IOR. They are common uniforms, so
+  every shader-specific uniform offset after them moved by 32 bytes and
+  `shader.rs` pins the new layout. Grating spacing is in nanometres like film
+  thickness, so the grating equation is unit-free; do not mix scene units in.
+  `DispersionMaterial`, `ThinFilmMaterial` and `GratingMaterial` are
+  `PBRMaterial` subclasses that only set fields, and `PBRMaterial.copy`
+  clones through `__dict__` so a subclass copy keeps its type.
+  `GratingMaterial` defaults `transmission` to 1 because only transmitted
+  orders are simulated. In `pbr_rt_lighting_ex` the grating takes priority
+  over Abbe dispersion and spawns `(2*orders+1) * bands` rays: order 0 keeps
+  the plain refracted direction weighted by `1 - efficiency`, the others share
+  `efficiency` evenly, and evanescent orders are dropped. The thin film tints
+  the reflected light by the normalized Airy color and replaces the Fresnel
+  weight of the glass mix; on opaque surfaces it only tints. Both effects run
+  on the primary surface only: a grating or film seen at a hit instance still
+  shades as an ordinary surface. `pbr_rt_trace_outgoing` is the shared
+  trace-and-attenuate helper for refracted and diffracted rays. These are
+  approximations, not wave optics.

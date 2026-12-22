@@ -39,6 +39,12 @@ COMMON_UNIFORMS = (
     # Ray-traced sample counts: soft shadow samples (`x`) and ambient
     # occlusion samples (`y`). The last two components are reserved.
     ("pbr_rt_samples", 4),
+    # Optical material fields: grating spacing (`x`, scene units), highest
+    # grating order (`y`), grating efficiency (`z`) and thin-film thickness
+    # (`w`, nanometres).
+    ("pbr_optics", 4),
+    # Thin-film index of refraction (`x`); the rest is reserved.
+    ("pbr_optics_extra", 4),
     ("clip_plane0", 4),
     ("clip_plane1", 4),
     ("clip_plane2", 4),

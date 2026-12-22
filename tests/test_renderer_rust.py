@@ -881,6 +881,8 @@ class RayTracingShadingTests(unittest.TestCase):
         abbe=None,
         spectral_samples=None,
         dispersion_bench=False,
+        grating=None,
+        thin_film=None,
     ):
         camera = Camera(resolution=resolution, samples=samples)
         if dispersion_bench:
@@ -956,6 +958,14 @@ class RayTracingShadingTests(unittest.TestCase):
             options["abbe"] = abbe
         if spectral_samples is not None:
             options["spectral_samples"] = spectral_samples
+        if grating is not None:
+            (
+                options["grating_spacing"],
+                options["grating_orders"],
+                options["grating_efficiency"],
+            ) = grating
+        if thin_film is not None:
+            options["thin_film_thickness"], options["thin_film_ior"] = thin_film
         group = PBRGroup(
             *members,
             default_material=PBRMaterial(metallic=0.0, roughness=0.7),
@@ -1019,6 +1029,41 @@ class RayTracingShadingTests(unittest.TestCase):
         camera.capture(group)
         again = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
         np.testing.assert_array_equal(dispersed, again)
+
+    def test_thin_film_tints_the_reflection_and_is_deterministic(self):
+        plain, _, _ = self._render_secondary(rt_reflections=True)
+        coated, camera, group = self._render_secondary(
+            rt_reflections=True, thin_film=(420.0, 1.33)
+        )
+        difference = np.abs(plain - coated).max(axis=2)
+        self.assertGreater(int((difference > 4).sum()), 30)
+        camera.capture(group)
+        again = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
+        np.testing.assert_array_equal(coated, again)
+
+    def test_grating_splits_the_transmitted_image(self):
+        plain, _, _ = self._render_secondary(
+            glass=True,
+            rt_reflections=True,
+            transmission=1.0,
+            ior=1.6,
+            dispersion_bench=True,
+        )
+        diffracted, camera, group = self._render_secondary(
+            glass=True,
+            rt_reflections=True,
+            transmission=1.0,
+            ior=1.6,
+            dispersion_bench=True,
+            grating=(900.0, 1, 0.6),
+        )
+        difference = np.abs(plain - diffracted).max(axis=2)
+        # The orders leave the prism in different directions, so the
+        # transmitted image is split instead of a single refracted one.
+        self.assertGreater(int((difference > 4).sum()), 50)
+        camera.capture(group)
+        again = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
+        np.testing.assert_array_equal(diffracted, again)
 
     def test_one_spectral_band_matches_the_plain_refraction(self):
         plain, _, _ = self._render_secondary(

@@ -1007,10 +1007,13 @@ exposure, legacy passthrough, fixed overlays, MSAA and HDR+RT.
 holds the Abbe number, `pbr_rt_samples.z` the band count and `.w` the
 absorption. `pbr_rt.wgsl` samples 380-780 nm, derives a Cauchy IOR per band
 from the d-line index and Abbe number, weights each band by the CIE 1931
-photopic response (Wyman multilobe fit) and averages the band radiances in RGB
-(spectral rays use at least four bands). Averaging keeps a constant spectrum
-equal to the input color; an XYZ integration normalized by the equal-energy
-white point amplified saturated colors and clipped them into neon primaries.
+photopic response (Wyman multilobe fit) and averages the band radiances in RGB,
+then multiplies a gamut-mapped spectral tint built from the band luminances
+(spectral rays use at least four bands). The tint is white for a constant hit
+color, so dispersion appears as color at edges without amplifying flat
+surfaces; an XYZ integration of the raw RGB bands normalized by the
+equal-energy white point amplified saturated colors and clipped them into neon
+primaries.
 Only the transmitted ray is spectral; one band or Abbe 0 takes the unchanged
 achromatic branch. Tests cover the uniform validation/clamping, dispersion
 changing the glass image deterministically, and the one-band equivalence. The
@@ -1025,6 +1028,100 @@ analytic approximation.
    grating orders (`mλ = d(sin θi − sin θm)`).
 3. Shader hooks, USAGE examples, showcase scene, GPU tests with generous
    tolerances.
+
+**Detailed 8C plan (proposed 2026-12-22, waiting for confirmation):**
+
+**Goal.** Three optical material value objects on top of the 8B spectral path,
+all documented as approximations: `DispersionMaterial` (a named glass preset),
+`ThinFilmMaterial` (Airy interference on the surface reflection) and
+`GratingMaterial` (diffraction orders as spawned RT rays). No wave optics.
+
+**Material model.**
+1. Extend `PBRMaterial` with the optical fields and neutral defaults:
+   `abbe=0`, `absorption=0`, `spectral_samples=None`,
+   `grating_spacing=0`, `grating_orders=0`, `grating_efficiency=1`,
+   `thin_film_thickness=0`, `thin_film_ior=1.5`. `apply()` writes them through
+   `set_pbr(...)` after the existing fields, so one path writes every uniform;
+   `copy`, `interpolate` and `__eq__` include them.
+2. `DispersionMaterial(ior=1.5, abbe=30, absorption=0.0, spectral_samples=8)`
+   sets `transmission=1.0` plus the spectral fields;
+   `ThinFilmMaterial(thickness, ior=1.4)` and
+   `GratingMaterial(spacing, orders=1, efficiency=0.5)` set their own fields.
+   Each validates/clamps in its constructor (abbe >= 0, orders 0..3,
+   efficiency 0..1, spacing > 0, thickness >= 0, ior >= 1).
+3. Export all three from `phanimlib/__init__.py` and regenerate
+   `tests/fixtures/public_api.json`.
+
+**Uniforms.**
+4. Two new `COMMON_UNIFORMS` entries (16 bytes each) after `pbr_rt_samples`:
+   `pbr_optics = (grating_spacing, grating_orders, grating_efficiency, thin_film_thickness)`
+   and `pbr_optics_extra = (thin_film_ior, 0, 0, 0)`. Update the hardcoded
+   offsets in `crates/phanim-render/src/shader.rs` and its layout test, and
+   `_pbr_capture_state` / the override restore so clearing a material restores
+   them too.
+
+**Shader.**
+5. Thin film: add the Airy reflectance
+   `pbr_rt_thin_film_reflectance(lambda, thickness, film_ior, cos_theta)` with
+   s and p amplitude coefficients averaged into an intensity. In
+   `pbr_rt_spectral_transmitted`, when a film is set, compute the per-band
+   reflectance and return the already mixed
+   `Σ w[(1-R)T + R·reflected] / Σ w` with alpha 0; without a film the current
+   average path is unchanged.
+6. Grating: when `grating_spacing > 0`, replace the transmitted ray with
+   `(2*orders+1) * bands` rays. Per band and order m the tangential component
+   follows `d(sinθm − sinθi) = mλ`; evanescent orders (`|sinθm| > 1`) are
+   skipped. Order 0 keeps the ordinary refracted direction; nonzero orders are
+   weighted by `efficiency` (order 0 by `1-efficiency`). Colors use the same
+   photopic weights as 8B, so the result stays bounded. Rays are capped:
+   orders 0..3, bands 4..16, at most 112 rays per pixel.
+7. Both effects are primary-surface only: a grating seen in a mirror, or a
+   thin film on a hit, still shades as an ordinary surface. Document that.
+
+**Tests.**
+8. `tests/test_pbr.py`: constructors validate/clamp; copy/interpolate/eq keep
+   the optical fields; apply writes the uniforms; clearing restores them.
+9. `tests/test_renderer_rust.py` GPU tests with generous tolerances: a
+   `DispersionMaterial` prism differs from plain glass; a thin film changes the
+   reflection tint deterministically; a grating produces separated order images
+   and skips evanescent orders.
+10. Rust shader validation covers the assembled variants; the layout test pins
+    the new offsets.
+
+**Docs and showcase.**
+11. `USAGE.md` examples; `AGENTS.md` behavioural bullets (uniform packing, ray
+    budget, primary-surface limitation, approximations); `PLAN.md` status when
+    the gate is reached.
+12. A compact `OpticsShowcase` scene in `example_scenes.py`: a prism rainbow,
+    a grating splitting a colored target, and a thin-film iridescent sphere.
+
+**Open decisions to confirm:**
+1. Uniform packing: two new vec4s as in step 4 (recommended) vs one vec4 with
+   a fixed grating order count.
+2. Thin-film scope: the full per-band mix of step 5 (recommended) vs tinting
+   only the reflected term (cheaper, less physical).
+3. Grating ray budget: orders 0..3 and bands 4..16 (recommended) vs a hard cap
+   on total rays.
+4. Showcase: a new `OpticsShowcase` scene (recommended) vs extending
+   `PBRGallery`.
+
+**Status (2026-12-22): 8C complete.** `DispersionMaterial`,
+`ThinFilmMaterial` and `GratingMaterial` are `PBRMaterial` subclasses, and
+`PBRMaterial` itself carries the optical fields and writes them through
+`set_pbr`. Two common uniforms hold them: `pbr_optics` (grating spacing in nm,
+order cap, efficiency, thin-film thickness in nm) and `pbr_optics_extra`
+(thin-film IOR); every shader-specific uniform offset after them moved by 32
+bytes and the Rust layout test pins the new values. `pbr_rt.wgsl` adds the Airy
+thin-film reflectance and a grating transmission path: order 0 keeps the plain
+refracted direction weighted by `1 - efficiency`, the other orders share
+`efficiency` along `m * lambda = d * (sin(theta_i) - sin(theta_m))`, and
+evanescent orders are dropped. The grating takes priority over Abbe
+dispersion, the film tints reflections and replaces the Fresnel weight of
+transmissive surfaces, and both are primary-surface approximations, not wave
+optics. Grating spacing is in nanometres like film thickness, so the grating
+equation stays unit-free. `OpticsShowcase` in `example_scenes.py` is the
+manual check. Tests cover construction/clamping, uniform capture and restore,
+and GPU determinism of the film tint and the grating split.
 
 **8D steps (separate layer, not RT):**
 

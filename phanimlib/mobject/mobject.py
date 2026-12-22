@@ -97,6 +97,13 @@ def _pbr_ior(value) -> float:
     return value
 
 
+def _pbr_nonnegative(value, name: str) -> float:
+    value = float(value)
+    if not np.isfinite(value) or value < 0:
+        raise ValueError(f"PBR {name} must be finite and non-negative")
+    return value
+
+
 def _pbr_rgb(color) -> np.ndarray:
     if isinstance(color, (tuple, list, np.ndarray)):
         raw = np.asarray(color, dtype=float).reshape(-1)
@@ -196,6 +203,14 @@ class PBRMaterial:
         name: str | None = None,
         transmission: float = 0.0,
         ior: float = 1.5,
+        abbe: float = 0.0,
+        absorption: float = 0.0,
+        spectral_samples: int | None = None,
+        grating_spacing: float = 0.0,
+        grating_orders: int = 0,
+        grating_efficiency: float = 1.0,
+        thin_film_thickness: float = 0.0,
+        thin_film_ior: float = 1.5,
     ):
         self.metallic = _pbr_unit(metallic, "metallic")
         self.roughness = _pbr_unit(roughness, "roughness")
@@ -209,6 +224,20 @@ class PBRMaterial:
         self.name = name
         self.transmission = _pbr_unit(transmission, "transmission")
         self.ior = _pbr_ior(ior)
+        self.abbe = _pbr_nonnegative(abbe, "abbe")
+        self.absorption = _pbr_nonnegative(absorption, "absorption")
+        self.spectral_samples = (
+            None
+            if spectral_samples is None
+            else int(min(max(round(float(spectral_samples)), 1), 16))
+        )
+        self.grating_spacing = _pbr_nonnegative(grating_spacing, "grating spacing")
+        self.grating_orders = int(min(max(round(float(grating_orders)), 0), 3))
+        self.grating_efficiency = _pbr_unit(grating_efficiency, "grating efficiency")
+        self.thin_film_thickness = _pbr_nonnegative(
+            thin_film_thickness, "thin film thickness"
+        )
+        self.thin_film_ior = _pbr_ior(thin_film_ior)
 
     def apply(self, mob: Mobject) -> Mobject:
         """Write this material into one mobject's uniforms."""
@@ -228,20 +257,28 @@ class PBRMaterial:
             emission_strength=self.emission_strength,
             recurse=False,
         )
+        mob.set_pbr(
+            abbe=self.abbe,
+            absorption=self.absorption,
+            spectral_samples=self.spectral_samples,
+            grating_spacing=self.grating_spacing,
+            grating_orders=self.grating_orders,
+            grating_efficiency=self.grating_efficiency,
+            thin_film_thickness=self.thin_film_thickness,
+            thin_film_ior=self.thin_film_ior,
+            recurse=False,
+        )
         return mob
 
     def copy(self) -> PBRMaterial:
-        return PBRMaterial(
-            metallic=self.metallic,
-            roughness=self.roughness,
-            specular=self.specular,
-            emission=self.emission.copy(),
-            emission_strength=self.emission_strength,
-            base_color=self.base_color,
-            name=self.name,
-            transmission=self.transmission,
-            ior=self.ior,
+        # Clone through the instance dictionary instead of the constructor, so a
+        # subclass copy keeps its own type and defaults.
+        clone = object.__new__(type(self))
+        clone.__dict__.update(
+            (name, value.copy() if isinstance(value, np.ndarray) else value)
+            for name, value in self.__dict__.items()
         )
+        return clone
 
     def interpolate(self, other: PBRMaterial, alpha: float) -> PBRMaterial:
         """A material part of the way from this one to another."""
@@ -264,6 +301,26 @@ class PBRMaterial:
             name=self.name if alpha < 0.5 else other.name,
             transmission=interpolate(self.transmission, other.transmission, alpha),
             ior=interpolate(self.ior, other.ior, alpha),
+            abbe=interpolate(self.abbe, other.abbe, alpha),
+            absorption=interpolate(self.absorption, other.absorption, alpha),
+            spectral_samples=(
+                self.spectral_samples if alpha < 0.5 else other.spectral_samples
+            ),
+            grating_spacing=interpolate(
+                self.grating_spacing, other.grating_spacing, alpha
+            ),
+            grating_orders=round(
+                interpolate(self.grating_orders, other.grating_orders, alpha)
+            ),
+            grating_efficiency=interpolate(
+                self.grating_efficiency, other.grating_efficiency, alpha
+            ),
+            thin_film_thickness=interpolate(
+                self.thin_film_thickness, other.thin_film_thickness, alpha
+            ),
+            thin_film_ior=interpolate(
+                self.thin_film_ior, other.thin_film_ior, alpha
+            ),
         )
 
     def __eq__(self, other) -> bool:
@@ -278,6 +335,14 @@ class PBRMaterial:
             and _pbr_same_color(self.base_color, other.base_color)
             and self.transmission == other.transmission
             and self.ior == other.ior
+            and self.abbe == other.abbe
+            and self.absorption == other.absorption
+            and self.spectral_samples == other.spectral_samples
+            and self.grating_spacing == other.grating_spacing
+            and self.grating_orders == other.grating_orders
+            and self.grating_efficiency == other.grating_efficiency
+            and self.thin_film_thickness == other.thin_film_thickness
+            and self.thin_film_ior == other.thin_film_ior
         )
 
     def __repr__(self) -> str:
@@ -285,7 +350,91 @@ class PBRMaterial:
             f"PBRMaterial(metallic={self.metallic}, roughness={self.roughness}, "
             f"specular={self.specular}, emission={self.emission.tolist()}, "
             f"emission_strength={self.emission_strength}, name={self.name!r}, "
-            f"transmission={self.transmission}, ior={self.ior})"
+            f"transmission={self.transmission}, ior={self.ior}, "
+            f"abbe={self.abbe}, absorption={self.absorption}, "
+            f"spectral_samples={self.spectral_samples}, "
+            f"grating_spacing={self.grating_spacing}, "
+            f"grating_orders={self.grating_orders}, "
+            f"grating_efficiency={self.grating_efficiency}, "
+            f"thin_film_thickness={self.thin_film_thickness}, "
+            f"thin_film_ior={self.thin_film_ior})"
+        )
+
+
+class DispersionMaterial(PBRMaterial):
+    """A transmissive glass preset with spectral dispersion.
+
+    It is a ``PBRMaterial`` with transmission on and an Abbe number set, so a
+    ray-traced surface splits transmitted light into wavelength bands. ``abbe``
+    is the reciprocal dispersion: a lower number spreads the bands more, and 0
+    disables the split. ``absorption`` attenuates light with distance and
+    ``spectral_samples`` (1..16) is the number of bands.
+    """
+
+    def __init__(
+        self,
+        ior: float = 1.5,
+        abbe: float = 30.0,
+        absorption: float = 0.0,
+        spectral_samples: int | None = 8,
+        **kwargs,
+    ):
+        kwargs.setdefault("transmission", 1.0)
+        super().__init__(
+            ior=ior,
+            abbe=abbe,
+            absorption=absorption,
+            spectral_samples=spectral_samples,
+            **kwargs,
+        )
+
+
+class ThinFilmMaterial(PBRMaterial):
+    """A thin-film interference coating.
+
+    ``thickness`` is the film thickness in nanometres and ``ior`` the film's
+    index of refraction. The analytic Airy reflectance tints the reflected
+    light per wavelength; it is an approximation (air above, one film layer,
+    no roughness), not a wave simulation.
+    """
+
+    def __init__(
+        self,
+        thickness: float = 500.0,
+        ior: float = 1.4,
+        **kwargs,
+    ):
+        super().__init__(
+            thin_film_thickness=thickness,
+            thin_film_ior=ior,
+            **kwargs,
+        )
+
+
+class GratingMaterial(PBRMaterial):
+    """A diffraction grating.
+
+    ``spacing`` is the groove spacing in nanometres, ``orders`` the highest
+    diffraction order per side (0..3) and ``efficiency`` how much light leaves
+    the zero order for the diffracted ones (0..1). Each propagating order
+    follows ``m * lambda = d * (sin(theta_i) - sin(theta_m))``; this is an
+    approximation, not a wave simulation.
+    """
+
+    def __init__(
+        self,
+        spacing: float = 1.0,
+        orders: int = 1,
+        efficiency: float = 0.5,
+        **kwargs,
+    ):
+        # Only transmitted orders are simulated, so a bare grating transmits.
+        kwargs.setdefault("transmission", 1.0)
+        super().__init__(
+            grating_spacing=spacing,
+            grating_orders=orders,
+            grating_efficiency=efficiency,
+            **kwargs,
         )
 
 
@@ -715,9 +864,14 @@ class Mobject(object):
         # (transmission, ior, reflection samples, reserved). Raster shaders
         # ignore this.
         self.uniforms["pbr_transmission"] = np.array([0.0, 1.5, 16.0, 0.0])
-        # (shadow samples, AO samples, reserved, reserved). Raster shaders
-        # ignore this.
+        # (shadow samples, AO samples, spectral bands, absorption). Raster
+        # shaders ignore this.
         self.uniforms["pbr_rt_samples"] = np.array([8.0, 8.0, 0.0, 0.0])
+        # (grating spacing, grating orders, grating efficiency, film thickness).
+        # Zero spacing disables the grating and zero thickness the film.
+        self.uniforms["pbr_optics"] = np.zeros(4)
+        # (thin-film ior, reserved, reserved, reserved).
+        self.uniforms["pbr_optics_extra"] = np.array([1.5, 0.0, 0.0, 0.0])
 
     def init_colors(self):
         self.set_color(self.color, self.opacity)
@@ -2378,6 +2532,11 @@ class Mobject(object):
         abbe: float | None = None,
         absorption: float | None = None,
         spectral_samples: int | None = None,
+        grating_spacing: float | None = None,
+        grating_orders: int | None = None,
+        grating_efficiency: float | None = None,
+        thin_film_thickness: float | None = None,
+        thin_film_ior: float | None = None,
     ) -> Self:
         """Set the PBR material fields used instead of the legacy lighting.
 
@@ -2405,6 +2564,16 @@ class Mobject(object):
         8) is the number of wavelength bands per ray, and ``absorption``
         attenuates transmitted light with distance. These are inert without
         ray tracing and transmission.
+
+        ``grating_spacing`` (nanometres) turns the surface into a diffraction
+        grating: transmitted rays spawn into orders following
+        ``m * lambda = d * (sin(theta_i) - sin(theta_m))``, with
+        ``grating_orders`` (clamped to 0..3) the highest order per side and
+        ``grating_efficiency`` (0..1) the share of light moved out of the zero
+        order. ``thin_film_thickness`` (nanometres) and ``thin_film_ior`` add a
+        thin-film interference coating to the surface reflection. All of these
+        are inert without ray tracing; they are approximations, not wave
+        optics.
         """
         # Validate every value before writing, so a rejected call leaves the
         # mobject exactly as it was.
@@ -2464,6 +2633,30 @@ class Mobject(object):
             if not np.isfinite(bands):
                 raise ValueError("PBR spectral_samples must be finite")
             spectral_samples_value = int(min(max(round(bands), 1), 16))
+        grating_spacing_value = (
+            None
+            if grating_spacing is None
+            else _pbr_nonnegative(grating_spacing, "grating spacing")
+        )
+        grating_orders_value = None
+        if grating_orders is not None:
+            orders = float(grating_orders)
+            if not np.isfinite(orders):
+                raise ValueError("PBR grating_orders must be finite")
+            grating_orders_value = int(min(max(round(orders), 0), 3))
+        grating_efficiency_value = (
+            None
+            if grating_efficiency is None
+            else _pbr_unit(grating_efficiency, "grating efficiency")
+        )
+        thin_film_thickness_value = (
+            None
+            if thin_film_thickness is None
+            else _pbr_nonnegative(thin_film_thickness, "thin film thickness")
+        )
+        thin_film_ior_value = (
+            None if thin_film_ior is None else _pbr_ior(thin_film_ior)
+        )
         options_given = any(
             value is not None
             for value in (
@@ -2500,6 +2693,11 @@ class Mobject(object):
             or abbe_value is not None
             or absorption_value is not None
             or spectral_samples_value is not None
+            or grating_spacing_value is not None
+            or grating_orders_value is not None
+            or grating_efficiency_value is not None
+            or thin_film_thickness_value is not None
+            or thin_film_ior_value is not None
         )
         if enabled is None and not inert_options_given:
             enabled = material_given
@@ -2551,7 +2749,11 @@ class Mobject(object):
                 or ao_samples_value is not None
                 or spectral_samples_value is not None
                 or absorption_value is not None
-                or (abbe_value is not None and mob.uniforms["pbr_rt_samples"][2] < 1.0)
+                or (
+                    abbe_value is not None
+                    and abbe_value > 0.0
+                    and mob.uniforms["pbr_rt_samples"][2] < 1.0
+                )
             )
             if needs_samples:
                 values = mob.uniforms["pbr_rt_samples"].copy()
@@ -2561,11 +2763,36 @@ class Mobject(object):
                     values[1] = float(ao_samples_value)
                 if spectral_samples_value is not None:
                     values[2] = float(spectral_samples_value)
-                elif abbe_value is not None and values[2] < 1.0:
+                elif (
+                    abbe_value is not None
+                    and abbe_value > 0.0
+                    and values[2] < 1.0
+                ):
                     values[2] = 8.0
                 if absorption_value is not None:
                     values[3] = absorption_value
                 mob.set_uniform(pbr_rt_samples=values, recurse=False)
+
+            if (
+                grating_spacing_value is not None
+                or grating_orders_value is not None
+                or grating_efficiency_value is not None
+                or thin_film_thickness_value is not None
+            ):
+                values = mob.uniforms["pbr_optics"].copy()
+                if grating_spacing_value is not None:
+                    values[0] = grating_spacing_value
+                if grating_orders_value is not None:
+                    values[1] = float(grating_orders_value)
+                if grating_efficiency_value is not None:
+                    values[2] = grating_efficiency_value
+                if thin_film_thickness_value is not None:
+                    values[3] = thin_film_thickness_value
+                mob.set_uniform(pbr_optics=values, recurse=False)
+            if thin_film_ior_value is not None:
+                values = mob.uniforms["pbr_optics_extra"].copy()
+                values[0] = thin_film_ior_value
+                mob.set_uniform(pbr_optics_extra=values, recurse=False)
 
             if options_given:
                 values = mob.uniforms["pbr_options"].copy()
@@ -2655,6 +2882,8 @@ class Mobject(object):
                     pbr_transmission=original[2],
                     pbr_rt_samples=original[3],
                     pbr_options=original[5],
+                    pbr_optics=original[6],
+                    pbr_optics_extra=original[7],
                     recurse=False,
                 )
                 _restore_pbr_color(mob, original)
@@ -3345,6 +3574,8 @@ def _pbr_capture_state(member: Mobject):
         member.uniforms["pbr_rt_samples"].copy(),
         member.data["rgba"].copy() if has_rgba else None,
         member.uniforms["pbr_options"].copy(),
+        member.uniforms["pbr_optics"].copy(),
+        member.uniforms["pbr_optics_extra"].copy(),
     )
 
 
@@ -3372,6 +3603,8 @@ def _refresh_pbr_member(member: Mobject) -> None:
             pbr_transmission=original[2],
             pbr_rt_samples=original[3],
             pbr_options=original[5],
+            pbr_optics=original[6],
+            pbr_optics_extra=original[7],
             recurse=False,
         )
         _restore_pbr_color(member, original)

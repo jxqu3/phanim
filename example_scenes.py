@@ -1480,15 +1480,15 @@ class PBRGallery(ThreeDScene):
         )
         self.camera.enable_hdr(exposure=1.0)
 
-        self.add_post_processing_effect(RTDenoise(
-            passes=3,          # 1-4
-            radius=2,          # 1-4
-            color_sigma=0.15,
-            spatial_sigma=0.8,
-            color_floor=0.2,
-            strength=0.8,
-            enabled=True,      # False gives raw ray-traced output
-        ))
+        # self.add_post_processing_effect(RTDenoise(
+        #     passes=3,          # 1-4
+        #     radius=2,          # 1-4
+        #     color_sigma=0.15,
+        #     spatial_sigma=0.8,
+        #     color_floor=0.2,
+        #     strength=0.8,
+        #     enabled=True,      # False gives raw ray-traced output
+        # ))
 
         helmet = GLTFModel("tests/assets/DamagedHelmet.glb").shift(UP*5)
         animated_sphere = Sphere(radius=0.7, resolution=(48, 24)).shift(DOWN*4)
@@ -1582,7 +1582,7 @@ class PBRGallery(ThreeDScene):
             roughness=0.03,
             specular=0.5,
             transmission=1.0,
-            ior=1.5,
+            ior=1.8,
             base_color="#e8f4ff",
         ))
         # Abbe number drives the per-band IOR, so the prism splits light.
@@ -1626,6 +1626,107 @@ class PBRGallery(ThreeDScene):
             specular=0.5,
             base_color=material["color"],
         ))
+
+
+class OpticsShowcase(ThreeDScene):
+    """Manual phase 8C check: dispersion, diffraction orders and thin film."""
+
+    def construct(self):
+        self.add(SpaceSkybox(star_density=0.6, nebula_strength=0.8, twinkle=0.2))
+        self.camera.set_lighting(
+            ambient_intensity=0.2,
+            ambient_color="#fff4e6",
+            key=Light([-5, -2, 7], color="#ffd9b0", intensity=1.3, radius=0.35),
+            fill=Light([6, -4, 3], color="#8fb8ff", intensity=0.5, radius=0.6),
+            rim=Light([0, 4.5, 6], color="#ff8fd0", intensity=0.8, radius=0.5),
+        )
+        self.camera.enable_shadows(resolution=1024, softness=1.0)
+        self.frame.set_height(8.0)
+        self.camera_face(
+            np.array([0.0, 1.5, 0.0]),
+            direction=np.array([4.0, -12.0, 1.5]),
+            animate=False,
+        )
+        self.camera.enable_hdr(exposure=1.0)
+
+        floor = Square3D(side_length=30, resolution=(8, 8), color="#6f6a63")
+        floor.set_shading(0.2, 0.08, 0.3).move_to([0, 0, -2])
+
+        wall = Square3D(side_length=1, resolution=(8, 8), color="#b9b1a5")
+        wall.set_width(30, stretch=True)
+        wall.set_height(14, stretch=True)
+        wall.rotate(PI / 2, axis=RIGHT)
+        wall.set_shading(0.2, 0.08, 0.3).move_to([0, 8, 4])
+
+        # A striped card behind the optical elements so the color split and the
+        # diffraction orders have edges to show against.
+        colors = [
+            "#f2f2f2", "#0a0a0a", "#f2f2f2", "#0a0a0a", "#f2f2f2",
+            "#0a0a0a", "#f2f2f2", "#0a0a0a", "#f2f2f2", "#0a0a0a",
+            "#f2f2f2", "#0a0a0a", "#f2f2f2", "#0a0a0a", "#f2f2f2",
+            "#0a0a0a",
+        ]
+        stripes = []
+        for index, color in enumerate(colors):
+            stripe = Square3D(side_length=1, resolution=(2, 2), color=color)
+            stripe.set_width(1.0, stretch=True)
+            stripe.set_height(6.0, stretch=True)
+            stripe.rotate(PI / 2, axis=RIGHT)
+            # In front of the wall (y=8) and above the floor (z=-2), so no
+            # faces are coplanar or intersecting.
+            stripe.move_to([-7.5 + index * 1.0, 7.5, 1.1])
+            stripes.append(stripe)
+
+        prism = TriangularPrism(width=1.6, height=2.2, depth=1.5)
+        prism.move_to([-2.0, 2.0, -0.9])
+        prism.set_pbr_material(
+            DispersionMaterial(ior=1.5, abbe=8, spectral_samples=16)
+        )
+
+        grating = Square3D(side_length=2.4, resolution=(2, 2))
+        grating.rotate(PI / 2, axis=RIGHT)
+        grating.move_to([0.0, 3.5, 1.0])
+        grating.set_pbr_material(
+            GratingMaterial(spacing=900, orders=2, efficiency=0.7)
+        )
+
+        bubble = Sphere(radius=1.2, resolution=(48, 24), color="#cfd8ff")
+        bubble.move_to([2.8, 1.5, 0.1])
+        bubble.set_pbr_material(
+            ThinFilmMaterial(
+                thickness=450,
+                ior=1.33,
+                metallic=1.0,
+                roughness=0.06,
+                base_color="#cfd8ff",
+            )
+        )
+
+        group = PBRGroup(
+            floor,
+            wall,
+            *stripes,
+            prism,
+            grating,
+            bubble,
+            ray_tracing_settings=RayTracingSettings(
+                ao=True,
+                reflections=True,
+                shadows=True,
+            ),
+            default_material=PBRMaterial(metallic=0.0, roughness=0.85),
+        )
+        self.add(group)
+
+        title = Text(
+            "Optics: dispersion, grating, thin film", font_size=30, color=WHITE
+        )
+        title.fix_in_frame()
+        title.to_edge(UP)
+        self.add(title)
+
+        self.frame.add_ambient_rotation(0.4 * DEG)
+        self.wait(6)
 
 
 class RayTracingShowcase(ThreeDScene):

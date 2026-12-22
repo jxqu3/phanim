@@ -52,6 +52,9 @@ const PBR_RT_LAMBDA_D: f32 = 587.56;
 const PBR_RT_LAMBDA_F: f32 = 486.13;
 const PBR_RT_LAMBDA_C: f32 = 656.27;
 const PBR_RT_MAX_SPECTRAL_SAMPLES: i32 = 16;
+// Rec. 709 luminance weights, used to read a band's scalar spectral power
+// from its RGB radiance.
+const PBR_RT_LUMINANCE: vec3f = vec3f(0.2126, 0.7152, 0.0722);
 
 struct PbrRtHit {
     // 1.0 when a triangle was hit, 0.0 otherwise. A float keeps the struct a
@@ -298,6 +301,79 @@ fn pbr_rt_xyz_to_rgb(xyz: vec3f) -> vec3f {
     );
 }
 
+/* Airy reflectance of one thin film between air and a substrate, at one
+wavelength. Thickness is in nanometres and cos_theta is the incidence cosine
+against the film normal. s and p amplitudes are averaged as intensities. */
+fn pbr_rt_thin_film_reflectance(
+    lambda_nm: f32,
+    thickness_nm: f32,
+    film_ior: f32,
+    substrate_ior: f32,
+    cos_theta: f32,
+) -> f32 {
+    let n0 = 1.0;
+    let n1 = max(film_ior, 1.0);
+    let n2 = max(substrate_ior, 1.0);
+    let c0 = clamp(cos_theta, 1e-3, 1.0);
+    let s0 = sqrt(max(1.0 - c0 * c0, 0.0));
+    let s1 = clamp(n0 * s0 / n1, 0.0, 1.0);
+    let c1 = sqrt(max(1.0 - s1 * s1, 0.0));
+    let s2 = clamp(n0 * s0 / n2, 0.0, 1.0);
+    let c2 = sqrt(max(1.0 - s2 * s2, 0.0));
+    let rs01 = (n0 * c0 - n1 * c1) / max(n0 * c0 + n1 * c1, 1e-5);
+    let rs12 = (n1 * c1 - n2 * c2) / max(n1 * c1 + n2 * c2, 1e-5);
+    let rp01 = (n1 * c0 - n0 * c1) / max(n1 * c0 + n0 * c1, 1e-5);
+    let rp12 = (n2 * c1 - n1 * c2) / max(n2 * c1 + n1 * c2, 1e-5);
+    let phase = 4.0 * PBR_PI * n1 * max(thickness_nm, 0.0) * c1
+        / max(lambda_nm, 1.0);
+    let cos_phase = cos(phase);
+    let rs = (
+        rs01 * rs01 + rs12 * rs12 + 2.0 * rs01 * rs12 * cos_phase
+    ) / max(
+        1.0 + rs01 * rs01 * rs12 * rs12 + 2.0 * rs01 * rs12 * cos_phase,
+        1e-5,
+    );
+    let rp = (
+        rp01 * rp01 + rp12 * rp12 + 2.0 * rp01 * rp12 * cos_phase
+    ) / max(
+        1.0 + rp01 * rp01 * rp12 * rp12 + 2.0 * rp01 * rp12 * cos_phase,
+        1e-5,
+    );
+    return clamp(0.5 * (rs + rp), 0.0, 1.0);
+}
+
+/* The thin film's reflectance integrated over the visible spectrum. rgb is
+the tint, normalized so a flat reflectance stays white; alpha is the average
+reflectance. */
+fn pbr_rt_thin_film_color(
+    cos_theta: f32,
+    thickness_nm: f32,
+    film_ior: f32,
+    substrate_ior: f32,
+) -> vec4f {
+    let bands = 16;
+    var xyz = vec3f(0.0);
+    var cmf_total = vec3f(0.0);
+    var y_total = 0.0;
+    var reflectance_total = 0.0;
+    for (var index: i32 = 0; index < bands; index = index + 1) {
+        let fraction = (f32(index) + 0.5) / f32(bands);
+        let lambda_nm = mix(PBR_RT_LAMBDA_MIN, PBR_RT_LAMBDA_MAX, fraction);
+        let cmf = pbr_rt_cie_xyz(lambda_nm);
+        let reflectance = pbr_rt_thin_film_reflectance(
+            lambda_nm, thickness_nm, film_ior, substrate_ior, cos_theta,
+        );
+        xyz += cmf * reflectance;
+        cmf_total += cmf;
+        y_total += cmf.y;
+        reflectance_total += reflectance * cmf.y;
+    }
+    let white = max(pbr_rt_xyz_to_rgb(cmf_total), vec3f(1e-4));
+    var tint = max(pbr_rt_xyz_to_rgb(xyz) / white, vec3f(0.0));
+    tint /= max(max(tint.r, tint.g), max(tint.b, 1e-4));
+    return vec4f(tint, reflectance_total / max(y_total, 1e-4));
+}
+
 /* Cauchy IOR from the d-line index and an Abbe number. Abbe 0 keeps the
 index constant. Wavelengths are in nanometres. */
 fn pbr_rt_cauchy_ior(ior_d: f32, abbe: f32, lambda_nm: f32) -> f32 {
@@ -309,6 +385,22 @@ fn pbr_rt_cauchy_ior(ior_d: f32, abbe: f32, lambda_nm: f32) -> f32 {
     let b = ((ior_d - 1.0) / abbe) / spread;
     let a = ior_d - b / (PBR_RT_LAMBDA_D * PBR_RT_LAMBDA_D);
     return a + b / (lambda_nm * lambda_nm);
+}
+
+fn pbr_rt_trace_outgoing(
+    point: vec3f,
+    face_normal: vec3f,
+    direction: vec3f,
+    roughness: f32,
+    absorption: f32,
+) -> vec3f {
+    let origin = point - face_normal * PBR_RT_TRACE_OFFSET;
+    let hit = pbr_rt_trace_scene(origin, direction, PBR_RT_MAX_DISTANCE, true);
+    if (hit.hit > 0.5) {
+        let attenuation = exp(-max(absorption, 0.0) * max(hit.distance, 0.0));
+        return pbr_rt_shade_hit(hit, -direction) * attenuation;
+    }
+    return pbr_environment(direction, roughness);
 }
 
 fn pbr_rt_trace_transmitted(
@@ -324,22 +416,85 @@ fn pbr_rt_trace_transmitted(
     if (dot(refracted, refracted) <= 0.5) {
         return vec3f(0.0);
     }
-    let direction = normalize(refracted);
-    let origin = point - face_normal * PBR_RT_TRACE_OFFSET;
-    let hit = pbr_rt_trace_scene(origin, direction, PBR_RT_MAX_DISTANCE, true);
-    if (hit.hit > 0.5) {
-        let attenuation = exp(-max(absorption, 0.0) * max(hit.distance, 0.0));
-        return pbr_rt_shade_hit(hit, -direction) * attenuation;
+    return pbr_rt_trace_outgoing(
+        point, face_normal, normalize(refracted), roughness, absorption,
+    );
+}
+
+/* Diffracted transmission of a grating: one ray per (band, order). Order 0
+keeps the ordinary refracted direction and the other orders follow
+m * lambda = d * (sin(theta_i) - sin(theta_m)) in the plane of incidence.
+Efficiency moves light from order 0 to the diffracted orders evenly; orders
+which cannot propagate are dropped. Spacing and wavelengths are nanometres. */
+fn pbr_rt_grating_transmitted(
+    point: vec3f,
+    face_normal: vec3f,
+    view_dir: vec3f,
+    ior: f32,
+    roughness: f32,
+    absorption: f32,
+    spacing_nm: f32,
+    orders: i32,
+    efficiency: f32,
+    band_count: i32,
+) -> vec3f {
+    let incident = -view_dir;
+    let refracted = refract(incident, face_normal, 1.0 / ior);
+    if (dot(refracted, refracted) <= 0.5) {
+        return vec3f(0.0);
     }
-    return pbr_environment(direction, roughness);
+    let zero_order = normalize(refracted);
+    let out_normal = -face_normal;
+    var tangent_raw = incident - face_normal * dot(incident, face_normal);
+    if (dot(tangent_raw, tangent_raw) < 1e-8) {
+        tangent_raw = pbr_rt_basis(face_normal)[0];
+    }
+    let tangent = normalize(tangent_raw);
+    let sin_zero = dot(zero_order, tangent);
+    let bands = max(band_count, 4);
+    let clamped_efficiency = clamp(efficiency, 0.0, 1.0);
+    let zero_weight = 1.0 - clamped_efficiency;
+    let order_weight = clamped_efficiency / f32(max(2 * orders, 1));
+    var color_total = vec3f(0.0);
+    var weight_total = 0.0;
+    for (var index: i32 = 0; index < bands; index = index + 1) {
+        let fraction = (f32(index) + 0.5) / f32(bands);
+        let lambda_nm = mix(PBR_RT_LAMBDA_MIN, PBR_RT_LAMBDA_MAX, fraction);
+        let y_weight = max(pbr_rt_cie_xyz(lambda_nm).y, 0.0);
+        for (var order: i32 = -orders; order <= orders; order = order + 1) {
+            let weight = select(order_weight, zero_weight, order == 0);
+            if (weight <= 1e-4) {
+                continue;
+            }
+            let sin_m = sin_zero + f32(order) * lambda_nm
+                / max(spacing_nm, 1e-3);
+            if (abs(sin_m) >= 0.999) {
+                continue;
+            }
+            let cos_m = sqrt(max(1.0 - sin_m * sin_m, 0.0));
+            let direction = normalize(tangent * sin_m + out_normal * cos_m);
+            color_total += pbr_rt_trace_outgoing(
+                point, face_normal, direction, roughness, absorption,
+            ) * y_weight * weight;
+            weight_total += y_weight * weight;
+        }
+    }
+    if (weight_total <= 1e-4) {
+        return pbr_rt_trace_transmitted(
+            point, face_normal, view_dir, ior, roughness, absorption,
+        );
+    }
+    return color_total / weight_total;
 }
 
 /* Average the transmitted radiance over the visible spectrum, weighted by the
-photopic (CIE y) response. Each band already carries a full RGB radiance, so a
-weighted average is the only reconstruction that returns the input color when
-every band sees the same thing. Integrating the RGB bands as if they were a
-spectrum and converting XYZ back to RGB instead amplifies saturated colors
-(red by about 2.6x) and tints warm light pink, which clips into neon primaries.
+photopic (CIE y) response, and tint it by the spectrum of the band luminances.
+The radiance average is the only reconstruction that returns the input color
+when every band sees the same thing. The tint is what shows dispersion: the
+CMF-weighted luminance spectrum, white-balanced and normalized to the average
+luminance, is white for a constant hit color and a saturated spectral color
+when the bands differ (an edge seen through a prism). It is gamut mapped by
+lifting negative channels and scaling the peak, so it stays in [0, 1].
 The returned alpha is the average dielectric Fresnel term used to mix in the
 achromatic surface reflection. */
 fn pbr_rt_spectral_transmitted(
@@ -356,26 +511,49 @@ fn pbr_rt_spectral_transmitted(
     // ray uses at least four.
     let bands = max(band_count, 4);
     var radiance_total = vec3f(0.0);
+    var cmf_total = vec3f(0.0);
+    var xyz_total = vec3f(0.0);
     var weight_total = 0.0;
+    var luminance_total = 0.0;
     var fresnel_total = 0.0;
     let n_dot_v = max(dot(face_normal, view_dir), 0.0);
     for (var index: i32 = 0; index < bands; index = index + 1) {
         let fraction = (f32(index) + 0.5) / f32(bands);
         let lambda_nm = mix(PBR_RT_LAMBDA_MIN, PBR_RT_LAMBDA_MAX, fraction);
-        let weight = max(pbr_rt_cie_xyz(lambda_nm).y, 0.0);
+        let cmf = pbr_rt_cie_xyz(lambda_nm);
+        let weight = max(cmf.y, 0.0);
         let ior = pbr_rt_cauchy_ior(ior_d, abbe, lambda_nm);
         let radiance = pbr_rt_trace_transmitted(
             point, face_normal, view_dir, ior, roughness, absorption,
         );
+        let luminance = dot(radiance, PBR_RT_LUMINANCE);
         radiance_total += radiance * weight;
+        cmf_total += cmf;
+        xyz_total += cmf * luminance;
+        luminance_total += luminance * weight;
         weight_total += weight;
         let f0 = pbr_rt_dielectric_f0(ior);
         fresnel_total += clamp(
             pbr_fresnel_schlick(n_dot_v, vec3f(f0)).x, 0.0, 1.0,
         );
     }
+    let inverse_weight = 1.0 / max(weight_total, 1e-4);
+    let average = radiance_total * inverse_weight;
+    let average_luminance = max(luminance_total * inverse_weight, 1e-4);
+    var tint = pbr_rt_xyz_to_rgb(xyz_total) / max(
+        pbr_rt_xyz_to_rgb(cmf_total) * average_luminance,
+        vec3f(1e-4),
+    );
+    let lowest = min(tint.r, min(tint.g, tint.b));
+    if (lowest < 0.0) {
+        tint -= vec3f(lowest);
+    }
+    let peak = max(tint.r, max(tint.g, tint.b));
+    if (peak > 1.0) {
+        tint /= peak;
+    }
     return vec4f(
-        radiance_total / max(weight_total, 1e-4),
+        max(average * tint, vec3f(0.0)),
         fresnel_total / f32(bands),
     );
 }
@@ -586,6 +764,18 @@ fn pbr_rt_lighting_ex(
     }
     let n_dot_v = max(dot(normal, view_dir), 0.0);
     let fresnel = pbr_fresnel_schlick(n_dot_v, f0);
+    // A thin film tints the reflected light by its interference color and, on
+    // transmissive dielectrics, replaces the plain Fresnel reflectance with
+    // its Airy average (see the transmission block).
+    var film_reflectance = -1.0;
+    let film_thickness = max(mob.pbr_optics.w, 0.0);
+    if (film_thickness > 0.0) {
+        let film = pbr_rt_thin_film_color(
+            n_dot_v, film_thickness, max(mob.pbr_optics_extra.x, 1.0), ior,
+        );
+        reflected *= film.rgb;
+        film_reflectance = clamp(film.a, 0.0, 1.0);
+    }
     color += (diffuse_ambient + fresnel * reflected)
         * ambient_scale * ambient_visibility;
 
@@ -603,6 +793,7 @@ fn pbr_rt_lighting_ex(
             band_setting, 1.0, f32(PBR_RT_MAX_SPECTRAL_SAMPLES),
         ));
         let absorption = max(mob.pbr_rt_samples.w, 0.0);
+        let grating_spacing = max(mob.pbr_optics.x, 0.0);
         var transmitted = reflected;
         var glass_fresnel = clamp(
             pbr_fresnel_schlick(
@@ -612,7 +803,17 @@ fn pbr_rt_lighting_ex(
             0.0,
             1.0,
         );
-        if (abbe > 0.0 && band_count > 1) {
+        if (grating_spacing > PBR_RT_EPSILON) {
+            // A grating replaces the single refracted ray with one per
+            // (band, order); it takes priority over Abbe dispersion.
+            transmitted = pbr_rt_grating_transmitted(
+                point, face_normal, view_dir, ior, roughness, absorption,
+                grating_spacing,
+                i32(clamp(mob.pbr_optics.y, 0.0, 3.0)),
+                clamp(mob.pbr_optics.z, 0.0, 1.0),
+                band_count,
+            );
+        } else if (abbe > 0.0 && band_count > 1) {
             // Each band refracts with its own IOR, which is what separates a
             // prism's rainbow, and is weighted by the CIE matching functions.
             let spectral = pbr_rt_spectral_transmitted(
@@ -636,6 +837,9 @@ fn pbr_rt_lighting_ex(
                     transmitted = pbr_environment(refracted_dir, roughness);
                 }
             }
+        }
+        if (film_reflectance >= 0.0) {
+            glass_fresnel = film_reflectance;
         }
         let glass = mix(transmitted * albedo, reflected, glass_fresnel);
         color = mix(color, glass, transmission);

@@ -390,11 +390,39 @@ prism.set_pbr(
 Each transmitted ray is split into `spectral_samples` wavelength bands spread
 over the visible spectrum. Each band refracts with its own Cauchy IOR derived
 from the d-line `ior` and the Abbe number, and the band radiances are combined
-with weights from the CIE 1931 photopic response. `absorption` applies
-Beer-Lambert attenuation over the distance the ray travels. One band, or Abbe
-0, takes the ordinary achromatic refraction path. This is an approximation: a
-single interface, no full path tracing, and an analytic CIE fit rather than a
-measured lookup table.
+with weights from the CIE 1931 photopic response and tinted by the spectrum of
+the band luminances, so dispersion shows as color without brightening the
+surface. `absorption` applies Beer-Lambert attenuation over the distance the
+ray travels. One band, or Abbe 0, takes the ordinary achromatic refraction
+path. This is an approximation: a single interface, no full path tracing, and
+an analytic CIE fit rather than a measured lookup table.
+
+Three material presets bundle the optical fields. They are ordinary
+`PBRMaterial` subclasses, so they work anywhere a material does:
+
+```python
+from phanimlib import DispersionMaterial, GratingMaterial, ThinFilmMaterial
+
+prism.set_pbr_material(DispersionMaterial(ior=1.5, abbe=30, absorption=0.02))
+grating.set_pbr_material(GratingMaterial(spacing=900, orders=2, efficiency=0.7))
+bubble.set_pbr_material(ThinFilmMaterial(thickness=450, ior=1.33))
+```
+
+`DispersionMaterial` is transmissive glass with an Abbe number.
+`ThinFilmMaterial` adds an interference coating: `thickness` is in nanometres
+and `ior` is the film's index; it tints the reflected light and replaces the
+Fresnel weight of transmissive surfaces with the film's average reflectance.
+`GratingMaterial` turns transmitted light into diffraction orders: `spacing`
+is the groove spacing in nanometres, `orders` the highest order per side
+(0..3) and `efficiency` the share of light moved out of the zero order (0..1).
+Order `m` follows `m * lambda = d * (sin(theta_i) - sin(theta_m))`; orders
+which cannot propagate are dropped. The grating takes priority over Abbe
+dispersion on the same surface, and the grating and the film are applied to
+the surface being viewed, not to objects seen in its reflections. The same
+fields are available directly with `set_pbr(grating_spacing=...,
+grating_orders=..., grating_efficiency=..., thin_film_thickness=...,
+thin_film_ior=...)`. These are approximations for illustration, not
+wave-optics simulations.
 
 Ray-traced frames also run an automatic edge-preserving denoise before
 post-processing: a deterministic multi-pass bilateral filter (default two
