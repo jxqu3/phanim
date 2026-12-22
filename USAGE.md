@@ -280,12 +280,12 @@ sphere = Sphere(radius=1.0, resolution=(48, 24))
 sphere.set_pbr(metallic=1.0, roughness=0.25)
 ```
 
-`set_pbr` takes `metallic`, `roughness`, `specular`, `enabled`, `emission` and
-`emission_strength`. Values are clamped to their physical ranges. Giving a
-material value turns PBR on; `set_pbr(enabled=False)` returns to the legacy
-path. `specular=0.5` is the usual dielectric reflectance, and metals take their
-reflectance from the surface color. Emission is added after the reflected
-light:
+`set_pbr` takes `metallic`, `roughness`, `specular`, `enabled`, `emission`,
+`emission_strength`, `transmission` and `ior`. Values are clamped to their
+physical ranges; `ior` must be at least 1.0. Giving a material value turns PBR
+on; `set_pbr(enabled=False)` returns to the legacy path. `specular=0.5` is the
+usual dielectric reflectance, and metals take their reflectance from the
+surface color. Emission is added after the reflected light:
 
 ```python
 lamp.set_pbr(emission=ORANGE, emission_strength=1.0)
@@ -305,7 +305,9 @@ self.add(gallery)
 ```
 
 `PBRMaterial` takes `metallic`, `roughness`, `specular`, `emission`,
-`emission_strength` and `base_color`. The group stores this fallback in
+`emission_strength`, `base_color`, `transmission` and `ior`. RT options such
+as `rt_reflections` and `rt_reflection_samples` are set with `set_pbr` on a
+mobject or `PBRGroup`. The group stores this fallback in
 `group.default_material`. A material applies its values when passed to
 `PBRGroup` or `set_pbr_material`; if you change a field on the material later,
 call `group.set_material(...)` or `set_pbr_material(...)` again to apply it.
@@ -325,8 +327,20 @@ its fixed per-fragment hash is seeded by `sample_seed` (`pbr_options.w`), so
 renders are reproducible. Ray-traced shadows use four fixed disk samples over
 the light's radius and are on by default for RT materials;
 `set_pbr(rt_shadows=False)` keeps the RT material but falls back to the raster
-key-light shadow. `Light(radius=...)` sets the light radius in scene units for
-soft shadows; 0 gives hard shadows. `phanimlib._engine.engine_info()`
+key-light shadow. `set_pbr(rt_reflections=True)` enables traced reflections for
+metallic and low-roughness surfaces. Rough surfaces average
+`rt_reflection_samples` rays (clamped to 1..32, default 8) over a cone sized by
+roughness; smooth surfaces use one ray. Each ray returns the hit color or the
+studio environment on a miss. Higher sample counts give smoother rough
+reflections at a higher render cost; `set_pbr(rt_reflection_samples=16)` changes
+the count without enabling PBR or reflections by itself. Ray-traced glass
+uses `set_pbr(transmission=1.0, ior=1.5)` or the same fields on `PBRMaterial`:
+the shader traces one refracted ray, blends it with the surface reflection by
+Fresnel, and ignores up to two transmissive hits so a glass sphere shows the
+room behind it. Nested glass and multiple internal bounces are approximations;
+without hardware ray tracing or outside an RT group, transmission and IOR are
+ignored and the surface stays opaque. `Light(radius=...)` sets the light radius
+in scene units for soft shadows; 0 gives hard shadows. `phanimlib._engine.engine_info()`
 reports the capability as `ray_tracing` (`available`, `unavailable`, or
 `unknown` before a renderer exists). `clear_pbr_material()` drops a per-object
 override and returns the member to the group default, or to the legacy path if
@@ -339,10 +353,13 @@ faces, `ImplicitSurface`, `Planet` and `Star`). 2D vector mobjects, text,
 images and videos keep the legacy lighting, so their appearance does not
 change. The path uses the scene's key/fill/rim lights from
 `camera.set_lighting(...)` plus ambient, and shades surfaces per fragment.
-`example_scenes.py PBRGallery` is the showcase:
+`example_scenes.py PBRGallery` is the PBR showcase, and
+`example_scenes.py RayTracingShowcase` shows a mirror and a glass sphere with
+ray-traced reflections and refraction:
 
 ```sh
 uv run phanim example_scenes.py PBRGallery
+uv run phanim example_scenes.py RayTracingShowcase
 ```
 
 ## glTF / GLB models

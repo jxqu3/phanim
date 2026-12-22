@@ -90,6 +90,13 @@ def _pbr_unit(value, name: str) -> float:
     return min(max(value, 0.0), 1.0)
 
 
+def _pbr_ior(value) -> float:
+    value = float(value)
+    if not np.isfinite(value) or value < 1.0:
+        raise ValueError("PBR ior must be finite and at least 1.0")
+    return value
+
+
 def _pbr_rgb(color) -> np.ndarray:
     if isinstance(color, (tuple, list, np.ndarray)):
         raw = np.asarray(color, dtype=float).reshape(-1)
@@ -187,6 +194,8 @@ class PBRMaterial:
         emission_strength: float = 0.0,
         base_color: ManimColor | None = None,
         name: str | None = None,
+        transmission: float = 0.0,
+        ior: float = 1.5,
     ):
         self.metallic = _pbr_unit(metallic, "metallic")
         self.roughness = _pbr_unit(roughness, "roughness")
@@ -198,6 +207,8 @@ class PBRMaterial:
         self.emission_strength = strength
         self.base_color = base_color
         self.name = name
+        self.transmission = _pbr_unit(transmission, "transmission")
+        self.ior = _pbr_ior(ior)
 
     def apply(self, mob: Mobject) -> Mobject:
         """Write this material into one mobject's uniforms."""
@@ -207,6 +218,8 @@ class PBRMaterial:
             metallic=self.metallic,
             roughness=self.roughness,
             specular=self.specular,
+            transmission=self.transmission,
+            ior=self.ior,
             enabled=True,
             recurse=False,
         )
@@ -226,6 +239,8 @@ class PBRMaterial:
             emission_strength=self.emission_strength,
             base_color=self.base_color,
             name=self.name,
+            transmission=self.transmission,
+            ior=self.ior,
         )
 
     def interpolate(self, other: PBRMaterial, alpha: float) -> PBRMaterial:
@@ -247,6 +262,8 @@ class PBRMaterial:
             ),
             base_color=base_color,
             name=self.name if alpha < 0.5 else other.name,
+            transmission=interpolate(self.transmission, other.transmission, alpha),
+            ior=interpolate(self.ior, other.ior, alpha),
         )
 
     def __eq__(self, other) -> bool:
@@ -259,13 +276,16 @@ class PBRMaterial:
             and np.array_equal(self.emission, other.emission)
             and self.emission_strength == other.emission_strength
             and _pbr_same_color(self.base_color, other.base_color)
+            and self.transmission == other.transmission
+            and self.ior == other.ior
         )
 
     def __repr__(self) -> str:
         return (
             f"PBRMaterial(metallic={self.metallic}, roughness={self.roughness}, "
             f"specular={self.specular}, emission={self.emission.tolist()}, "
-            f"emission_strength={self.emission_strength}, name={self.name!r})"
+            f"emission_strength={self.emission_strength}, name={self.name!r}, "
+            f"transmission={self.transmission}, ior={self.ior})"
         )
 
 
@@ -460,6 +480,9 @@ class Mobject(object):
         # (rt_shadows, rt_ao, rt_reflections, sample_seed). RT groups trace
         # shadows by default; AO and reflections stay opt-in.
         self.uniforms["pbr_options"] = np.array([1.0, 0.0, 0.0, 0.0])
+        # (transmission, ior, reflection samples, reserved). Raster shaders
+        # ignore this.
+        self.uniforms["pbr_transmission"] = np.array([0.0, 1.5, 8.0, 0.0])
 
     def init_colors(self):
         self.set_color(self.color, self.opacity)
@@ -2102,6 +2125,9 @@ class Mobject(object):
         rt_ao: bool | None = None,
         rt_reflections: bool | None = None,
         sample_seed: float | None = None,
+        transmission: float | None = None,
+        ior: float | None = None,
+        rt_reflection_samples: int | None = None,
     ) -> Self:
         """Set the PBR material fields used instead of the legacy lighting.
 
@@ -2110,11 +2136,16 @@ class Mobject(object):
         ``specular`` scales the dielectric reflectance from 0 to 0.08, so 0.5
         is the usual glass-like 0.04. ``emission`` is a color (or RGB vector)
         added after the reflected light, scaled by ``emission_strength``.
+        ``transmission`` (0 to 1) and ``ior`` (at least 1.0) select ray-traced
+        glass on RT materials; raster shaders ignore them.
 
         ``rt_shadows``, ``rt_ao``, ``rt_reflections`` and ``sample_seed`` set
-        ``pbr_options`` for ray-traced materials. They do not change the PBR
-        model on their own; ray-traced shadows are on by default and AO is
-        opt-in. ``sample_seed`` seeds the deterministic ray hash.
+        ``pbr_options`` for ray-traced materials. ``rt_reflection_samples``
+        (clamped to 1..32, default 8) sets how many reflection rays a rough
+        surface averages; smooth surfaces use one ray. These options do not
+        change the PBR model on their own; ray-traced shadows are on by
+        default and AO and reflections are opt-in. ``sample_seed`` seeds the
+        deterministic ray hash.
         """
         # Validate every value before writing, so a rejected call leaves the
         # mobject exactly as it was.
@@ -2122,6 +2153,10 @@ class Mobject(object):
         roughness_value = None if roughness is None else _pbr_unit(roughness, "roughness")
         specular_value = None if specular is None else _pbr_unit(specular, "specular")
         emission_rgb = None if emission is None else _pbr_rgb(emission)
+        transmission_value = (
+            None if transmission is None else _pbr_unit(transmission, "transmission")
+        )
+        ior_value = None if ior is None else _pbr_ior(ior)
         strength_value = None
         if emission_strength is not None:
             strength_value = float(emission_strength)
@@ -2134,14 +2169,31 @@ class Mobject(object):
             seed_value = float(sample_seed)
             if not np.isfinite(seed_value):
                 raise ValueError("PBR sample_seed must be finite")
+        reflection_samples_value = None
+        if rt_reflection_samples is not None:
+            reflection_samples = float(rt_reflection_samples)
+            if not np.isfinite(reflection_samples):
+                raise ValueError("PBR rt_reflection_samples must be finite")
+            reflection_samples_value = int(
+                min(max(round(reflection_samples), 1), 32)
+            )
         options_given = any(
             value is not None
-            for value in (rt_shadows, rt_ao, rt_reflections, seed_value)
+            for value in (
+                rt_shadows,
+                rt_ao,
+                rt_reflections,
+                reflection_samples_value,
+                seed_value,
+            )
         )
-        material_given = any(
-            value is not None
-            for value in (metallic, roughness, specular, emission)
-        ) or (strength_value is not None and strength_value > 0)
+        material_given = (
+            any(
+                value is not None
+                for value in (metallic, roughness, specular, emission, transmission, ior)
+            )
+            or (strength_value is not None and strength_value > 0)
+        )
         if enabled is None and not options_given:
             enabled = material_given
         elif enabled is None and material_given:
@@ -2169,6 +2221,20 @@ class Mobject(object):
                 if strength_value is not None:
                     values[3] = strength_value
                 mob.set_uniform(pbr_emission=values, recurse=False)
+
+            if (
+                transmission_value is not None
+                or ior_value is not None
+                or reflection_samples_value is not None
+            ):
+                values = mob.uniforms["pbr_transmission"].copy()
+                if transmission_value is not None:
+                    values[0] = transmission_value
+                if ior_value is not None:
+                    values[1] = ior_value
+                if reflection_samples_value is not None:
+                    values[2] = float(reflection_samples_value)
+                mob.set_uniform(pbr_transmission=values, recurse=False)
 
             if options_given:
                 values = mob.uniforms["pbr_options"].copy()

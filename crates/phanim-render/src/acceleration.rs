@@ -9,7 +9,7 @@
 use std::collections::{HashMap, HashSet};
 use std::mem::size_of;
 
-use bytemuck::cast_slice;
+use bytemuck::{Pod, Zeroable, cast_slice};
 use wgpu::{
     AccelerationStructureFlags, AccelerationStructureGeometryFlags,
     AccelerationStructureInstanceFlags, AccelerationStructureUpdateMode, Blas, BlasBuildEntry,
@@ -30,6 +30,184 @@ const BLAS_BYTES_PER_TRIANGLE: u64 = 64;
 const VERTEX_STRIDE: u64 = 12;
 const IDENTITY_TRANSFORM: [f32; 12] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
 
+/// One vertex in the shader-readable hit scene: world position plus shading
+/// normal. Four floats per vector keep the WGSL storage layout free of padding
+/// surprises.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct RtVertex {
+    pub position: [f32; 4],
+    pub normal: [f32; 4],
+}
+
+/// The per-instance material record a hit shader reads. `params` holds
+/// metallic, roughness, specular and transmission strength; `optics` holds IOR
+/// and three reserved floats.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub struct RtInstanceMaterial {
+    pub base_color: [f32; 4],
+    pub params: [f32; 4],
+    pub optics: [f32; 4],
+}
+
+impl Default for RtInstanceMaterial {
+    fn default() -> Self {
+        Self::new([0.8, 0.8, 0.8], 0.0, 0.5, 0.5, 0.0, 1.5)
+    }
+}
+
+impl RtInstanceMaterial {
+    pub fn new(
+        base_color: [f32; 3],
+        metallic: f32,
+        roughness: f32,
+        specular: f32,
+        transmission: f32,
+        ior: f32,
+    ) -> Self {
+        Self {
+            base_color: [base_color[0], base_color[1], base_color[2], 1.0],
+            params: [metallic, roughness, specular, transmission],
+            optics: [ior, 0.0, 0.0, 0.0],
+        }
+    }
+}
+
+/// One instance's slice of the shared hit scene buffers.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct RtInstanceRange {
+    pub index_offset: u32,
+    pub index_count: u32,
+    pub vertex_offset: u32,
+    pub vertex_count: u32,
+}
+
+/// Shader-readable geometry and material data for one instance. Indices are
+/// already offset into the global vertex list.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RtMesh {
+    pub vertices: Vec<RtVertex>,
+    pub indices: Vec<u32>,
+}
+
+impl RtMesh {
+    pub fn from_triangle_mesh(mesh: &TriangleMesh) -> Self {
+        let vertices = mesh
+            .vertices
+            .iter()
+            .enumerate()
+            .map(|(index, point)| {
+                let normal = mesh.normals.get(index).copied().unwrap_or([0.0, 0.0, 1.0]);
+                RtVertex {
+                    position: [point[0], point[1], point[2], 1.0],
+                    normal: [normal[0], normal[1], normal[2], 0.0],
+                }
+            })
+            .collect();
+        let indices = if mesh.indices.is_empty() {
+            (0..mesh.vertices.len() as u32).collect()
+        } else {
+            mesh.indices.clone()
+        };
+        Self { vertices, indices }
+    }
+}
+
+/// The buffers' CPU mirror, in TLAS instance order. Tests use `sample_hit` to
+/// check the same instance, primitive and barycentric mapping the shader uses.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RtScene {
+    pub vertices: Vec<RtVertex>,
+    pub indices: Vec<u32>,
+    pub instances: Vec<RtInstanceMaterial>,
+    pub ranges: Vec<RtInstanceRange>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RtHitData {
+    pub point: [f32; 3],
+    pub normal: [f32; 3],
+    pub material: RtInstanceMaterial,
+}
+
+impl RtScene {
+    pub fn build<'a>(parts: impl IntoIterator<Item = (&'a RtMesh, RtInstanceMaterial)>) -> Self {
+        let mut scene = Self::default();
+        for (mesh, material) in parts {
+            let vertex_offset = scene.vertices.len() as u32;
+            let index_offset = scene.indices.len() as u32;
+            scene.ranges.push(RtInstanceRange {
+                index_offset,
+                index_count: mesh.indices.len() as u32,
+                vertex_offset,
+                vertex_count: mesh.vertices.len() as u32,
+            });
+            scene.instances.push(material);
+            scene.vertices.extend_from_slice(&mesh.vertices);
+            scene
+                .indices
+                .extend(mesh.indices.iter().map(|&index| vertex_offset + index));
+        }
+        scene
+    }
+
+    pub fn sample_hit(
+        &self,
+        instance: u32,
+        primitive: u32,
+        barycentrics: [f32; 2],
+    ) -> Option<RtHitData> {
+        let range = *self.ranges.get(instance as usize)?;
+        let material = *self.instances.get(instance as usize)?;
+        if primitive >= range.index_count / 3 {
+            return None;
+        }
+        let first = range.index_offset.checked_add(primitive.checked_mul(3)?)?;
+        let index = |at: u32| -> Option<u32> {
+            let value = *self.indices.get(at as usize)?;
+            if value < range.vertex_offset
+                || value >= range.vertex_offset.checked_add(range.vertex_count)?
+            {
+                return None;
+            }
+            Some(value)
+        };
+        let i0 = index(first)?;
+        let i1 = index(first + 1)?;
+        let i2 = index(first + 2)?;
+        let v0 = *self.vertices.get(i0 as usize)?;
+        let v1 = *self.vertices.get(i1 as usize)?;
+        let v2 = *self.vertices.get(i2 as usize)?;
+        let u = barycentrics[0];
+        let v = barycentrics[1];
+        let w0 = 1.0 - u - v;
+        let point = interpolate3(
+            [v0.position[0], v0.position[1], v0.position[2]],
+            [v1.position[0], v1.position[1], v1.position[2]],
+            [v2.position[0], v2.position[1], v2.position[2]],
+            w0,
+            u,
+            v,
+        );
+        let normal = normalize3(interpolate3(
+            [v0.normal[0], v0.normal[1], v0.normal[2]],
+            [v1.normal[0], v1.normal[1], v1.normal[2]],
+            [v2.normal[0], v2.normal[1], v2.normal[2]],
+            w0,
+            u,
+            v,
+        ))
+        .unwrap_or([0.0, 0.0, 1.0]);
+        Some(RtHitData {
+            point,
+            normal,
+            material,
+        })
+    }
+}
+
 /// One eligible surface drawing, as the renderer sees it after the display-list
 /// walk. `data` is the drawing's record bytes and `resolution` is the surface
 /// grid shape read from its uniforms.
@@ -40,7 +218,9 @@ pub struct SurfaceSource<'a> {
     pub data: &'a [u8],
     pub record_size: usize,
     pub point_offset: usize,
+    pub normal_offset: Option<usize>,
     pub resolution: (usize, usize),
+    pub material: RtInstanceMaterial,
 }
 
 /// Triangles expanded from one surface, ready for a BLAS.
@@ -49,6 +229,8 @@ pub struct TriangleMesh {
     pub vertices: Vec<[f32; 3]>,
     /// Empty for a plain triangle list (one vertex per record).
     pub indices: Vec<u32>,
+    /// One shading normal per vertex, in the same order as `vertices`.
+    pub normals: Vec<[f32; 3]>,
 }
 
 impl TriangleMesh {
@@ -69,13 +251,13 @@ impl TriangleMesh {
     }
 }
 
-fn read_point(
+fn read_finite_vec3(
     data: &[u8],
     record_size: usize,
-    point_offset: usize,
+    offset: usize,
     index: usize,
 ) -> Option<[f32; 3]> {
-    let start = index.checked_mul(record_size)?.checked_add(point_offset)?;
+    let start = index.checked_mul(record_size)?.checked_add(offset)?;
     let bytes = data.get(start..start + 12)?;
     let point = [
         f32::from_le_bytes(bytes[0..4].try_into().unwrap()),
@@ -85,17 +267,88 @@ fn read_point(
     point.iter().all(|value| value.is_finite()).then_some(point)
 }
 
-/// Expand the surface records into triangles.
-///
-/// A grid surface (resolution x and y above one) uses the same square table as
-/// `surface_mesh.wgsl`: every square of the grid is two triangles. A
-/// resolution of zero is a plain triangle list, three records per triangle.
-/// Anything else (a grid resolution that does not match the record count) is
-/// left out rather than guessed at.
-pub fn expand_mesh(
+fn read_point(
     data: &[u8],
     record_size: usize,
     point_offset: usize,
+    index: usize,
+) -> Option<[f32; 3]> {
+    read_finite_vec3(data, record_size, point_offset, index)
+}
+
+fn sub3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn cross3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn normalize3(v: [f32; 3]) -> Option<[f32; 3]> {
+    let length2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+    if length2 <= 1e-16 || !length2.is_finite() {
+        return None;
+    }
+    let inverse = 1.0 / length2.sqrt();
+    Some([v[0] * inverse, v[1] * inverse, v[2] * inverse])
+}
+
+fn interpolate3(a: [f32; 3], b: [f32; 3], c: [f32; 3], wa: f32, wb: f32, wc: f32) -> [f32; 3] {
+    [
+        a[0] * wa + b[0] * wb + c[0] * wc,
+        a[1] * wa + b[1] * wb + c[1] * wc,
+        a[2] * wa + b[2] * wb + c[2] * wc,
+    ]
+}
+
+fn grid_normals(vertices: &[[f32; 3]], nu: usize, nv: usize) -> Vec<[f32; 3]> {
+    let point = |row: isize, column: isize| -> [f32; 3] {
+        let row = row.clamp(0, nu as isize - 1) as usize;
+        let column = column.clamp(0, nv as isize - 1) as usize;
+        vertices[row * nv + column]
+    };
+    let length2 = |v: [f32; 3]| v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+    let mut normals = Vec::with_capacity(nu * nv);
+    for row in 0..nu as isize {
+        for column in 0..nv as isize {
+            let mut du = sub3(point(row + 1, column), point(row - 1, column));
+            let mut dv = sub3(point(row, column + 1), point(row, column - 1));
+            // Match surface_mesh.wgsl at degenerate rows or columns (poles).
+            if length2(du) < 1e-16 {
+                du = sub3(point(row + 1, column + 1), point(row - 1, column + 1));
+            }
+            if length2(du) < 1e-16 {
+                du = sub3(point(row + 1, column - 1), point(row - 1, column - 1));
+            }
+            if length2(dv) < 1e-16 {
+                dv = sub3(point(row + 1, column + 1), point(row - 1, column + 1));
+            }
+            if length2(dv) < 1e-16 {
+                dv = sub3(point(row + 1, column - 1), point(row - 1, column - 1));
+            }
+            normals.push(normalize3(cross3(du, dv)).unwrap_or([0.0, 0.0, 1.0]));
+        }
+    }
+    normals
+}
+
+/// Expand the surface records into triangles with shading normals.
+///
+/// A grid surface (resolution x and y above one) uses the same square table as
+/// `surface_mesh.wgsl`: every square of the grid is two triangles. A
+/// resolution of zero is a plain triangle list, three records per triangle;
+/// a stored normal field is used when present, otherwise each triangle gets
+/// its face normal. Anything else (a grid resolution that does not match the
+/// record count) is left out rather than guessed at.
+pub fn expand_mesh_with_normals(
+    data: &[u8],
+    record_size: usize,
+    point_offset: usize,
+    normal_offset: Option<usize>,
     resolution: (usize, usize),
 ) -> TriangleMesh {
     let mut mesh = TriangleMesh::default();
@@ -131,6 +384,7 @@ pub fn expand_mesh(
                     .extend_from_slice(&[base + 1, base + down, base + down + 1]);
             }
         }
+        mesh.normals = grid_normals(&mesh.vertices, nu, nv);
         return mesh;
     }
     // Triangle list: three records per triangle, a remainder is ignored.
@@ -142,7 +396,84 @@ pub fn expand_mesh(
         };
         mesh.vertices.push(point);
     }
+    let normal_offset = normal_offset.filter(|&offset| offset + 12 <= record_size);
+    mesh.normals.reserve(mesh.vertices.len());
+    for triangle in 0..triangles {
+        let first = triangle * 3;
+        let a = mesh.vertices[first];
+        let b = mesh.vertices[first + 1];
+        let c = mesh.vertices[first + 2];
+        let face = normalize3(cross3(sub3(b, a), sub3(c, a))).unwrap_or([0.0, 0.0, 1.0]);
+        for corner in 0..3 {
+            let index = first + corner;
+            let normal = normal_offset
+                .and_then(|offset| read_finite_vec3(data, record_size, offset, index))
+                .and_then(normalize3)
+                .unwrap_or(face);
+            mesh.normals.push(normal);
+        }
+    }
     mesh
+}
+
+/// Expand the surface records into triangles, without a stored-normal field.
+pub fn expand_mesh(
+    data: &[u8],
+    record_size: usize,
+    point_offset: usize,
+    resolution: (usize, usize),
+) -> TriangleMesh {
+    expand_mesh_with_normals(data, record_size, point_offset, None, resolution)
+}
+
+fn uniform_f32(uniforms: &[u8], offset: Option<usize>, component: usize) -> Option<f32> {
+    let at = offset?.checked_add(component.checked_mul(4)?)?;
+    let bytes = uniforms.get(at..at + 4)?;
+    let value = f32::from_le_bytes(bytes.try_into().ok()?);
+    value.is_finite().then_some(value)
+}
+
+/// Build the material record for one RT instance from the drawing's record and
+/// uniform bytes. The first record's RGB is the base color; surfaces with
+/// uniform color (the usual PBR case) get an exact match, and per-vertex color
+/// gradients use the first corner as the approximation.
+pub fn surface_rt_material(
+    data: &[u8],
+    record_size: usize,
+    color_offset: Option<usize>,
+    uniforms: &[u8],
+    pbr_params_offset: Option<usize>,
+    transmission_offset: Option<usize>,
+) -> RtInstanceMaterial {
+    let base_color = color_offset
+        .filter(|&offset| offset + 16 <= record_size && data.len() >= record_size)
+        .and_then(|offset| {
+            let bytes = data.get(offset..offset + 12)?;
+            let rgb = [
+                f32::from_le_bytes(bytes[0..4].try_into().ok()?),
+                f32::from_le_bytes(bytes[4..8].try_into().ok()?),
+                f32::from_le_bytes(bytes[8..12].try_into().ok()?),
+            ];
+            rgb.iter().all(|value| value.is_finite()).then_some(rgb)
+        })
+        .map(|rgb| rgb.map(|value| value.clamp(0.0, 1.0)))
+        .unwrap_or([0.8, 0.8, 0.8]);
+    let metallic = uniform_f32(uniforms, pbr_params_offset, 0)
+        .unwrap_or(0.0)
+        .clamp(0.0, 1.0);
+    let roughness = uniform_f32(uniforms, pbr_params_offset, 1)
+        .unwrap_or(0.5)
+        .clamp(0.0, 1.0);
+    let specular = uniform_f32(uniforms, pbr_params_offset, 2)
+        .unwrap_or(0.5)
+        .clamp(0.0, 1.0);
+    let transmission = uniform_f32(uniforms, transmission_offset, 0)
+        .unwrap_or(0.0)
+        .clamp(0.0, 1.0);
+    let ior = uniform_f32(uniforms, transmission_offset, 1)
+        .unwrap_or(1.5)
+        .clamp(1.0, 3.0);
+    RtInstanceMaterial::new(base_color, metallic, roughness, specular, transmission, ior)
 }
 
 fn triangle_size(
@@ -212,6 +543,8 @@ struct BlasEntry {
     blas_vertex_capacity: u32,
     blas_index_capacity: u32,
     rebuild: bool,
+    rt_mesh: RtMesh,
+    rt_material: RtInstanceMaterial,
 }
 
 /// Per-frame acceleration structure cache and TLAS.
@@ -226,6 +559,15 @@ pub struct AccelerationStructures {
     builds: u64,
     budget: AccelerationBudget,
     budget_warned: bool,
+    rt_vertex_buffer: Option<Buffer>,
+    rt_vertex_capacity: u64,
+    rt_index_buffer: Option<Buffer>,
+    rt_index_capacity: u64,
+    rt_instance_buffer: Option<Buffer>,
+    rt_instance_capacity: u64,
+    rt_range_buffer: Option<Buffer>,
+    rt_range_capacity: u64,
+    rt_scene_dirty: bool,
 }
 
 impl Default for AccelerationStructures {
@@ -247,6 +589,15 @@ impl AccelerationStructures {
             builds: 0,
             budget,
             budget_warned: false,
+            rt_vertex_buffer: None,
+            rt_vertex_capacity: 0,
+            rt_index_buffer: None,
+            rt_index_capacity: 0,
+            rt_instance_buffer: None,
+            rt_instance_capacity: 0,
+            rt_range_buffer: None,
+            rt_range_capacity: 0,
+            rt_scene_dirty: true,
         }
     }
 
@@ -263,6 +614,17 @@ impl AccelerationStructures {
     /// The current top level acceleration structure, when one exists.
     pub fn tlas(&self) -> Option<&Tlas> {
         self.tlas.as_ref()
+    }
+
+    /// The shader-readable scene buffers, in the order the ray-tracing bind
+    /// group expects: vertices, indices, instance materials, instance ranges.
+    pub fn rt_buffers(&self) -> Option<(&Buffer, &Buffer, &Buffer, &Buffer)> {
+        Some((
+            self.rt_vertex_buffer.as_ref()?,
+            self.rt_index_buffer.as_ref()?,
+            self.rt_instance_buffer.as_ref()?,
+            self.rt_range_buffer.as_ref()?,
+        ))
     }
 
     /// Make sure a TLAS exists for a material which binds group 3, even when
@@ -291,6 +653,7 @@ impl AccelerationStructures {
         self.triangles = 0;
         self.skipped = 0;
         self.budget_warned = false;
+        self.rt_scene_dirty = true;
     }
 
     /// Refresh the cached BLASes for this frame's sources.
@@ -305,11 +668,17 @@ impl AccelerationStructures {
         let mut any_rebuild = false;
         for source in sources {
             let cached = self.entries.get(&source.draw_id);
+            let mut material_update = None;
             let (mesh, counts) = match cached {
-                Some(entry) if entry.data_version == source.data_version => (
-                    None,
-                    (entry.vertex_count, entry.index_count, entry.triangle_count),
-                ),
+                Some(entry) if entry.data_version == source.data_version => {
+                    if entry.rt_material != source.material {
+                        material_update = Some(source.material);
+                    }
+                    (
+                        None,
+                        (entry.vertex_count, entry.index_count, entry.triangle_count),
+                    )
+                }
                 _ => {
                     // Cheap pre-check from the grid shape before expanding a
                     // huge surface just to discard it.
@@ -336,10 +705,11 @@ impl AccelerationStructures {
                         skipped += 1;
                         continue;
                     }
-                    let mesh = expand_mesh(
+                    let mesh = expand_mesh_with_normals(
                         source.data,
                         source.record_size,
                         source.point_offset,
+                        source.normal_offset,
                         source.resolution,
                     );
                     let counts = (
@@ -370,8 +740,19 @@ impl AccelerationStructures {
             triangles_used += triangle_count as u64;
             bytes_used += estimated_bytes;
             if let Some(mesh) = mesh {
-                any_rebuild |=
-                    self.upload(device, queue, source.draw_id, source.data_version, &mesh);
+                any_rebuild |= self.upload(
+                    device,
+                    queue,
+                    source.draw_id,
+                    source.data_version,
+                    &mesh,
+                    source.material,
+                );
+            } else if let Some(material) = material_update
+                && let Some(entry) = self.entries.get_mut(&source.draw_id)
+            {
+                entry.rt_material = material;
+                self.rt_scene_dirty = true;
             }
             order.push(source.draw_id);
         }
@@ -380,11 +761,25 @@ impl AccelerationStructures {
         if order != self.order {
             self.order = order;
             self.tlas_pending = true;
+            self.rt_scene_dirty = true;
         }
         if any_rebuild {
             // A TLAS stores references to its BLASes, so it has to be built
             // again after any of them changes.
             self.tlas_pending = true;
+            self.rt_scene_dirty = true;
+        }
+        if self.rt_scene_dirty {
+            let scene = {
+                let parts = self.order.iter().filter_map(|id| {
+                    self.entries
+                        .get(id)
+                        .map(|entry| (&entry.rt_mesh, entry.rt_material))
+                });
+                RtScene::build(parts)
+            };
+            self.upload_rt_scene(device, queue, &scene);
+            self.rt_scene_dirty = false;
         }
         self.triangles = triangles_used;
         self.skipped = skipped;
@@ -410,12 +805,14 @@ impl AccelerationStructures {
         id: u64,
         data_version: u64,
         mesh: &TriangleMesh,
+        material: RtInstanceMaterial,
     ) -> bool {
         let vertex_count = mesh.vertices.len() as u32;
         let index_count = mesh.indices.len() as u32;
         let indexed = index_count > 0;
         let vertex_bytes = mesh.vertex_bytes().max(4);
         let index_bytes = mesh.index_bytes();
+        let rt_mesh = RtMesh::from_triangle_mesh(mesh);
         let entry = match self.entries.entry(id) {
             std::collections::hash_map::Entry::Vacant(slot) => {
                 let vertex_buffer = create_buffer(device, "phanim blas vertices", vertex_bytes);
@@ -440,6 +837,8 @@ impl AccelerationStructures {
                     blas_vertex_capacity: vertex_count,
                     blas_index_capacity: index_count,
                     rebuild: true,
+                    rt_mesh,
+                    rt_material: material,
                 });
                 return true;
             }
@@ -482,7 +881,48 @@ impl AccelerationStructures {
         entry.indexed = indexed;
         entry.triangle_count = mesh.triangle_count();
         entry.rebuild = true;
+        entry.rt_mesh = rt_mesh;
+        entry.rt_material = material;
         true
+    }
+
+    fn upload_rt_scene(&mut self, device: &Device, queue: &Queue, scene: &RtScene) {
+        upload_storage_buffer(
+            device,
+            queue,
+            &mut self.rt_vertex_buffer,
+            &mut self.rt_vertex_capacity,
+            "phanim rt vertices",
+            cast_slice(&scene.vertices),
+            size_of::<RtVertex>() as u64,
+        );
+        upload_storage_buffer(
+            device,
+            queue,
+            &mut self.rt_index_buffer,
+            &mut self.rt_index_capacity,
+            "phanim rt indices",
+            cast_slice(&scene.indices),
+            size_of::<u32>() as u64,
+        );
+        upload_storage_buffer(
+            device,
+            queue,
+            &mut self.rt_instance_buffer,
+            &mut self.rt_instance_capacity,
+            "phanim rt instances",
+            cast_slice(&scene.instances),
+            size_of::<RtInstanceMaterial>() as u64,
+        );
+        upload_storage_buffer(
+            device,
+            queue,
+            &mut self.rt_range_buffer,
+            &mut self.rt_range_capacity,
+            "phanim rt ranges",
+            cast_slice(&scene.ranges),
+            size_of::<RtInstanceRange>() as u64,
+        );
     }
 
     /// Encode the pending BLAS and TLAS builds. Does nothing when nothing changed.
@@ -592,6 +1032,34 @@ impl AccelerationStructures {
     }
 }
 
+fn upload_storage_buffer(
+    device: &Device,
+    queue: &Queue,
+    buffer: &mut Option<Buffer>,
+    capacity: &mut u64,
+    label: &str,
+    bytes: &[u8],
+    minimum: u64,
+) {
+    let needed = (bytes.len() as u64).max(minimum);
+    if buffer.is_none() || *capacity < needed {
+        *buffer = Some(device.create_buffer(&BufferDescriptor {
+            label: Some(label),
+            size: needed,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        }));
+        *capacity = needed;
+    }
+    let target = buffer.as_ref().unwrap();
+    if bytes.is_empty() {
+        let zero = [0u8; 48];
+        queue.write_buffer(target, 0, &zero[..minimum as usize]);
+    } else {
+        queue.write_buffer(target, 0, bytes);
+    }
+}
+
 fn create_buffer(device: &Device, label: &str, size: u64) -> Buffer {
     device.create_buffer(&BufferDescriptor {
         label: Some(label),
@@ -658,6 +1126,10 @@ mod tests {
                 4, 7, 5, 5, 7, 8, // (1,1)
             ]
         );
+        assert_eq!(mesh.normals.len(), 9);
+        for normal in &mesh.normals {
+            assert_eq!(*normal, [0.0, 0.0, 1.0]);
+        }
     }
 
     #[test]
@@ -677,6 +1149,94 @@ mod tests {
         for index in 0..6 {
             assert_eq!(mesh.vertices[index], [index as f32, 0.0, 0.0]);
         }
+        assert_eq!(mesh.normals.len(), 6);
+        for normal in &mesh.normals {
+            assert_eq!(*normal, [0.0, 0.0, 1.0]);
+        }
+    }
+
+    #[test]
+    fn stored_triangle_normals_feed_the_hit_scene() {
+        // Two triangles with RGBA, one stored normal and one degenerate one.
+        let record_size = 40;
+        let points = [
+            [0.0f32, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [3.0, 0.0, 0.0],
+            [2.0, 2.0, 0.0],
+        ];
+        let normals = [
+            [0.0f32, 0.0, 1.0],
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+        ];
+        let mut data = vec![0u8; 6 * record_size];
+        for (index, point) in points.iter().enumerate() {
+            let at = index * record_size;
+            for (component, value) in point.iter().enumerate() {
+                data[at + component * 4..at + component * 4 + 4]
+                    .copy_from_slice(&value.to_le_bytes());
+            }
+            for (component, value) in normals[index].iter().enumerate() {
+                let normal_at = at + 12 + component * 4;
+                data[normal_at..normal_at + 4].copy_from_slice(&value.to_le_bytes());
+            }
+            let color_at = at + 24;
+            data[color_at..color_at + 4].copy_from_slice(&0.8f32.to_le_bytes());
+            data[color_at + 4..color_at + 8].copy_from_slice(&0.2f32.to_le_bytes());
+            data[color_at + 8..color_at + 12].copy_from_slice(&0.1f32.to_le_bytes());
+            data[color_at + 12..color_at + 16].copy_from_slice(&1.0f32.to_le_bytes());
+        }
+        let mesh = expand_mesh_with_normals(&data, record_size, 0, Some(12), (0, 0));
+        assert_eq!(mesh.triangle_count(), 2);
+        assert_eq!(mesh.normals[0], [0.0, 0.0, 1.0]);
+        // A zero stored normal falls back to the geometric face normal.
+        assert_eq!(mesh.normals[3], [0.0, 0.0, 1.0]);
+
+        let material_one =
+            surface_rt_material(&data, record_size, Some(24), &[0u8; 32], None, None);
+        assert_eq!(material_one.base_color, [0.8, 0.2, 0.1, 1.0]);
+        assert_eq!(material_one.params, [0.0, 0.5, 0.5, 0.0]);
+        assert_eq!(material_one.optics[0], 1.5);
+
+        let mut uniforms = [0u8; 32];
+        for (index, value) in [1.0f32, 0.15, 0.5, 1.0].iter().enumerate() {
+            uniforms[index * 4..index * 4 + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        for (index, value) in [0.75f32, 1.4].iter().enumerate() {
+            uniforms[16 + index * 4..20 + index * 4].copy_from_slice(&value.to_le_bytes());
+        }
+        let material_two =
+            surface_rt_material(&data, record_size, Some(24), &uniforms, Some(0), Some(16));
+        assert_eq!(material_two.params, [1.0, 0.15, 0.5, 0.75]);
+        assert_eq!(material_two.optics[0], 1.4);
+
+        let rt_mesh_one = RtMesh::from_triangle_mesh(&mesh);
+        let rt_mesh_two = RtMesh {
+            vertices: vec![RtVertex {
+                position: [2.0, 0.0, 0.0, 1.0],
+                normal: [0.0, 0.0, 1.0, 0.0],
+            }],
+            indices: vec![0, 0, 0],
+        };
+        let scene = RtScene::build([(&rt_mesh_one, material_one), (&rt_mesh_two, material_two)]);
+        assert_eq!(scene.ranges.len(), 2);
+        assert_eq!(scene.ranges[0].index_offset, 0);
+        assert_eq!(scene.ranges[1].vertex_offset, 6);
+        assert_eq!(&scene.indices[6..], &[6, 6, 6]);
+        let hit = scene.sample_hit(1, 0, [0.25, 0.25]).unwrap();
+        assert_eq!(hit.point, [2.0, 0.0, 0.0]);
+        assert_eq!(hit.normal, [0.0, 0.0, 1.0]);
+        assert_eq!(hit.material, material_two);
+        let first = scene.sample_hit(0, 0, [0.5, 0.5]).unwrap();
+        assert_eq!(first.point, [0.5, 0.5, 0.0]);
+        assert_eq!(scene.sample_hit(0, 2, [0.5, 0.5]), None);
+        assert_eq!(scene.sample_hit(3, 0, [0.0, 0.0]), None);
     }
 
     #[test]

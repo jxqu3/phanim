@@ -19,6 +19,49 @@ class PBRUniformTests(unittest.TestCase):
         self.assertEqual(specular, 0.5)
         self.assertEqual(model, 0.0)
         np.testing.assert_array_equal(mob.uniforms["pbr_emission"], np.zeros(4))
+        np.testing.assert_allclose(
+            mob.uniforms["pbr_transmission"], [0.0, 1.5, 8.0, 0.0]
+        )
+
+    def test_transmission_and_ior_set_the_uniforms(self):
+        mob = Circle()
+        mob.set_pbr(transmission=0.8, ior=1.33)
+        self.assertEqual(mob.get_pbr()[3], 1.0)
+        np.testing.assert_allclose(
+            mob.uniforms["pbr_transmission"], [0.8, 1.33, 8.0, 0.0]
+        )
+        mob.set_pbr(transmission=2.0)
+        self.assertEqual(mob.uniforms["pbr_transmission"][0], 1.0)
+        self.assertEqual(mob.uniforms["pbr_transmission"][1], 1.33)
+
+    def test_invalid_ior_is_rejected_without_changes(self):
+        mob = Circle()
+        mob.set_pbr(transmission=0.5, ior=1.4)
+        with self.assertRaises(ValueError):
+            mob.set_pbr(transmission=0.9, ior=0.5)
+        np.testing.assert_allclose(
+            mob.uniforms["pbr_transmission"], [0.5, 1.4, 8.0, 0.0]
+        )
+        with self.assertRaises(ValueError):
+            mob.set_pbr(ior=float("inf"))
+
+    def test_material_carries_transmission_and_ior(self):
+        material = PBRMaterial(
+            metallic=0.1,
+            roughness=0.05,
+            transmission=0.9,
+            ior=1.33,
+        )
+        duplicate = material.copy()
+        self.assertEqual(material, duplicate)
+        self.assertEqual(duplicate.transmission, 0.9)
+        self.assertEqual(duplicate.ior, 1.33)
+        blend = material.interpolate(PBRMaterial(transmission=0.1, ior=1.5), 0.5)
+        self.assertAlmostEqual(blend.transmission, 0.5)
+        self.assertAlmostEqual(blend.ior, 1.415)
+        self.assertIn("transmission=0.9", repr(material))
+        with self.assertRaises(ValueError):
+            PBRMaterial(ior=0.9)
 
     def test_setting_a_material_field_enables_pbr(self):
         mob = Circle()
@@ -69,9 +112,30 @@ class PBRUniformTests(unittest.TestCase):
     def test_ray_traced_options_are_set_without_changing_the_model(self):
         mob = Sphere(radius=0.5, resolution=(4, 3))
         mob.set_pbr(metallic=0.4, roughness=0.2)
-        mob.set_pbr(rt_shadows=False, rt_ao=True, sample_seed=3.5)
+        mob.set_pbr(
+            rt_shadows=False,
+            rt_ao=True,
+            rt_reflections=True,
+            sample_seed=3.5,
+        )
         np.testing.assert_allclose(mob.get_pbr(), [0.4, 0.2, 0.5, 1.0])
-        np.testing.assert_allclose(mob.uniforms["pbr_options"], [0.0, 1.0, 0.0, 3.5])
+        np.testing.assert_allclose(mob.uniforms["pbr_options"], [0.0, 1.0, 1.0, 3.5])
+
+    def test_reflection_samples_configure_and_clamp(self):
+        mob = Circle()
+        mob.set_pbr(rt_reflection_samples=16)
+        self.assertEqual(mob.get_pbr()[3], 0.0)
+        self.assertEqual(mob.uniforms["pbr_transmission"][2], 16.0)
+        self.assertEqual(mob.uniforms["pbr_transmission"][0], 0.0)
+        mob.set_pbr(metallic=1.0)
+        self.assertEqual(mob.uniforms["pbr_transmission"][2], 16.0)
+        mob.set_pbr(rt_reflection_samples=0)
+        self.assertEqual(mob.uniforms["pbr_transmission"][2], 1.0)
+        mob.set_pbr(rt_reflection_samples=100)
+        self.assertEqual(mob.uniforms["pbr_transmission"][2], 32.0)
+        with self.assertRaises(ValueError):
+            mob.set_pbr(rt_reflection_samples=float("nan"))
+        self.assertEqual(mob.uniforms["pbr_transmission"][2], 32.0)
 
     def test_ray_traced_options_do_not_enable_pbr_alone(self):
         mob = Sphere(radius=0.5, resolution=(4, 3))
@@ -103,10 +167,22 @@ class PBRGroupTests(unittest.TestCase):
     def test_group_applies_to_3d_members_only(self):
         sphere = small_sphere()
         vector = Circle()
-        PBRGroup(sphere, vector, default_material=PBRMaterial(metallic=0.7))
+        PBRGroup(
+            sphere,
+            vector,
+            default_material=PBRMaterial(
+                metallic=0.7, transmission=0.6, ior=1.33
+            ),
+        )
         self.assertEqual(sphere.get_pbr()[0], 0.7)
         self.assertEqual(sphere.get_pbr()[3], 1.0)
+        np.testing.assert_allclose(
+            sphere.uniforms["pbr_transmission"], [0.6, 1.33, 8.0, 0.0]
+        )
         self.assertEqual(vector.get_pbr()[3], 0.0)
+        np.testing.assert_allclose(
+            vector.uniforms["pbr_transmission"], [0.0, 1.5, 8.0, 0.0]
+        )
 
     def test_group_restores_on_remove(self):
         sphere = small_sphere()

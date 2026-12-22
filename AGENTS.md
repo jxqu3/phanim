@@ -799,5 +799,37 @@ When new behaviour that is important to keep in mind for future changes is intro
   temporarily hides its `--only`/`--out` arguments while importing `phanimlib`
   because `phanimlib.config` parses `sys.argv` at import time, then restores
   them for its own argparse; `--only RayTracingGolden` regenerates the golden.
+- RT hit scene, reflections and refraction (phase 7): `acceleration.rs` keeps
+  `RtScene` with position+normal vertices, globally offset triangle indices,
+  per-instance `RtInstanceMaterial` records (base color, metallic, roughness,
+  specular, transmission, IOR) and `RtInstanceRange` offsets in TLAS
+  custom-index order. `TriangleMesh` now carries one normal per vertex: grid
+  surfaces use the `surface_mesh.wgsl` finite-difference rule, triangle lists
+  use a stored `normal` field when valid or the geometric face normal, and the
+  hit scene is rebuilt only when geometry, order or instance material changes.
+  Bind group 3 binds the TLAS plus four read-only storage buffers at bindings
+  1-4; the shader guards every array lookup with `arrayLength`. `pbr_rt.wgsl`
+  traces closest hits with a candidate/confirm ray-query loop and shades hits
+  with simplified direct light plus ambient, without shadow rays.
+  `pbr_options.z` traces reflection rays for metallic, low-roughness or
+  transmissive surfaces. Smooth surfaces use one ray; rough surfaces average
+  `rt_reflection_samples` golden-angle disk samples over a roughness-sized cone
+  (one ray per sample, deterministic per-point rotation). Each ray uses the
+  hit color or the studio environment on a miss. The sample count is clamped
+  to 1..32 (default 8) and is stored in `pbr_transmission.z`; it is set by
+  `set_pbr(rt_reflection_samples=...)` and does not enable PBR or reflections
+  alone. `COMMON_UNIFORMS` ends with `pbr_transmission`
+  `(transmission, ior, reflection_sample_count, 0)`; it is appended after the
+  existing common fields
+  (which shifts every shader-specific field by 16 bytes, so update
+  `shader.rs` hardcoded offsets if you add another common field). `set_pbr`
+  and `PBRMaterial` validate/clamp `transmission` and require finite
+  `ior >= 1.0`; raster shaders ignore the uniform so RT-off output is unchanged.
+  The RT shader traces one refracted ray through an interface and skips up to
+  two transmissive hits (single-interface approximation for nested media), then
+  blends transmitted and reflected color by dielectric Fresnel;
+  `RayTracingShadingTests` checks reflection, hit-instance color, refraction,
+  determinism and the non-RT transparent fallback. `RayTracingShowcase` in
+  `example_scenes.py` is the manual mirror/glass showcase.
 
  

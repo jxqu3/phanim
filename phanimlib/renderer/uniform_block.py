@@ -32,6 +32,10 @@ COMMON_UNIFORMS = (
     ("pbr_emission", 4),
     # Reserved for the ray-traced tiers: shadows, AO, reflections and a seed.
     ("pbr_options", 4),
+    # Transmission strength (`x`), index of refraction (`y`), and the
+    # ray-traced reflection sample count (`z`) for glass/rough reflections.
+    # The last component is reserved.
+    ("pbr_transmission", 4),
     ("clip_plane0", 4),
     ("clip_plane1", 4),
     ("clip_plane2", 4),

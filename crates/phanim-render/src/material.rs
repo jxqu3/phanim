@@ -9,6 +9,7 @@ use wgpu::{
     ShaderModuleDescriptor, ShaderSource, ShaderStages, TextureSampleType,
 };
 
+use crate::acceleration::{RtInstanceMaterial, surface_rt_material};
 use crate::pipeline::{PipelineState, build_pipeline};
 use crate::resources::TextureKind;
 use crate::shader::{ShaderLayout, build_shader_source_with_directives};
@@ -254,6 +255,32 @@ impl Material {
         })
     }
 
+    /// Build the simplified hit-shading material for one RT instance.
+    pub fn rt_material(
+        &self,
+        data: &[u8],
+        record_size: usize,
+        uniforms: &[u8],
+    ) -> RtInstanceMaterial {
+        let color_offset = self.data_layout.field("rgba").map(|field| field.offset);
+        let params_offset = self
+            .uniform_layout
+            .field("pbr_params")
+            .map(|field| field.offset);
+        let transmission_offset = self
+            .uniform_layout
+            .field("pbr_transmission")
+            .map(|field| field.offset);
+        surface_rt_material(
+            data,
+            record_size,
+            color_offset,
+            uniforms,
+            params_offset,
+            transmission_offset,
+        )
+    }
+
     pub fn module_source(&self, name: &str) -> Result<&str, String> {
         self.module_sources
             .get(name)
@@ -343,18 +370,31 @@ pub fn texture_kinds_key(kinds: &[TextureKind]) -> String {
         .join(",")
 }
 
-/// Layout for bind group 3: one TLAS binding used by ray-query materials.
+/// Layout for bind group 3: the TLAS plus the shader-readable hit scene.
 pub fn make_ray_tracing_layout(device: &Device) -> BindGroupLayout {
-    device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-        label: Some("phanim ray tracing layout"),
-        entries: &[BindGroupLayoutEntry {
-            binding: 0,
+    let mut entries = vec![BindGroupLayoutEntry {
+        binding: 0,
+        visibility: ShaderStages::FRAGMENT,
+        ty: BindingType::AccelerationStructure {
+            vertex_return: false,
+        },
+        count: None,
+    }];
+    for binding in 1..=4 {
+        entries.push(BindGroupLayoutEntry {
+            binding,
             visibility: ShaderStages::FRAGMENT,
-            ty: BindingType::AccelerationStructure {
-                vertex_return: false,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
             },
             count: None,
-        }],
+        });
+    }
+    device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+        label: Some("phanim ray tracing layout"),
+        entries: &entries,
     })
 }
 

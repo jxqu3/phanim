@@ -151,7 +151,7 @@ class FractalDescriptorTests(unittest.TestCase):
         self.assertEqual(fractal.verts_per_record, 6)
         self.assertEqual(fractal.vertices, 6)
         self.assertEqual(len(fractal.data), 4)
-        self.assertEqual(Drawing.key(fractal)[-1], 6)
+        self.assertEqual(Drawing.key(fractal)[-2], 6)
         self.assertNotEqual(Drawing.key(fractal), Drawing.key(FewerVertices(plane)))
 
 
@@ -706,6 +706,133 @@ class RayTracingShadingTests(unittest.TestCase):
         camera.capture(group)
         again = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
         np.testing.assert_array_equal(occluded, again)
+
+    @staticmethod
+    def _render_secondary(
+        *,
+        rt_reflections=False,
+        transmission=0.0,
+        ior=1.5,
+        mode="on",
+        glass=False,
+        target_color="#e23c3c",
+        mirror_roughness=0.02,
+        reflection_samples=None,
+    ):
+        camera = Camera(resolution=(128, 128))
+        camera.set_lighting(
+            ambient_intensity=0.18,
+            key=Light([-4, -3, 8], color=WHITE, intensity=1.3, radius=0.3),
+            fill=Light([4, -2, 5], color=BLUE, intensity=0.35, radius=0.3),
+            rim=Light([0, 4, 6], color=WHITE, intensity=0.35, radius=0.3),
+        )
+        floor = Square3D(side_length=10, resolution=(5, 5), color="#8c8c8c")
+        wall = Square3D(side_length=10, resolution=(4, 4), color="#5577bb")
+        wall.rotate(np.pi / 2, axis=np.array([1.0, 0.0, 0.0]))
+        wall.move_to([0.0, 3.0, 2.0])
+        if glass:
+            focus = Sphere(radius=1.0, resolution=(32, 20), color="#f4fbff")
+            focus.move_to([0.0, 0.0, 1.1])
+            members = [floor, wall, focus]
+            material = PBRMaterial(
+                metallic=0.0,
+                roughness=0.04,
+                transmission=transmission,
+                ior=ior,
+                base_color="#f4fbff",
+            )
+            focus.set_pbr_material(material)
+            options = {
+                "rt_reflections": rt_reflections,
+                "rt_ao": False,
+                "rt_shadows": True,
+            }
+        else:
+            mirror = Sphere(radius=1.0, resolution=(32, 20), color="#fff7e8")
+            mirror.move_to([-1.0, 0.0, 1.1])
+            target = Sphere(radius=0.8, resolution=(20, 14), color=target_color)
+            target.move_to([1.3, 0.3, 1.0])
+            members = [floor, wall, mirror, target]
+            mirror.set_pbr_material(
+                PBRMaterial(
+                    metallic=1.0,
+                    roughness=mirror_roughness,
+                    base_color="#fff7e8",
+                )
+            )
+            target.set_pbr_material(
+                PBRMaterial(metallic=0.0, roughness=0.8, base_color=target_color)
+            )
+            options = {
+                "rt_reflections": rt_reflections,
+                "rt_ao": False,
+                "rt_shadows": True,
+            }
+        if reflection_samples is not None:
+            options["rt_reflection_samples"] = reflection_samples
+        group = PBRGroup(
+            *members,
+            default_material=PBRMaterial(metallic=0.0, roughness=0.7),
+            ray_tracing=mode,
+        )
+        group.set_pbr(**options)
+        camera.capture(group)
+        image = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16).copy()
+        return image, camera, group
+
+    def test_rt_reflections_change_mirror_and_are_deterministic(self):
+        plain, _, _ = self._render_secondary(rt_reflections=False)
+        traced, camera, group = self._render_secondary(rt_reflections=True)
+        difference = np.abs(plain - traced).max(axis=2)
+        self.assertGreater(int((difference > 8).sum()), 50)
+        camera.capture(group)
+        again = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
+        np.testing.assert_array_equal(traced, again)
+
+    def test_rt_reflection_reads_the_hit_instance_color(self):
+        red, _, _ = self._render_secondary(rt_reflections=True, target_color="#e23c3c")
+        blue, _, _ = self._render_secondary(rt_reflections=True, target_color="#3c5ce2")
+        difference = np.abs(red - blue).max(axis=2)
+        self.assertGreater(int((difference > 8).sum()), 30)
+
+    def test_rt_reflection_samples_blur_rough_mirror(self):
+        sharp, _, _ = self._render_secondary(
+            rt_reflections=True, mirror_roughness=0.35, reflection_samples=1
+        )
+        blurred, camera, group = self._render_secondary(
+            rt_reflections=True, mirror_roughness=0.35, reflection_samples=16
+        )
+        difference = np.abs(sharp - blurred).max(axis=2)
+        self.assertGreater(int((difference > 4).sum()), 30)
+        camera.capture(group)
+        again = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
+        np.testing.assert_array_equal(blurred, again)
+
+    def test_rt_refraction_changes_glass_and_is_deterministic(self):
+        opaque, _, _ = self._render_secondary(
+            glass=True, rt_reflections=False, transmission=0.0
+        )
+        glass, camera, group = self._render_secondary(
+            glass=True, rt_reflections=True, transmission=1.0, ior=1.5
+        )
+        difference = np.abs(opaque - glass).max(axis=2)
+        self.assertGreater(int((difference > 8).sum()), 50)
+        camera.capture(group)
+        again = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
+        np.testing.assert_array_equal(glass, again)
+
+    def test_transparent_material_stays_opaque_without_rt(self):
+        clear, camera0, _ = self._render_secondary(
+            glass=True, mode="off", rt_reflections=False, transmission=0.0
+        )
+        tinted, camera1, _ = self._render_secondary(
+            glass=True, mode="off", rt_reflections=True, transmission=1.0
+        )
+        np.testing.assert_array_equal(clear, tinted)
+        self.assertFalse(camera0.renderer.ray_tracing_active)
+        self.assertFalse(camera1.renderer.ray_tracing_active)
+        self.assertEqual(camera0.renderer.acceleration_info["instances"], 0)
+        self.assertEqual(camera1.renderer.acceleration_info["instances"], 0)
 
 
 if __name__ == "__main__":

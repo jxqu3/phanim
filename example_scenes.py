@@ -1469,7 +1469,7 @@ class PBRGallery(ThreeDScene):
             rim=Light([0, 4.5, 6], color="#ff8fd0", intensity=0.8, radius=0.5),
         )
         self.camera.enable_shadows(resolution=2048, softness=1.0)
-        self.add_post_processing_effect(SSGI(sample_count=16, radius=0.8, intensity=1.0, half_resolution=False, denoise_steps=3))
+        #self.add_post_processing_effect(SSGI(sample_count=16, radius=0.8, intensity=1.0, half_resolution=False, denoise_steps=3))
 
         # Look into the room from the front-right, above the floor.
         self.frame.set_height(8.5)
@@ -1492,9 +1492,9 @@ class PBRGallery(ThreeDScene):
             default_material=PBRMaterial(metallic=0.0, roughness=0.88, specular=0.35),
         )
         self.add(gallery)
-        # The option is inert on the raster path and gives RT groups ambient
-        # occlusion without changing the non-RT gallery.
-        gallery.set_pbr(rt_ao=True)
+        # The options are inert on the raster path and give RT groups ambient
+        # occlusion and traced reflections without changing the non-RT gallery.
+        gallery.set_pbr(rt_ao=True, rt_reflections=True)
         self.add(Square(color=RED).shift(UP*4+LEFT*3).rotate(PI/4))
         title = Text("PBR Gallery", font_size=36, color=WHITE)
         title.fix_in_frame()
@@ -1581,3 +1581,99 @@ class PBRGallery(ThreeDScene):
             specular=0.5,
             base_color=material["color"],
         ))
+
+
+class RayTracingShowcase(ThreeDScene):
+    """Manual phase 7 check: mirror and glass spheres in a small room."""
+
+    def construct(self):
+        self.add(SpaceSkybox(star_density=0.8, nebula_strength=0.8, twinkle=0.2))
+        self.add_bloom(threshold=0.75, intensity=0.5, radius=4)
+        self.camera.set_lighting(
+            ambient_intensity=0.16,
+            ambient_color="#eef4ff",
+            key=Light([-5, -3, 8], color="#fff1dc", intensity=1.35, radius=0.45),
+            fill=Light([5, -2, 4], color="#9ec4ff", intensity=0.45, radius=0.45),
+            rim=Light([0, 4, 6], color="#ffb8d8", intensity=0.55, radius=0.4),
+        )
+        self.camera.enable_shadows(resolution=1024, softness=1.0)
+        self.frame.set_height(7.0)
+        self.camera_face(
+            np.array([0.0, 0.0, 0.0]),
+            direction=np.array([2.5, -11.0, 3.4]),
+            animate=False,
+        )
+
+        floor = Square3D(side_length=14, resolution=(8, 8), color="#c9c2b8")
+        floor.set_shading(0.15, 0.05, 0.2).move_to([0, 0, -1.6])
+
+        back_wall = Square3D(side_length=1, resolution=(8, 8), color="#6f8fb5")
+        back_wall.set_width(14, stretch=True)
+        back_wall.set_height(8, stretch=True)
+        back_wall.rotate(PI / 2, axis=RIGHT)
+        back_wall.set_shading(0.2, 0.08, 0.3).move_to([0, 5.0, 2.4])
+
+        side_wall = Square3D(side_length=1, resolution=(8, 8), color="#b08a5a")
+        side_wall.set_width(10, stretch=True)
+        side_wall.set_height(8, stretch=True)
+        side_wall.rotate(PI / 2, axis=UP)
+        side_wall.set_shading(0.2, 0.08, 0.3).move_to([-6.5, 0, 2.4])
+
+        mirror = Sphere(radius=1.1, resolution=(48, 28), color="#f5f7fa")
+        mirror.move_to([-2.1, 0.0, -0.35])
+        mirror.set_pbr_material(PBRMaterial(
+            metallic=1.0,
+            roughness=0.025,
+            specular=0.5,
+            base_color="#f5f7fa",
+        ))
+
+        glass = Sphere(radius=1.1, resolution=(48, 28), color="#eaf6ff")
+        glass.move_to([0.35, 0.0, -0.35])
+        glass.set_pbr_material(PBRMaterial(
+            metallic=0.0,
+            roughness=0.03,
+            specular=0.5,
+            transmission=1.0,
+            ior=1.5,
+            base_color="#eaf6ff",
+        ))
+
+        red = Sphere(radius=0.8, resolution=(32, 20), color="#e04b3c")
+        red.move_to([2.6, 0.5, -0.7])
+        red.set_pbr_material(PBRMaterial(
+            metallic=0.0,
+            roughness=0.55,
+            specular=0.5,
+            base_color="#e04b3c",
+        ))
+
+        gold = Sphere(radius=0.55, resolution=(28, 18), color="#ffcf6b")
+        gold.move_to([1.3, 1.7, -0.9])
+        gold.set_pbr_material(PBRMaterial(
+            metallic=1.0,
+            roughness=0.12,
+            specular=0.5,
+            base_color="#ffcf6b",
+        ))
+
+        room = PBRGroup(
+            floor,
+            back_wall,
+            side_wall,
+            mirror,
+            glass,
+            red,
+            gold,
+            default_material=PBRMaterial(metallic=0.0, roughness=0.8),
+            ray_tracing="on",
+        )
+        room.set_pbr(rt_shadows=True, rt_ao=True, rt_reflections=True)
+        self.add(room)
+
+        title = Text("Ray-traced mirror and glass", font_size=34, color=WHITE)
+        title.fix_in_frame()
+        title.to_edge(UP)
+        self.add(title)
+        self.frame.add_ambient_rotation(0.35 * DEG)
+        self.wait(5)

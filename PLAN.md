@@ -1,6 +1,6 @@
 # Plan: PBR materials, optional ray tracing, glTF import and spectral optics
 
-Status: **approved. Phases 0-6 complete (2026-12-22).**
+Status: **approved. Phases 0-7 complete (2026-12-22).**
 The previous contents of `PLAN.md` were removed on request; this document
 replaces them.
 
@@ -835,6 +835,33 @@ non-RT groups and the fallback render path are unchanged. The interactive
 
 **Gate:** mirror sphere reflects the room and neighbouring spheres; glass
 sphere shows a plausible refraction; RT off is unchanged.
+
+**Status (2026-12-22): complete.** The acceleration structures now also keep a
+shader-readable hit scene: `RtScene` holds position+normal vertices, global
+triangle indices, per-instance material records (`base_color`, metallic,
+roughness, specular, transmission, IOR) and per-instance index/vertex ranges in
+TLAS custom-index order. Normals come from the grid finite-difference rule for
+surfaces, stored triangle normals for glTF meshes, or the geometric face normal
+when a stored normal is missing or degenerate. Unit tests cover normal
+sampling, material extraction and the instance/primitive/barycentric lookup.
+Bind group 3 adds four read-only storage bindings after the TLAS. The RT shader
+traces closest hits with a candidate/confirm ray-query loop, interpolates the
+hit normal, and shades with simplified direct light plus ambient (no secondary
+shadow rays). `pbr_options.z` enables deterministic reflection rays for
+metallic or low-roughness surfaces: smooth surfaces use one ray, and rough
+surfaces average a configurable number of disk samples over a roughness-sized
+cone (`set_pbr(rt_reflection_samples=...)`, clamped to 1..32, default 8) with
+the studio environment on a miss. `pbr_transmission` (new common uniform, set
+by `set_pbr(transmission=..., ior=...)` and `PBRMaterial`, with the sample
+count in its third component) traces one refracted ray
+through a single interface with Fresnel blending and skips up to two
+transmissive hits, a documented approximation for nested media. Raster shaders
+ignore the transmission uniform, so RT-off renders stay identical. GPU tests
+cover mirror reflections, hit-instance color, rough-reflection sample
+blurring, glass refraction, determinism and the non-RT transparent fallback. `example_scenes.py RayTracingShowcase` is the
+manual mirror/glass showcase; a headless snapshot was checked and shows the
+mirror reflecting the room and neighbouring spheres and the glass sphere
+refracting the wall and floor. The interactive window check is manual.
 
 ---
 

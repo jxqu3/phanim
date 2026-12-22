@@ -1248,13 +1248,20 @@ impl Renderer {
                 let Some(point_offset) = material.point_offset else {
                     continue;
                 };
+                let normal_offset = material
+                    .data_layout
+                    .field("normal")
+                    .map(|field| field.offset);
+                let rt_material = material.rt_material(&state.data, record_size, &state.uniforms);
                 sources.push(SurfaceSource {
                     draw_id: input.id,
                     data_version: state.data_version,
                     data: &state.data,
                     record_size,
                     point_offset,
+                    normal_offset,
                     resolution: material.resolution(&state.uniforms),
+                    material: rt_material,
                 });
             }
             if let Some(acceleration) = self.acceleration.as_mut() {
@@ -1278,15 +1285,50 @@ impl Renderer {
             match (
                 self.ray_tracing_layout.as_ref(),
                 self.acceleration.as_ref().and_then(|a| a.tlas()),
+                self.acceleration.as_ref().and_then(|a| a.rt_buffers()),
             ) {
-                (Some(layout), Some(tlas)) => {
+                (Some(layout), Some(tlas), Some((vertices, indices, instances, ranges))) => {
                     Some(self.device.create_bind_group(&BindGroupDescriptor {
                         label: Some("phanim ray tracing bind group"),
                         layout,
-                        entries: &[BindGroupEntry {
-                            binding: 0,
-                            resource: BindingResource::AccelerationStructure(tlas),
-                        }],
+                        entries: &[
+                            BindGroupEntry {
+                                binding: 0,
+                                resource: BindingResource::AccelerationStructure(tlas),
+                            },
+                            BindGroupEntry {
+                                binding: 1,
+                                resource: BindingResource::Buffer(BufferBinding {
+                                    buffer: vertices,
+                                    offset: 0,
+                                    size: None,
+                                }),
+                            },
+                            BindGroupEntry {
+                                binding: 2,
+                                resource: BindingResource::Buffer(BufferBinding {
+                                    buffer: indices,
+                                    offset: 0,
+                                    size: None,
+                                }),
+                            },
+                            BindGroupEntry {
+                                binding: 3,
+                                resource: BindingResource::Buffer(BufferBinding {
+                                    buffer: instances,
+                                    offset: 0,
+                                    size: None,
+                                }),
+                            },
+                            BindGroupEntry {
+                                binding: 4,
+                                resource: BindingResource::Buffer(BufferBinding {
+                                    buffer: ranges,
+                                    offset: 0,
+                                    size: None,
+                                }),
+                            },
+                        ],
                     }))
                 }
                 _ => {
