@@ -140,8 +140,17 @@ class ScreenSpaceGIStateTests(unittest.TestCase):
         effects = renderer._effects()
         denoise = next(effect for effect in effects if effect[0] == "rt_denoise")
         self.assertEqual(denoise[1:], (0.8, 3, 2, 0.2, 1.5, 0.1))
+        tuned.set_params(
+            method="atrous", levels=9, noise_sigma=1.5, firefly_clamp=False
+        )
+        self.assertIn(("rt_atrous", 0.8, 5, 1.5, False), renderer._effects())
+        with self.assertRaises(ValueError):
+            tuned.set_method("median")
         state = tuned._timeline_state()
         tuned.set_params(passes=1, radius=4, enabled=False)
+        tuned.set_params(
+            method="bilateral", levels=1, noise_sigma=3.0, firefly_clamp=True
+        )
         tuned._restore_timeline_state(state)
         self.assertEqual(tuned.get_params(), state)
 

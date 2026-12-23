@@ -1083,8 +1083,11 @@ class RayTracingShadingTests(unittest.TestCase):
         target_normal_texture=None,
         target_uv_scale=1.0,
         target_wrap_repeat=False,
+        hdr=False,
     ):
         camera = Camera(resolution=resolution, samples=samples)
+        if hdr:
+            camera.enable_hdr()
         if dispersion_bench:
             # Zoom in: the per-band direction split is a fraction of a degree,
             # so it only spans pixels when the prism fills the frame.
@@ -1870,6 +1873,10 @@ class RayTracingShadingTests(unittest.TestCase):
             mode="off", resolution=(64, 64), post_effects=[RTDenoise(passes=3)]
         )
         np.testing.assert_array_equal(plain, ignored)
+        ignored, _, _ = self._render_secondary(
+            mode="off", resolution=(64, 64), post_effects=[RTDenoise(method="atrous")]
+        )
+        np.testing.assert_array_equal(plain, ignored)
 
     def test_rt_denoise_msaa_and_post_effects_are_deterministic(self):
         from phanimlib import SSGI
@@ -1891,6 +1898,40 @@ class RayTracingShadingTests(unittest.TestCase):
         camera.capture(group)
         again = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
         np.testing.assert_array_equal(image, again)
+
+    def test_atrous_denoise_is_closer_to_a_converged_frame(self):
+        common = dict(
+            rt_reflections=True,
+            mirror_roughness=0.35,
+            rt_ao=True,
+            resolution=(144, 144),
+        )
+        for samples, hdr in ((1, False), (4, False), (1, True), (4, True)):
+            with self.subTest(samples=samples, hdr=hdr):
+                setup = dict(common, samples=samples, hdr=hdr)
+                _, camera, group = self._render_secondary(
+                    **setup, post_effects=[RTDenoise(enabled=False)]
+                )
+
+                def capture():
+                    camera.capture(group)
+                    return np.asarray(camera.get_image().convert("RGB"), dtype=float)
+
+                converged = 0.0
+                for seed in range(16):
+                    group.set_pbr(sample_seed=float(seed), rt_reflection_samples=32)
+                    converged = converged + capture() / 16
+
+                def error(image):
+                    return float(np.sqrt(((image - converged) ** 2).mean()))
+
+                noisy = dict(setup, reflection_samples=4)
+                bilateral, _, _ = self._render_secondary(**noisy)
+                atrous, camera, group = self._render_secondary(
+                    **noisy, post_effects=[RTDenoise(method="atrous")]
+                )
+                self.assertLess(error(atrous), 0.95 * error(bilateral))
+                np.testing.assert_array_equal(atrous, capture())
 
     def test_transparent_material_stays_opaque_without_rt(self):
         clear, camera0, _ = self._render_secondary(

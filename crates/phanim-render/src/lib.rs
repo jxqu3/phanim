@@ -7,6 +7,7 @@ pub mod postprocess;
 pub mod readback;
 pub mod renderer;
 pub mod resources;
+mod rt_atrous;
 pub mod shader;
 pub mod shared_buffer;
 pub mod surface;

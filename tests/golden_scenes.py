@@ -80,6 +80,15 @@ GOLDEN_SCENES = (
         },
     },
     {
+        "name": "RTAtrousGolden",
+        "requires": ("ray_tracing",),
+        "tolerances": {
+            "mean_tolerance": 8 / 255.0,
+            "max_tolerance": 48 / 255.0,
+            "bad_fraction": 0.04,
+        },
+    },
+    {
         "name": "TimelineSeekGolden",
         "requires": (),
         "kind": "seek",
@@ -386,6 +395,43 @@ class GlassPathGolden(ThreeDScene):
             rt_reflection_samples=1,
         )
         self.add(group)
+
+
+class RTAtrousGolden(ThreeDScene):
+    """The à-trous denoiser on a rough mirror, AO and soft shadows at 4 samples."""
+
+    def construct(self):
+        self.camera.set_lighting(
+            ambient_intensity=0.18,
+            key=Light([-4, -3, 8], color=WHITE, intensity=1.3, radius=0.6),
+            fill=Light([4, -2, 5], color=BLUE_A, intensity=0.4, radius=0.6),
+        )
+        floor = Square3D(side_length=10, resolution=(5, 5), color="#8c8c8c")
+        mirror = Sphere(radius=1.0, resolution=(32, 20), color="#e0a060")
+        mirror.move_to([-1.1, 0, 1.0])
+        mirror.set_pbr_material(
+            PBRMaterial(metallic=1.0, roughness=0.35, base_color="#e0a060")
+        )
+        ball = Sphere(radius=0.8, resolution=(32, 20), color="#cc4455")
+        ball.move_to([1.0, -0.4, 0.8])
+        group = PBRGroup(
+            floor,
+            mirror,
+            ball,
+            default_material=PBRMaterial(metallic=0.0, roughness=0.7),
+            ray_tracing="on",
+        )
+        group.set_pbr(
+            rt_shadows=True,
+            rt_ao=True,
+            rt_reflections=True,
+            rt_shadow_samples=4,
+            rt_ao_samples=4,
+            rt_reflection_samples=4,
+        )
+        self.add(group)
+        self.frame.reorient(15, 65)
+        self.camera.add_post_processing_effect(RTDenoise(method="atrous"))
 
 
 class TimelineSeekGolden(Scene):

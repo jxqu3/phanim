@@ -21,6 +21,7 @@ use crate::pipeline::{
     build_postprocess_pipeline_with, depth_stencil_state,
 };
 use crate::renderer::{DrawBatch, record_batches};
+use crate::rt_atrous::{AtrousDenoiser, AtrousSettings};
 use crate::shader::{read_shader_file, validate_wgsl};
 use crate::targets::RenderTargets;
 
@@ -63,6 +64,13 @@ pub enum EffectDesc {
         spatial_sigma: f32,
         color_floor: f32,
     },
+    /// The variance-guided alternative to `RtDenoise`, chosen by the scene.
+    RtAtrous {
+        strength: f32,
+        levels: u32,
+        noise_sigma: f32,
+        firefly_clamp: bool,
+    },
     /// Internal final pass for HDR frames: tone map PBR pixels and copy the
     /// rest unchanged into the RGBA8 output.
     Display { exposure: f32 },
@@ -80,16 +88,24 @@ impl EffectDesc {
         }
     }
 
+    /// Whether this is one of the ray tracing denoisers.
+    pub fn is_rt_denoise(&self) -> bool {
+        matches!(self, Self::RtDenoise { .. } | Self::RtAtrous { .. })
+    }
+
     pub fn rt_denoise_active(&self) -> bool {
-        matches!(
-            self,
+        match self {
             Self::RtDenoise {
                 strength,
                 passes,
                 radius,
                 ..
-            } if *strength > 0.0 && *passes > 0 && *radius > 0
-        )
+            } => *strength > 0.0 && *passes > 0 && *radius > 0,
+            Self::RtAtrous {
+                strength, levels, ..
+            } => *strength > 0.0 && *levels > 0,
+            _ => false,
+        }
     }
 
     pub fn is_gi(&self) -> bool {
@@ -97,7 +113,7 @@ impl EffectDesc {
     }
 
     pub fn is_depth_reader(&self) -> bool {
-        matches!(self, Self::Gi { .. } | Self::RtDenoise { .. })
+        self.is_gi() || self.is_rt_denoise()
     }
 }
 
@@ -243,6 +259,7 @@ pub struct PostProcessCache {
     next_gi_generation: u64,
     rt_denoise_slots: Vec<Option<RtDenoiseSlot>>,
     next_rt_denoise_generation: u64,
+    rt_atrous: AtrousDenoiser,
     gi_depth: Option<GiDepth>,
     pass_resources: Vec<PassResources>,
     pass_bind_groups: Vec<PassBindGroups>,
@@ -302,6 +319,10 @@ impl PostProcessCache {
         let gi_composite_source = read_shader_file("postprocess/ssgi_composite.wgsl", shader_dir)?;
         let rt_denoise_source = with_gi_common(
             &read_shader_file("postprocess/rt_denoise.wgsl", shader_dir)?,
+            &gi_common,
+        );
+        let rt_atrous_source = with_gi_common(
+            &read_shader_file("postprocess/rt_atrous.wgsl", shader_dir)?,
             &gi_common,
         );
         let copy_source = read_shader_file("postprocess/copy.wgsl", shader_dir)?;
@@ -622,6 +643,7 @@ impl PostProcessCache {
             next_gi_generation: 0,
             rt_denoise_slots: Vec::new(),
             next_rt_denoise_generation: 0,
+            rt_atrous: AtrousDenoiser::new(device, rt_atrous_source),
             gi_depth: None,
             pass_resources: Vec::new(),
             pass_bind_groups: Vec::new(),
@@ -1104,9 +1126,7 @@ impl PostProcessCache {
         // GI and RT denoise both read depth and the frame uniforms, so both
         // need the MSAA depth resolve before the effect chain runs.
         let has_depth_reader = effects.iter().any(EffectDesc::is_depth_reader);
-        let has_rt_denoise = effects
-            .iter()
-            .any(|effect| matches!(effect, EffectDesc::RtDenoise { .. }));
+        let has_rt_denoise = effects.iter().any(EffectDesc::is_rt_denoise);
         if has_depth_reader {
             if frame_uniforms.len() != FRAME_UNIFORM_SIZE {
                 return Err(format!(
@@ -1204,6 +1224,7 @@ impl PostProcessCache {
                 }
                 EffectDesc::Shader { .. }
                 | EffectDesc::RtDenoise { .. }
+                | EffectDesc::RtAtrous { .. }
                 | EffectDesc::Display { .. } => {}
             }
             self.ensure_params(device, index);
@@ -1410,6 +1431,30 @@ impl PostProcessCache {
                         *color_sigma,
                         *spatial_sigma,
                         *color_floor,
+                        &source_view,
+                        &output_view,
+                    )?;
+                }
+                EffectDesc::RtAtrous {
+                    strength,
+                    levels,
+                    noise_sigma,
+                    firefly_clamp,
+                } => {
+                    let depth = self.gi_depth.as_ref().ok_or("rt atrous depth missing")?;
+                    self.rt_atrous.record(
+                        device,
+                        queue,
+                        encoder,
+                        targets,
+                        AtrousSettings {
+                            strength: *strength,
+                            levels: *levels,
+                            noise_sigma: *noise_sigma,
+                            firefly_clamp: *firefly_clamp,
+                        },
+                        &depth.view,
+                        &self.gi_frame_buffer,
                         &source_view,
                         &output_view,
                     )?;
@@ -2115,6 +2160,7 @@ mod tests {
             "postprocess/ssgi_blur.wgsl",
             "postprocess/ssgi_composite.wgsl",
             "postprocess/rt_denoise.wgsl",
+            "postprocess/rt_atrous.wgsl",
             "postprocess/display.wgsl",
             "postprocess/copy.wgsl",
             "postprocess/depth_resolve.wgsl",

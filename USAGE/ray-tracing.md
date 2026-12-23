@@ -180,6 +180,24 @@ self.add_post_processing_effect(RTDenoise(
 ))
 ```
 
+For noisy frames, try the variance-guided à-trous filter. It measures the noise
+around each pixel and smooths only that much, so it cleans noise the bilateral
+filter leaves behind and keeps more texture. It costs about three times as much
+GPU time as the default single pass, which fewer samples can win back:
+
+```python
+self.add_post_processing_effect(RTDenoise(
+    method="atrous",      # default "bilateral"
+    levels=2,             # 1-5; each level doubles the reach
+    noise_sigma=3.0,      # higher is smoother, lower keeps more detail
+    firefly_clamp=True,   # remove bright specks; may dim noisy highlights
+))
+```
+
+`strength` and `enabled` apply to both methods; the other bilateral settings are
+ignored by `"atrous"`. Use `set_method`, `set_levels`, `set_noise_sigma` and
+`set_firefly_clamp` to change them later.
+
 `RTDenoise` has `set_passes`, `set_radius`, `set_color_sigma`,
 `set_spatial_sigma`, `set_color_floor`, `set_strength`, `set_enabled` and
 `set_params(...)`; `get_params()` returns all settings as a dictionary. More

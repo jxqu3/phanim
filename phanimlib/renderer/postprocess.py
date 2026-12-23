@@ -299,14 +299,26 @@ class RTDenoise(PostProcessingEffect):
     Ray-traced frames run this filter before all other post-processing. Add
     one ``RTDenoise`` to a camera to tune it or set ``enabled=False`` to turn
     the automatic pass off. Non-ray-traced frames ignore the effect.
+    ``strength`` (0-1) blends the filtered result with the source.
 
-    ``passes`` (1-4) chains bilateral iterations over the image; more passes
+    ``method`` picks the filter. ``"bilateral"`` (the default) smooths every
+    pixel equally. ``"atrous"`` estimates the noise around each pixel and
+    smooths only that much, over a wider area.
+
+    Settings of ``"atrous"``: ``levels`` (1-5) sets the reach, which doubles
+    with each level; ``noise_sigma`` is how many noise deviations of color
+    difference still count as noise, so higher is smoother; ``firefly_clamp``
+    removes single bright specks first.
+
+    Settings of ``"bilateral"``: ``passes`` (1-4) chains bilateral iterations over the image; more passes
     smooth more noise at a higher cost. ``radius`` (1-4) is the kernel radius
     in pixels per pass, ``spatial_sigma`` and ``color_sigma`` control how
     quickly the weight falls with distance and color difference, and
     ``color_floor`` (0-1) is the minimum color weight (0 keeps texture edges
-    sharp). ``strength`` (0-1) blends the filtered result with the source.
+    sharp).
     """
+
+    METHODS = ("bilateral", "atrous")
 
     def __init__(
         self,
@@ -317,8 +329,16 @@ class RTDenoise(PostProcessingEffect):
         color_floor: float = 0.0,
         strength: float = 1.0,
         enabled: bool = True,
+        method: str = "bilateral",
+        levels: int = 2,
+        noise_sigma: float = 3.0,
+        firefly_clamp: bool = True,
     ):
         self.enabled = bool(enabled)
+        self.method = "bilateral"
+        self.levels = 2
+        self.noise_sigma = 3.0
+        self.firefly_clamp = True
         self.strength = 1.0
         self.passes = 1
         self.radius = 2
@@ -332,6 +352,10 @@ class RTDenoise(PostProcessingEffect):
             color_sigma=color_sigma,
             spatial_sigma=spatial_sigma,
             color_floor=color_floor,
+            method=method,
+            levels=levels,
+            noise_sigma=noise_sigma,
+            firefly_clamp=firefly_clamp,
         )
 
     @staticmethod
@@ -374,6 +398,28 @@ class RTDenoise(PostProcessingEffect):
         self.color_floor = float(np.clip(value, 0.0, 1.0))
         return self
 
+    def set_method(self, method: str) -> RTDenoise:
+        if method not in self.METHODS:
+            raise ValueError(
+                f"RTDenoise method must be one of {self.METHODS}, got {method!r}"
+            )
+        self.method = method
+        return self
+
+    def set_levels(self, levels: int) -> RTDenoise:
+        value = self._finite("levels", levels)
+        self.levels = int(np.clip(round(value), 1, 5))
+        return self
+
+    def set_noise_sigma(self, noise_sigma: float) -> RTDenoise:
+        value = self._finite("noise_sigma", noise_sigma)
+        self.noise_sigma = float(np.clip(value, 0.0, 16.0))
+        return self
+
+    def set_firefly_clamp(self, firefly_clamp: bool) -> RTDenoise:
+        self.firefly_clamp = bool(firefly_clamp)
+        return self
+
     def set_params(self, **kwargs) -> RTDenoise:
         """Update any of the denoiser settings without touching the others."""
         if kwargs.get("enabled") is not None:
@@ -390,9 +436,17 @@ class RTDenoise(PostProcessingEffect):
             self.set_spatial_sigma(kwargs["spatial_sigma"])
         if kwargs.get("color_floor") is not None:
             self.set_color_floor(kwargs["color_floor"])
+        if kwargs.get("method") is not None:
+            self.set_method(kwargs["method"])
+        if kwargs.get("levels") is not None:
+            self.set_levels(kwargs["levels"])
+        if kwargs.get("noise_sigma") is not None:
+            self.set_noise_sigma(kwargs["noise_sigma"])
+        if kwargs.get("firefly_clamp") is not None:
+            self.set_firefly_clamp(kwargs["firefly_clamp"])
         return self
 
-    def get_params(self) -> dict[str, float | int | bool]:
+    def get_params(self) -> dict[str, float | int | bool | str]:
         return {
             "enabled": self.enabled,
             "strength": self.strength,
@@ -401,6 +455,10 @@ class RTDenoise(PostProcessingEffect):
             "color_sigma": self.color_sigma,
             "spatial_sigma": self.spatial_sigma,
             "color_floor": self.color_floor,
+            "method": self.method,
+            "levels": self.levels,
+            "noise_sigma": self.noise_sigma,
+            "firefly_clamp": self.firefly_clamp,
         }
 
     def _timeline_state(self):

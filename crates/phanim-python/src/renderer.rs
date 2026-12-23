@@ -186,6 +186,14 @@ fn parse_effects(list: &Bound<'_, PyAny>) -> PyResult<Vec<EffectDesc>> {
                     color_floor,
                 });
             }
+            "rt_atrous" => {
+                effects.push(EffectDesc::RtAtrous {
+                    strength: item.get_item(1)?.extract()?,
+                    levels: item.get_item(2)?.extract()?,
+                    noise_sigma: item.get_item(3)?.extract()?,
+                    firefly_clamp: item.get_item(4)?.extract()?,
+                });
+            }
             "shader" => {
                 let wgsl_code: String = item.get_item(1)?.extract()?;
                 let helper_functions: String = item.get_item(2)?.extract()?;

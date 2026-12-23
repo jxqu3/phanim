@@ -825,7 +825,7 @@ impl Renderer {
         let explicit_denoise = frame
             .effects
             .iter()
-            .find(|effect| matches!(effect, EffectDesc::RtDenoise { .. }))
+            .find(|effect| effect.is_rt_denoise())
             .cloned();
         let mut effects: Vec<EffectDesc> = if ray_tracing_active {
             let selected = explicit_denoise.unwrap_or_else(EffectDesc::default_rt_denoise);
@@ -837,7 +837,7 @@ impl Renderer {
                 frame
                     .effects
                     .iter()
-                    .filter(|effect| !matches!(effect, EffectDesc::RtDenoise { .. }))
+                    .filter(|effect| !effect.is_rt_denoise())
                     .cloned(),
             );
             combined
@@ -845,7 +845,7 @@ impl Renderer {
             frame
                 .effects
                 .iter()
-                .filter(|effect| !matches!(effect, EffectDesc::RtDenoise { .. }))
+                .filter(|effect| !effect.is_rt_denoise())
                 .cloned()
                 .collect()
         };

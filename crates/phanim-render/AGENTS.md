@@ -75,5 +75,9 @@ together" tripwire is in the repository root `AGENTS.md`.
   Do not integrate RGB bands through XYZ (neon, pink results).
 - `RtDenoise` is inserted automatically first in the effect list on RT frames
   and stripped otherwise; an explicit one only configures or disables it.
+  `RtAtrous` is the same effect with `method="atrous"`: treat both alike
+  (`is_rt_denoise`).
+- Judge an `rt_atrous.wgsl` change by its error against a many-seed reference,
+  on a textured floor too: more smoothing looks cleaner but scores worse.
 - `make_goldens` hides its argv while importing `phanimlib`, which parses
   `sys.argv`. `RayTracingGolden` needs ray-query hardware.

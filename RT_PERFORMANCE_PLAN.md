@@ -1,6 +1,6 @@
 # Plan: RT performance — upscaling and denoising
 
-Status: **P0 to P3 done (2026-12-23); P4–P9 not started or approved.** This
+Status: **P0 to P4 done (2026-12-23); P5–P9 not started or approved.** This
 document expands the analysis of the RT upscaling/denoising question into a
 working plan.
 Per `AGENTS.md`, each further phase waits for the user's confirmation. The P0
@@ -779,6 +779,45 @@ the default denoiser on. GPU time is the scene pass at 1080p:
 - Tests: determinism, no change when off, a rough-mirror golden, HDR and MSAA.
 - **Gate**: closer to the reference at equal samples, or equal at half the
   samples.
+
+#### P4 result
+
+`RTDenoise(method="atrous")` selects the new filter; `"bilateral"` stays the
+default, and its code is untouched. The filter is
+`postprocess/rt_atrous.wgsl`, run by `crates/phanim-render/src/rt_atrous.rs`.
+RMS error out of 255 at 1280x720, 4x MSAA, against 64-seed references of each
+scene. "Half" is a recorded frame with 8 samples instead of 16:
+
+| Scene | Filter | Recorded | Half | Preview |
+| --- | --- | --- | --- | --- |
+| Heavy benchmark | none | 1.79 | 3.08 | 3.27 |
+| | bilateral | 0.75 | 1.41 | 1.52 |
+| | à-trous | 0.62 | 0.77 | 0.78 |
+| The same, textured floor | bilateral | 0.92 | 1.71 | 1.80 |
+| | à-trous | 0.66 | 0.84 | 0.86 |
+| The same, HDR | bilateral | 0.75 | 0.90 | 0.94 |
+| | à-trous | 0.62 | 0.74 | 0.74 |
+
+- **Gate**: closer to the reference at equal samples in every case. À-trous at
+  half the samples about equals bilateral at full samples (0.77 against 0.75 in
+  the heavy scene, better in the other two).
+- **Cost**: 2.75 ms at 1080p, against 0.9 ms for one bilateral pass and 2.6 ms
+  for three. Each level is about 0.8 ms.
+- **Levels**: 2 is the default. More levels blur more than they clean at these
+  sample counts.
+- **Variance**: from a second-difference kernel, which ignores gradients and
+  axis-aligned edges, so texture is not mistaken for noise.
+- **Prefiltered guides were dropped**: smoothing the normals cost 0.7 ms and
+  raised the error slightly.
+- **Firefly clamp**: limits a pixel to 4 deviations above its neighbors. It
+  trades error for specks. With small, very bright lights in HDR it cuts visible
+  specks to a quarter at 2 samples and to three quarters at 16, but it darkens
+  noise: the error there rises by up to 30% at low samples. In LDR it removes few
+  specks and costs 1-2% in the benchmark scene, 11% at worst. It is on by
+  default because specks are what the eye catches; `firefly_clamp=False` turns
+  it off.
+- The regular pattern P3 left under the mirror sphere is gone. Shadow edges
+  still show a little noise.
 
 ### P5 — Auxiliary buffers and history (L)
 

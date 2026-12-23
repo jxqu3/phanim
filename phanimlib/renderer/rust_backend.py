@@ -434,7 +434,15 @@ class RustEngineRenderer:
                 ordered.insert(first_bloom, effect)
         effects: list[tuple] = []
         for effect in ordered:
-            if isinstance(effect, RTDenoise):
+            if isinstance(effect, RTDenoise) and effect.method == "atrous":
+                effects.append((
+                    "rt_atrous",
+                    float(effect.strength) if effect.enabled else 0.0,
+                    int(effect.levels),
+                    float(effect.noise_sigma),
+                    bool(effect.firefly_clamp),
+                ))
+            elif isinstance(effect, RTDenoise):
                 effects.append((
                     "rt_denoise",
                     float(effect.strength) if effect.enabled else 0.0,
