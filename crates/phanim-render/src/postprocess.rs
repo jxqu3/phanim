@@ -17,8 +17,8 @@ use wgpu::{
 
 use crate::pipeline::{
     COLOR_FORMAT, FRAME_UNIFORM_SIZE, GI_DEPTH_FORMAT, GI_MASK_BIT, GI_TARGET_FORMAT,
-    HDR_COLOR_FORMAT, PipelineState, build_depth_resolve_pipeline,
-    build_postprocess_pipeline_entry, build_postprocess_pipeline_with, depth_stencil_state,
+    PipelineState, build_depth_resolve_pipeline, build_postprocess_pipeline_entry,
+    build_postprocess_pipeline_with, depth_stencil_state,
 };
 use crate::renderer::{DrawBatch, record_batches};
 use crate::shader::{read_shader_file, validate_wgsl};
@@ -205,16 +205,24 @@ pub struct PostProcessCache {
     depth_resolve_layout: BindGroupLayout,
     depth_copy_layout: BindGroupLayout,
     single_pipeline_layout: PipelineLayout,
+    composite_pipeline_layout: PipelineLayout,
     gi_pipeline_layout: PipelineLayout,
     gi_composite_pipeline_layout: PipelineLayout,
+    depth_resolve_pipeline_layout: PipelineLayout,
+    depth_copy_pipeline_layout: PipelineLayout,
     sampler: Sampler,
+    bright_module: ShaderModule,
+    blur_module: ShaderModule,
+    composite_module: ShaderModule,
     bright_pipelines: HashMap<wgpu::TextureFormat, RenderPipeline>,
     blur_pipelines: HashMap<wgpu::TextureFormat, RenderPipeline>,
     composite_pipelines: HashMap<wgpu::TextureFormat, RenderPipeline>,
     custom_template: String,
     custom_pipelines: HashMap<(String, wgpu::TextureFormat), RenderPipeline>,
-    gi_accumulate_pipeline: RenderPipeline,
-    gi_blur_pipeline: RenderPipeline,
+    gi_accumulate_module: ShaderModule,
+    gi_blur_module: ShaderModule,
+    gi_accumulate_pipeline: Option<RenderPipeline>,
+    gi_blur_pipeline: Option<RenderPipeline>,
     gi_composite_module: ShaderModule,
     gi_composite_pipelines: HashMap<(u32, wgpu::TextureFormat), RenderPipeline>,
     copy_module: ShaderModule,
@@ -224,8 +232,10 @@ pub struct PostProcessCache {
     display_module: ShaderModule,
     /// (sample count, tone map vs passthrough).
     display_pipelines: HashMap<(u32, bool), RenderPipeline>,
-    depth_resolve_pipeline: RenderPipeline,
-    depth_copy_pipeline: RenderPipeline,
+    depth_resolve_module: ShaderModule,
+    depth_copy_module: ShaderModule,
+    depth_resolve_pipeline: Option<RenderPipeline>,
+    depth_copy_pipeline: Option<RenderPipeline>,
     gi_frame_buffer: Buffer,
     bloom_slots: Vec<Option<BloomSlot>>,
     next_bloom_generation: u64,
@@ -298,21 +308,6 @@ impl PostProcessCache {
         let display_source = read_shader_file("postprocess/display.wgsl", shader_dir)?;
         let depth_resolve_source = read_shader_file("postprocess/depth_resolve.wgsl", shader_dir)?;
         let depth_copy_source = read_shader_file("postprocess/depth_copy.wgsl", shader_dir)?;
-        for source in [
-            &bright_source,
-            &blur_source,
-            &composite_source,
-            &gi_accumulate_source,
-            &gi_blur_source,
-            &gi_composite_source,
-            &rt_denoise_source,
-            &copy_source,
-            &display_source,
-            &depth_resolve_source,
-            &depth_copy_source,
-        ] {
-            validate_wgsl(source)?;
-        }
 
         let single_entries = [
             BindGroupLayoutEntry {
@@ -562,77 +557,21 @@ impl PostProcessCache {
                 source: ShaderSource::Wgsl(source.into()),
             })
         };
+        // Pipelines are built on first use (see the ensure_* methods) so a
+        // launch does not pay for effects the scene never enables. The shader
+        // modules stay eager: wgpu validates them here, which keeps bad WGSL
+        // an early error.
         let bright_module = module(&bright_source);
         let blur_module = module(&blur_source);
         let composite_module = module(&composite_source);
-        let mut bright_pipelines = HashMap::new();
-        let mut blur_pipelines = HashMap::new();
-        let mut composite_pipelines = HashMap::new();
-        for format in [COLOR_FORMAT, HDR_COLOR_FORMAT] {
-            bright_pipelines.insert(
-                format,
-                build_postprocess_pipeline_with(
-                    device,
-                    &single_pipeline_layout,
-                    &bright_module,
-                    format,
-                    1,
-                    None,
-                ),
-            );
-            blur_pipelines.insert(
-                format,
-                build_postprocess_pipeline_with(
-                    device,
-                    &single_pipeline_layout,
-                    &blur_module,
-                    format,
-                    1,
-                    None,
-                ),
-            );
-            composite_pipelines.insert(
-                format,
-                build_postprocess_pipeline_with(
-                    device,
-                    &composite_pipeline_layout,
-                    &composite_module,
-                    format,
-                    1,
-                    None,
-                ),
-            );
-        }
-        let gi_accumulate_pipeline = build_postprocess_pipeline_with(
-            device,
-            &gi_pipeline_layout,
-            &module(&gi_accumulate_source),
-            GI_TARGET_FORMAT,
-            1,
-            None,
-        );
-        let gi_blur_pipeline = build_postprocess_pipeline_with(
-            device,
-            &gi_pipeline_layout,
-            &module(&gi_blur_source),
-            GI_TARGET_FORMAT,
-            1,
-            None,
-        );
+        let gi_accumulate_module = module(&gi_accumulate_source);
+        let gi_blur_module = module(&gi_blur_source);
         let gi_composite_module = module(&gi_composite_source);
         let rt_denoise_module = module(&rt_denoise_source);
         let copy_module = module(&copy_source);
         let display_module = module(&display_source);
-        let depth_resolve_pipeline = build_depth_resolve_pipeline(
-            device,
-            &depth_resolve_pipeline_layout,
-            &module(&depth_resolve_source),
-        );
-        let depth_copy_pipeline = build_depth_resolve_pipeline(
-            device,
-            &depth_copy_pipeline_layout,
-            &module(&depth_copy_source),
-        );
+        let depth_resolve_module = module(&depth_resolve_source);
+        let depth_copy_module = module(&depth_copy_source);
         let gi_frame_buffer = uniform_buffer_size(
             device,
             "phanim gi frame uniforms",
@@ -646,16 +585,24 @@ impl PostProcessCache {
             depth_resolve_layout,
             depth_copy_layout,
             single_pipeline_layout,
+            composite_pipeline_layout,
             gi_pipeline_layout,
             gi_composite_pipeline_layout,
+            depth_resolve_pipeline_layout,
+            depth_copy_pipeline_layout,
             sampler,
-            bright_pipelines,
-            blur_pipelines,
-            composite_pipelines,
+            bright_module,
+            blur_module,
+            composite_module,
+            bright_pipelines: HashMap::new(),
+            blur_pipelines: HashMap::new(),
+            composite_pipelines: HashMap::new(),
             custom_template,
             custom_pipelines: HashMap::new(),
-            gi_accumulate_pipeline,
-            gi_blur_pipeline,
+            gi_accumulate_module,
+            gi_blur_module,
+            gi_accumulate_pipeline: None,
+            gi_blur_pipeline: None,
             gi_composite_module,
             gi_composite_pipelines: HashMap::new(),
             rt_denoise_module,
@@ -664,8 +611,10 @@ impl PostProcessCache {
             display_pipelines: HashMap::new(),
             copy_module,
             copy_pipelines: HashMap::new(),
-            depth_resolve_pipeline,
-            depth_copy_pipeline,
+            depth_resolve_module,
+            depth_copy_module,
+            depth_resolve_pipeline: None,
+            depth_copy_pipeline: None,
             gi_frame_buffer,
             bloom_slots: Vec::new(),
             next_bloom_generation: 0,
@@ -879,6 +828,124 @@ impl PostProcessCache {
         }
     }
 
+    fn ensure_bright_pipeline(
+        &mut self,
+        device: &Device,
+        format: wgpu::TextureFormat,
+    ) -> RenderPipeline {
+        if let Some(pipeline) = self.bright_pipelines.get(&format) {
+            return pipeline.clone();
+        }
+        let pipeline = build_postprocess_pipeline_with(
+            device,
+            &self.single_pipeline_layout,
+            &self.bright_module,
+            format,
+            1,
+            None,
+        );
+        self.bright_pipelines.insert(format, pipeline.clone());
+        pipeline
+    }
+
+    fn ensure_blur_pipeline(
+        &mut self,
+        device: &Device,
+        format: wgpu::TextureFormat,
+    ) -> RenderPipeline {
+        if let Some(pipeline) = self.blur_pipelines.get(&format) {
+            return pipeline.clone();
+        }
+        let pipeline = build_postprocess_pipeline_with(
+            device,
+            &self.single_pipeline_layout,
+            &self.blur_module,
+            format,
+            1,
+            None,
+        );
+        self.blur_pipelines.insert(format, pipeline.clone());
+        pipeline
+    }
+
+    fn ensure_composite_pipeline(
+        &mut self,
+        device: &Device,
+        format: wgpu::TextureFormat,
+    ) -> RenderPipeline {
+        if let Some(pipeline) = self.composite_pipelines.get(&format) {
+            return pipeline.clone();
+        }
+        let pipeline = build_postprocess_pipeline_with(
+            device,
+            &self.composite_pipeline_layout,
+            &self.composite_module,
+            format,
+            1,
+            None,
+        );
+        self.composite_pipelines.insert(format, pipeline.clone());
+        pipeline
+    }
+
+    fn ensure_gi_accumulate_pipeline(&mut self, device: &Device) -> RenderPipeline {
+        if let Some(pipeline) = &self.gi_accumulate_pipeline {
+            return pipeline.clone();
+        }
+        let pipeline = build_postprocess_pipeline_with(
+            device,
+            &self.gi_pipeline_layout,
+            &self.gi_accumulate_module,
+            GI_TARGET_FORMAT,
+            1,
+            None,
+        );
+        self.gi_accumulate_pipeline = Some(pipeline.clone());
+        pipeline
+    }
+
+    fn ensure_gi_blur_pipeline(&mut self, device: &Device) -> RenderPipeline {
+        if let Some(pipeline) = &self.gi_blur_pipeline {
+            return pipeline.clone();
+        }
+        let pipeline = build_postprocess_pipeline_with(
+            device,
+            &self.gi_pipeline_layout,
+            &self.gi_blur_module,
+            GI_TARGET_FORMAT,
+            1,
+            None,
+        );
+        self.gi_blur_pipeline = Some(pipeline.clone());
+        pipeline
+    }
+
+    fn ensure_depth_resolve_pipeline(&mut self, device: &Device) -> RenderPipeline {
+        if let Some(pipeline) = &self.depth_resolve_pipeline {
+            return pipeline.clone();
+        }
+        let pipeline = build_depth_resolve_pipeline(
+            device,
+            &self.depth_resolve_pipeline_layout,
+            &self.depth_resolve_module,
+        );
+        self.depth_resolve_pipeline = Some(pipeline.clone());
+        pipeline
+    }
+
+    fn ensure_depth_copy_pipeline(&mut self, device: &Device) -> RenderPipeline {
+        if let Some(pipeline) = &self.depth_copy_pipeline {
+            return pipeline.clone();
+        }
+        let pipeline = build_depth_resolve_pipeline(
+            device,
+            &self.depth_copy_pipeline_layout,
+            &self.depth_copy_module,
+        );
+        self.depth_copy_pipeline = Some(pipeline.clone());
+        pipeline
+    }
+
     fn copy_pipeline(
         &mut self,
         device: &Device,
@@ -1079,7 +1146,8 @@ impl PostProcessCache {
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
-                pass.set_pipeline(&self.depth_resolve_pipeline);
+                let pipeline = self.ensure_depth_resolve_pipeline(device);
+                pass.set_pipeline(&pipeline);
                 pass.set_bind_group(0, &source_bg, &[]);
                 pass.draw(0..3, 0..1);
             } else if has_rt_denoise {
@@ -1116,7 +1184,8 @@ impl PostProcessCache {
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
-                pass.set_pipeline(&self.depth_copy_pipeline);
+                let pipeline = self.ensure_depth_copy_pipeline(device);
+                pass.set_pipeline(&pipeline);
                 pass.set_bind_group(0, &source_bg, &[]);
                 pass.draw(0..3, 0..1);
             }
@@ -1166,6 +1235,9 @@ impl PostProcessCache {
                             slot.blur_view.clone(),
                         )
                     };
+                    let bright_pipeline = self.ensure_bright_pipeline(device, format);
+                    let blur_pipeline = self.ensure_blur_pipeline(device, format);
+                    let composite_pipeline = self.ensure_composite_pipeline(device, format);
                     let resources = &self.pass_resources[index];
                     queue.write_buffer(
                         &resources.params_buffer,
@@ -1288,21 +1360,9 @@ impl PostProcessCache {
                             pass.set_bind_group(0, bg, &[]);
                             pass.draw(0..3, 0..1);
                         };
-                    let bright_pipeline = self
-                        .bright_pipelines
-                        .get(&format)
-                        .ok_or("bloom bright pipeline missing")?;
-                    let blur_pipeline = self
-                        .blur_pipelines
-                        .get(&format)
-                        .ok_or("bloom blur pipeline missing")?;
-                    let composite_pipeline = self
-                        .composite_pipelines
-                        .get(&format)
-                        .ok_or("bloom composite pipeline missing")?;
-                    clear_pass(&bright_view, bright_pipeline, &bloom_bgs.bright);
-                    clear_pass(&blur_view, blur_pipeline, &bloom_bgs.blur);
-                    clear_pass(&output_view, composite_pipeline, &bloom_bgs.composite);
+                    clear_pass(&bright_view, &bright_pipeline, &bloom_bgs.bright);
+                    clear_pass(&blur_view, &blur_pipeline, &bloom_bgs.blur);
+                    clear_pass(&output_view, &composite_pipeline, &bloom_bgs.composite);
                 }
                 EffectDesc::Gi {
                     kind,
@@ -1779,6 +1839,8 @@ impl PostProcessCache {
         let copy_pipeline = self.copy_pipeline(device, targets.samples, targets.format);
         let composite_pipeline =
             self.masked_composite_pipeline(device, targets.samples, targets.format);
+        let accumulate_pipeline = self.ensure_gi_accumulate_pipeline(device);
+        let blur_pipeline = self.ensure_gi_blur_pipeline(device);
         let (slot_generation, slot_views) = {
             let slot = self
                 .gi_slots
@@ -1935,7 +1997,7 @@ impl PostProcessCache {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.gi_accumulate_pipeline);
+            pass.set_pipeline(&accumulate_pipeline);
             pass.set_bind_group(0, &groups.accumulate, &[]);
             pass.draw(0..3, 0..1);
         }
@@ -1958,7 +2020,7 @@ impl PostProcessCache {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.gi_blur_pipeline);
+            pass.set_pipeline(&blur_pipeline);
             pass.set_bind_group(0, &groups.blurs[blur_source], &[]);
             pass.draw(0..3, 0..1);
             blur_source = destination;

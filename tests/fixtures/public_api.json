@@ -6607,6 +6607,11 @@
             "default": "None",
             "kind": "POSITIONAL_OR_KEYWORD",
             "name": "position"
+          },
+          {
+            "default": "True",
+            "kind": "POSITIONAL_OR_KEYWORD",
+            "name": "wait_ready"
           }
         ]
       },
@@ -6642,7 +6647,8 @@
         "poll_events": "function",
         "present": "function",
         "set_overlay_state": "function",
-        "show": "function"
+        "show": "function",
+        "wait_ready": "function"
       },
       "module": "phanimlib.window",
       "qualname": "Window",

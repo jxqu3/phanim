@@ -59,11 +59,24 @@ class RustEngineRenderer:
         # frame be presented directly instead of read back and uploaded again.
         window = getattr(camera, "window", None)
         rust_window = getattr(window, "_rust", None) if window is not None else None
-        self.native = _phanim.RustRenderer(
-            get_shader_dir(),
-            bool(getattr(camera, "bundle_draws", True)),
-            rust_window,
-        )
+        # The window outlives scenes: it survives reloads and can run several
+        # scenes in one process. Reuse the renderer stored on it so shader
+        # modules and compiled pipelines carry over instead of being rebuilt.
+        native = getattr(window, "_native_renderer", None) if window is not None else None
+        if native is None:
+            native = _phanim.RustRenderer(
+                get_shader_dir(),
+                bool(getattr(camera, "bundle_draws", True)),
+                rust_window,
+            )
+            if window is not None:
+                window._native_renderer = native
+        else:
+            # Move the live caches to the previous generation and clear the
+            # per-drawing state. The next frame re-registers materials, which
+            # then finds their modules and pipelines already compiled.
+            native.new_generation()
+        self.native = native
         from phanimlib._engine import set_hardware_capability
 
         set_hardware_capability("ray_tracing", self.ray_tracing_supported)

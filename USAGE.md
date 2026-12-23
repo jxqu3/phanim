@@ -343,9 +343,12 @@ by roughness; smooth surfaces use one ray. Each ray returns the hit color or
 the studio environment on a miss. Higher sample counts give smoother rough
 reflections, shadows and AO at a higher render cost;
 `set_pbr(rt_shadow_samples=16, rt_ao_samples=16, rt_reflection_samples=24)`
-changes the counts without enabling PBR or reflections by itself. The RT
-keywords passed to `PBRGroup.set_pbr` become group defaults instead of
-per-member overrides. `RayTracingSettings` is the explicit form:
+changes the counts without enabling PBR or reflections by itself. In live
+preview those per-pixel ray counts are capped at 4 shadow, 8 AO and 8
+reflection samples so a 1080p frame stays interactive; recorded frames use the
+configured counts. The RT keywords passed to `PBRGroup.set_pbr` become group
+defaults instead of per-member overrides. `RayTracingSettings` is the explicit
+form:
 
 ```python
 gallery = PBRGroup(
@@ -375,24 +378,32 @@ still apply. `sphere.clear_ray_tracing_settings("ao_samples")` (or with no
 argument for every field) drops those overrides so the group values apply
 again. Ray-traced
 glass uses `set_pbr(transmission=1.0, ior=1.5)` or the same fields on
-`PBRMaterial`: the shader traces one refracted ray, blends it with the surface
-reflection by Fresnel, and ignores up to two transmissive hits so a glass
-sphere shows the room behind it. Objects seen in reflections and through glass
-use each surface's own vertex color, opacity, emission, thin-film coating,
-textures and normal maps from their full material record. Those hits sample
-the five glTF texture slots from a shared layered atlas at one mip level with a
-linear filter and the material's wrap modes; large textures (including 2048
-and above) fit in their own atlas layers, and a texture that still cannot fit
-is omitted instead of adding white emission on that hit. MASK-clipped hits are
-skipped, and
+`PBRMaterial`: the primary interface is split deterministically into a
+reflection and a refracted path, and the path behind it keeps a stack of the
+media it has entered. Each interface uses dielectric Fresnel to weight the
+transmitted path and adds the reflected term from the studio environment;
+total internal reflection still reflects. A closed mesh enters its medium on a
+front face and leaves it on a back face, and each medium attenuates by its
+absorption. A path crosses at most 8 interfaces (4 in live preview), takes at
+most 3 total-internal-reflection bounces (1 in preview), and stops after a
+fixed number of segments whatever the geometry. A flat open surface such as a `Square3D` pane
+is a thin interface: transmitted light keeps its direction and enters no
+medium. Objects seen in reflections and through glass use each surface's own
+vertex color, opacity, emission, thin-film coating, textures and normal maps
+from their full material record. Those hits sample the five glTF texture slots
+from a shared layered atlas at one mip level with a linear filter and the
+material's wrap modes; large textures (including 2048 and above) fit in their
+own atlas layers, and a texture that still cannot fit is omitted instead of
+adding white emission on that hit. MASK-clipped hits are skipped, and
 raster-only texture options are not applied on hits. Ray-traced shadows and
 ambient occlusion pass through alpha-transparent and transmissive surfaces
 with a tinted transmittance (glass tints by its base color): an opaque hit
 blocks the ray, and the traversal stops after 8 hits (4 in live preview).
-Nested glass and multiple internal bounces are approximations; without
-hardware ray tracing or outside an RT group, transmission and IOR are ignored
-and the surface stays opaque. BLEND draw-order sorting is still not applied to
-glTF surfaces.
+Spectral dispersion, diffraction gratings and thin-film coatings are
+evaluated on the primary surface only; secondary interfaces in a path use the
+ordinary dielectric Fresnel term. Without hardware ray tracing or outside an
+RT group, transmission and IOR are ignored and the surface stays opaque.
+BLEND draw-order sorting is still not applied to glTF surfaces.
 
 Ray-traced glass can also disperse light. Give an Abbe number with
 `set_pbr(abbe=...)`; a lower Abbe number means more dispersion, and 0 disables
@@ -415,8 +426,9 @@ with weights from the CIE 1931 photopic response and tinted by the spectrum of
 the band luminances, so dispersion shows as color without brightening the
 surface. `absorption` applies Beer-Lambert attenuation over the distance the
 ray travels. One band, or Abbe 0, takes the ordinary achromatic refraction
-path. This is an approximation: a single interface, no full path tracing, and
-an analytic CIE fit rather than a measured lookup table.
+path. The spectral split is evaluated at the primary interface; the refracted
+path behind it is the bounded multi-interface path above. The CIE fit is
+analytic rather than a measured lookup table.
 
 Three material presets bundle the optical fields. They are ordinary
 `PBRMaterial` subclasses, so they work anywhere a material does:

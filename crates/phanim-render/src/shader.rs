@@ -581,6 +581,18 @@ mod tests {
         assert!(code.contains("fn pbr_rt_surface_transmittance("));
         assert!(code.contains("const PBR_RT_MAX_ATTENUATION_HITS: i32 = 8;"));
         assert!(code.contains("const PBR_RT_PREVIEW_MAX_ATTENUATION_HITS: i32 = 4;"));
+        assert!(code.contains("const PBR_RT_MAX_INTERFACES: i32 = 8;"));
+        assert!(code.contains("const PBR_RT_PREVIEW_MAX_INTERFACES: i32 = 4;"));
+        assert!(code.contains("const PBR_RT_MAX_BOUNCES: i32 = 3;"));
+        assert!(code.contains("const PBR_RT_PREVIEW_MAX_BOUNCES: i32 = 1;"));
+        assert!(code.contains("const PBR_RT_MAX_PATH_SEGMENTS: i32 = 10;"));
+        assert!(code.contains("const PBR_RT_PREVIEW_MAX_PATH_SEGMENTS: i32 = 6;"));
+        assert!(code.contains("const PBR_RT_MAX_MEDIUM_STACK: u32 = 8u;"));
+        assert!(code.contains("const PBR_RT_PREVIEW_MAX_SHADOW_SAMPLES: i32 = 4;"));
+        assert!(code.contains("const PBR_RT_PREVIEW_MAX_AO_SAMPLES: i32 = 8;"));
+        assert!(code.contains("const PBR_RT_PREVIEW_MAX_REFLECTION_SAMPLES: i32 = 8;"));
+        assert!(code.contains("fn pbr_rt_trace_path("));
+        assert!(code.contains("fn pbr_rt_fresnel_dielectric("));
         assert!(code.contains("return pbr_rt_lighting_ex("));
         validate_wgsl(&code).unwrap();
         let plain = build_shader_source(

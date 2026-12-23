@@ -78,12 +78,19 @@ def run_scenes():
     while True:
         if run_config.show_in_window and (window is None or window.is_closing):
             # Keep the preview surface and GPU device across scene reloads.
-            window = Window(**manim_config.window)
+            # Start the window and GPU setup now, without waiting: the scene
+            # file is imported while it runs and the wait happens right before
+            # the first Scene is built.
+            window = Window(**manim_config.window, wait_ready=False)
             scene_config.update(window=window)
         active_scene = None
         try:
             # Blocking call since a scene may init an IPython shell()
-            scenes = phanimlib.extract_scene.main(scene_config, run_config)
+            scenes = phanimlib.extract_scene.main(
+                scene_config,
+                run_config,
+                before_scenes=window.wait_ready if window is not None else None,
+            )
             # Keep is_reload set while loading so ModuleLoader refreshes user imports, then
             # clear it before the newly loaded scene starts watching for another save.
             run_config.is_reload = False
@@ -109,6 +116,13 @@ def run_scenes():
             if active_scene is not None:
                 try:
                     active_scene.timeline.close_audio()
+                except Exception:
+                    pass
+            if window is not None:
+                # The import may have failed before the asynchronous window
+                # setup was joined; show the error window once it is ready.
+                try:
+                    window.wait_ready()
                 except Exception:
                     pass
             if not wait_for_source_change(window, run_config.file_name):

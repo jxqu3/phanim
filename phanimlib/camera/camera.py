@@ -279,9 +279,6 @@ class Camera(object):
     def _engine_drop_images(self) -> None:
         self._rust_renderer.drop_images()
 
-    def _engine_new_generation(self) -> None:
-        self._rust_renderer.new_generation()
-
     def get_target_shape(self) -> tuple[int, int]:
         if self.draw_at_window_size and self.window is not None:
             width, height = self.window.get_size()

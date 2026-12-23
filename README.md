@@ -20,7 +20,7 @@ Some features over Manim:
 
 ### Visual
 - PBR based rendering (with shadows!) and gltf importing, you can isolate the PBR rendering using a PBRGroup, keeping the usual ManimGL lighting for the rest of the scene.
-- Opt-in screen-space global illumination (`SSGI`) and ambient occlusion (`SSAO`) for PBR scenes: `self.add_post_processing_effect(SSGI())`.
+- Opt-in screen-space global illumination (`SSGI`) and ambient occlusion (`SSAO`) for PBR scenes: `self.add_post_processing_effect(SSGI())` for non-raytraced scenes
 ![PBR rendering](https://raw.githubusercontent.com/jxqu3/phanim/master/logo/pbr.png)
 - Skyboxes (for cool visuals like a space skybox) `self.add(Skybox("skybox.png"))`
 - Procedural Skybox object for custom shaders `self.add(SpaceSkybox() # example procedural space skybox`
@@ -28,6 +28,12 @@ Some features over Manim:
 - Post processing effects
 - Bloom (looks nice) `self.add_bloom(intensity=3.0, threshold=0.52, radius=5.0)`
 - Styles and themes for objects 
+
+- Ray Traced AO, Reflections, and Transmission
+![PBR rendering](https://raw.githubusercontent.com/jxqu3/phanim/master/logo/rt.png)
+
+- Spectral light dispersion, difraction, grating and thin film interference
+![PBR rendering](https://raw.githubusercontent.com/jxqu3/phanim/master/logo/spectral.png)
 
 ### Physics
 - Realtime Field Lines

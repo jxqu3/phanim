@@ -924,9 +924,8 @@ When new behaviour that is important to keep in mind for future changes is intro
   `PbrRtTraceResult` while alpha-1 surfaces (including glass) stay hit points.
   Renderer TLAS eligibility no longer rejects non-opaque surfaces, so
   alpha-transparent surfaces are included for shadow/AO attenuation and
-  reflections/refraction pass through them by transmittance. Thickness-based
-  Beer-Lambert absorption and BLEND draw-order sorting remain deferred to
-  8C.4/9.
+  reflections/refraction pass through them by transmittance. BLEND draw-order
+  sorting remains deferred to 9.
 - RT denoise (phase 7): `Renderer::render_frame` inserts an internal
   `EffectDesc::RtDenoise` at the front of the effect list whenever any active
   material has `ray_tracing`. An explicit `RtDenoise` from Python configures it
@@ -991,14 +990,31 @@ When new behaviour that is important to keep in mind for future changes is intro
   Rgba16Float limit (60000) and maps NaN to black, `display.wgsl` sanitizes
   NaN/Inf before ACES, and `rt_denoise.wgsl` clamps to 60000 instead of 1 so it
   does not crush HDR highlights.
-- Glass pass-through (`pbr_rt_trace_scene`, `pass_through_glass`) refracts at
-  each transmissive interface instead of stepping straight through: it tracks
-  whether the ray is inside a medium, uses the hit material's IOR as eta,
-  reflects on total internal reflection, and keeps the two-interface budget.
-  A grazing hit - glass resting on another surface - is then TIR and stays in
-  the glass, instead of skimming the surface it touches, where hit selection
-  flips per pixel. Residual speckle at a glass/floor contact is aliasing of the
-  folded image at one sample per band and is what the RT denoiser is for.
+- Refractive paths (phase 8C.4): `pbr_rt_trace_path` replaces the two-pass
+  `pbr_rt_trace_scene`. It carries throughput, the remaining `t` range, a
+  medium stack of IOR and absorption (`PBR_RT_MAX_MEDIUM_STACK` = 8), an
+  interface count and a reflection-bounce count. Caps are 8 interfaces, 3
+  bounces and 10 segments for recorded frames, and 4 / 1 / 6 when
+  `frame.light_radii.w` marks a live preview. A closed instance enters its
+  medium on a front face and leaves it on a back face. `TriangleMesh.closed`
+  (grid topology for surfaces, welded-edge counting for triangle lists)
+  reaches the shader as `RtInstanceMaterial.flags.y`; `PbrRtHit.front_face`
+  keeps the winding side that `pbr_rt_trace` otherwise discards when it flips
+  the shading normal toward the ray. Open surfaces are thin interfaces:
+  transmission keeps the direction and changes no medium. `eta` comes from
+  the current medium and the hit IOR; dielectric Fresnel weights the
+  transmitted branch and the reflected term is added analytically from
+  `pbr_environment` (no binary Monte Carlo reflect/refract choice). Total
+  internal reflection still reflects and is bounded by the bounce budget. The
+  primary interface keeps its deterministic reflection/transmission split in
+  `pbr_rt_lighting_ex`. Absorption is Beer-Lambert per segment inside the
+  current medium, and the base color tints on entry (and on thin
+  transmission). Spectral dispersion, gratings and thin films stay
+  primary-only; shadow and AO rays keep the 8C.3 transmittance helper. Live
+  preview also caps shadow/AO/reflection sample counts at 4/8/8, which is what
+  keeps a 1080p interactive frame near its 8C.3 cost. Residual speckle at a glass/floor contact is aliasing
+  of the folded image at one sample per band and is what the RT denoiser is
+  for.
 - Spectral RT (phase 8B): `pbr_transmission.w` is the Abbe number (0
   disables), `pbr_rt_samples.z` the band count (1..16, default 8 when Abbe is
   set) and `.w` the absorption. `pbr_rt.wgsl` derives each band's Cauchy IOR
@@ -1046,3 +1062,10 @@ When new behaviour that is important to keep in mind for future changes is intro
   shades as an ordinary surface. `pbr_rt_trace_outgoing` is the shared
   trace-and-attenuate helper for refracted and diffracted rays. These are
   approximations, not wave optics.
+- The preview window owns the GPU renderer across scenes. `RustEngineRenderer`
+  keeps one native `RustRenderer` on `Window._native_renderer` and reuses it for
+  the next scene or reload, calling `new_generation()` once on reuse so shader
+  modules and compiled pipelines carry over; `Window.destroy()` drops it. Do
+  not create a second renderer for the same window or call `new_generation()`
+  twice before a frame: `ShaderCaches::new_generation` keeps the previous
+  generation when the current one is empty.

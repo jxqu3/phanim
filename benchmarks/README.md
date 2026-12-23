@@ -19,6 +19,7 @@ uv run python benchmarks/bench_implicit_surface.py
 uv run python benchmarks/bench_timeline.py
 uv run python benchmarks/bench_renderer.py
 uv run python benchmarks/bench_ssgi.py
+uv run python benchmarks/bench_ray_tracing.py
 uv run python benchmarks/bench_import.py
 ```
 
@@ -33,6 +34,10 @@ uv run python benchmarks/bench_import.py
 - `bench_ssgi.py`: synchronized frame time (including readback) for SSGI at
   half and full resolution and for SSAO at half resolution on a PBR floor and
   sphere, recorded as skipped when no GPU adapter is available.
+- `bench_ray_tracing.py`: recorded and live-preview frame time for a
+  ray-traced PBR scene with a mirror, glass sphere, glass prism and stacked
+  glass panes, so multi-interface refraction and the preview path caps are
+  measured together.
 - `bench_import.py`: Typst, LaTeX and SVG import, cold and cached,
   including glyph-heavy Typst and LaTeX inputs. Cold runs clear the import
   caches. Missing external tools are recorded as skipped.

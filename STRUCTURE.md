@@ -331,7 +331,7 @@ examples; `docs/source/_static/icon.png` is a documentation image.
 | Goal | Start in | Also check |
 | --- | --- | --- |
 | Add a scene or example | `example_scenes/` (pick the category file) or your own scene file | `USAGE.md` for the CLI command |
-| Change RT shadow/AO transparency | `phanimlib/shaders/inserts/pbr_rt.wgsl`, `crates/phanim-render/src/renderer.rs` TLAS eligibility | `tests/test_renderer_rust.py` (`RayTracingShadingTests`) |
+| Change RT shadow/AO transparency or refractive paths | `phanimlib/shaders/inserts/pbr_rt.wgsl`, `crates/phanim-render/src/acceleration.rs` (mesh closedness and instance records), `crates/phanim-render/src/renderer.rs` TLAS eligibility | `tests/test_renderer_rust.py` (`RayTracingShadingTests`) |
 | Add a shape/mobject | The relevant file under `phanimlib/mobject/` | Export from `phanimlib/__init__.py` if users should import it directly |
 | Add an animation | `phanimlib/animation/` | `scene/scene.py` animation lifecycle and timeline state capture |
 | Change camera behavior | `phanimlib/camera/` | `scene/scene.py`, `renderer/`, preview controls in `window.py` |

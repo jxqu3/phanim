@@ -185,9 +185,18 @@ def get_module(run_config: Dict) -> Module:
     return module
 
 
-def main(scene_config: Dict, run_config: Dict):
+def main(scene_config: Dict, run_config: Dict, before_scenes=None):
+    """Import the scene file and build the scenes to run.
+
+    `before_scenes` runs after the scene file is imported and its scene classes
+    are found, but before any Scene is constructed. The preview uses it to
+    finish the window and GPU setup that was started asynchronously, so the
+    scene import overlaps that setup.
+    """
     module = get_module(run_config)
     all_scene_classes = get_scene_classes(module)
+    if before_scenes is not None:
+        before_scenes()
     scenes = get_scenes_to_render(all_scene_classes, scene_config, run_config)
     if len(scenes) == 0:
         print("No scenes found to run")

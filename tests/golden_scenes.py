@@ -71,6 +71,15 @@ GOLDEN_SCENES = (
         },
     },
     {
+        "name": "GlassPathGolden",
+        "requires": ("ray_tracing",),
+        "tolerances": {
+            "mean_tolerance": 10 / 255.0,
+            "max_tolerance": 64 / 255.0,
+            "bad_fraction": 0.06,
+        },
+    },
+    {
         "name": "TimelineSeekGolden",
         "requires": (),
         "kind": "seek",
@@ -314,6 +323,69 @@ class RayTracingGolden(ThreeDScene):
         group.set_pbr(rt_ao=True)
         self.add(group)
         self.frame.reorient(20, 65)
+
+
+class GlassPathGolden(ThreeDScene):
+    """Refraction through stacked panes, a glass sphere and a mirror."""
+
+    def construct(self):
+        self.camera.set_lighting(
+            ambient_intensity=0.16,
+            key=Light([-4, -3, 8], color=WHITE, intensity=1.35, radius=0.3),
+            fill=Light([4, -2, 5], color=BLUE_A, intensity=0.4, radius=0.3),
+            rim=Light([0, 4, 6], color=RED_A, intensity=0.45, radius=0.3),
+        )
+        floor = Square3D(side_length=10, resolution=(5, 5), color="#8c8c8c")
+        wall = Square3D(side_length=1, resolution=(5, 5), color="#5577bb")
+        wall.set_width(10, stretch=True)
+        wall.set_height(8, stretch=True)
+        wall.rotate(np.pi / 2, axis=RIGHT)
+        wall.move_to([0, 4, 2])
+        target = Sphere(radius=1.0, resolution=(28, 18), color="#e23c3c")
+        target.move_to([0, 0, 1.1])
+        target.set_pbr(metallic=0.0, roughness=0.8)
+
+        def glass(ior=1.5):
+            return PBRMaterial(
+                metallic=0.0,
+                roughness=0.04,
+                transmission=1.0,
+                ior=ior,
+                base_color="#f4fbff",
+            )
+
+        panes = []
+        for index in range(2):
+            pane = Square3D(side_length=4.0, resolution=(2, 2), color="#f4fbff")
+            pane.move_to([0, 0, 3.0 + index * 0.45])
+            pane.set_pbr_material(glass())
+            panes.append(pane)
+        bubble = Sphere(radius=0.7, resolution=(28, 18), color="#f4fbff")
+        bubble.move_to([1.6, 0.2, 1.0])
+        bubble.set_pbr_material(glass(1.7))
+        mirror = Sphere(radius=0.8, resolution=(28, 18), color="#fff7e8")
+        mirror.move_to([-1.7, 0.2, 1.0])
+        mirror.set_pbr_material(
+            PBRMaterial(metallic=1.0, roughness=0.02, base_color="#fff7e8")
+        )
+        group = PBRGroup(
+            floor,
+            wall,
+            target,
+            *panes,
+            bubble,
+            mirror,
+            default_material=PBRMaterial(metallic=0.0, roughness=0.7),
+            ray_tracing="on",
+        )
+        group.set_pbr(
+            rt_shadows=True,
+            rt_ao=False,
+            rt_reflections=True,
+            sample_seed=0.0,
+            rt_reflection_samples=1,
+        )
+        self.add(group)
 
 
 class TimelineSeekGolden(Scene):

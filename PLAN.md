@@ -1,6 +1,6 @@
 # Plan: PBR materials, optional ray tracing, glTF import and spectral optics
 
-Status: **approved. Phases 0-7 complete; 8A-8C complete (2026-12-22); 8C.1-8C.3 complete (2026-12-23). Phase 8C.4 proposed, waiting for confirmation.**
+Status: **approved. Phases 0-7 complete; 8A-8C complete (2026-12-22); 8C.1-8C.4 complete (2026-12-23).**
 The previous contents of `PLAN.md` were removed on request; this document
 replaces them.
 
@@ -1296,6 +1296,27 @@ suite pass.
    and a shadow through the same stack. Record a benchmark before and after; the
    preview caps must keep interactive frame cost bounded. Gate with the full
    suite, golden renders, clippy and fmt.
+
+**Status (2026-12-23): 8C.4 complete.** `pbr_rt_trace_path` replaces the
+two-pass `pbr_rt_trace_scene`: an iterative path with throughput, remaining
+`t`, a medium stack (IOR and absorption), an interface count and a reflection
+bounce count. Paths cross at most 8 interfaces (4 in preview), take at most 3
+reflection bounces (1 in preview) and stop after 10 segments (6 in preview).
+Closed meshes enter on front faces and leave on back faces (`TriangleMesh.closed`
+in Rust reaches the shader as `RtInstanceMaterial.flags.y`; `PbrRtHit.front_face`
+keeps the winding side); open surfaces are thin interfaces. Each interface uses
+dielectric Fresnel to weight the transmitted branch and adds the reflected term
+from the studio environment; total internal reflection still reflects under
+the bounce budget. The primary interface keeps its deterministic split.
+Absorption is per segment in the current medium. Spectral dispersion, gratings
+and thin films remain primary-surface terms, and shadow/AO rays keep the 8C.3
+transmittance helper. Live preview also caps shadow/AO/reflection sample counts
+at 4/8/8, which is the largest interactive win. GPU tests cover stacked panes,
+nested glass, a mirror reflecting glass, the prism path and the preview caps;
+`GlassPathGolden` records the new path. The RT benchmark went from 1.115 ms
+recorded / 1.310 ms preview to about 1.40 ms / 1.30 ms (median of several
+isolated runs) on the development machine, so interactive cost stays bounded
+while the glass speckle is gone.
 
 **Docs for the 8C.1-8C.4 gate:** update `USAGE.md` for RT hit behaviour and any
 new limits, `AGENTS.md` for the new buffers, bindings and path caps,

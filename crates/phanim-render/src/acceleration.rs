@@ -133,6 +133,8 @@ pub struct RtInstanceRange {
 pub struct RtMesh {
     pub vertices: Vec<RtVertex>,
     pub indices: Vec<u32>,
+    /// Whether the source mesh was watertight, see `TriangleMesh::closed`.
+    pub closed: bool,
 }
 
 impl RtMesh {
@@ -168,7 +170,11 @@ impl RtMesh {
         } else {
             mesh.indices.clone()
         };
-        Self { vertices, indices }
+        Self {
+            vertices,
+            indices,
+            closed: mesh.closed,
+        }
     }
 }
 
@@ -204,6 +210,11 @@ impl RtScene {
                 vertex_offset,
                 vertex_count: mesh.vertices.len() as u32,
             });
+            // flags.y tells the shader whether this instance bounds a volume:
+            // a closed surface drives medium entry and exit by face side, an
+            // open one is a thin interface.
+            let mut material = material;
+            material.flags[1] = if mesh.closed { 1.0 } else { 0.0 };
             scene.instances.push(material);
             scene.vertices.extend_from_slice(&mesh.vertices);
             scene
@@ -320,6 +331,9 @@ pub struct TriangleMesh {
     pub uvs: Vec<[f32; 2]>,
     /// One tangent per vertex (xyz, bitangent sign in w), in the same order.
     pub tangents: Vec<[f32; 4]>,
+    /// Whether every edge is shared by exactly two triangles, so the mesh
+    /// bounds a volume and its faces can drive ray entry and exit.
+    pub closed: bool,
 }
 
 impl TriangleMesh {
@@ -614,6 +628,96 @@ fn grid_normals(
     normals
 }
 
+/// Position key for welding the duplicate vertices a grid or a triangle soup
+/// has at seams and shared corners. The quantization is fine enough that
+/// trigonometric seam points coincide and coarse enough not to merge distinct
+/// surface points.
+fn welded_position(vertices: &[[f32; 3]], index: u32) -> Option<[i64; 3]> {
+    let point = *vertices.get(index as usize)?;
+    if !point.iter().all(|value| value.is_finite()) {
+        return None;
+    }
+    let scale = 10000.0;
+    Some([
+        (point[0] * scale).round() as i64,
+        (point[1] * scale).round() as i64,
+        (point[2] * scale).round() as i64,
+    ])
+}
+
+/// Whether the mesh bounds a volume: every undirected edge is shared by
+/// exactly two triangles after welding coincident positions. Open meshes (a
+/// single quad pane, an uncapped cylinder) have boundary edges and report
+/// false. Degenerate triangles at a pole are skipped.
+fn mesh_is_closed(vertices: &[[f32; 3]], indices: &[u32]) -> bool {
+    if vertices.len() < 3 {
+        return false;
+    }
+    let generated: Vec<u32> = if indices.is_empty() {
+        (0..vertices.len() as u32).collect()
+    } else {
+        indices.to_vec()
+    };
+    let mut edges: std::collections::HashMap<[i64; 6], u32> = std::collections::HashMap::new();
+    for triangle in generated.chunks_exact(3) {
+        let Some(a) = welded_position(vertices, triangle[0]) else {
+            continue;
+        };
+        let Some(b) = welded_position(vertices, triangle[1]) else {
+            continue;
+        };
+        let Some(c) = welded_position(vertices, triangle[2]) else {
+            continue;
+        };
+        if a == b || b == c || c == a {
+            continue;
+        }
+        for (first, second) in [(a, b), (b, c), (c, a)] {
+            let key = if first <= second {
+                [
+                    first[0], first[1], first[2], second[0], second[1], second[2],
+                ]
+            } else {
+                [
+                    second[0], second[1], second[2], first[0], first[1], first[2],
+                ]
+            };
+            *edges.entry(key).or_insert(0) += 1;
+        }
+    }
+    !edges.is_empty() && edges.values().all(|&count| count == 2)
+}
+
+/// Whether a grid surface bounds a volume. A closed axis wraps, and the other
+/// axis has to collapse to a point at both of its ends (the poles of a
+/// sphere). A cylinder, whose open ends are circles, stays open, and so does a
+/// single grid patch.
+fn grid_is_closed(vertices: &[[f32; 3]], nu: usize, nv: usize, closed_axes: (bool, bool)) -> bool {
+    if closed_axes.0 && closed_axes.1 {
+        return true;
+    }
+    let same = |first: usize, second: usize| -> bool {
+        match (
+            welded_position(vertices, first as u32),
+            welded_position(vertices, second as u32),
+        ) {
+            (Some(a), Some(b)) => a == b,
+            _ => false,
+        }
+    };
+    let row_collapsed =
+        |row: usize| -> bool { (1..nv).all(|column| same(row * nv, row * nv + column)) };
+    let column_collapsed =
+        |column: usize| -> bool { (1..nu).all(|row| same(column, row * nv + column)) };
+    if closed_axes.0 {
+        return column_collapsed(0) && column_collapsed(nv - 1);
+    }
+    if closed_axes.1 {
+        return row_collapsed(0) && row_collapsed(nu - 1);
+    }
+    false
+}
+
 /// Expand the surface records into triangles with shading normals.
 ///
 /// A grid surface (resolution x and y above one) uses the same square table as
@@ -670,6 +774,7 @@ pub fn expand_mesh_with_normals(
         }
         mesh.normals = grid_normals(&mesh.vertices, nu, nv, closed_axes);
         mesh.tangents = compute_tangents(&mesh.vertices, &mesh.indices, &mesh.normals, &mesh.uvs);
+        mesh.closed = grid_is_closed(&mesh.vertices, nu, nv, closed_axes);
         return mesh;
     }
     // Triangle list: three records per triangle, a remainder is ignored.
@@ -705,6 +810,7 @@ pub fn expand_mesh_with_normals(
         }
     }
     mesh.tangents = compute_tangents(&mesh.vertices, &mesh.indices, &mesh.normals, &mesh.uvs);
+    mesh.closed = mesh_is_closed(&mesh.vertices, &mesh.indices);
     mesh
 }
 
@@ -1471,6 +1577,56 @@ mod tests {
     }
 
     #[test]
+    fn welded_edges_classify_closed_and_open_meshes() {
+        let tetrahedron = [
+            [0.0f32, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+        ];
+        let tetrahedron_indices = [0u32, 2, 1, 0, 1, 3, 1, 2, 3, 2, 0, 3];
+        assert!(mesh_is_closed(&tetrahedron, &tetrahedron_indices));
+        // The same surface with one face removed has boundary edges.
+        assert!(!mesh_is_closed(&tetrahedron, &tetrahedron_indices[..9]));
+        // A single quad is an open pane, not a volume.
+        let quad = tetrahedron;
+        assert!(!mesh_is_closed(&quad, &[0u32, 1, 2, 0, 2, 3]));
+        // Coincident positions weld, so a seam split into duplicate vertices
+        // still counts as one closed surface.
+        let mut split = tetrahedron.to_vec();
+        split.extend_from_slice(&tetrahedron);
+        let mut split_indices = Vec::new();
+        for (face, triangle) in tetrahedron_indices.chunks_exact(3).enumerate() {
+            for &index in triangle {
+                let offset = if face == 0 { 4 } else { 0 };
+                split_indices.push(index + offset);
+            }
+        }
+        assert!(mesh_is_closed(&split, &split_indices));
+    }
+
+    #[test]
+    fn grid_closedness_follows_wrap_and_collapsed_ends() {
+        let nu = 8;
+        let nv = 6;
+        let mut vertices = Vec::new();
+        for row in 0..nu {
+            let theta = std::f32::consts::TAU * row as f32 / nu as f32;
+            for column in 0..nv {
+                let phi = std::f32::consts::PI * column as f32 / (nv - 1) as f32;
+                vertices.push([phi.sin() * theta.cos(), phi.sin() * theta.sin(), phi.cos()]);
+            }
+        }
+        // The wrap axis is closed and the other axis collapses at both ends,
+        // which is a sphere.
+        assert!(grid_is_closed(&vertices, nu, nv, (true, false)));
+        // Without the wrap it is only a patch, and without collapsed ends it
+        // is an open cylinder.
+        assert!(!grid_is_closed(&vertices, nu, nv, (false, false)));
+        assert!(!grid_is_closed(&vertices, nu, nv, (false, true)));
+    }
+
+    #[test]
     fn triangle_list_is_copied_record_by_record() {
         let mut data = Vec::new();
         for index in 0..7u32 {
@@ -1606,8 +1762,10 @@ mod tests {
                 tangent: [0.0, 1.0, 0.0, -1.0],
             }],
             indices: vec![0, 0, 0],
+            closed: true,
         };
         let scene = RtScene::build([(&rt_mesh_one, material_one), (&rt_mesh_two, material_two)]);
+        assert_eq!(scene.instances[1].flags[1], 1.0);
         assert_eq!(scene.ranges.len(), 2);
         assert_eq!(scene.ranges[0].index_offset, 0);
         assert_eq!(scene.ranges[1].vertex_offset, 6);
@@ -1618,7 +1776,9 @@ mod tests {
         assert_eq!(hit.color, [0.4, 0.5, 0.6, 0.7]);
         assert_eq!(hit.uv, [0.25, 0.75]);
         assert_eq!(hit.tangent, [0.0, 1.0, 0.0, -1.0]);
-        assert_eq!(hit.material, material_two);
+        let mut expected_two = material_two;
+        expected_two.flags[1] = 1.0;
+        assert_eq!(hit.material, expected_two);
         let first = scene.sample_hit(0, 0, [0.5, 0.5]).unwrap();
         assert_eq!(first.point, [0.5, 0.5, 0.0]);
         assert_eq!(first.color, [0.8, 0.2, 0.1, 1.0]);

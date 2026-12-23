@@ -96,7 +96,7 @@ impl RustWindow {
     #[new]
     #[pyo3(signature = (
         shader_source, title="Phanim", position_string="OO", monitor_index=0,
-        full_screen=false, size=None, position=None
+        full_screen=false, size=None, position=None, wait=true
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -107,6 +107,7 @@ impl RustWindow {
         full_screen: bool,
         size: Option<(u32, u32)>,
         position: Option<(i32, i32)>,
+        wait: bool,
     ) -> PyResult<Self> {
         let options = WindowOptions {
             title: title.to_string(),
@@ -117,8 +118,23 @@ impl RustWindow {
             position,
             shader_source,
         };
-        let host = catch_string(|| WindowHost::new(options))?;
+        let host = catch_string(|| {
+            if wait {
+                WindowHost::new(options)
+            } else {
+                WindowHost::start(options)
+            }
+        })?;
         Ok(Self { host: Some(host) })
+    }
+
+    /// Finish the window/GPU setup started with `wait=false`.
+    fn wait_ready(&mut self) -> PyResult<()> {
+        let host = self
+            .host
+            .as_mut()
+            .ok_or_else(|| PyValueError::new_err("window has been destroyed"))?;
+        catch_string(|| host.wait_ready())
     }
 
     fn show(&self) -> PyResult<()> {

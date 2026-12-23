@@ -524,8 +524,15 @@ impl ShaderCaches {
     }
 
     pub fn new_generation(&mut self) {
-        self.previous_modules = std::mem::take(&mut self.modules);
-        self.previous_pipelines = std::mem::take(&mut self.pipelines);
+        // A second reload can arrive before any material was rebuilt (the
+        // timeline replay draws nothing). Keep the previous generation when
+        // the current one is empty, so it is still there to be reused.
+        if !self.modules.is_empty() {
+            self.previous_modules = std::mem::take(&mut self.modules);
+        }
+        if !self.pipelines.is_empty() {
+            self.previous_pipelines = std::mem::take(&mut self.pipelines);
+        }
     }
 
     pub fn module(&mut self, device: &Device, source: &str) -> Result<ShaderModule, String> {

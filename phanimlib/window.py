@@ -112,6 +112,7 @@ class Window(object):
         full_screen: bool = False,
         size: Optional[tuple[int, int]] = None,
         position: Optional[tuple[int, int]] = None,
+        wait_ready: bool = True,
     ):
         try:
             from phanimlib import _phanim
@@ -126,6 +127,9 @@ class Window(object):
         self.pointer_position = np.zeros(2)
         self.undrawn_event = True
         self._backend = "rust"
+        # The GPU renderer shared by the scenes this window runs, see
+        # RustEngineRenderer. It is tied to this window's device.
+        self._native_renderer = None
         self._rust = _phanim.RustWindow(
             read_shader_file(PRESENT_SHADER),
             str(scene) if scene is not None else "Phanim",
@@ -137,9 +141,26 @@ class Window(object):
         )
         self.canvas = _RustCanvasShim(self)
         self.format = None
-        self._rust.show()
+        self._ready = False
+        if wait_ready:
+            self.wait_ready()
         if scene:
             self.init_for_scene(scene)
+
+    def wait_ready(self) -> None:
+        """Block until the window and its GPU presenter exist, then show it.
+
+        A window built with ``wait_ready=False`` finishes its GPU setup on the
+        window thread while the caller does other work (such as importing the
+        scene file); calling this joins that work and makes the window visible.
+        """
+        if self._ready:
+            return
+        if self._rust is None:
+            return
+        self._rust.wait_ready()
+        self._rust.show()
+        self._ready = True
 
     @property
     def glfw_window(self):
@@ -266,6 +287,7 @@ class Window(object):
     def destroy(self) -> None:
         native = self._rust
         self._rust = None
+        self._native_renderer = None
         if native is not None:
             native.destroy()
 

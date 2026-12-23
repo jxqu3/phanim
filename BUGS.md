@@ -134,16 +134,16 @@ the far side; AGENTS.md documents it.)
 
 ### 7.5 Rendering pipeline limitations (pre-Phase 8 revision)
 
+- RT refraction paths are bounded approximations: open surfaces (a single
+  `Square3D` pane) are one thin interface with no thickness, spectral
+  dispersion, gratings and thin films are evaluated on the primary surface
+  only, and a path stops at 8 interfaces / 3 reflection bounces (4 / 1 in live
+  preview). BLEND draw-order sorting is still not applied to glTF surfaces.
 - ShaderStyle vertex-stage code (surface and textured-surface fill) displaces
   vertices only in the main shader module. The shadow pass, CPU-built RT
   geometry and `SurfaceOrder` sorting read the raw record positions, so a
   displaced surface casts an undisplaced shadow and takes part in ray tracing
   and depth sorting with its undisplaced shape.
-- RT hit shading is still partly simplified: secondary hits evaluate per-vertex
-  color, opacity, emission, film coating, the five glTF texture slots and
-  normal maps with stored tangents, and shadows/AO pass through glass with a
-  tinted transmittance (8C.3), but refraction steps through at most two
-  transmissive hits before treating the next as opaque (8C.4).
 - RT denoise is spatial only: a deterministic multi-pass edge-aware bilateral
   filter over PBR pixels (default one pass, radius 2, color-sigma 0.15),
   with no temporal history. Very low RT sample counts can still look noisy,

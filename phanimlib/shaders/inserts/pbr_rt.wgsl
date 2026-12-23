@@ -78,6 +78,23 @@ const PBR_RT_PREVIEW_MAX_ORDERS: i32 = 2;
 // lower cap so a pixel's worst-case cost stays bounded.
 const PBR_RT_MAX_ATTENUATION_HITS: i32 = 8;
 const PBR_RT_PREVIEW_MAX_ATTENUATION_HITS: i32 = 4;
+// Refractive path limits. Interfaces counts medium crossings and thin-pane
+// interactions, bounces counts reflection branches taken after the primary
+// surface, and segments is the hard per-pixel loop bound. Preview frames use
+// the lower caps so interactive cost stays bounded.
+const PBR_RT_MAX_INTERFACES: i32 = 8;
+const PBR_RT_PREVIEW_MAX_INTERFACES: i32 = 4;
+const PBR_RT_MAX_BOUNCES: i32 = 3;
+const PBR_RT_PREVIEW_MAX_BOUNCES: i32 = 1;
+const PBR_RT_MAX_PATH_SEGMENTS: i32 = 10;
+const PBR_RT_PREVIEW_MAX_PATH_SEGMENTS: i32 = 6;
+const PBR_RT_MAX_MEDIUM_STACK: u32 = 8u;
+// Live preview also caps the per-pixel ray fan-out of shadows, AO and
+// reflections, which dominates a 1080p frame. Recorded frames keep the
+// configured sample counts.
+const PBR_RT_PREVIEW_MAX_SHADOW_SAMPLES: i32 = 4;
+const PBR_RT_PREVIEW_MAX_AO_SAMPLES: i32 = 8;
+const PBR_RT_PREVIEW_MAX_REFLECTION_SAMPLES: i32 = 8;
 // Rec. 709 luminance weights, used to read a band's scalar spectral power
 // from its RGB radiance.
 const PBR_RT_LUMINANCE: vec3f = vec3f(0.2126, 0.7152, 0.0722);
@@ -88,11 +105,15 @@ struct PbrRtHit {
     hit: f32,
     instance: u32,
     point: vec3f,
+    // Flipped to face the incoming ray.
     normal: vec3f,
     distance: f32,
     color: vec4f,
     uv: vec2f,
     tangent: vec4f,
+    // 1.0 when the ray met the outward face of the triangle winding. A closed
+    // mesh's front face is an entry and its back face an exit.
+    front_face: f32,
 }
 
 struct PbrRtTraceResult {
@@ -125,7 +146,7 @@ barycentrics interpolate both position and the stored shading normal. */
 fn pbr_rt_trace(origin: vec3f, direction: vec3f, t_min: f32, t_max: f32) -> PbrRtHit {
     var result = PbrRtHit(
         0.0, 0u, vec3f(0.0), vec3f(0.0, 0.0, 1.0), 0.0,
-        vec4f(1.0), vec2f(0.0), vec4f(1.0, 0.0, 0.0, 1.0),
+        vec4f(1.0), vec2f(0.0), vec4f(1.0, 0.0, 0.0, 1.0), 0.0,
     );
     let direction_length2 = dot(direction, direction);
     if (t_max <= t_min || direction_length2 < 1e-12) {
@@ -201,6 +222,7 @@ fn pbr_rt_trace(origin: vec3f, direction: vec3f, t_min: f32, t_max: f32) -> PbrR
     result.color = w0 * v0.color + bary.x * v1.color + bary.y * v2.color;
     result.uv = w0 * v0.uv.xy + bary.x * v1.uv.xy + bary.y * v2.uv.xy;
     result.tangent = w0 * v0.tangent + bary.x * v1.tangent + bary.y * v2.tangent;
+    result.front_face = select(0.0, 1.0, intersection.front_face);
     return result;
 }
 
@@ -208,6 +230,30 @@ fn pbr_rt_max_attenuation_hits() -> i32 {
     return select(
         PBR_RT_MAX_ATTENUATION_HITS,
         PBR_RT_PREVIEW_MAX_ATTENUATION_HITS,
+        frame.light_radii.w > 0.5,
+    );
+}
+
+fn pbr_rt_max_interfaces() -> i32 {
+    return select(
+        PBR_RT_MAX_INTERFACES,
+        PBR_RT_PREVIEW_MAX_INTERFACES,
+        frame.light_radii.w > 0.5,
+    );
+}
+
+fn pbr_rt_max_bounces() -> i32 {
+    return select(
+        PBR_RT_MAX_BOUNCES,
+        PBR_RT_PREVIEW_MAX_BOUNCES,
+        frame.light_radii.w > 0.5,
+    );
+}
+
+fn pbr_rt_max_path_segments() -> i32 {
+    return select(
+        PBR_RT_MAX_PATH_SEGMENTS,
+        PBR_RT_PREVIEW_MAX_PATH_SEGMENTS,
         frame.light_radii.w > 0.5,
     );
 }
@@ -263,7 +309,7 @@ fn pbr_rt_trace_alpha(
 ) -> PbrRtTraceResult {
     var empty = PbrRtHit(
         0.0, 0u, vec3f(0.0), vec3f(0.0, 0.0, 1.0), 0.0,
-        vec4f(1.0), vec2f(0.0), vec4f(1.0, 0.0, 0.0, 1.0),
+        vec4f(1.0), vec2f(0.0), vec4f(1.0, 0.0, 0.0, 1.0), 0.0,
     );
     var transmittance = vec3f(1.0);
     if (t_max <= t_min) {
@@ -305,59 +351,159 @@ fn pbr_rt_trace_alpha(
     return PbrRtTraceResult(empty, transmittance);
 }
 
-/* Trace one secondary ray. Alpha-transparent surfaces are passed through by
-their transmittance. Glass is approximated as a thin single interface: a
-refracted ray ignores up to two transmissive surfaces it meets, so it can
-enter a glass sphere and continue to the scene behind it. Nested media and
-multiple internal bounces are not simulated. */
-fn pbr_rt_trace_scene(
-    origin: vec3f,
+/* Bounded iterative path from one ray. It carries throughput, a stack of
+entered media (IOR and absorption), an interface count and a reflection-bounce
+count, and stops at an opaque hit, a miss, the interface/segment caps or an
+exhausted throughput.
+
+A closed instance (flags.y) bounds a volume: a front-face hit enters its
+medium and a back-face hit leaves it, so nested glass stacks and total
+internal reflection work. An open instance (a flat pane) is a thin interface:
+transmission keeps the ray direction and changes no medium. The branch is
+chosen stochastically from the dielectric Fresnel term with the existing hash,
+weighted so the expected value is the Fresnel mix. */
+fn pbr_rt_trace_path(
+    origin_in: vec3f,
     direction_in: vec3f,
-    t_max: f32,
-    pass_through_glass: bool,
-) -> PbrRtTraceResult {
-    var direction = direction_in;
-    var traced = pbr_rt_trace_alpha(origin, direction, PBR_RT_EPSILON, t_max);
-    if (!pass_through_glass) {
-        return traced;
+    roughness: f32,
+    medium_ior: f32,
+    medium_absorption: f32,
+    seed: f32,
+) -> vec3f {
+    var radiance = vec3f(0.0);
+    var throughput = vec3f(1.0);
+    var origin = origin_in;
+    var direction = pbr_safe_normal(direction_in, vec3f(0.0, 0.0, 1.0));
+    var remaining = PBR_RT_MAX_DISTANCE;
+    var stack_ior: array<f32, PBR_RT_MAX_MEDIUM_STACK>;
+    var stack_absorption: array<f32, PBR_RT_MAX_MEDIUM_STACK>;
+    var stack_depth: i32 = 0;
+    var current_ior = 1.0;
+    var current_absorption = 0.0;
+    if (medium_ior > 1.0 + PBR_RT_EPSILON) {
+        stack_ior[0] = medium_ior;
+        stack_absorption[0] = max(medium_absorption, 0.0);
+        stack_depth = 1;
+        current_ior = medium_ior;
+        current_absorption = max(medium_absorption, 0.0);
     }
-    var transmittance = traced.transmittance;
-    // The primary transmission ray was refracted into the glass, so it starts
-    // inside a medium.
-    var inside_glass = true;
-    for (var pass_index: i32 = 0; pass_index < 2; pass_index = pass_index + 1) {
-        if (traced.hit.hit < 0.5) {
-            return PbrRtTraceResult(traced.hit, transmittance);
-        }
-        let material = rt_instances[traced.hit.instance];
-        if (material.params.w <= PBR_RT_EPSILON) {
-            return PbrRtTraceResult(traced.hit, transmittance);
-        }
-        // Refract at the interface instead of stepping straight through. A
-        // grazing hit - glass resting on another surface, so the ray runs
-        // almost tangent to it - is then total internal reflection and stays
-        // inside the glass, instead of sending a nearly tangent ray skimming
-        // the surface it touches (where hit selection flips per pixel).
-        let interface_ior = clamp(material.optics.x, 1.0, 3.0);
-        let eta = select(1.0 / interface_ior, interface_ior, inside_glass);
-        let incident = direction;
-        let refracted = refract(incident, traced.hit.normal, eta);
-        if (dot(refracted, refracted) > 0.5) {
-            direction = normalize(refracted);
-            inside_glass = false;
-        } else {
-            direction = reflect(incident, traced.hit.normal);
-            inside_glass = true;
-        }
-        traced = pbr_rt_trace_alpha(
-            traced.hit.point + direction * PBR_RT_TRACE_OFFSET,
-            direction,
-            PBR_RT_EPSILON,
-            t_max,
+    let max_interfaces = pbr_rt_max_interfaces();
+    let max_bounces = pbr_rt_max_bounces();
+    let max_segments = pbr_rt_max_path_segments();
+    var interface_count = 0;
+    var bounce_count = 0;
+    for (var segment: i32 = 0; segment < max_segments; segment = segment + 1) {
+        let throughput_peak = max(
+            throughput.r, max(throughput.g, throughput.b),
         );
-        transmittance *= traced.transmittance;
+        if (throughput_peak <= 1e-4 || remaining <= PBR_RT_EPSILON) {
+            break;
+        }
+        let traced = pbr_rt_trace_alpha(
+            origin, direction, PBR_RT_EPSILON, remaining,
+        );
+        var travel = remaining;
+        if (traced.hit.hit > 0.5) {
+            travel = distance(origin, traced.hit.point);
+        }
+        // Beer-Lambert attenuation over this segment inside the current medium.
+        throughput *= exp(vec3f(-current_absorption * max(travel, 0.0)));
+        throughput *= traced.transmittance;
+        if (max(throughput.r, max(throughput.g, throughput.b)) <= 1e-4) {
+            break;
+        }
+        if (traced.hit.hit < 0.5) {
+            radiance += pbr_environment(direction, roughness) * throughput;
+            break;
+        }
+        let hit = traced.hit;
+        let material = rt_instances[hit.instance];
+        let base = pbr_rt_hit_base_color(hit, material);
+        let transmission = clamp(material.params.w, 0.0, 1.0);
+        if (pbr_rt_hit_clipped(material, base.a) || transmission <= PBR_RT_EPSILON) {
+            // Opaque (or cut-out) hit: shade it and end the path.
+            radiance += pbr_rt_shade_hit(hit, -direction) * throughput;
+            break;
+        }
+        if (interface_count >= max_interfaces) {
+            // Out of interface budget: shade the last surface instead of
+            // leaving the pixel black, so a capped preview still reads.
+            radiance += pbr_rt_shade_hit(hit, -direction) * throughput;
+            break;
+        }
+        interface_count += 1;
+        let normal = pbr_safe_normal(hit.normal, -direction);
+        let cos_i = clamp(dot(-direction, normal), 0.0, 1.0);
+        let surface_ior = clamp(material.optics.x, 1.0, 3.0);
+        let closed = material.flags.y > 0.5;
+        var entering = true;
+        var eta = current_ior / surface_ior;
+        if (closed && hit.front_face < 0.5 && stack_depth > 0) {
+            entering = false;
+            var below = 1.0;
+            if (stack_depth >= 2) {
+                below = max(stack_ior[stack_depth - 2], 1.0);
+            }
+            eta = current_ior / below;
+        }
+        let refracted = refract(direction, normal, eta);
+        var reflectance = pbr_rt_fresnel_dielectric(cos_i, eta);
+        let total_internal = dot(refracted, refracted) <= 0.5;
+        if (total_internal) {
+            reflectance = 1.0;
+        }
+        if (total_internal) {
+            // TIR must reflect. The bounce budget keeps a trapped ray from
+            // bouncing forever; past it the environment stands in.
+            if (bounce_count >= max_bounces) {
+                radiance += pbr_environment(
+                    reflect(direction, normal), roughness,
+                ) * throughput;
+                break;
+            }
+            direction = normalize(reflect(direction, normal));
+            bounce_count += 1;
+        } else {
+            // Follow one smooth transmitted branch. The Fresnel reflection is
+            // added analytically from the studio environment instead of
+            // tracing a second, stochastically chosen path: that removes the
+            // binary speckle of a one-sample reflect/refract choice and costs
+            // no extra ray.
+            radiance += throughput * reflectance
+                * pbr_environment(reflect(direction, normal), roughness);
+            throughput *= vec3f(1.0 - reflectance);
+            direction = normalize(refracted);
+            if (closed) {
+                if (entering) {
+                    if (stack_depth < i32(PBR_RT_MAX_MEDIUM_STACK)) {
+                        stack_ior[stack_depth] = surface_ior;
+                        stack_absorption[stack_depth] = max(
+                            material.optics.z, 0.0,
+                        );
+                        stack_depth += 1;
+                    }
+                    // The medium tints what it transmits, once on entry.
+                    throughput *= max(base.rgb, vec3f(0.0));
+                } else {
+                    stack_depth = max(stack_depth - 1, 0);
+                }
+            } else {
+                // A thin interface tints the light it transmits but does not
+                // change the ray direction or the current medium.
+                throughput *= max(base.rgb, vec3f(0.0));
+            }
+        }
+        if (stack_depth > 0) {
+            current_ior = stack_ior[stack_depth - 1];
+            current_absorption = stack_absorption[stack_depth - 1];
+        } else {
+            current_ior = 1.0;
+            current_absorption = 0.0;
+        }
+        origin = hit.point + direction * PBR_RT_TRACE_OFFSET;
+        remaining -= travel + PBR_RT_TRACE_OFFSET;
     }
-    return PbrRtTraceResult(traced.hit, transmittance);
+    return max(radiance, vec3f(0.0));
 }
 
 fn pbr_rt_reflection_direction(
@@ -388,6 +534,20 @@ fn pbr_rt_reflection_direction(
 fn pbr_rt_dielectric_f0(ior: f32) -> f32 {
     let ratio = (ior - 1.0) / (ior + 1.0);
     return ratio * ratio;
+}
+
+/* Unpolarized dielectric Fresnel reflectance for an interface where eta is
+the incident index over the transmitted one. Beyond the critical angle the
+square root would be imaginary, so the result is total internal reflection. */
+fn pbr_rt_fresnel_dielectric(cos_i: f32, eta: f32) -> f32 {
+    let sin2_t = eta * eta * max(1.0 - cos_i * cos_i, 0.0);
+    if (sin2_t >= 1.0) {
+        return 1.0;
+    }
+    let cos_t = sqrt(max(1.0 - sin2_t, 0.0));
+    let rs = (eta * cos_i - cos_t) / max(eta * cos_i + cos_t, 1e-5);
+    let rp = (cos_i - eta * cos_t) / max(cos_i + eta * cos_t, 1e-5);
+    return clamp(0.5 * (rs * rs + rp * rp), 0.0, 1.0);
 }
 
 /* Multilobe Gaussian fit of the CIE 1931 color matching functions
@@ -645,17 +805,13 @@ fn pbr_rt_trace_outgoing(
     direction: vec3f,
     roughness: f32,
     absorption: f32,
+    medium_ior: f32,
+    seed: f32,
 ) -> vec3f {
     let origin = point - face_normal * PBR_RT_TRACE_OFFSET;
-    let traced = pbr_rt_trace_scene(origin, direction, PBR_RT_MAX_DISTANCE, true);
-    if (traced.hit.hit > 0.5) {
-        let attenuation = exp(
-            -max(absorption, 0.0) * max(traced.hit.distance, 0.0),
-        );
-        return pbr_rt_shade_hit(traced.hit, -direction)
-            * traced.transmittance * attenuation;
-    }
-    return pbr_environment(direction, roughness) * traced.transmittance;
+    return pbr_rt_trace_path(
+        origin, direction, roughness, medium_ior, absorption, seed,
+    );
 }
 
 fn pbr_rt_trace_transmitted(
@@ -665,6 +821,7 @@ fn pbr_rt_trace_transmitted(
     ior: f32,
     roughness: f32,
     absorption: f32,
+    seed: f32,
 ) -> vec3f {
     let incident = -view_dir;
     let refracted = refract(incident, face_normal, 1.0 / ior);
@@ -672,7 +829,8 @@ fn pbr_rt_trace_transmitted(
         return vec3f(0.0);
     }
     return pbr_rt_trace_outgoing(
-        point, face_normal, normalize(refracted), roughness, absorption,
+        point, face_normal, normalize(refracted), roughness, absorption, ior,
+        seed,
     );
 }
 
@@ -692,6 +850,7 @@ fn pbr_rt_grating_transmitted(
     orders: i32,
     efficiency: f32,
     band_count: i32,
+    seed: f32,
 ) -> vec3f {
     let incident = -view_dir;
     let refracted = refract(incident, face_normal, 1.0 / ior);
@@ -729,14 +888,15 @@ fn pbr_rt_grating_transmitted(
             let cos_m = sqrt(max(1.0 - sin_m * sin_m, 0.0));
             let direction = normalize(tangent * sin_m + out_normal * cos_m);
             color_total += pbr_rt_trace_outgoing(
-                point, face_normal, direction, roughness, absorption,
+                point, face_normal, direction, roughness, absorption, ior,
+                seed + f32(index * (2 * orders + 1) + order + orders) * 1.37,
             ) * y_weight * weight;
             weight_total += y_weight * weight;
         }
     }
     if (weight_total <= 1e-4) {
         return pbr_rt_trace_transmitted(
-            point, face_normal, view_dir, ior, roughness, absorption,
+            point, face_normal, view_dir, ior, roughness, absorption, seed,
         );
     }
     return color_total / weight_total;
@@ -761,6 +921,7 @@ fn pbr_rt_spectral_transmitted(
     band_count: i32,
     roughness: f32,
     absorption: f32,
+    seed: f32,
 ) -> vec4f {
     // Two or three bands undersample the matching functions, so a spectral
     // ray uses at least four.
@@ -780,6 +941,7 @@ fn pbr_rt_spectral_transmitted(
         let ior = pbr_rt_cauchy_ior(ior_d, abbe, lambda_nm);
         let radiance = pbr_rt_trace_transmitted(
             point, face_normal, view_dir, ior, roughness, absorption,
+            seed + f32(index) * 2.31,
         );
         let luminance = dot(radiance, PBR_RT_LUMINANCE);
         radiance_total += radiance * weight;
@@ -892,9 +1054,12 @@ fn pbr_rt_shadow_visibility(
     let basis = pbr_rt_basis(light_dir);
     let tangent = basis[0];
     let bitangent = basis[1];
-    let sample_count = i32(clamp(
+    var sample_count = i32(clamp(
         mob.pbr_rt_samples.x, 1.0, f32(PBR_RT_MAX_SAMPLES),
     ));
+    if (frame.light_radii.w > 0.5) {
+        sample_count = min(sample_count, PBR_RT_PREVIEW_MAX_SHADOW_SAMPLES);
+    }
     var visible = vec3f(0.0);
     for (var i: i32 = 0; i < sample_count; i = i + 1) {
         let radial = sqrt((f32(i) + 0.5) / f32(sample_count)) * light_radius;
@@ -927,9 +1092,12 @@ fn pbr_rt_ambient_visibility(point: vec3f, normal: vec3f) -> vec3f {
     let rotation = pbr_rt_hash(point, mob.pbr_options.w + 19.19) * PBR_RT_TAU;
     let basis = pbr_rt_basis(normal);
     let origin = point + normal * PBR_SHADOW_NORMAL_OFFSET;
-    let sample_count = i32(clamp(
+    var sample_count = i32(clamp(
         mob.pbr_rt_samples.y, 1.0, f32(PBR_RT_MAX_SAMPLES),
     ));
+    if (frame.light_radii.w > 0.5) {
+        sample_count = min(sample_count, PBR_RT_PREVIEW_MAX_AO_SAMPLES);
+    }
     var visible = vec3f(0.0);
     for (var i: i32 = 0; i < sample_count; i = i + 1) {
         let radial = sqrt((f32(i) + 0.5) / f32(sample_count));
@@ -1053,9 +1221,14 @@ fn pbr_rt_lighting_ex(
     let should_trace_reflection = use_rt_reflections
         && (metallic > 0.01 || roughness < 0.4 || transmission > 0.01);
     if (should_trace_reflection) {
-        let requested_samples = i32(clamp(
+        var requested_samples = i32(clamp(
             mob.pbr_transmission.z, 1.0, f32(PBR_RT_MAX_REFLECTION_SAMPLES),
         ));
+        if (preview_quality) {
+            requested_samples = min(
+                requested_samples, PBR_RT_PREVIEW_MAX_REFLECTION_SAMPLES,
+            );
+        }
         let sample_count = select(
             1,
             requested_samples,
@@ -1073,16 +1246,14 @@ fn pbr_rt_lighting_ex(
                 reflection_dir, normal, roughness, reflection_rotation,
                 sample_index, sample_count,
             );
-            let traced = pbr_rt_trace_scene(
-                origin, jittered, PBR_RT_MAX_DISTANCE, false,
+            accumulated += pbr_rt_trace_path(
+                origin,
+                jittered,
+                roughness,
+                1.0,
+                0.0,
+                reflection_rotation + f32(sample_index) * 3.17,
             );
-            if (traced.hit.hit > 0.5) {
-                accumulated += pbr_rt_shade_hit(traced.hit, -jittered)
-                    * traced.transmittance;
-            } else {
-                accumulated += pbr_environment(jittered, roughness)
-                    * traced.transmittance;
-            }
         }
         reflected = accumulated / f32(sample_count);
     }
@@ -1094,9 +1265,9 @@ fn pbr_rt_lighting_ex(
 
     if (transmission > PBR_RT_EPSILON) {
         // Orient the interface normal toward the viewer, then enter the
-        // medium once from air. A flat pane and a sphere both use this same
-        // single-interface approximation; glass hits along the refracted ray
-        // are stepped through by `pbr_rt_trace_scene`.
+        // medium once from air. The path behind this first interface keeps a
+        // medium stack, so it can leave through the back face, enter nested
+        // glass, reflect internally and absorb along each medium.
         let face_normal = select(-normal, normal, dot(normal, view_dir) >= 0.0);
         let abbe = max(mob.pbr_transmission.w, 0.0);
         let band_setting = select(
@@ -1131,19 +1302,21 @@ fn pbr_rt_lighting_ex(
                 i32(clamp(mob.pbr_optics.y, 0.0, max_orders)),
                 clamp(mob.pbr_optics.z, 0.0, 1.0),
                 band_count,
+                rotation,
             );
         } else if (abbe > 0.0 && band_count > 1) {
             // Each band refracts with its own IOR, which is what separates a
             // prism's rainbow, and is weighted by the CIE matching functions.
             let spectral = pbr_rt_spectral_transmitted(
                 point, face_normal, view_dir, ior, abbe, band_count,
-                roughness, absorption,
+                roughness, absorption, rotation,
             );
             transmitted = spectral.rgb;
             glass_fresnel = clamp(spectral.a, 0.0, 1.0);
         } else {
             transmitted = pbr_rt_trace_transmitted(
                 point, face_normal, view_dir, ior, roughness, absorption,
+                rotation,
             );
         }
         if (film_reflectance >= 0.0) {

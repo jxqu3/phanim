@@ -801,8 +801,12 @@ class RayTracingShadingTests(unittest.TestCase):
             self.skipTest("hardware ray queries are not supported")
 
     @staticmethod
-    def _render(*, rt_shadows=True, rt_ao=False, lights=True, seed=0.0):
+    def _render(
+        *, rt_shadows=True, rt_ao=False, lights=True, seed=0.0, preview=False
+    ):
         camera = Camera(resolution=(96, 96))
+        if preview:
+            camera._is_interactive_preview = lambda: True
         if lights:
             camera.set_lighting(
                 ambient_intensity=0.1,
@@ -851,6 +855,18 @@ class RayTracingShadingTests(unittest.TestCase):
         camera.capture(group)
         again = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
         np.testing.assert_array_equal(occluded, again)
+
+    def test_preview_caps_shadow_and_ao_ray_samples(self):
+        recorded_shadow, _, _ = self._render(rt_shadows=True)
+        preview_shadow, camera, group = self._render(rt_shadows=True, preview=True)
+        self.assertFalse(np.array_equal(recorded_shadow, preview_shadow))
+        camera.capture(group)
+        again = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
+        np.testing.assert_array_equal(preview_shadow, again)
+
+        recorded_ao, _, _ = self._render(lights=False, rt_ao=True)
+        preview_ao, _, _ = self._render(lights=False, rt_ao=True, preview=True)
+        self.assertFalse(np.array_equal(recorded_ao, preview_ao))
 
     @staticmethod
     def _make_striped_floor(stripes: int = 24, width: float = 0.6):
@@ -1103,6 +1119,57 @@ class RayTracingShadingTests(unittest.TestCase):
         return image, camera, group
 
     @staticmethod
+    def _render_shadow_stack(*, layers=1, transmission=1.0, color="#e04040"):
+        camera = Camera(resolution=(96, 96))
+        camera.set_lighting(
+            ambient_intensity=0.08,
+            key=Light([0, 0, 10], color=WHITE, intensity=1.8, radius=0.0),
+            fill=Light([0, 0, 5], intensity=0.0),
+            rim=Light([0, 0, 5], intensity=0.0),
+        )
+        floor = Square3D(side_length=8, resolution=(4, 4), color="#999999")
+        panes = []
+        for index in range(layers):
+            pane = Square3D(side_length=6, resolution=(2, 2), color=color)
+            pane.move_to([0, 0, 3.0 + index * 0.4])
+            pane.set_pbr_material(
+                PBRMaterial(
+                    metallic=0.0,
+                    roughness=0.3,
+                    transmission=transmission,
+                    ior=1.5,
+                    base_color=color,
+                )
+            )
+            panes.append(pane)
+        group = PBRGroup(
+            floor,
+            *panes,
+            default_material=PBRMaterial(metallic=0.0, roughness=0.8),
+            ray_tracing="on",
+        )
+        group.set_pbr(
+            rt_shadows=True,
+            rt_ao=False,
+            rt_reflections=False,
+            sample_seed=0.0,
+            rt_shadow_samples=1,
+        )
+        camera.capture(group)
+        image = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16).copy()
+        return image, camera, group
+
+    def test_shadow_through_a_stack_of_glass_panes(self):
+        single, _, _ = self._render_shadow_stack(layers=1)
+        stack, camera, group = self._render_shadow_stack(layers=3)
+        opaque, _, _ = self._render_shadow_stack(layers=3, transmission=0.0)
+        self.assertLess(float(stack.mean()), float(single.mean()) - 1.0)
+        self.assertFalse(np.array_equal(stack, opaque))
+        camera.capture(group)
+        again = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
+        np.testing.assert_array_equal(stack, again)
+
+    @staticmethod
     def _render_transparent_layers(*, layers=5, preview=False):
         camera = Camera(resolution=(64, 64))
         if preview:
@@ -1137,6 +1204,178 @@ class RayTracingShadingTests(unittest.TestCase):
         camera.capture(group)
         image = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16).copy()
         return image, camera, group
+
+    @staticmethod
+    def _render_glass_path(
+        *,
+        panes=0,
+        pane_transmission=1.0,
+        pane_ior=1.5,
+        nested=False,
+        prism=False,
+        prism_ior=2.2,
+        mirror_reflects_glass=False,
+        absorption=0.0,
+        abbe=None,
+        spectral_samples=None,
+        preview=False,
+        resolution=(96, 96),
+        target_color="#e23c3c",
+    ):
+        camera = Camera(resolution=resolution)
+        if preview:
+            camera._is_interactive_preview = lambda: True
+        camera.set_lighting(
+            ambient_intensity=0.18,
+            key=Light([-4, -3, 8], color=WHITE, intensity=1.4, radius=0.3),
+            fill=Light([4, -2, 5], color=BLUE, intensity=0.35, radius=0.3),
+            rim=Light([0, 4, 6], color=WHITE, intensity=0.35, radius=0.3),
+        )
+        floor = Square3D(side_length=10, resolution=(5, 5), color="#8c8c8c")
+        wall = Square3D(side_length=10, resolution=(4, 4), color="#5577bb")
+        wall.rotate(np.pi / 2, axis=np.array([1.0, 0.0, 0.0]))
+        wall.move_to([0.0, 4.0, 2.0])
+        target = Sphere(radius=0.9, resolution=(24, 16), color=target_color)
+        target.move_to([0.0, 0.0, 1.1])
+        members = [floor, wall, target]
+
+        def glass_material(ior=pane_ior):
+            return PBRMaterial(
+                metallic=0.0,
+                roughness=0.04,
+                transmission=pane_transmission,
+                ior=ior,
+                base_color="#f4fbff",
+            )
+
+        for index in range(panes):
+            pane = Square3D(side_length=4.0, resolution=(2, 2), color="#f4fbff")
+            # Square3D lies in the xy plane, which faces the default camera
+            # (it looks along -z). Stack the panes between camera and target.
+            pane.move_to([0.0, 0.0, 3.0 + index * 0.45])
+            pane.set_pbr_material(glass_material())
+            members.append(pane)
+        if nested:
+            outer = Sphere(radius=1.7, resolution=(32, 20), color="#f4fbff")
+            outer.move_to([0.0, 0.0, 1.2])
+            outer.set_pbr_material(glass_material())
+            inner = Sphere(radius=1.25, resolution=(28, 18), color="#f4fbff")
+            inner.move_to([0.0, 0.0, 1.2])
+            inner.set_pbr_material(glass_material(1.7))
+            members.extend([outer, inner])
+        if prism:
+            prism_mob = TriangularPrism(
+                width=1.8, height=2.0, depth=1.4, color="#f4fbff"
+            )
+            prism_mob.move_to([0.0, 0.0, 3.0])
+            prism_mob.set_pbr_material(
+                PBRMaterial(
+                    metallic=0.0,
+                    roughness=0.04,
+                    transmission=1.0,
+                    ior=prism_ior,
+                    base_color="#f4fbff",
+                )
+            )
+            prism_mob.set_pbr(absorption=absorption)
+            members.append(prism_mob)
+        if mirror_reflects_glass:
+            mirror = Sphere(radius=1.0, resolution=(32, 20), color="#fff7e8")
+            mirror.move_to([-1.3, 0.4, 1.1])
+            mirror.set_pbr_material(
+                PBRMaterial(metallic=1.0, roughness=0.02, base_color="#fff7e8")
+            )
+            bubble = Sphere(radius=0.8, resolution=(28, 18), color="#f4fbff")
+            bubble.move_to([0.9, 0.0, 1.0])
+            bubble.set_pbr_material(glass_material())
+            members.extend([mirror, bubble])
+        group = PBRGroup(
+            *members,
+            default_material=PBRMaterial(metallic=0.0, roughness=0.7),
+            ray_tracing="on",
+        )
+        options = {
+            "rt_reflections": True,
+            "rt_shadows": True,
+            "rt_ao": False,
+            "sample_seed": 0.0,
+            "rt_reflection_samples": 1,
+        }
+        if abbe is not None:
+            options["abbe"] = abbe
+        if spectral_samples is not None:
+            options["spectral_samples"] = spectral_samples
+        group.set_pbr(**options)
+        camera.capture(group)
+        image = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16).copy()
+        return image, camera, group
+
+    @staticmethod
+    def _red_pixels(image):
+        return (
+            (image[..., 0] > image[..., 2] + 20)
+            & (image[..., 0] > 60)
+        )
+
+    def test_stacked_glass_panes_show_the_scene_behind_them(self):
+        plain, _, _ = self._render_glass_path(panes=0)
+        glass, camera, group = self._render_glass_path(panes=2)
+        opaque, _, _ = self._render_glass_path(panes=2, pane_transmission=0.0)
+        plain_red = int(self._red_pixels(plain).sum())
+        glass_red = int(self._red_pixels(glass).sum())
+        opaque_red = int(self._red_pixels(opaque).sum())
+        self.assertGreater(plain_red, 50)
+        self.assertGreater(glass_red, opaque_red + 30)
+        self.assertGreater(glass_red, plain_red // 3)
+        camera.capture(group)
+        again = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
+        np.testing.assert_array_equal(glass, again)
+
+    def test_nested_glass_still_shows_the_target(self):
+        single, _, _ = self._render_glass_path()
+        nested, camera, group = self._render_glass_path(nested=True)
+        self.assertGreater(int(self._red_pixels(nested).sum()), 20)
+        self.assertGreater(
+            int(np.abs(single - nested).max(axis=2).astype(bool).sum()), 100
+        )
+        camera.capture(group)
+        again = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
+        np.testing.assert_array_equal(nested, again)
+
+    def test_mirror_reflects_glass_deterministically(self):
+        plain, _, _ = self._render_glass_path(mirror_reflects_glass=False)
+        traced, camera, group = self._render_glass_path(mirror_reflects_glass=True)
+        self.assertGreater(int(np.abs(plain - traced).max(axis=2).sum()), 1000)
+        camera.capture(group)
+        again = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
+        np.testing.assert_array_equal(traced, again)
+
+    def test_prism_path_handles_total_internal_reflection_and_absorption(self):
+        # A high-IOR prism turns rays past the critical angle back inside
+        # (total internal reflection), so the path can be longer than the
+        # straight-through one and absorption has more medium to act on.
+        clear, _, _ = self._render_glass_path(
+            prism=True, prism_ior=2.4, absorption=0.0
+        )
+        dark, camera, group = self._render_glass_path(
+            prism=True, prism_ior=2.4, absorption=0.8
+        )
+        low_ior, _, _ = self._render_glass_path(
+            prism=True, prism_ior=1.1, absorption=0.0
+        )
+        self.assertLess(float(dark.mean()), float(clear.mean()))
+        self.assertFalse(np.array_equal(clear, low_ior))
+        camera.capture(group)
+        again = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
+        np.testing.assert_array_equal(dark, again)
+
+    def test_preview_caps_the_refractive_path(self):
+        recorded, _, _ = self._render_glass_path(panes=5, preview=False)
+        preview, camera, group = self._render_glass_path(panes=5, preview=True)
+        self.assertFalse(np.array_equal(recorded, preview))
+        camera.capture(group)
+        again = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
+        np.testing.assert_array_equal(preview, again)
 
     def test_glass_casts_a_faint_tinted_shadow_and_opaque_blocks_fully(self):
         opaque_plain, _, _ = self._render_transparent_shadow(

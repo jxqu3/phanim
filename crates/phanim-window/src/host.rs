@@ -581,10 +581,22 @@ pub struct WindowHost {
     proxy: EventLoopProxy<UserEvent>,
     commands: Sender<Command>,
     thread: Option<JoinHandle<()>>,
+    // A Receiver is Send but not Sync, and the Python host exposes this type
+    // through `&self` methods, so it has to live behind a Mutex.
+    ready: Mutex<Option<Receiver<Result<(u32, u32), String>>>>,
 }
 
 impl WindowHost {
+    /// Create the window and wait until it is ready to present.
     pub fn new(options: WindowOptions) -> Result<Self, String> {
+        let mut host = Self::start(options)?;
+        host.wait_ready()?;
+        Ok(host)
+    }
+
+    /// Spawn the window thread and return before the window and its GPU
+    /// resources exist. Call [`WindowHost::wait_ready`] before using it.
+    pub fn start(options: WindowOptions) -> Result<Self, String> {
         let (command_tx, command_rx) = mpsc::channel();
         let (ready_tx, ready_rx) = mpsc::channel();
         let (proxy_tx, proxy_rx) = mpsc::channel();
@@ -642,19 +654,35 @@ impl WindowHost {
                     }));
             }
         };
-        let created = ready_rx
-            .recv()
-            .map_err(|_| "window thread stopped before creating a window".to_string())?;
-        match created {
-            Ok(_) => Ok(Self {
-                shared,
-                proxy,
-                commands: command_tx,
-                thread: Some(thread),
-            }),
-            Err(error) => {
-                let _ = thread.join();
+        Ok(Self {
+            shared,
+            proxy,
+            commands: command_tx,
+            thread: Some(thread),
+            ready: Mutex::new(Some(ready_rx)),
+        })
+    }
+
+    /// Block until the window thread has created the window and its presenter.
+    /// Idempotent: a host that is already ready returns immediately.
+    pub fn wait_ready(&mut self) -> Result<(), String> {
+        let ready_rx = self.ready.lock().ok().and_then(|mut ready| ready.take());
+        let Some(ready_rx) = ready_rx else {
+            return Ok(());
+        };
+        match ready_rx.recv() {
+            Ok(Ok(_)) => Ok(()),
+            Ok(Err(error)) => {
+                if let Some(thread) = self.thread.take() {
+                    let _ = thread.join();
+                }
                 Err(error)
+            }
+            Err(_) => {
+                if let Some(thread) = self.thread.take() {
+                    let _ = thread.join();
+                }
+                Err("window thread stopped before creating a window".to_string())
             }
         }
     }
