@@ -2,7 +2,7 @@ Example Scenes
 ==============
 
 After understanding the previous knowledge, we can understand more scenes.
-Many example scenes are given in ``example_scenes.py``, let's start with
+Many example scenes are given in the ``example_scenes/`` folder, grouped by category (``basics.py``, ``math.py``, ``text.py``, ``animation.py``, ``surfaces.py``, ``camera.py``, ``styles.py``, ``physics.py`` and ``pbr.py``). Let's start with
 the simplest and one by one.
 
 InteractiveDevlopment

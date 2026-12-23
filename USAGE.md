@@ -27,7 +27,7 @@ This makes `.venv`, installs the dependencies at the versions in `uv.lock`, and 
 Run ManimGL through the project environment:
 
 ```sh
-uv run phanim example_scenes.py OpeningManimExample
+uv run phanim example_scenes/basics.py OpeningManimExample
 ```
 
 `uv run phanim` works the same on Windows, macOS and Linux. `uv run python -m phanimlib ...` also works.
@@ -48,12 +48,12 @@ The engine is implemented in Rust inside the mandatory compiled extension. All s
 
 The preview window uses the Rust winit host, which presents finished RGBA frames on its own window-thread wgpu device and keeps the same `Window` methods and event handlers. Windows is the supported preview platform; other platforms need a main-thread winit pump before the window can open. The old GLFW/rendercanvas path and the Python `wgpu` dependency were removed. Because the window runs inside the Python process, Windows shows the Python taskbar icon even though the window host is Rust.
 
-You can replace `example_scenes.py OpeningManimExample` with the path to your scene file and the scene class name. To see all command-line options, add `--help`.
+Example scenes live in the `example_scenes/` folder, grouped by category (`basics.py`, `math.py`, `text.py`, `animation.py`, `surfaces.py`, `camera.py`, `styles.py`, `physics.py`, `pbr.py`). You can replace `example_scenes/basics.py OpeningManimExample` with the path to your scene file and the scene class name. To see all command-line options, add `--help`. The old `example_scenes.py` path still works as a shim that re-exports every scene.
 
 To render faster at the same output size, pass `--render_scale` with a percentage. Frames are drawn at that percentage of the output resolution, then scaled back up to the full resolution before they are written:
 
 ```sh
-uv run phanim example_scenes.py OpeningManimExample -w --render_scale 75
+uv run phanim example_scenes/basics.py OpeningManimExample -w --render_scale 75
 ```
 
 The value can be a number like `75` or a percentage like `75%`. The camera setting `render_scale` in the config file takes the same value as a fraction (`0.75` is 75%). The preview window also draws at the scaled size and stretches the frame to the window.
@@ -173,7 +173,7 @@ starts with `self.play_bg(...)`, so the title and planet parameter animations
 (including color changes) run at the same time:
 
 ```powershell
-uv run phanim example_scenes.py SpaceShowcase
+uv run phanim example_scenes/surfaces.py SpaceShowcase
 ```
 
 ## Procedural planets
@@ -492,13 +492,13 @@ dispersion and ray-traced materials directly. 2D vector mobjects, text,
 images and videos keep the legacy lighting, so their appearance does not
 change. The path uses the scene's key/fill/rim lights from
 `camera.set_lighting(...)` plus ambient, and shades surfaces per fragment.
-`example_scenes.py PBRGallery` is the PBR showcase, and
-`example_scenes.py RayTracingShowcase` shows a mirror and a glass sphere with
+`example_scenes/pbr.py PBRGallery` is the PBR showcase, and
+`example_scenes/pbr.py RayTracingShowcase` shows a mirror and a glass sphere with
 ray-traced reflections and refraction:
 
 ```sh
-uv run phanim example_scenes.py PBRGallery
-uv run phanim example_scenes.py RayTracingShowcase
+uv run phanim example_scenes/pbr.py PBRGallery
+uv run phanim example_scenes/pbr.py RayTracingShowcase
 ```
 
 ## glTF / GLB models
@@ -839,7 +839,7 @@ are expected approximations for the non-RT GI tier.
 Run the showcase with:
 
 ```powershell
-uv run phanim example_scenes.py PosterizeExample
+uv run phanim example_scenes/surfaces.py PosterizeExample
 ```
 
 For multi-pass effects or custom GPU layouts, subclass `PostProcessingEffect`
@@ -915,7 +915,7 @@ sphere = Sphere(radius=1.5)
 WaterShader().apply(sphere)
 ```
 
-`WaterShaderExample` in `example_scenes.py` shows an animated water fill. To
+`WaterShaderExample` in `test.py` shows an animated water fill. To
 write a custom `ShaderStyle`, pass a WGSL snippet and optionally select
 `target="fill"` or `target="stroke"` and four numeric `params`.
 
@@ -932,11 +932,11 @@ waves = ShaderStyle(
 waves.apply(Sphere(radius=2))
 ```
 
-`VertexShaderStyleExample` in `example_scenes.py` shows the animated surface
+`VertexShaderStyleExample` in `example_scenes/styles.py` shows the animated surface
 displacement:
 
 ```powershell
-uv run phanim example_scenes.py VertexShaderStyleExample
+uv run phanim example_scenes/styles.py VertexShaderStyleExample
 ```
 
 ### Animating style parameters
@@ -985,7 +985,7 @@ rebuild their contour or hatch paths on every change, so animating
 Run the water example with:
 
 ```powershell
-uv run phanim example_scenes.py WaterShaderExample
+uv run phanim test.py WaterShaderExample
 ```
 
 `self.set_theme(None)` stops the theme from applying to future objects; styling
@@ -994,7 +994,7 @@ already applied stays on those objects. Run the visual showcase with:
 Use `ColoredPencilShowcase` to preview both crosshatched and single-direction fills.
 
 ```powershell
-uv run phanim example_scenes.py ColoredPencilShowcase
+uv run phanim test.py ColoredPencilShowcase
 ```
 
 ## Field lines
@@ -1216,7 +1216,7 @@ atom3d = ThreeDAtom(protons=6, neutrons=6, orbitals=[2, 4])
 Run the still showcase with:
 
 ```sh
-uv run phanim example_scenes.py PhysicsMobjectsShowcase
+uv run phanim example_scenes/physics.py PhysicsMobjectsShowcase
 ```
 
 ## Implicit surfaces
@@ -1288,7 +1288,7 @@ and `misses`.
 Run the showcase with:
 
 ```powershell
-uv run phanim example_scenes.py ImplicitSurfaceExample
+uv run phanim example_scenes/math.py ImplicitSurfaceExample
 ```
 
 ## Camera keyframes

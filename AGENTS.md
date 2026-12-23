@@ -42,8 +42,8 @@ Three names are easy to mix up:
 
 ```sh
 uv sync                    # make .venv, build extension, install this checkout
-uv run phanim example_scenes.py OpeningManimExample
-uv run python -m phanimlib example_scenes.py OpeningManimExample
+uv run phanim example_scenes/basics.py OpeningManimExample
+uv run python -m phanimlib example_scenes/basics.py OpeningManimExample
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --check
@@ -164,8 +164,8 @@ They open a window or a GPU device, so do not run them in a chat.
 them as new findings.
 
 ## Test files
-- `example_scenes.py` is the project example scene file, used to showcase features. Change it only when the task
-  needs it. It is also the working API reference.
+- `example_scenes/` is the project example scene package, grouped by category (`basics.py`, `math.py`, `text.py`, `animation.py`, `surfaces.py`, `camera.py`, `styles.py`, `physics.py`, `pbr.py`), used to showcase features. Change it only when the task
+  needs it. It is also the working API reference. `example_scenes.py` is a compatibility shim that re-exports every scene.
 - `test.py`, `test.wav` and `skybox.png` are untracked or ignored scene assets
   for local preview testing. Do not delete or otherwise modify them unless explicitly requested.
 
@@ -236,7 +236,7 @@ cd docs && make html
 
 # After doing a change
 
-If a new feature is implemented, document superficial instructions for its usage in USAGE.md. Only if asked to, make a showcase scene in example_scenes.py. 
+If a new feature is implemented, document superficial instructions for its usage in USAGE.md. Only if asked to, make a showcase scene in example_scenes/.
 Changes to the project structure should also introduce an update to STRUCTURE.md
 When new behaviour that is important to keep in mind for future changes is introduced, add it to the next section
 
@@ -899,7 +899,7 @@ When new behaviour that is important to keep in mind for future changes is intro
   blends transmitted and reflected color by dielectric Fresnel;
   `RayTracingShadingTests` checks reflection, hit-instance color, refraction,
   determinism and the non-RT transparent fallback. `RayTracingShowcase` in
-  `example_scenes.py` is the manual mirror/glass showcase.
+  `example_scenes/pbr.py` is the manual mirror/glass showcase.
 - RT denoise (phase 7): `Renderer::render_frame` inserts an internal
   `EffectDesc::RtDenoise` at the front of the effect list whenever any active
   material has `ray_tracing`. An explicit `RtDenoise` from Python configures it

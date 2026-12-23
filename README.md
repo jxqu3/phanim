@@ -82,7 +82,7 @@ For LaTeX, you need to install it separately.
 ## Using phanim
 Try running the following:
 ```sh
-phanim example_scenes.py OpeningManimExample
+phanim example_scenes/basics.py OpeningManimExample
 ```
 This should pop up a window playing a simple scene.
 

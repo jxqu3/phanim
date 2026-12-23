@@ -66,9 +66,9 @@ you. It needs Python 3.12 or newer, and ``uv`` can download that Python for you.
    uv sync
 
    # Try it out
-   uv run phanim example_scenes.py OpeningManimExample
+   uv run phanim example_scenes/basics.py OpeningManimExample
    # or
-   uv run phanim-render example_scenes.py OpeningManimExample
+   uv run phanim-render example_scenes/basics.py OpeningManimExample
 
 Add ``--extra typst`` to ``uv sync`` to install the optional Typst support.
 
@@ -93,7 +93,7 @@ From this checkout (Windows)
    git clone https://github.com/3b1b/manim.git
    cd manim
    uv sync
-   uv run phanim example_scenes.py OpeningManimExample
+   uv run phanim example_scenes/basics.py OpeningManimExample
 
 For Anaconda
 ------------

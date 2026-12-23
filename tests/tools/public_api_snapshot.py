@@ -248,20 +248,26 @@ def _constants_snapshot() -> dict:
 
 
 def _example_scenes_snapshot() -> dict:
-    source = (ROOT / "example_scenes.py").read_text(encoding="utf-8")
-    tree = ast.parse(source)
+    scenes_path = ROOT / "example_scenes"
+    if scenes_path.is_dir():
+        files = sorted(scenes_path.glob("*.py"))
+    else:
+        files = [ROOT / "example_scenes.py"]
     classes = []
     self_attributes = set()
     names = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ClassDef):
-            classes.append(node.name)
-        elif isinstance(node, ast.Attribute):
-            if isinstance(node.value, ast.Name) and node.value.id == "self":
-                self_attributes.add(node.attr)
-            names.add(node.attr)
-        elif isinstance(node, ast.Name):
-            names.add(node.id)
+    for path in files:
+        source = path.read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ClassDef):
+                classes.append(node.name)
+            elif isinstance(node, ast.Attribute):
+                if isinstance(node.value, ast.Name) and node.value.id == "self":
+                    self_attributes.add(node.attr)
+                names.add(node.attr)
+            elif isinstance(node, ast.Name):
+                names.add(node.id)
     import phanimlib
 
     public = {name for name in dir(phanimlib) if not name.startswith("_")}
