@@ -45,9 +45,9 @@ class OpeningManimExample(Scene):
         moving_c_grid.prepare_for_nonlinear_transform()
         c_grid.set_stroke(BLUE_E, 1)
         c_grid.add_coordinate_labels(font_size=24)
-        complex_map_words = TexText("""
-            Or thinking of the plane as $\\mathbb{C}$,\\\\
-            this is the map $z \\rightarrow z^2$
+        complex_map_words = Typst("""
+            Or thinking of the plane as $bb(C)$,#linebreak()
+            this is the map $z -> z^2$
         """)
         complex_map_words.to_corner(UR)
         complex_map_words.set_backstroke(width=5)
@@ -68,7 +68,7 @@ class OpeningManimExample(Scene):
 
 class AnimatingMethods(Scene):
     def construct(self):
-        grid = Tex(R"\pi").get_grid(10, 10, height=4)
+        grid = MathTypst("pi").get_grid(10, 10, height=4)
         self.add(grid)
 
         # You can animate the application of mobject methods with the

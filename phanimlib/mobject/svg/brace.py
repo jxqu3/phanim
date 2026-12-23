@@ -53,7 +53,9 @@ class Brace(Tex):
 
     def set_initial_width(self, width: float):
         width_diff = width - self.get_width()
-        if width_diff > 0:
+        # The classic LaTeX underbrace splits into several glyphs; other
+        # templates (the default Typst-era TeX setup among them) emit one path.
+        if width_diff > 0 and len(self) > 5:
             for tip, rect, vect in [(self[0], self[1], RIGHT), (self[5], self[4], LEFT)]:
                 rect.set_width(
                     width_diff / 2 + rect.get_width(),

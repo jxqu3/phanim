@@ -11,25 +11,26 @@ class UpdatersExample(Scene):
         # that of the newly constructed object
         brace = always_redraw(Brace, square, UP)
 
-        label = TexText("Width = 0.00")
-        number = label.make_number_changeable("0.00")
+        label = Typst("Width =")
+        number = DecimalNumber(0.00)
+        width_label = VGroup(label, number).arrange(RIGHT)
 
-        # This ensures that the method deicmal.next_to(square)
+        # This ensures that the method width_label.next_to(brace, UP)
         # is called on every frame
-        label.always.next_to(brace, UP)
+        width_label.always.next_to(brace, UP)
         # You could also write the following equivalent line
-        # label.add_updater(lambda m: m.next_to(brace, UP))
+        # width_label.add_updater(lambda m: m.next_to(brace, UP))
 
         # If the argument itself might change, you can use f_always,
         # for which the arguments following the initial Mobject method
         # should be functions returning arguments to that method.
-        # The following line ensures thst decimal.set_value(square.get_y())
+        # The following line ensures that number.set_value(square.get_width)
         # is called every frame
         number.f_always.set_value(square.get_width)
         # You could also write the following equivalent line
         # number.add_updater(lambda m: m.set_value(square.get_width()))
 
-        self.add(square, brace, label)
+        self.add(square, brace, width_label)
 
         # Notice that the brace and label track with the square
         self.play(
