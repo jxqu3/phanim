@@ -105,6 +105,8 @@ class WindowRustTests(unittest.TestCase):
         events = [
             ("overlay_action", {"action": "set_ray_tracing", "value": 0.0}),
             ("overlay_action", {"action": "set_fsr", "value": 1.0}),
+            ("overlay_action", {"action": "set_sharpness", "value": 0.8}),
+            ("overlay_action", {"action": "set_render_scale", "value": 0.5}),
         ]
         window = object.__new__(Window)
         window._rust = SimpleNamespace(
@@ -116,6 +118,7 @@ class WindowRustTests(unittest.TestCase):
         window.undrawn_event = False
         window.poll_events()
         self.assertTrue(window.undrawn_event)
+        self.assertEqual(window.preview_render_scale, 0.5)
         window.set_overlay_state({"ray_tracing_available": True})
         self.assertEqual(states[0]["ray_tracing_toggle"], (False, True))
         self.assertEqual(states[0]["effects_toggle"], (True, False))

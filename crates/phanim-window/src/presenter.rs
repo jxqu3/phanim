@@ -11,7 +11,7 @@ use winit::event::WindowEvent;
 use winit::window::Window;
 
 use crate::math::select_surface_format;
-use crate::overlay::{FsrStatus, InteractiveOverlay, OverlayAction, OverlayState};
+use crate::overlay::{FsrStatus, InteractiveOverlay, OverlayAction, OverlayState, Toggle};
 use crate::scaler::{FrameScaler, ScalerShaders, Upscaler, needs_upscaling};
 
 /// The explicit opt-in wgpu requires before a device may request an
@@ -242,15 +242,22 @@ impl WgpuPresenter {
             &self.window,
             (self.config.width, self.config.height),
             FsrStatus {
-                enabled: self.scaler.fsr(),
-                available: needs_upscaling(frame_size, (self.config.width, self.config.height)),
+                toggle: Toggle {
+                    enabled: self.scaler.fsr(),
+                    available: needs_upscaling(frame_size, (self.config.width, self.config.height)),
+                },
+                sharpness: self.scaler.sharpness(),
             },
         );
-        // The scaler lives here, so its toggle is applied here. The action still
+        // The scaler lives here, so its settings are applied here. The action still
         // goes to Python, which draws the next frame.
         for action in self.overlay.actions() {
-            if let OverlayAction::SetFsr(enabled) = action {
-                self.scaler.set_fsr(&self.device, *enabled);
+            match action {
+                OverlayAction::SetFsr(enabled) => self.scaler.set_fsr(&self.device, *enabled),
+                OverlayAction::SetSharpness(sharpness) => {
+                    self.scaler.set_sharpness(&self.device, *sharpness);
+                }
+                _ => {}
             }
         }
         let frame = match self.surface.get_current_texture() {

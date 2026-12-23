@@ -322,6 +322,11 @@ class RustRendererTests(unittest.TestCase):
             self.assertEqual(camera.get_pixel_shape(), (96, 64))
         camera.render_scale = 0.5
         self.assertEqual(camera.get_target_shape(), (30, 20))
+        # The slider in the window replaces the scale of preview frames only.
+        camera.window.preview_render_scale = 0.25
+        self.assertEqual(camera.get_target_shape(), (15, 10))
+        with camera.at_output_resolution():
+            self.assertEqual(camera.get_pixel_shape(), (24, 16))
         with self.assertRaisesRegex(ValueError, "cannot draw frames"):
             Camera(resolution=(48, 32), render_scale=1e5)
         for scale in (0.0, -1.0, float("nan")):

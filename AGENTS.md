@@ -40,7 +40,6 @@ cargo fmt --check
   scene file and picks the scene class.
 - `phanimlib/scene/scene.py` holds the main `Scene` class: play, wait, add,
   camera, zones, themes, sound, reload. Most behaviour changes start here.
-  It is 1405 lines, so find the method before you edit.
 - `phanimlib/__init__.py` re-exports the public API for `from phanimlib import
   *`. Export a new public class here.
 - `phanimlib/shaders/*.wgsl` and `phanimlib/shaders/postprocess/*.wgsl` are
@@ -117,10 +116,7 @@ suite on three OSes, and the wheel matrix.
 ```sh
 uv run python -m unittest discover -s tests
 ```
-
-316 tests, about a minute and a half on a development machine; golden render and
-Rust renderer feature tests run only when a GPU adapter, recorded PNGs, and
-optional external tools (LaTeX) are present. Typst is built in. Sources:
+Sources:
 
 - `tests/test_timeline.py`
 - `tests/test_sounds.py`

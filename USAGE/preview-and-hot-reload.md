@@ -36,6 +36,10 @@ The icon buttons in the top right corner switch costly features off while you wo
 | --- | --- | --- |
 | Bouncing ray | Ray tracing: ray-traced `PBRGroup`s, which fall back to ordinary PBR shading | nothing in the scene is ray traced, or the GPU cannot do it |
 | Sparkles | Effects: the scene's post-processing effects, such as bloom and SSGI. The ray-tracing denoiser stays on | the scene has no effects |
-| Growing frame | FSR: the [sharper upscaler](installation.md#sharper-preview), instead of a bilinear stretch | the preview is drawn at full size, so set `render_scale` below 1 |
+| Growing frame | FSR: the [sharper upscaler](installation.md#sharper-preview), instead of a bilinear stretch | the preview is drawn at full size, so lower the render scale |
+
+Hover over the FSR icon for a render scale slider, from 25% to 100%. A lower scale draws fewer pixels, so the preview runs faster but looks softer. It replaces the [`--render_scale`](installation.md#render-scale) setting for the preview until you close the window; written frames still use the setting.
+
+The slider below it sets how much FSR sharpens, and works while FSR is on. It starts at `upscale_sharpness` from your config; lower it if ray-tracing noise stands out.
 
 `tab` hides them together with the transport bar.

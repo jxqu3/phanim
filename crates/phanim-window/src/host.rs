@@ -464,6 +464,10 @@ impl ApplicationHandler<UserEvent> for App {
                     modifiers: translate_modifiers(self.modifiers),
                 });
             }
+            WindowEvent::CursorLeft { .. } => {
+                // Draw once more, so that nothing in the overlay stays hovered.
+                self.push_event(HostEvent::Wake);
+            }
             WindowEvent::MouseInput { state, button, .. } => {
                 let code = mouse_button_code(button);
                 let modifiers = translate_modifiers(self.modifiers);

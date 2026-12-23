@@ -5,6 +5,9 @@ use egui::{Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Shape, Stroke, 
 
 use super::{FsrStatus, OverlayAction, OverlayState, Toggle};
 
+/// The lowest render scale the slider offers.
+const MIN_RENDER_PERCENT: i32 = 25;
+
 fn panel_fill() -> Color32 {
     Color32::from_rgba_unmultiplied(16, 16, 16, 212)
 }
@@ -31,7 +34,7 @@ pub(super) fn draw(
         panel_rects.push(transport(ctx, state, actions));
     }
     if state.toggles_visible {
-        panel_rects.push(render_toggles(ctx, state, fsr, actions));
+        panel_rects.extend(render_toggles(ctx, state, fsr, actions));
     }
     if fps_visible {
         fps_counter(ctx, fps);
@@ -47,17 +50,27 @@ fn render_toggles(
     state: &OverlayState,
     fsr: FsrStatus,
     actions: &mut Vec<OverlayAction>,
-) -> egui::Rect {
+) -> Vec<egui::Rect> {
     let mut button = |ui: &mut egui::Ui,
                       icon: ToggleIcon,
                       toggle: Toggle,
                       action: fn(bool) -> OverlayAction,
                       unavailable: &str| {
-        if toggle_button(ui, icon, toggle, unavailable).clicked() && toggle.available {
+        let response = toggle_button(ui, icon, toggle);
+        if response.clicked() && toggle.available {
             actions.push(action(!toggle.enabled));
         }
+        let status = if !toggle.available {
+            unavailable
+        } else if toggle.enabled {
+            "on"
+        } else {
+            "off"
+        };
+        (response, format!("{}: {status}", icon.name()))
     };
-    egui::Area::new(egui::Id::unique("phanim_render_toggles"))
+    let mut fsr_button = None;
+    let panel = egui::Area::new(egui::Id::unique("phanim_render_toggles"))
         .order(egui::Order::Foreground)
         .anchor(Align2::RIGHT_TOP, vec2(-10.0, 10.0))
         .interactable(true)
@@ -70,32 +83,136 @@ fn render_toggles(
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     ui.horizontal(|ui| {
-                        button(
+                        let (response, text) = button(
                             ui,
                             ToggleIcon::RayTracing,
                             state.ray_tracing_toggle,
                             OverlayAction::SetRayTracing,
                             "nothing here is ray traced, or the GPU cannot do it",
                         );
-                        button(
+                        response.on_hover_text(text);
+                        let (response, text) = button(
                             ui,
                             ToggleIcon::Effects,
                             state.effects_toggle,
                             OverlayAction::SetEffects,
                             "the scene has none",
                         );
-                        button(
+                        response.on_hover_text(text);
+                        fsr_button = Some(button(
                             ui,
                             ToggleIcon::Fsr,
-                            fsr,
+                            fsr.toggle,
                             OverlayAction::SetFsr,
-                            "needs a render_scale below 1",
-                        );
+                            "needs a render scale below 100%",
+                        ));
                     });
                 });
         })
         .response
-        .rect
+        .rect;
+    let mut rects = vec![panel];
+    if let Some((response, text)) = fsr_button {
+        rects.extend(upscaling_panel(
+            ctx, state, fsr, panel, &response, &text, actions,
+        ));
+    }
+    rects
+}
+
+/// The render scale and sharpness sliders, open while the pointer is on the FSR button or on it.
+///
+/// Not an egui tooltip, which would close when a drag leaves it.
+fn upscaling_panel(
+    ctx: &egui::Context,
+    state: &OverlayState,
+    fsr: FsrStatus,
+    toggles: egui::Rect,
+    button: &egui::Response,
+    status: &str,
+    actions: &mut Vec<OverlayAction>,
+) -> Option<egui::Rect> {
+    let id = egui::Id::unique("phanim_upscaling");
+    // Where the panel was last frame and whether a slider was held, if open.
+    let last: Option<(Rect, bool)> = ctx.data(|data| data.get_temp(id));
+    let open = button.hovered()
+        || last.is_some_and(|(rect, held)| {
+            // Reach over the gap between the button and the panel.
+            let reach = vec2(0.0, 8.0);
+            held || ctx
+                .input(|input| input.pointer.hover_pos())
+                .is_some_and(|pos| {
+                    rect.expand2(reach).contains(pos) || button.rect.expand2(reach).contains(pos)
+                })
+        });
+    if !open {
+        ctx.data_mut(|data| data.remove::<(Rect, bool)>(id));
+        return None;
+    }
+    let mut held = false;
+    let rect = egui::Area::new(id)
+        // Above the debug panel
+        .order(egui::Order::Tooltip)
+        .anchor(Align2::RIGHT_TOP, vec2(-10.0, toggles.bottom() + 4.0))
+        .interactable(true)
+        .show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(Color32::from_gray(24))
+                .stroke(panel_stroke())
+                .corner_radius(8)
+                .inner_margin(8)
+                .show(ui, |ui| {
+                    ui.set_width(200.0);
+                    ui.spacing_mut().slider_width = 200.0;
+                    let mut slider = |ui: &mut egui::Ui, name, value, min, action| {
+                        let (slider_held, moved) = percent_slider(ui, name, value, min);
+                        held |= slider_held;
+                        actions.extend(moved.map(action));
+                    };
+                    slider(
+                        ui,
+                        "Render scale",
+                        state.render_scale,
+                        MIN_RENDER_PERCENT,
+                        OverlayAction::SetRenderScale as fn(f64) -> OverlayAction,
+                    );
+                    let active = fsr.toggle.available && fsr.toggle.enabled;
+                    ui.add_enabled_ui(active, |ui| {
+                        slider(
+                            ui,
+                            "FSR sharpness",
+                            fsr.sharpness,
+                            0,
+                            OverlayAction::SetSharpness,
+                        );
+                    });
+                    // Last, since its height changes with the scale.
+                    ui.label(status);
+                });
+        })
+        .response
+        .rect;
+    ctx.data_mut(|data| data.insert_temp(id, (rect, held)));
+    Some(rect)
+}
+
+/// A labelled slider over a fraction, shown in percent. Returns whether it is held,
+/// and the fraction it was moved to.
+fn percent_slider(ui: &mut egui::Ui, name: &str, value: f64, min: i32) -> (bool, Option<f64>) {
+    let current = (value * 100.0).round() as i32;
+    let mut percent = current;
+    ui.label(format!("{name}: {current}%"));
+    // Without the number field, which would take the keyboard.
+    let slider = ui.add(
+        egui::Slider::new(&mut percent, min..=100)
+            .step_by(5.0)
+            .show_value(false),
+    );
+    // The arrow keys belong to the timeline.
+    slider.surrender_focus();
+    let held = slider.is_pointer_button_down_on();
+    let moved = (held && percent != current).then(|| f64::from(percent) / 100.0);
+    (held, moved)
 }
 
 #[derive(Clone, Copy)]
@@ -116,12 +233,7 @@ impl ToggleIcon {
 }
 
 /// An icon button: blue while on, white while off, dark while unavailable.
-fn toggle_button(
-    ui: &mut egui::Ui,
-    icon: ToggleIcon,
-    toggle: Toggle,
-    unavailable: &str,
-) -> egui::Response {
+fn toggle_button(ui: &mut egui::Ui, icon: ToggleIcon, toggle: Toggle) -> egui::Response {
     // Not focusable: Tab and Space belong to the scene, and egui would click a
     // focused button on Space.
     let sense = if toggle.available {
@@ -147,14 +259,7 @@ fn toggle_button(
         Color32::from_gray(85)
     };
     draw_toggle_icon(painter, rect.center(), icon, color);
-    let status = if !toggle.available {
-        unavailable
-    } else if toggle.enabled {
-        "on"
-    } else {
-        "off"
-    };
-    response.on_hover_text(format!("{}: {status}", icon.name()))
+    response
 }
 
 /// The icons are drawn here rather than taken from an icon set.
@@ -529,35 +634,55 @@ mod tests {
         assert!(vertices > 0, "the overlay produced no geometry");
     }
 
+    /// One frame of the HUD in a 1280x720 window, without the FPS and debug panels.
+    fn run_hud(
+        ctx: &egui::Context,
+        state: &OverlayState,
+        fsr: FsrStatus,
+        events: Vec<egui::Event>,
+    ) -> (Vec<Rect>, Vec<OverlayAction>, egui::FullOutput) {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 720.0))),
+            events,
+            ..Default::default()
+        };
+        let mut rects = Vec::new();
+        let mut actions = Vec::new();
+        let mut output = ctx.run_ui(input, |ui| {
+            actions.clear();
+            let size = (1280, 720);
+            let ctx = ui.ctx();
+            rects = draw(
+                ctx,
+                state,
+                60.0,
+                false,
+                false,
+                16.0,
+                size,
+                fsr,
+                &mut actions,
+            );
+        });
+        output.textures_delta.clear();
+        (rects, actions, output)
+    }
+
+    fn mouse_button(pos: Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        }
+    }
+
     /// Click across the whole toggle panel and collect what it asks for.
     fn sweep_toggles(state: &OverlayState, fsr: FsrStatus) -> Vec<OverlayAction> {
         let ctx = egui::Context::default();
         let mut found = Vec::new();
-        let mut run = |events: Vec<egui::Event>| {
-            let input = RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 720.0))),
-                events,
-                ..Default::default()
-            };
-            let mut rects = Vec::new();
-            let mut actions = Vec::new();
-            ctx.run_ui(input, |ui| {
-                actions.clear();
-                let size = (1280, 720);
-                rects = draw(
-                    ui.ctx(),
-                    state,
-                    60.0,
-                    false,
-                    false,
-                    16.0,
-                    size,
-                    fsr,
-                    &mut actions,
-                );
-            })
-            .textures_delta
-            .clear();
+        let mut run = |events| {
+            let (rects, actions, _) = run_hud(&ctx, state, fsr, events);
             for action in actions {
                 if !found.contains(&action) {
                     found.push(action);
@@ -572,12 +697,7 @@ mod tests {
             let pos = pos2(x, panel.center().y);
             run(vec![egui::Event::PointerMoved(pos)]);
             for pressed in [true, false] {
-                run(vec![egui::Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: Default::default(),
-                }]);
+                run(vec![mouse_button(pos, pressed)]);
             }
             x += 8.0;
         }
@@ -601,7 +721,13 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            sweep_toggles(&state, off),
+            sweep_toggles(
+                &state,
+                FsrStatus {
+                    toggle: off,
+                    ..Default::default()
+                }
+            ),
             [
                 OverlayAction::SetRayTracing(false),
                 OverlayAction::SetEffects(true),
@@ -622,29 +748,7 @@ mod tests {
             ..Default::default()
         };
         let run = |events| {
-            let input = RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(640.0, 360.0))),
-                events,
-                ..Default::default()
-            };
-            let mut rects = Vec::new();
-            let mut output = ctx.run_ui(input, |ui| {
-                let fsr = FsrStatus::default();
-                let size = (640, 360);
-                let mut actions = Vec::new();
-                rects = draw(
-                    ui.ctx(),
-                    &state,
-                    60.0,
-                    false,
-                    false,
-                    16.0,
-                    size,
-                    fsr,
-                    &mut actions,
-                );
-            });
-            output.textures_delta.clear();
+            let (rects, _, output) = run_hud(&ctx, &state, FsrStatus::default(), events);
             let tooltip = output.shapes.iter().any(|clipped| {
                 matches!(&clipped.shape, Shape::Text(text)
                     if text.galley.text().starts_with("Ray tracing"))
@@ -666,5 +770,100 @@ mod tests {
             assert!(frames < 60, "the overlay never stops asking for frames");
         }
         assert!(tooltip);
+    }
+
+    #[test]
+    fn hovering_fsr_opens_a_render_scale_slider_that_survives_a_drag() {
+        let ctx = egui::Context::default();
+        super::super::configure(&ctx);
+        let mut state = OverlayState {
+            toggles_visible: true,
+            render_scale: 1.0,
+            ..Default::default()
+        };
+        // At full size FSR is unavailable, but the slider is what makes it useful.
+        let mut run = |events| {
+            let (rects, actions, _) = run_hud(&ctx, &state, FsrStatus::default(), events);
+            for action in &actions {
+                if let OverlayAction::SetRenderScale(scale) = action {
+                    state.render_scale = *scale;
+                }
+            }
+            (rects, state.render_scale)
+        };
+        let move_to = |pos| vec![egui::Event::PointerMoved(pos)];
+        run(vec![]);
+        let toggles = run(vec![]).0[0];
+        assert_eq!(run(vec![]).0.len(), 1);
+
+        run(move_to(toggles.right_center() - vec2(14.0, 0.0)));
+        let slider = run(vec![]).0[1];
+        // Across the gap, and onto the slider, which is below one line of text
+        assert_eq!(
+            run(move_to(slider.right_top() - vec2(14.0, 2.0))).0.len(),
+            2
+        );
+        let start = slider.right_top() + vec2(-16.0, 38.0);
+        run(move_to(start));
+        assert_eq!(run(vec![]).1, 1.0);
+        run(vec![mouse_button(start, true)]);
+        let middle = pos2(slider.center().x, start.y);
+        let (_, scale) = run(move_to(middle));
+        assert!((0.55..=0.7).contains(&scale), "scale was {scale}");
+
+        // Far outside the panel, but still held
+        let outside = pos2(10.0, 600.0);
+        run(move_to(outside));
+        let (rects, scale) = run(vec![]);
+        assert_eq!(rects.len(), 2);
+        assert_eq!(scale, 0.25);
+        run(vec![mouse_button(outside, false)]);
+        run(vec![]);
+        assert_eq!(run(vec![]), (vec![toggles], 0.25));
+    }
+
+    #[test]
+    fn the_sharpness_slider_works_only_while_fsr_does() {
+        for active in [true, false] {
+            let ctx = egui::Context::default();
+            super::super::configure(&ctx);
+            let state = OverlayState {
+                toggles_visible: true,
+                render_scale: 0.5,
+                ..Default::default()
+            };
+            let fsr = FsrStatus {
+                toggle: Toggle {
+                    enabled: active,
+                    available: true,
+                },
+                sharpness: 0.5,
+            };
+            let run = |events| run_hud(&ctx, &state, fsr, events);
+            run(vec![]);
+            let toggles = run(vec![]).0[0];
+            let button = toggles.right_center() - vec2(14.0, 0.0);
+            run(vec![egui::Event::PointerMoved(button)]);
+            let panel = run(vec![]).0[1];
+            // Press down the right end of the panel until a slider reacts.
+            let mut found = Vec::new();
+            let mut y = panel.top() + 4.0;
+            while y < panel.bottom() {
+                let pos = pos2(panel.right() - 12.0, y);
+                run(vec![egui::Event::PointerMoved(pos)]);
+                for action in run(vec![mouse_button(pos, true)]).1 {
+                    if !found.contains(&action) {
+                        found.push(action);
+                    }
+                }
+                run(vec![mouse_button(pos, false)]);
+                y += 4.0;
+            }
+            let mut expected = vec![OverlayAction::SetRenderScale(1.0)];
+            if active {
+                expected.push(OverlayAction::SetSharpness(1.0));
+            }
+            assert_eq!(found, expected);
+        }
     }
 }

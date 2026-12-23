@@ -52,6 +52,7 @@ pub struct ScalerShaders {
 }
 
 struct Fsr {
+    shader: ShaderModule,
     easu: RenderPipeline,
     rcas: RenderPipeline,
     /// The stretched frame, which the sharpening pass reads.
@@ -143,25 +144,47 @@ impl FrameScaler {
             return;
         }
         let shader = make_module(device, "phanim upscale shader", &self.upscale_source);
-        let make = |entry, format, constants: &[(&str, f64)]| {
-            make_pipeline(
+        self.fsr = Some(Fsr {
+            easu: make_pipeline(
                 device,
                 &self.pipeline_layout,
                 &shader,
-                entry,
-                format,
-                constants,
-            )
-        };
-        self.fsr = Some(Fsr {
-            easu: make("fs_easu", STRETCHED_FORMAT, &[]),
-            rcas: make(
-                "fs_rcas",
-                self.format,
-                &[("SHARPNESS", self.upscaler.sharpness)],
+                "fs_easu",
+                STRETCHED_FORMAT,
+                &[],
             ),
+            rcas: self.make_rcas(device, &shader),
+            shader,
             stretched: None,
         });
+    }
+
+    pub fn sharpness(&self) -> f64 {
+        self.upscaler.sharpness
+    }
+
+    /// Change how much FSR sharpens, from 0 to 1, from the next `draw` on.
+    pub fn set_sharpness(&mut self, device: &Device, sharpness: f64) {
+        self.upscaler.sharpness = sharpness.clamp(0.0, 1.0);
+        // The sharpness is compiled in, so only the pass that reads it is rebuilt.
+        let rcas = self
+            .fsr
+            .as_ref()
+            .map(|fsr| self.make_rcas(device, &fsr.shader));
+        if let (Some(fsr), Some(rcas)) = (&mut self.fsr, rcas) {
+            fsr.rcas = rcas;
+        }
+    }
+
+    fn make_rcas(&self, device: &Device, shader: &ShaderModule) -> RenderPipeline {
+        make_pipeline(
+            device,
+            &self.pipeline_layout,
+            shader,
+            "fs_rcas",
+            self.format,
+            &[("SHARPNESS", self.upscaler.sharpness)],
+        )
     }
 
     /// Bind a frame for `prepare` and `draw`.
@@ -374,6 +397,7 @@ mod tests {
         let target = make_stretched_view(&device, (64, 64));
         for enabled in [false, true, false, true] {
             scaler.set_fsr(&device, enabled);
+            scaler.set_sharpness(&device, if enabled { 0.8 } else { 0.2 });
             let mut encoder = device.create_command_encoder(&Default::default());
             scaler.prepare(&device, &mut encoder, &frame, (32, 32), (64, 64));
             let stretched = scaler

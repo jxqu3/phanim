@@ -287,7 +287,7 @@ class Camera(object):
             if width > 0 and height > 0:
                 # Supersampling is for written frames; a preview has to be fast.
                 return self._scale_pixel_shape(
-                    (width, height), min(self.render_scale, 1.0)
+                    (width, height), self._preview_render_scale()
                 )
             # A minimized window can report a zero-sized drawable. Keep the last
             # valid target (or the configured resolution during initial setup).
@@ -646,6 +646,11 @@ class Camera(object):
     def _is_interactive_preview(self) -> bool:
         """True while drawing live preview frames (not recorded output)."""
         return self.window is not None and self.draw_at_window_size
+
+    def _preview_render_scale(self) -> float:
+        """The scale of preview frames, which the window's HUD can override."""
+        scale = getattr(self.window, "preview_render_scale", None)
+        return min(self.render_scale if scale is None else scale, 1.0)
 
     def _preview_allows(self, toggle: str) -> bool:
         """

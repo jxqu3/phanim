@@ -60,7 +60,7 @@ To render faster at the same output size, pass `--render_scale` with a percentag
 uv run phanim example_scenes/basics.py OpeningManimExample -w --render_scale 75
 ```
 
-The value can be a number like `75` or a percentage like `75%`. The camera setting `render_scale` in the config file takes the same value as a fraction (`0.75` is 75%). The preview window also draws at the scaled size and stretches the frame to the window.
+The value can be a number like `75` or a percentage like `75%`. The camera setting `render_scale` in the config file takes the same value as a fraction (`0.75` is 75%). The preview window also draws at the scaled size and stretches the frame to the window; a [slider in the window](preview-and-hot-reload.md#render-toggles) changes the scale of the preview alone.
 
 ### Sharper preview
 
@@ -72,7 +72,7 @@ window:
   upscale_sharpness: 0.5   # 0 to 1; lower it if ray-tracing noise stands out
 ```
 
-The `FSR` button in the preview window switches it on and off for the session. It takes a fraction of a millisecond per frame, does nothing while the preview is drawn at full size, and never changes written frames.
+The FSR button in the preview window switches it on and off for the session, and hovering over it shows a slider for the sharpness. It takes a fraction of a millisecond per frame, does nothing while the preview is drawn at full size, and never changes written frames.
 
 ### Supersampling
 

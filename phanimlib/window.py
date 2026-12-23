@@ -106,10 +106,12 @@ class Window(object):
     this class translates its events into manim's handlers and keeps the public API.
     """
 
-    # The HUD's render toggles. They are kept here because the window outlives a reloaded
+    # The HUD's render settings. They are kept here because the window outlives a reloaded
     # scene, and only change preview frames, see Camera._preview_allows.
     ray_tracing_enabled: bool = True
     effects_enabled: bool = True
+    # Replaces the camera's render_scale once the slider has been moved
+    preview_render_scale: float | None = None
 
     def __init__(
         self,
@@ -256,6 +258,7 @@ class Window(object):
             effects_toggle=(
                 self.effects_enabled, bool(state.get("effects_available", False)),
             ),
+            render_scale=float(state.get("render_scale", 1.0)),
         )
 
     def draw(self) -> None:
@@ -289,8 +292,10 @@ class Window(object):
                     self.ray_tracing_enabled = bool(event["value"])
                 elif event["action"] == "set_effects":
                     self.effects_enabled = bool(event["value"])
-                elif event["action"] == "set_fsr":
-                    pass  # The Rust presenter has already switched it
+                elif event["action"] == "set_render_scale":
+                    self.preview_render_scale = float(event["value"])
+                elif event["action"] in ("set_fsr", "set_sharpness"):
+                    pass  # The Rust presenter has already applied it
                 elif self.scene is not None:
                     self.scene.on_overlay_action(event["action"], event.get("value", 0.0))
                 continue

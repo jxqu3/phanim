@@ -45,6 +45,8 @@ pub struct OverlayState {
     pub toggles_visible: bool,
     pub ray_tracing_toggle: Toggle,
     pub effects_toggle: Toggle,
+    /// The size of preview frames relative to the window, up to 1.
+    pub render_scale: f64,
 }
 
 /// A render feature the HUD can switch.
@@ -55,8 +57,13 @@ pub struct Toggle {
     pub available: bool,
 }
 
-/// The FSR toggle, which the presenter owns rather than the Python scene.
-pub type FsrStatus = Toggle;
+/// The FSR settings, which the presenter owns rather than the Python scene.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FsrStatus {
+    pub toggle: Toggle,
+    /// From 0 to 1.
+    pub sharpness: f64,
+}
 
 /// An intent from an overlay widget, handled by the Python timeline.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -68,6 +75,8 @@ pub enum OverlayAction {
     SetRayTracing(bool),
     SetEffects(bool),
     SetFsr(bool),
+    SetRenderScale(f64),
+    SetSharpness(f64),
 }
 
 impl OverlayAction {
@@ -81,6 +90,8 @@ impl OverlayAction {
             Self::SetRayTracing(_) => "set_ray_tracing",
             Self::SetEffects(_) => "set_effects",
             Self::SetFsr(_) => "set_fsr",
+            Self::SetRenderScale(_) => "set_render_scale",
+            Self::SetSharpness(_) => "set_sharpness",
         }
     }
 
@@ -88,6 +99,7 @@ impl OverlayAction {
     pub fn value(self) -> f64 {
         match self {
             Self::Seek(fraction) => fraction,
+            Self::SetRenderScale(value) | Self::SetSharpness(value) => value,
             Self::SetRayTracing(on) | Self::SetEffects(on) | Self::SetFsr(on) => {
                 f64::from(u8::from(on))
             }
@@ -375,6 +387,13 @@ mod tests {
         assert_eq!(OverlayAction::SetEffects(true).name(), "set_effects");
         assert_eq!(OverlayAction::SetFsr(true).name(), "set_fsr");
         assert_eq!(OverlayAction::SetFsr(true).value(), 1.0);
+        assert_eq!(
+            OverlayAction::SetRenderScale(0.5).name(),
+            "set_render_scale"
+        );
+        assert_eq!(OverlayAction::SetRenderScale(0.5).value(), 0.5);
+        assert_eq!(OverlayAction::SetSharpness(0.5).name(), "set_sharpness");
+        assert_eq!(OverlayAction::SetSharpness(0.5).value(), 0.5);
         assert_eq!(OverlayAction::SetFsr(false).value(), 0.0);
     }
 

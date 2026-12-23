@@ -607,6 +607,7 @@ class SceneTimeline:
             "scene_title": type(self.scene).__name__,
             # Unlike the transport bar, these also serve a scene of one still frame
             "toggles_visible": self.enabled and self.show_overlay,
+            "render_scale": camera._preview_render_scale() if camera is not None else 1.0,
             "ray_tracing_available": bool(getattr(renderer, "ray_tracing_wanted", False)),
             "effects_available": any(
                 not isinstance(effect, RTDenoise)
