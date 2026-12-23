@@ -1458,6 +1458,10 @@ GALLERY_MATERIALS = (
 
 
 class PBRGallery(ThreeDScene):
+    """
+    Showcase of physically based rendering (PBR) materials in a small gallery without ray tracing.
+    This is meant to showcase SSGI and SSAO.
+    """
     def construct(self):
         self.add(SpaceSkybox(star_density=1.2, nebula_strength=1.5, twinkle=0.3))
         self.add_bloom(threshold=0.65, intensity=0.9, radius=5)
@@ -1469,7 +1473,8 @@ class PBRGallery(ThreeDScene):
             rim=Light([0, 4.5, 6], color="#ff8fd0", intensity=0.8, radius=0.5),
         )
         self.camera.enable_shadows(resolution=2048, softness=1.0)
-        #self.add_post_processing_effect(SSGI(sample_count=16, radius=0.8, intensity=1.0, half_resolution=False, denoise_steps=3))
+        self.add_post_processing_effect(SSGI(sample_count=16, radius=0.8, intensity=1.0, half_resolution=False, denoise_steps=3))
+        self.add_post_processing_effect(SSAO(sample_count=16, radius=0.8, intensity=1.0, half_resolution=False, denoise_steps=3))
 
         # Look into the room from the front-right, above the floor.
         self.frame.set_height(8.5)
@@ -1478,7 +1483,6 @@ class PBRGallery(ThreeDScene):
             direction=np.array([5.0, -12.0, 5.0]),
             animate=False,
         )
-        self.camera.enable_hdr(exposure=1.0)
 
         # self.add_post_processing_effect(RTDenoise(
         #     passes=3,          # 1-4
@@ -1508,17 +1512,8 @@ class PBRGallery(ThreeDScene):
             self._make_prism(),
             helmet,
             animated_sphere,
-            ray_tracing_settings=RayTracingSettings(
-                ao=True,
-                reflections=True,
-                shadows=True,
-            ),
+            ray_tracing="off",
             default_material=PBRMaterial(metallic=0.0, roughness=0.88, specular=0.35),
-        )
-        self.add_post_processing_effect(
-            RTDenoise(
-                enabled=False,
-            )
         )
         self.add(gallery)
         # The options are inert on the raster path and give RT groups ambient
@@ -1590,8 +1585,6 @@ class PBRGallery(ThreeDScene):
             ior=1.8,
             base_color="#e8f4ff",
         ))
-        # Abbe number drives the per-band IOR, so the prism splits light.
-        prism.set_pbr(abbe=28, spectral_samples=8, absorption=0.03)
         return prism
 
     def _make_material_spheres(self) -> list[Sphere]:
@@ -1634,7 +1627,7 @@ class PBRGallery(ThreeDScene):
 
 
 class OpticsShowcase(ThreeDScene):
-    """Manual phase 8C check: dispersion, diffraction orders and thin film."""
+    """Showcase of optical effects: dispersion, diffraction grating, and thin film interference."""
 
     def construct(self):
         self.add(SpaceSkybox(star_density=0.6, nebula_strength=0.8, twinkle=0.2))
@@ -1655,7 +1648,7 @@ class OpticsShowcase(ThreeDScene):
         self.camera.enable_hdr(exposure=1.0)
 
         floor = Square3D(side_length=30, resolution=(8, 8), color="#6f6a63")
-        floor.set_shading(0.2, 0.08, 0.3).move_to([0, 0, -2])
+        floor.set_shading(0.2, 0.08, 0.3).move_to([0, 0, -2.001])
 
         wall = Square3D(side_length=1, resolution=(8, 8), color="#b9b1a5")
         wall.set_width(30, stretch=True)
@@ -1735,8 +1728,7 @@ class OpticsShowcase(ThreeDScene):
 
 
 class RayTracingShowcase(ThreeDScene):
-    """Manual phase 7 check: mirror and glass spheres in a small room."""
-
+    """Showcase of ray tracing features: shadows, reflections, and refractions."""
     def construct(self):
         self.add(SpaceSkybox(star_density=0.8, nebula_strength=0.8, twinkle=0.2))
         self.add_bloom(threshold=0.75, intensity=0.5, radius=4)
@@ -1755,8 +1747,29 @@ class RayTracingShowcase(ThreeDScene):
             animate=False,
         )
 
+        def _make_prism(self) -> TriangularPrism:
+                """A dispersive glass prism, standing on the floor behind the spheres."""
+                prism = TriangularPrism(
+                    width=1.6,
+                    height=2.2,
+                    depth=1.5,
+                    color="#e8f4ff",
+                )
+                prism.move_to([0.4, 2.4, -0.9])
+                prism.set_pbr_material(PBRMaterial(
+                    metallic=0.0,
+                    roughness=0.03,
+                    specular=0.5,
+                    transmission=1.0,
+                    ior=1.8,
+                    base_color="#e8f4ff",
+                ))
+                # Abbe number drives the per-band IOR, so the prism splits light.
+                prism.set_pbr(abbe=28, spectral_samples=8, absorption=0.03)
+                return prism
+
         floor = Square3D(side_length=14, resolution=(8, 8), color="#c9c2b8")
-        floor.set_shading(0.15, 0.05, 0.2).move_to([0, 0, -1.6])
+        floor.set_shading(0.15, 0.05, 0.2).move_to([0, 0, -1.6001])
 
         back_wall = Square3D(side_length=1, resolution=(8, 8), color="#6f8fb5")
         back_wall.set_width(14, stretch=True)
@@ -1788,6 +1801,7 @@ class RayTracingShowcase(ThreeDScene):
             transmission=1.0,
             ior=1.5,
             base_color="#eaf6ff",
+            abbe=28,
         ))
 
         red = Sphere(radius=0.8, resolution=(32, 20), color="#e04b3c")
@@ -1816,6 +1830,7 @@ class RayTracingShowcase(ThreeDScene):
             glass,
             red,
             gold,
+            _make_prism(self),
             default_material=PBRMaterial(metallic=0.0, roughness=0.8),
             ray_tracing="on",
         )

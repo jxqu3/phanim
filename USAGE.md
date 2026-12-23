@@ -378,9 +378,12 @@ glass uses `set_pbr(transmission=1.0, ior=1.5)` or the same fields on
 `PBRMaterial`: the shader traces one refracted ray, blends it with the surface
 reflection by Fresnel, and ignores up to two transmissive hits so a glass
 sphere shows the room behind it. Objects seen in reflections and through glass
-use each surface's own vertex color, opacity, emission and thin-film coating
-from its full material record; textures and normal maps on those secondary
-hits are not evaluated yet. Nested glass and multiple internal bounces
+use each surface's own vertex color, opacity, emission, thin-film coating,
+textures and normal maps from its full material record. Those hits sample the
+five glTF texture slots from a shared atlas at one mip level with a linear
+filter and the material's wrap modes; alpha-cutout hits are still drawn opaque,
+and raster-only texture options are not applied on hits. Nested glass and
+multiple internal bounces
 are approximations; without hardware ray tracing or outside an RT group,
 transmission and IOR are ignored and the surface stays opaque.
 

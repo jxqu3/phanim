@@ -838,26 +838,47 @@ When new behaviour that is important to keep in mind for future changes is intro
 - RT hit scene, reflections and refraction (phase 7): `acceleration.rs` keeps
   `RtScene` with hit vertices, globally offset triangle indices, per-instance
   `RtInstanceMaterial` records and `RtInstanceRange` offsets in TLAS
-  custom-index order. `RtVertex` stores position, normal, color (alpha is
-  opacity) and UV in four-float rows; `TriangleMesh` builds `colors` and `uvs`
-  from the record `rgba`/`opacity`/`im_coords` fields using
-  `SurfaceRecordLayout` (delta shape: `opacity` replaces the `rgba` alpha when
-  present; grid surfaces use the `surface_mesh.wgsl` finite-difference normal
-  rule, triangle lists use a stored `normal` field when valid or the geometric
-  face normal). `RtInstanceMaterial` carries the base-color factor (white; the
-  vertex color carries albedo), parameters, optics (IOR, Abbe number,
-  absorption), emission, `pbr_rt_samples`, `pbr_optics`, `pbr_optics_extra`,
-  `options` and `flags.x` (PBR model). `Material::rt_material` fills it from
-  the uniform bytes through `SurfaceRtOffsets`. The hit scene is rebuilt only
-  when geometry, layout, order or instance material changes; `MeshKey` includes
-  `SurfaceRecordLayout`. Secondary hit shading uses interpolated color, full
-  material direct terms including film coating, ambient with film-tinted
-  environment and emission; textures and normal maps on secondary hits are not
-  evaluated until 8C.2.
-  Bind group 3 binds the TLAS plus four read-only storage buffers at bindings
-  1-4; the shader guards every array lookup with `arrayLength`. `pbr_rt.wgsl`
-  traces closest hits with a candidate/confirm ray-query loop and shades hits
-  with direct light plus ambient and emission, without shadow rays.
+  custom-index order.   `RtVertex` stores position, normal, color (alpha is
+  opacity), UV and tangent (bitangent sign in `w`) in four-float rows;
+  `TriangleMesh` builds `colors`/`uvs` from the record
+  `rgba`/`opacity`/`im_coords` fields using `SurfaceRecordLayout` (delta shape:
+  `opacity` replaces the `rgba` alpha when present; grid surfaces use the
+  `surface_mesh.wgsl` finite-difference normal rule, triangle lists use a
+  stored `normal` field when valid or the geometric face normal) and
+  `compute_tangents` accumulates per-vertex tangents from triangle positions
+  and UVs, perpendicular to the normals. `RtInstanceMaterial` carries the
+  base-color factor (white; the vertex color carries albedo), parameters,
+  optics (IOR, Abbe number, absorption), emission, `pbr_rt_samples`,
+  `pbr_optics`, `pbr_optics_extra`, `options`, `flags.x` (PBR model),
+  `gltf_options` and five `RtTextureSlot` entries (base mode,
+  metallic-roughness, normal, emissive, occlusion) with atlas rect and flags
+  `(present, wrap_u, wrap_v, 0)`. `Material::rt_material` fills it from the
+  uniform bytes through `SurfaceRtOffsets`; the renderer fills the texture
+  slots from `DrawInput.textures`, the material texture names and
+  `_texture_wrap` (`clamp` 0, `repeat` 1, `mirror` 2). The hit scene is rebuilt
+  only when geometry, layout, order or instance material changes; `MeshKey`
+  includes `SurfaceRecordLayout`. Secondary hit shading uses interpolated
+  color, texture slots, normal map with the stored tangent frame, material
+  direct terms including film coating, occlusion-scaled ambient with
+  film-tinted environment and emission. Alpha-cutout hits are still treated
+  as opaque until 8C.3; only the five glTF texture names map to slots, with
+  single-level linear atlas sampling (nearest filter and mip chains are not
+  used on hits).
+  Bind group 3 binds the TLAS, four read-only storage buffers at bindings 1-4,
+  the RT atlas sampler at binding 5 and the atlas texture at binding 6; the
+  shader guards every array lookup with `arrayLength`. `RtAtlas` in
+  `resources.rs` packs the textures used by RT-eligible surface draws into one
+  linear `Rgba8Unorm` texture (`RT_ATLAS_SIZE` 2048, 2-pixel gaps; textures
+  that do not fit are skipped with one warning), rebuilds it when the keys,
+  versions or sizes change, and queues GPU-to-GPU copies on that frame; resource
+  textures have `COPY_SRC` for that, and `drop_images` resets the atlas. The
+  shader wraps UVs itself, insets by half a texel inside the atlas rect and
+  uses `textureSampleLevel(..., 0.0)` because implicit derivatives are invalid
+  inside a ray-query branch. Base color and emissive textures decode sRGB;
+  metallic-roughness uses G/B; occlusion scales ambient; normal maps use the
+  vertex tangent and bitangent sign. `pbr_rt.wgsl` traces closest hits with a
+  candidate/confirm ray-query loop and shades hits with direct light plus
+  ambient and emission, without shadow rays.
   `pbr_options.z` traces reflection rays for metallic, low-roughness or
   transmissive surfaces. Smooth surfaces use one ray; rough surfaces average
   `rt_reflection_samples` golden-angle disk samples over a roughness-sized cone

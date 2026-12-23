@@ -16,6 +16,12 @@ struct RtVertex {
     normal: vec4f,
     color: vec4f,
     uv: vec4f,
+    tangent: vec4f,
+}
+
+struct RtTextureSlot {
+    rect: vec4f,
+    flags: vec4f,
 }
 
 struct RtInstanceMaterial {
@@ -28,6 +34,8 @@ struct RtInstanceMaterial {
     pbr_optics_extra: vec4f,
     options: vec4f,
     flags: vec4f,
+    gltf_options: vec4f,
+    textures: array<RtTextureSlot, 5>,
 }
 
 struct RtInstanceRange {
@@ -41,6 +49,8 @@ struct RtInstanceRange {
 @group(3) @binding(2) var<storage, read> rt_indices: array<u32>;
 @group(3) @binding(3) var<storage, read> rt_instances: array<RtInstanceMaterial>;
 @group(3) @binding(4) var<storage, read> rt_ranges: array<RtInstanceRange>;
+@group(3) @binding(5) var rt_atlas_sampler: sampler;
+@group(3) @binding(6) var rt_atlas: texture_2d<f32>;
 
 const PBR_RT_EPSILON: f32 = 0.001;
 const PBR_RT_TRACE_OFFSET: f32 = 0.004;
@@ -78,6 +88,7 @@ struct PbrRtHit {
     distance: f32,
     color: vec4f,
     uv: vec2f,
+    tangent: vec4f,
 }
 
 /* Any opaque hit between origin and t_max blocks the ray. Naga names the
@@ -130,7 +141,7 @@ barycentrics interpolate both position and the stored shading normal. */
 fn pbr_rt_trace(origin: vec3f, direction: vec3f, t_min: f32, t_max: f32) -> PbrRtHit {
     var result = PbrRtHit(
         0.0, 0u, vec3f(0.0), vec3f(0.0, 0.0, 1.0), 0.0,
-        vec4f(1.0), vec2f(0.0),
+        vec4f(1.0), vec2f(0.0), vec4f(1.0, 0.0, 0.0, 1.0),
     );
     let direction_length2 = dot(direction, direction);
     if (t_max <= t_min || direction_length2 < 1e-12) {
@@ -205,6 +216,7 @@ fn pbr_rt_trace(origin: vec3f, direction: vec3f, t_min: f32, t_max: f32) -> PbrR
     result.distance = intersection.t;
     result.color = w0 * v0.color + bary.x * v1.color + bary.y * v2.color;
     result.uv = w0 * v0.uv.xy + bary.x * v1.uv.xy + bary.y * v2.uv.xy;
+    result.tangent = w0 * v0.tangent + bary.x * v1.tangent + bary.y * v2.tangent;
     return result;
 }
 
@@ -403,22 +415,99 @@ fn pbr_rt_cauchy_ior(ior_d: f32, abbe: f32, lambda_nm: f32) -> f32 {
     return a + b / (lambda_nm * lambda_nm);
 }
 
+fn pbr_rt_srgb_to_linear(color: vec3f) -> vec3f {
+    let low = color / 12.92;
+    let high = pow((color + vec3f(0.055)) / 1.055, vec3f(2.4));
+    return select(high, low, color <= vec3f(0.04045));
+}
+
+/* Apply the material's wrap mode (0 clamp, 1 repeat, 2 mirror) to a sample
+coordinate, then map it inside the atlas rectangle with a half-texel inset so
+bilinear taps stay inside the packed texture. */
+fn pbr_rt_wrap_coordinate(coord: f32, mode: i32) -> f32 {
+    if (mode == 1) {
+        return coord - floor(coord);
+    }
+    if (mode == 2) {
+        let wrapped = fract(coord * 0.5) * 2.0;
+        return select(wrapped, 2.0 - wrapped, wrapped > 1.0);
+    }
+    return clamp(coord, 0.0, 1.0);
+}
+
+fn pbr_rt_atlas_uv(slot: RtTextureSlot, uv: vec2f) -> vec2f {
+    let wrapped = vec2f(
+        pbr_rt_wrap_coordinate(uv.x, i32(round(slot.flags.y))),
+        pbr_rt_wrap_coordinate(uv.y, i32(round(slot.flags.z))),
+    );
+    let atlas_size = vec2f(textureDimensions(rt_atlas));
+    let half_texel = vec2f(0.5) / atlas_size;
+    let min_uv = slot.rect.xy + half_texel;
+    let max_uv = slot.rect.xy + slot.rect.zw - half_texel;
+    return mix(min_uv, max_uv, wrapped);
+}
+
+fn pbr_rt_sample_slot(slot: RtTextureSlot, uv: vec2f) -> vec4f {
+    return textureSampleLevel(
+        rt_atlas, rt_atlas_sampler, pbr_rt_atlas_uv(slot, uv), 0.0,
+    );
+}
+
 /* Opaque shading of one hit: per-vertex color, the full material record's
-direct terms (including film coating), the studio ambient fallback and
-emission, with no extra shadow rays yet. */
+texture slots, normal map with stored tangents, direct terms (including film
+coating), the studio ambient fallback and emission, with no extra shadow rays
+yet. */
 fn pbr_rt_shade_hit(hit: PbrRtHit, view_dir_in: vec3f) -> vec3f {
     let material = rt_instances[hit.instance];
-    let albedo = hit.color.rgb * material.base_color.rgb;
-    let metallic = clamp(material.params.x, 0.0, 1.0);
-    let roughness = clamp(material.params.y, PBR_MIN_ROUGHNESS, 1.0);
+    var albedo = hit.color.rgb * material.base_color.rgb;
+    var metallic = material.params.x;
+    var roughness = material.params.y;
     let specular = clamp(material.params.z, 0.0, 1.0);
     let transmission = clamp(material.params.w, 0.0, 1.0);
     let ior = clamp(material.optics.x, 1.0, 3.0);
+    let occlusion_strength = clamp(material.gltf_options.w, 0.0, 1.0);
+    let normal_scale = material.gltf_options.z;
+
+    let albedo_slot = material.textures[0];
+    if (albedo_slot.flags.x > 0.5) {
+        let texel = pbr_rt_sample_slot(albedo_slot, hit.uv);
+        albedo *= pbr_rt_srgb_to_linear(texel.rgb);
+    }
+    let metal_rough_slot = material.textures[1];
+    if (metal_rough_slot.flags.x > 0.5) {
+        let texel = pbr_rt_sample_slot(metal_rough_slot, hit.uv);
+        roughness *= texel.g;
+        metallic *= texel.b;
+    }
+    metallic = clamp(metallic, 0.0, 1.0);
+    roughness = clamp(roughness, PBR_MIN_ROUGHNESS, 1.0);
+
+    let normal_in = pbr_safe_normal(hit.normal, vec3f(0.0, 0.0, 1.0));
+    var normal = normal_in;
+    let normal_slot = material.textures[2];
+    if (normal_slot.flags.x > 0.5) {
+        let texel = pbr_rt_sample_slot(normal_slot, hit.uv);
+        let mapped = texel.rgb * 2.0 - vec3f(1.0);
+        var tangent = hit.tangent.xyz
+            - normal_in * dot(normal_in, hit.tangent.xyz);
+        let tangent_length = length(tangent);
+        if (tangent_length < 1e-6) {
+            tangent = pbr_rt_basis(normal_in)[0];
+        } else {
+            tangent /= tangent_length;
+        }
+        let bitangent = cross(normal_in, tangent)
+            * select(-1.0, 1.0, hit.tangent.w >= 0.0);
+        normal = normalize(
+            tangent * (mapped.x * normal_scale)
+            + bitangent * (mapped.y * normal_scale)
+            + normal_in * mapped.z
+        );
+    }
+
     let f0 = pbr_f0(albedo, metallic, specular);
-    let normal = pbr_safe_normal(hit.normal, vec3f(0.0, 0.0, 1.0));
     let view_dir = pbr_safe_normal(view_dir_in, normal);
     let n_dot_v = max(dot(normal, view_dir), 0.0);
-
     var film_reflectance = -1.0;
     var film_color = vec3f(1.0);
     let film_thickness = max(material.pbr_optics.w, 0.0);
@@ -434,6 +523,12 @@ fn pbr_rt_shade_hit(hit: PbrRtHit, view_dir_in: vec3f) -> vec3f {
         albedo, metallic, roughness, f0, hit.point, normal, view_dir,
         1.0, 1.0, 1.0, film_color, film_reflectance, coated_reflectance,
     );
+    var occlusion = 1.0;
+    let occlusion_slot = material.textures[4];
+    if (occlusion_slot.flags.x > 0.5) {
+        let texel = pbr_rt_sample_slot(occlusion_slot, hit.uv);
+        occlusion = mix(1.0, clamp(texel.r, 0.0, 1.0), occlusion_strength);
+    }
     let ambient = frame.ambient_color * clamp(frame.ambient_intensity, 0.0, 1.0);
     let diffuse_ambient = albedo * ambient * (1.0 - metallic);
     let reflection_dir = reflect(-view_dir, normal);
@@ -442,8 +537,14 @@ fn pbr_rt_shade_hit(hit: PbrRtHit, view_dir_in: vec3f) -> vec3f {
         env *= film_color;
     }
     let fresnel = pbr_fresnel_schlick(n_dot_v, f0);
-    color += diffuse_ambient + fresnel * env;
-    color += material.emission.rgb * max(material.emission.a, 0.0);
+    color += (diffuse_ambient + fresnel * env) * occlusion;
+    var emission_rgb = material.emission.rgb;
+    let emissive_slot = material.textures[3];
+    if (emissive_slot.flags.x > 0.5) {
+        let texel = pbr_rt_sample_slot(emissive_slot, hit.uv);
+        emission_rgb *= pbr_rt_srgb_to_linear(texel.rgb);
+    }
+    color += emission_rgb * max(material.emission.a, 0.0);
     return color;
 }
 

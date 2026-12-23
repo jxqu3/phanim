@@ -1,6 +1,6 @@
 # Plan: PBR materials, optional ray tracing, glTF import and spectral optics
 
-Status: **approved. Phases 0-7 complete; 8A-8C complete (2026-12-22); 8C.1 complete (2026-12-23). Phases 8C.2-8C.4 proposed, waiting for confirmation.**
+Status: **approved. Phases 0-7 complete; 8A-8C complete (2026-12-22); 8C.1-8C.2 complete (2026-12-23). Phases 8C.3-8C.4 proposed, waiting for confirmation.**
 The previous contents of `PLAN.md` were removed on request; this document
 replaces them.
 
@@ -1208,8 +1208,23 @@ shader validation and the full CPU suite pass.
    built from the hit normal. Decode the normal map, build the TBN matrix,
    normalize and respect the back-face flip.
 6. Tests: a textured mirror shows the texture on the hit, a normal map changes
-   hit shading, both wrap modes are exercised, eviction and reload keep working,
+   hit shading, both wrap modes are exercised, eviction    and reload keep working,
    and shader validation covers the new bindings. Gate with the full suite.
+
+**Status (2026-12-23): 8C.2 complete.** `RtAtlas` in `resources.rs` packs the
+five glTF texture slots used by RT-eligible draws into one linear `Rgba8Unorm`
+atlas (2048, 2-pixel gaps, half-texel inset in the shader, overflow skipped with
+one warning), rebuilt when keys, versions or sizes change and copied on the
+rebuild frame; `ResourceStore` textures now have `COPY_SRC`. Bind group 3 adds
+the atlas sampler (binding 5) and atlas texture (binding 6). `RtInstanceMaterial`
+adds `gltf_options` and five texture slots with rect and wrap flags; tangents
+are computed from triangle positions and UVs and stored in `RtVertex`. Hit
+shading samples base color, metallic-roughness, normal, emissive and occlusion
+with explicit LOD 0 and shader-side wrapping, decodes sRGB base/emissive, uses
+the tangent frame for normal maps and scales ambient by occlusion; alpha cutout
+hits are still treated as opaque until 8C.3. GPU tests cover textured hits,
+normal maps and wrap modes; Rust tests cover slot records, tangents and atlas
+rectangles.
 
 **8C.3 — Transparent shadows and ambient occlusion (M)**
 

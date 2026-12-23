@@ -111,6 +111,193 @@ pub struct ResourceStore {
     pub samplers: HashMap<String, Sampler>,
 }
 
+/// Fixed size of the RT hit texture atlas. Source textures larger than this
+/// are left out of hit shading rather than rescaled.
+pub const RT_ATLAS_SIZE: u32 = 2048;
+const RT_ATLAS_PADDING: u32 = 2;
+
+/// One packed rectangle inside the RT atlas, in pixel coordinates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RtAtlasRect {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Shared atlas of every texture used by RT hit shading. One linear RGBA8
+/// texture holds copies of the source textures; the hit shader applies wrap
+/// modes itself and samples the atlas with an explicit level.
+pub struct RtAtlas {
+    pub texture: Option<Texture>,
+    pub view: Option<TextureView>,
+    pub size: u32,
+    signature: String,
+    layout: HashMap<String, RtAtlasRect>,
+    pending_copies: Vec<(String, RtAtlasRect)>,
+    warned: bool,
+}
+
+impl Default for RtAtlas {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl RtAtlas {
+    pub fn new() -> Self {
+        Self {
+            texture: None,
+            view: None,
+            size: RT_ATLAS_SIZE,
+            signature: String::new(),
+            layout: HashMap::new(),
+            pending_copies: Vec::new(),
+            warned: false,
+        }
+    }
+
+    /// Lay out the given textures and recreate the atlas when their set,
+    /// versions or sizes changed. Returns whether the atlas was rebuilt.
+    pub fn prepare(
+        &mut self,
+        device: &Device,
+        entries: &[(String, u32, u32, u64)],
+        max_dimension: u32,
+    ) -> bool {
+        self.size = RT_ATLAS_SIZE.min(max_dimension.max(1));
+        let mut sorted: Vec<(String, u32, u32, u64)> = entries.to_vec();
+        sorted.sort_by(|a, b| {
+            b.2.cmp(&a.2)
+                .then_with(|| b.1.cmp(&a.1))
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        sorted.dedup_by(|a, b| a.0 == b.0);
+        let signature = sorted
+            .iter()
+            .map(|(key, width, height, version)| format!("{key}@{version}:{width}x{height}"))
+            .collect::<Vec<_>>()
+            .join(";");
+        if signature == self.signature && (self.texture.is_some() || sorted.is_empty()) {
+            return false;
+        }
+        let size = self.size;
+        let texture = device.create_texture(&TextureDescriptor {
+            label: Some("phanim rt atlas"),
+            size: Extent3d {
+                width: size,
+                height: size,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Rgba8Unorm,
+            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let view = texture.create_view(&TextureViewDescriptor::default());
+        let mut layout = HashMap::new();
+        let mut copies = Vec::new();
+        let mut x = 0u32;
+        let mut y = 0u32;
+        let mut row_height = 0u32;
+        let mut skipped = 0usize;
+        for (key, width, height, _version) in sorted {
+            if width == 0 || height == 0 {
+                continue;
+            }
+            if width + RT_ATLAS_PADDING > size || height + RT_ATLAS_PADDING > size {
+                skipped += 1;
+                continue;
+            }
+            if x + width > size {
+                x = 0;
+                y += row_height;
+                row_height = 0;
+            }
+            if y + height > size {
+                skipped += 1;
+                continue;
+            }
+            let rect = RtAtlasRect {
+                x,
+                y,
+                width,
+                height,
+            };
+            layout.insert(key.clone(), rect);
+            copies.push((key, rect));
+            x += width + RT_ATLAS_PADDING;
+            row_height = row_height.max(height + RT_ATLAS_PADDING);
+        }
+        if skipped > 0 && !self.warned {
+            self.warned = true;
+            eprintln!(
+                "[phanim] RT texture atlas ({size}x{size}) is full: {skipped} texture(s) \
+                 left out of ray-traced hit shading"
+            );
+        } else if skipped == 0 {
+            self.warned = false;
+        }
+        self.texture = Some(texture);
+        self.view = Some(view);
+        self.signature = signature;
+        self.layout = layout;
+        self.pending_copies = copies;
+        true
+    }
+
+    /// Copy the packed source textures into the atlas. Copies are queued only
+    /// on the frame the atlas was rebuilt.
+    pub fn encode_copies(&mut self, encoder: &mut wgpu::CommandEncoder, resources: &ResourceStore) {
+        let Some(target) = self.texture.as_ref() else {
+            return;
+        };
+        for (key, rect) in self.pending_copies.drain(..) {
+            let Some(source) = resources.textures.get(&key) else {
+                continue;
+            };
+            encoder.copy_texture_to_texture(
+                TexelCopyTextureInfo {
+                    texture: &source.texture,
+                    mip_level: 0,
+                    origin: Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                TexelCopyTextureInfo {
+                    texture: target,
+                    mip_level: 0,
+                    origin: Origin3d {
+                        x: rect.x,
+                        y: rect.y,
+                        z: 0,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                Extent3d {
+                    width: rect.width,
+                    height: rect.height,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+    }
+
+    /// Normalized atlas rectangle (min u, min v, width, height) for a key.
+    pub fn rect_uv(&self, key: &str) -> Option<[f32; 4]> {
+        let rect = self.layout.get(key)?;
+        let size = self.size as f32;
+        Some([
+            rect.x as f32 / size,
+            rect.y as f32 / size,
+            rect.width as f32 / size,
+            rect.height as f32 / size,
+        ])
+    }
+}
+
 impl Default for ResourceStore {
     fn default() -> Self {
         Self::new()
@@ -216,7 +403,9 @@ impl ResourceStore {
                 sample_count: 1,
                 dimension: TextureDimension::D2,
                 format: TextureFormat::Rgba8Unorm,
-                usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+                usage: TextureUsages::TEXTURE_BINDING
+                    | TextureUsages::COPY_DST
+                    | TextureUsages::COPY_SRC,
                 view_formats: &[],
                 texture_binding_view_dimension: Some(upload.kind.view_dimension()),
             });
@@ -331,5 +520,22 @@ mod tests {
     #[test]
     fn default_texture_kind_is_the_first_row() {
         assert_eq!(TEXTURE_KINDS[TextureKind::default().0].name, "2d");
+    }
+
+    #[test]
+    fn rt_atlas_reports_normalized_rectangles() {
+        let mut atlas = RtAtlas::new();
+        atlas.size = 2048;
+        atlas.layout.insert(
+            "a".to_string(),
+            RtAtlasRect {
+                x: 512,
+                y: 1024,
+                width: 256,
+                height: 128,
+            },
+        );
+        assert_eq!(atlas.rect_uv("a"), Some([0.25, 0.5, 0.125, 0.0625]));
+        assert_eq!(atlas.rect_uv("missing"), None);
     }
 }

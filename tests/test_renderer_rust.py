@@ -52,7 +52,11 @@ from phanimlib import (  # noqa: E402
 )
 from phanimlib._engine import subsystem_engine  # noqa: E402
 from phanimlib.camera.camera import FrameStream  # noqa: E402
-from phanimlib.renderer.texture import LayeredPixels  # noqa: E402
+from phanimlib.renderer.texture import ImageFile, LayeredPixels  # noqa: E402
+from phanimlib.mobject.types.three_d_model import (  # noqa: E402
+    TriangleMeshSurface,
+    neutral_texture_path,
+)
 from phanimlib.renderer.postprocess import (  # noqa: E402
     Bloom,
     RTDenoise,
@@ -883,6 +887,10 @@ class RayTracingShadingTests(unittest.TestCase):
         dispersion_bench=False,
         grating=None,
         thin_film=None,
+        target_texture=None,
+        target_normal_texture=None,
+        target_uv_scale=1.0,
+        target_wrap_repeat=False,
     ):
         camera = Camera(resolution=resolution, samples=samples)
         if dispersion_bench:
@@ -934,8 +942,67 @@ class RayTracingShadingTests(unittest.TestCase):
         else:
             mirror = Sphere(radius=1.0, resolution=(32, 20), color="#fff7e8")
             mirror.move_to([-1.0, 0.0, 1.1])
-            target = Sphere(radius=0.8, resolution=(20, 14), color=target_color)
-            target.move_to([1.3, 0.3, 1.0])
+            if target_texture is not None:
+                center = np.array([1.3, 0.3, 1.0])
+                radius = 0.8
+                nu, nv = 8, 6
+                directions = []
+                positions = []
+                uvs = []
+                for row in range(nv + 1):
+                    theta = np.pi * row / nv
+                    for column in range(nu + 1):
+                        phi = 2 * np.pi * column / nu
+                        direction = np.array([
+                            np.sin(theta) * np.cos(phi),
+                            np.sin(theta) * np.sin(phi),
+                            np.cos(theta),
+                        ])
+                        directions.append(direction)
+                        positions.append(center + direction * radius)
+                        uvs.append([
+                            column / nu * target_uv_scale,
+                            row / nv * target_uv_scale,
+                        ])
+                triangles = []
+                for row in range(nv):
+                    for column in range(nu):
+                        a = row * (nu + 1) + column
+                        b = a + nu + 1
+                        c = a + 1
+                        d = b + 1
+                        triangles.extend([a, c, b, c, d, b])
+                ids = np.asarray(triangles, dtype=np.int64)
+                textures = {
+                    "BaseColorTexture": ImageFile(target_texture),
+                    "MetallicRoughnessTexture": ImageFile(
+                        neutral_texture_path("MetallicRoughnessTexture")
+                    ),
+                    "NormalTexture": ImageFile(
+                        target_normal_texture
+                        or neutral_texture_path("NormalTexture")
+                    ),
+                    "EmissiveTexture": ImageFile(
+                        neutral_texture_path("EmissiveTexture")
+                    ),
+                    "OcclusionTexture": ImageFile(
+                        neutral_texture_path("OcclusionTexture")
+                    ),
+                }
+                target = TriangleMeshSurface(
+                    np.asarray(positions)[ids],
+                    np.asarray(directions)[ids],
+                    np.asarray(uvs)[ids],
+                    np.array([1.0, 1.0, 1.0, 1.0]),
+                    metallic=0.0,
+                    roughness=0.8,
+                    textures=textures,
+                )
+                if target_wrap_repeat:
+                    target._texture_wrap = "repeat,repeat"
+            else:
+                target = Sphere(radius=0.8, resolution=(20, 14), color=target_color)
+                target.move_to([1.3, 0.3, 1.0])
             members = [floor, wall, mirror, target]
             mirror.set_pbr_material(
                 PBRMaterial(
@@ -992,6 +1059,79 @@ class RayTracingShadingTests(unittest.TestCase):
         blue, _, _ = self._render_secondary(rt_reflections=True, target_color="#3c5ce2")
         difference = np.abs(red - blue).max(axis=2)
         self.assertGreater(int((difference > 8).sum()), 30)
+
+    def test_rt_reflection_samples_hit_base_color_texture(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            red_path = str(Path(temporary) / "red.png")
+            blue_path = str(Path(temporary) / "blue.png")
+            Image.fromarray(
+                np.full((2, 2, 3), [230, 40, 40], dtype=np.uint8)
+            ).save(red_path)
+            Image.fromarray(
+                np.full((2, 2, 3), [40, 60, 230], dtype=np.uint8)
+            ).save(blue_path)
+            red, _, _ = self._render_secondary(
+                rt_reflections=True, target_texture=red_path
+            )
+            blue, camera, group = self._render_secondary(
+                rt_reflections=True, target_texture=blue_path
+            )
+            difference = np.abs(red - blue).max(axis=2)
+            self.assertGreater(int((difference > 8).sum()), 30)
+            camera.capture(group)
+            again = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
+            np.testing.assert_array_equal(blue, again)
+
+    def test_rt_reflection_samples_hit_normal_map(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base_path = str(Path(temporary) / "base.png")
+            flat_path = str(Path(temporary) / "flat_normal.png")
+            tilted_path = str(Path(temporary) / "tilted_normal.png")
+            Image.fromarray(
+                np.full((2, 2, 3), [200, 200, 200], dtype=np.uint8)
+            ).save(base_path)
+            Image.fromarray(
+                np.full((2, 2, 3), [128, 128, 255], dtype=np.uint8)
+            ).save(flat_path)
+            Image.fromarray(
+                np.full((2, 2, 3), [200, 70, 235], dtype=np.uint8)
+            ).save(tilted_path)
+            flat, _, _ = self._render_secondary(
+                rt_reflections=True,
+                target_texture=base_path,
+                target_normal_texture=flat_path,
+            )
+            tilted, _, _ = self._render_secondary(
+                rt_reflections=True,
+                target_texture=base_path,
+                target_normal_texture=tilted_path,
+            )
+            difference = np.abs(flat - tilted).max(axis=2)
+            self.assertGreater(int((difference > 4).sum()), 20)
+
+    def test_rt_reflection_hit_texture_wrap_modes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            checker_path = str(Path(temporary) / "checker.png")
+            checker = np.zeros((2, 2, 3), dtype=np.uint8)
+            checker[0, 0] = [240, 30, 30]
+            checker[0, 1] = [30, 240, 30]
+            checker[1, 0] = [30, 30, 240]
+            checker[1, 1] = [240, 240, 30]
+            Image.fromarray(checker).save(checker_path)
+            clamped, _, _ = self._render_secondary(
+                rt_reflections=True,
+                target_texture=checker_path,
+                target_uv_scale=2.0,
+                target_wrap_repeat=False,
+            )
+            repeated, _, _ = self._render_secondary(
+                rt_reflections=True,
+                target_texture=checker_path,
+                target_uv_scale=2.0,
+                target_wrap_repeat=True,
+            )
+            difference = np.abs(clamped - repeated).max(axis=2)
+            self.assertGreater(int((difference > 8).sum()), 20)
 
     def test_rt_reflection_samples_blur_rough_mirror(self):
         sharp, _, _ = self._render_secondary(

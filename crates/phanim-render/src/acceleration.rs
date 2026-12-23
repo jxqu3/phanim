@@ -30,9 +30,14 @@ const BLAS_BYTES_PER_TRIANGLE: u64 = 64;
 const VERTEX_STRIDE: u64 = 12;
 const IDENTITY_TRANSFORM: [f32; 12] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
 
+/// Number of fixed texture slots a hit material holds: base color,
+/// metallic-roughness, normal, emissive and occlusion, in that order.
+pub const RT_TEXTURE_SLOTS: usize = 5;
+
 /// One vertex in the shader-readable hit scene: world position, shading
-/// normal, color (alpha is opacity) and texture coordinates. Four floats per
-/// vector keep the WGSL storage layout free of padding surprises.
+/// normal, color (alpha is opacity), texture coordinates and tangent (with the
+/// bitangent sign in `w`). Four floats per vector keep the WGSL storage layout
+/// free of padding surprises.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct RtVertex {
@@ -40,6 +45,17 @@ pub struct RtVertex {
     pub normal: [f32; 4],
     pub color: [f32; 4],
     pub uv: [f32; 4],
+    pub tangent: [f32; 4],
+}
+
+/// One texture slot of an RT instance: its normalized atlas rectangle
+/// (`x`, `y`, width, height) and flags (present, wrap_u, wrap_v, reserved).
+/// Wrap modes are 0 = clamp, 1 = repeat and 2 = mirror.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct RtTextureSlot {
+    pub rect: [f32; 4],
+    pub flags: [f32; 4],
 }
 
 /// The per-instance material record a hit shader reads. `base_color` is the
@@ -48,7 +64,9 @@ pub struct RtVertex {
 /// `optics` holds IOR, Abbe number and absorption, `emission` holds RGB and
 /// strength, `pbr_rt_samples` holds the sample counts and spectral fields,
 /// `pbr_optics` and `pbr_optics_extra` hold the grating and thin-film fields,
-/// `options` holds the RT switches and `flags.x` is the PBR model flag.
+/// `options` holds the RT switches, `flags.x` is the PBR model flag,
+/// `gltf_options` holds (double_sided, alpha_cutoff, normal_scale,
+/// occlusion_strength) and `textures` holds the five atlas slots.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub struct RtInstanceMaterial {
@@ -61,6 +79,8 @@ pub struct RtInstanceMaterial {
     pub pbr_optics_extra: [f32; 4],
     pub options: [f32; 4],
     pub flags: [f32; 4],
+    pub gltf_options: [f32; 4],
+    pub textures: [RtTextureSlot; RT_TEXTURE_SLOTS],
 }
 
 impl Default for RtInstanceMaterial {
@@ -88,6 +108,8 @@ impl RtInstanceMaterial {
             pbr_optics_extra: [1.5, 0.0, 0.0, 0.0],
             options: [1.0, 0.0, 0.0, 0.0],
             flags: [1.0, 0.0, 0.0, 0.0],
+            gltf_options: [1.0, 0.0, 1.0, 1.0],
+            textures: [RtTextureSlot::default(); RT_TEXTURE_SLOTS],
         }
     }
 }
@@ -124,11 +146,17 @@ impl RtMesh {
                     .copied()
                     .unwrap_or([0.8, 0.8, 0.8, 1.0]);
                 let uv = mesh.uvs.get(index).copied().unwrap_or([0.0, 0.0]);
+                let tangent = mesh
+                    .tangents
+                    .get(index)
+                    .copied()
+                    .unwrap_or([1.0, 0.0, 0.0, 1.0]);
                 RtVertex {
                     position: [point[0], point[1], point[2], 1.0],
                     normal: [normal[0], normal[1], normal[2], 0.0],
                     color,
                     uv: [uv[0], uv[1], 0.0, 0.0],
+                    tangent,
                 }
             })
             .collect();
@@ -157,6 +185,7 @@ pub struct RtHitData {
     pub normal: [f32; 3],
     pub color: [f32; 4],
     pub uv: [f32; 2],
+    pub tangent: [f32; 4],
     pub material: RtInstanceMaterial,
 }
 
@@ -237,11 +266,13 @@ impl RtScene {
             u,
             v,
         );
+        let tangent = interpolate4(v0.tangent, v1.tangent, v2.tangent, w0, u, v);
         Some(RtHitData {
             point,
             normal,
             color,
             uv,
+            tangent,
             material,
         })
     }
@@ -284,6 +315,8 @@ pub struct TriangleMesh {
     pub colors: Vec<[f32; 4]>,
     /// One texture coordinate per vertex, in the same order as `vertices`.
     pub uvs: Vec<[f32; 2]>,
+    /// One tangent per vertex (xyz, bitangent sign in w), in the same order.
+    pub tangents: Vec<[f32; 4]>,
 }
 
 impl TriangleMesh {
@@ -400,6 +433,91 @@ fn normalize3(v: [f32; 3]) -> Option<[f32; 3]> {
     }
     let inverse = 1.0 / length2.sqrt();
     Some([v[0] * inverse, v[1] * inverse, v[2] * inverse])
+}
+
+fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn add3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+fn scale3(a: [f32; 3], scale: f32) -> [f32; 3] {
+    [a[0] * scale, a[1] * scale, a[2] * scale]
+}
+
+/// Per-vertex tangents accumulated from triangle positions and UVs, orthogonal
+/// to each vertex normal. The bitangent sign is stored in `w` so normal maps
+/// have a stable frame on both grid and triangle-list surfaces.
+fn compute_tangents(
+    vertices: &[[f32; 3]],
+    indices: &[u32],
+    normals: &[[f32; 3]],
+    uvs: &[[f32; 2]],
+) -> Vec<[f32; 4]> {
+    let count = vertices.len();
+    let mut tangent_acc = vec![[0.0f32; 3]; count];
+    let mut bitangent_acc = vec![[0.0f32; 3]; count];
+    let generated: Vec<u32> = if indices.is_empty() {
+        (0..count as u32).collect()
+    } else {
+        indices.to_vec()
+    };
+    for triangle in generated.chunks_exact(3) {
+        let corners = [
+            triangle[0] as usize,
+            triangle[1] as usize,
+            triangle[2] as usize,
+        ];
+        if corners.iter().any(|&index| index >= count) {
+            continue;
+        }
+        let [i0, i1, i2] = corners;
+        let e1 = sub3(vertices[i1], vertices[i0]);
+        let e2 = sub3(vertices[i2], vertices[i0]);
+        let d1 = [uvs[i1][0] - uvs[i0][0], uvs[i1][1] - uvs[i0][1]];
+        let d2 = [uvs[i2][0] - uvs[i0][0], uvs[i2][1] - uvs[i0][1]];
+        let det = d1[0] * d2[1] - d2[0] * d1[1];
+        if det.abs() <= 1e-12 {
+            continue;
+        }
+        let inverse = 1.0 / det;
+        let tangent = [
+            (e1[0] * d2[1] - e2[0] * d1[1]) * inverse,
+            (e1[1] * d2[1] - e2[1] * d1[1]) * inverse,
+            (e1[2] * d2[1] - e2[2] * d1[1]) * inverse,
+        ];
+        let bitangent = [
+            (e2[0] * d1[0] - e1[0] * d2[0]) * inverse,
+            (e2[1] * d1[0] - e1[1] * d2[0]) * inverse,
+            (e2[2] * d1[0] - e1[2] * d2[0]) * inverse,
+        ];
+        for index in corners {
+            tangent_acc[index] = add3(tangent_acc[index], tangent);
+            bitangent_acc[index] = add3(bitangent_acc[index], bitangent);
+        }
+    }
+    let mut tangents = Vec::with_capacity(count);
+    for index in 0..count {
+        let normal = normals.get(index).copied().unwrap_or([0.0, 0.0, 1.0]);
+        let projected = sub3(
+            tangent_acc[index],
+            scale3(normal, dot3(normal, tangent_acc[index])),
+        );
+        let tangent = normalize3(projected).unwrap_or_else(|| {
+            let up = if normal[2].abs() > 0.999 {
+                [0.0, 1.0, 0.0]
+            } else {
+                [0.0, 0.0, 1.0]
+            };
+            normalize3(cross3(up, normal)).unwrap_or([1.0, 0.0, 0.0])
+        });
+        let bitangent_dot = dot3(cross3(normal, tangent), bitangent_acc[index]);
+        let sign = if bitangent_dot < 0.0 { -1.0 } else { 1.0 };
+        tangents.push([tangent[0], tangent[1], tangent[2], sign]);
+    }
+    tangents
 }
 
 fn interpolate3(a: [f32; 3], b: [f32; 3], c: [f32; 3], wa: f32, wb: f32, wc: f32) -> [f32; 3] {
@@ -548,6 +666,7 @@ pub fn expand_mesh_with_normals(
             }
         }
         mesh.normals = grid_normals(&mesh.vertices, nu, nv, closed_axes);
+        mesh.tangents = compute_tangents(&mesh.vertices, &mesh.indices, &mesh.normals, &mesh.uvs);
         return mesh;
     }
     // Triangle list: three records per triangle, a remainder is ignored.
@@ -582,6 +701,7 @@ pub fn expand_mesh_with_normals(
             mesh.normals.push(normal);
         }
     }
+    mesh.tangents = compute_tangents(&mesh.vertices, &mesh.indices, &mesh.normals, &mesh.uvs);
     mesh
 }
 
@@ -618,6 +738,7 @@ pub struct SurfaceRtOffsets {
     pub pbr_optics: Option<usize>,
     pub pbr_optics_extra: Option<usize>,
     pub pbr_options: Option<usize>,
+    pub gltf_options: Option<usize>,
 }
 
 fn uniform_vec4(uniforms: &[u8], offset: Option<usize>, default: [f32; 4]) -> [f32; 4] {
@@ -643,6 +764,7 @@ pub fn surface_rt_material(uniforms: &[u8], offsets: &SurfaceRtOffsets) -> RtIns
     let optics = uniform_vec4(uniforms, offsets.pbr_optics, [0.0; 4]);
     let optics_extra = uniform_vec4(uniforms, offsets.pbr_optics_extra, [1.5, 0.0, 0.0, 0.0]);
     let options = uniform_vec4(uniforms, offsets.pbr_options, [1.0, 0.0, 0.0, 0.0]);
+    let gltf_options = uniform_vec4(uniforms, offsets.gltf_options, [1.0, 0.0, 1.0, 1.0]);
     RtInstanceMaterial {
         base_color: [1.0, 1.0, 1.0, 1.0],
         params: [
@@ -663,6 +785,8 @@ pub fn surface_rt_material(uniforms: &[u8], offsets: &SurfaceRtOffsets) -> RtIns
         pbr_optics_extra: optics_extra,
         options,
         flags: [params[3], 0.0, 0.0, 0.0],
+        gltf_options,
+        textures: [RtTextureSlot::default(); RT_TEXTURE_SLOTS],
     }
 }
 
@@ -1425,6 +1549,13 @@ mod tests {
         assert_eq!(material_one.optics[0], 1.5);
         assert_eq!(material_one.emission, [0.0; 4]);
         assert_eq!(material_one.flags[0], 0.0);
+        assert_eq!(material_one.gltf_options, [1.0, 0.0, 1.0, 1.0]);
+        assert!(
+            material_one
+                .textures
+                .iter()
+                .all(|slot| slot.flags[0] == 0.0)
+        );
 
         let mut uniforms = [0u8; 128];
         let write = |uniforms: &mut [u8], at: usize, values: [f32; 4]| {
@@ -1440,6 +1571,7 @@ mod tests {
         write(&mut uniforms, 64, [900.0, 2.0, 0.4, 300.0]);
         write(&mut uniforms, 80, [1.38, 0.0, 0.0, 0.0]);
         write(&mut uniforms, 96, [1.0, 0.0, 1.0, 0.5]);
+        write(&mut uniforms, 112, [0.0, 0.5, 1.5, 0.75]);
         let offsets = SurfaceRtOffsets {
             pbr_params: Some(0),
             pbr_emission: Some(16),
@@ -1448,6 +1580,7 @@ mod tests {
             pbr_optics: Some(64),
             pbr_optics_extra: Some(80),
             pbr_options: Some(96),
+            gltf_options: Some(112),
         };
         let material_two = surface_rt_material(&uniforms, &offsets);
         assert_eq!(material_two.params, [1.0, 0.15, 0.5, 0.75]);
@@ -1458,6 +1591,7 @@ mod tests {
         assert_eq!(material_two.pbr_optics_extra, [1.38, 0.0, 0.0, 0.0]);
         assert_eq!(material_two.options, [1.0, 0.0, 1.0, 0.5]);
         assert_eq!(material_two.flags[0], 1.0);
+        assert_eq!(material_two.gltf_options, [0.0, 0.5, 1.5, 0.75]);
 
         let rt_mesh_one = RtMesh::from_triangle_mesh(&mesh);
         let rt_mesh_two = RtMesh {
@@ -1466,6 +1600,7 @@ mod tests {
                 normal: [0.0, 0.0, 1.0, 0.0],
                 color: [0.4, 0.5, 0.6, 0.7],
                 uv: [0.25, 0.75, 0.0, 0.0],
+                tangent: [0.0, 1.0, 0.0, -1.0],
             }],
             indices: vec![0, 0, 0],
         };
@@ -1479,6 +1614,7 @@ mod tests {
         assert_eq!(hit.normal, [0.0, 0.0, 1.0]);
         assert_eq!(hit.color, [0.4, 0.5, 0.6, 0.7]);
         assert_eq!(hit.uv, [0.25, 0.75]);
+        assert_eq!(hit.tangent, [0.0, 1.0, 0.0, -1.0]);
         assert_eq!(hit.material, material_two);
         let first = scene.sample_hit(0, 0, [0.5, 0.5]).unwrap();
         assert_eq!(first.point, [0.5, 0.5, 0.0]);
@@ -1519,6 +1655,40 @@ mod tests {
         assert_eq!(mesh.colors.len(), 3);
         assert_eq!(mesh.colors[0], [0.5, 0.5, 0.5, 0.4]);
         assert_eq!(mesh.uvs[0], [0.25, 0.75]);
+    }
+
+    #[test]
+    fn tangents_follow_the_uv_frame() {
+        let record_size = 32;
+        let points = [[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        let uvs = [[0.0f32, 0.0], [1.0, 0.0], [0.0, 1.0]];
+        let mut data = vec![0u8; 3 * record_size];
+        for index in 0..3 {
+            let at = index * record_size;
+            for (component, value) in points[index].iter().enumerate() {
+                data[at + component * 4..at + component * 4 + 4]
+                    .copy_from_slice(&value.to_le_bytes());
+            }
+            for (component, value) in uvs[index].iter().enumerate() {
+                let uv_at = at + 12 + component * 4;
+                data[uv_at..uv_at + 4].copy_from_slice(&value.to_le_bytes());
+            }
+        }
+        let layout = SurfaceRecordLayout {
+            record_size,
+            point_offset: 0,
+            normal_offset: None,
+            color_offset: None,
+            opacity_offset: None,
+            uv_offset: Some(12),
+        };
+        let mesh = expand_mesh_with_normals(&data, &layout, (0, 0), (false, false));
+        assert_eq!(mesh.tangents.len(), 3);
+        for tangent in &mesh.tangents {
+            assert!((tangent[0] - 1.0).abs() < 1e-5, "{tangent:?}");
+            assert!(tangent[1].abs() < 1e-5, "{tangent:?}");
+            assert_eq!(tangent[3], 1.0);
+        }
     }
 
     #[test]

@@ -17,7 +17,8 @@ use wgpu::{
 };
 
 use crate::acceleration::{
-    AccelerationBudget, AccelerationStats, AccelerationStructures, SurfaceSource,
+    AccelerationBudget, AccelerationStats, AccelerationStructures, RT_TEXTURE_SLOTS, RtTextureSlot,
+    SurfaceSource,
 };
 use crate::material::{DrawingKind, Material, MaterialDesc, ShaderCaches, make_ray_tracing_layout};
 use crate::pipeline::{
@@ -25,7 +26,7 @@ use crate::pipeline::{
 };
 use crate::postprocess::{EffectDesc, PostProcessCache};
 use crate::readback::{ReadbackRing, ReadbackScratch, read_output_rgba};
-use crate::resources::{ResourceStore, TextureKind, TextureUpload};
+use crate::resources::{ResourceStore, RtAtlas, TextureKind, TextureUpload};
 use crate::shared_buffer::SharedBuffer;
 use crate::surface::{SurfaceOrder, order_surface};
 use crate::targets::RenderTargets;
@@ -47,6 +48,32 @@ fn experimental_features() -> wgpu::ExperimentalFeatures {
 enum BufferKey {
     Uniform(u32),
     Data(u32),
+}
+
+fn rt_texture_slot_index(name: &str) -> Option<usize> {
+    match name {
+        "BaseColorTexture" => Some(0),
+        "MetallicRoughnessTexture" => Some(1),
+        "NormalTexture" => Some(2),
+        "EmissiveTexture" => Some(3),
+        "OcclusionTexture" => Some(4),
+        _ => None,
+    }
+}
+
+fn rt_wrap_mode(token: &str) -> f32 {
+    match token.trim() {
+        "repeat" => 1.0,
+        "mirror" => 2.0,
+        _ => 0.0,
+    }
+}
+
+fn rt_wrap_modes(wrap: &str) -> (f32, f32) {
+    match wrap.split_once(',') {
+        Some((wrap_u, wrap_v)) => (rt_wrap_mode(wrap_u), rt_wrap_mode(wrap_v)),
+        None => (rt_wrap_mode(wrap), rt_wrap_mode(wrap)),
+    }
 }
 
 pub struct TextureInput<'a> {
@@ -304,6 +331,10 @@ pub struct Renderer {
     mobject_layout: BindGroupLayout,
     ray_tracing_layout: Option<BindGroupLayout>,
     ray_tracing_bind_group: Option<BindGroup>,
+    rt_atlas: RtAtlas,
+    rt_atlas_sampler: Sampler,
+    _rt_dummy_texture: Texture,
+    rt_dummy_view: TextureView,
     shared_resource_layout: BindGroupLayout,
     caches: ShaderCaches,
     materials: HashMap<String, Material>,
@@ -503,6 +534,55 @@ impl Renderer {
             }],
         });
         let ray_tracing_layout = ray_tracing_supported.then(|| make_ray_tracing_layout(&device));
+        let rt_atlas_sampler = device.create_sampler(&SamplerDescriptor {
+            label: Some("phanim rt atlas sampler"),
+            address_mode_u: AddressMode::ClampToEdge,
+            address_mode_v: AddressMode::ClampToEdge,
+            address_mode_w: AddressMode::ClampToEdge,
+            mag_filter: FilterMode::Linear,
+            min_filter: FilterMode::Linear,
+            mipmap_filter: MipmapFilterMode::Nearest,
+            lod_min_clamp: 0.0,
+            lod_max_clamp: 0.0,
+            compare: None,
+            anisotropy_clamp: 1,
+            border_color: None,
+        });
+        let rt_dummy_texture = device.create_texture(&TextureDescriptor {
+            label: Some("phanim rt dummy texture"),
+            size: Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &rt_dummy_texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &[255u8, 255, 255, 255],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4),
+                rows_per_image: Some(1),
+            },
+            Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
+        let rt_dummy_view = rt_dummy_texture.create_view(&TextureViewDescriptor::default());
         let targets = RenderTargets::new(&device, 1, 1, 1, 0, crate::pipeline::COLOR_FORMAT);
         let post = PostProcessCache::new(&device, &shader_dir)?;
         Ok(Self {
@@ -526,6 +606,10 @@ impl Renderer {
             mobject_layout,
             ray_tracing_layout,
             ray_tracing_bind_group: None,
+            rt_atlas: RtAtlas::new(),
+            rt_atlas_sampler,
+            _rt_dummy_texture: rt_dummy_texture,
+            rt_dummy_view,
             shared_resource_layout,
             caches: ShaderCaches::new(),
             materials: HashMap::new(),
@@ -579,6 +663,7 @@ impl Renderer {
 
     pub fn drop_images(&mut self) {
         self.resources.clear();
+        self.rt_atlas = RtAtlas::new();
         self.bundling.invalidate();
         for state in self.draws.values_mut() {
             state.texture_signature.clear();
@@ -1262,7 +1347,7 @@ impl Renderer {
         // acceleration structures are refreshed from the display list before
         // the frame is encoded.
         if self.acceleration.is_some() {
-            let mut sources = Vec::new();
+            let mut eligible = Vec::new();
             for &index in &order {
                 let input = &frame.draws[index];
                 if !input.ray_tracing || !input.depth_test {
@@ -1307,6 +1392,60 @@ impl Renderer {
                 if legacy {
                     continue;
                 }
+                if material.point_offset.is_none() {
+                    continue;
+                }
+                eligible.push(index);
+            }
+            // Pack every texture used by an eligible surface into the shared
+            // RT atlas before building the per-instance slots that point into
+            // it.
+            let mut atlas_entries = Vec::new();
+            for &index in &eligible {
+                let input = &frame.draws[index];
+                let Some(material) = self.materials.get(input.material_key) else {
+                    continue;
+                };
+                let Some(state) = self.draws.get(&input.id) else {
+                    continue;
+                };
+                for (texture_index, key) in state.texture_keys.iter().enumerate() {
+                    let Some(name) = material.desc.texture_names.get(texture_index) else {
+                        continue;
+                    };
+                    if rt_texture_slot_index(name).is_none() {
+                        continue;
+                    }
+                    let Some(texture_input) = input.textures.get(texture_index) else {
+                        continue;
+                    };
+                    if texture_input.kind != TextureKind::default() {
+                        continue;
+                    }
+                    let Some(texture) = self.resources.textures.get(key) else {
+                        continue;
+                    };
+                    atlas_entries.push((
+                        key.clone(),
+                        texture.width,
+                        texture.height,
+                        texture.version,
+                    ));
+                }
+            }
+            let max_dimension = self.device.limits().max_texture_dimension_2d;
+            self.rt_atlas
+                .prepare(&self.device, &atlas_entries, max_dimension);
+            let mut sources = Vec::new();
+            for &index in &eligible {
+                let input = &frame.draws[index];
+                let Some(material) = self.materials.get(input.material_key) else {
+                    continue;
+                };
+                let Some(state) = self.draws.get(&input.id) else {
+                    continue;
+                };
+                let record_size = material.desc.record_size as usize;
                 let Some(point_offset) = material.point_offset else {
                     continue;
                 };
@@ -1327,7 +1466,31 @@ impl Renderer {
                         .field("im_coords")
                         .map(|field| field.offset),
                 };
-                let rt_material = material.rt_material(&state.uniforms);
+                let mut rt_material = material.rt_material(&state.uniforms);
+                let (wrap_u, wrap_v) = rt_wrap_modes(input.texture_wrap);
+                for (texture_index, key) in state.texture_keys.iter().enumerate() {
+                    let Some(name) = material.desc.texture_names.get(texture_index) else {
+                        continue;
+                    };
+                    let Some(slot) = rt_texture_slot_index(name) else {
+                        continue;
+                    };
+                    if slot >= RT_TEXTURE_SLOTS {
+                        continue;
+                    }
+                    let Some(texture_input) = input.textures.get(texture_index) else {
+                        continue;
+                    };
+                    if texture_input.kind != TextureKind::default() {
+                        continue;
+                    }
+                    if let Some(rect) = self.rt_atlas.rect_uv(key) {
+                        rt_material.textures[slot] = RtTextureSlot {
+                            rect,
+                            flags: [1.0, wrap_u, wrap_v, 0.0],
+                        };
+                    }
+                }
                 sources.push(SurfaceSource {
                     draw_id: input.id,
                     data_version: state.data_version,
@@ -1352,9 +1515,16 @@ impl Renderer {
             .create_command_encoder(&CommandEncoderDescriptor {
                 label: Some("phanim frame"),
             });
+        self.rt_atlas.encode_copies(&mut encoder, &self.resources);
         if let Some(acceleration) = self.acceleration.as_mut() {
             acceleration.encode(&self.device, &mut encoder);
         }
+        let rt_atlas_view = self
+            .rt_atlas
+            .view
+            .clone()
+            .unwrap_or_else(|| self.rt_dummy_view.clone());
+        let rt_atlas_sampler = self.rt_atlas_sampler.clone();
         let bind_group = if ray_tracing_active {
             match (
                 self.ray_tracing_layout.as_ref(),
@@ -1401,6 +1571,14 @@ impl Renderer {
                                     offset: 0,
                                     size: None,
                                 }),
+                            },
+                            BindGroupEntry {
+                                binding: 5,
+                                resource: BindingResource::Sampler(&rt_atlas_sampler),
+                            },
+                            BindGroupEntry {
+                                binding: 6,
+                                resource: BindingResource::TextureView(&rt_atlas_view),
                             },
                         ],
                     }))

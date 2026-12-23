@@ -6,7 +6,7 @@ use std::path::Path;
 use wgpu::{
     BindGroupLayout, BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingType,
     BufferBindingType, Device, PipelineLayout, RenderPipeline, ShaderModule,
-    ShaderModuleDescriptor, ShaderSource, ShaderStages, TextureSampleType,
+    ShaderModuleDescriptor, ShaderSource, ShaderStages, TextureSampleType, TextureViewDimension,
 };
 
 use crate::acceleration::{RtInstanceMaterial, SurfaceRtOffsets, surface_rt_material};
@@ -289,6 +289,7 @@ impl Material {
             pbr_optics: field_offset("pbr_optics"),
             pbr_optics_extra: field_offset("pbr_optics_extra"),
             pbr_options: field_offset("pbr_options"),
+            gltf_options: field_offset("gltf_options"),
         };
         surface_rt_material(uniforms, &offsets)
     }
@@ -417,6 +418,22 @@ pub fn make_ray_tracing_layout(device: &Device) -> BindGroupLayout {
             count: None,
         });
     }
+    entries.push(BindGroupLayoutEntry {
+        binding: 5,
+        visibility: ShaderStages::FRAGMENT,
+        ty: BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+        count: None,
+    });
+    entries.push(BindGroupLayoutEntry {
+        binding: 6,
+        visibility: ShaderStages::FRAGMENT,
+        ty: BindingType::Texture {
+            sample_type: TextureSampleType::Float { filterable: true },
+            view_dimension: TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    });
     device.create_bind_group_layout(&BindGroupLayoutDescriptor {
         label: Some("phanim ray tracing layout"),
         entries: &entries,
