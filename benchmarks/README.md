@@ -20,6 +20,7 @@ uv run python benchmarks/bench_timeline.py
 uv run python benchmarks/bench_renderer.py
 uv run python benchmarks/bench_ssgi.py
 uv run python benchmarks/bench_ray_tracing.py
+uv run python benchmarks/bench_rt_heavy.py
 uv run python benchmarks/bench_import.py
 ```
 
@@ -38,6 +39,12 @@ uv run python benchmarks/bench_import.py
   ray-traced PBR scene with a mirror, glass sphere, glass prism and stacked
   glass panes, so multi-interface refraction and the preview path caps are
   measured together.
+- `bench_rt_heavy.py`: a heavy ray-traced scene split into CPU, per-pass GPU and
+  readback time, still and moving, at two resolutions and four render scales.
+  `--write` saves `rt_baseline.json`; `--reference` renders the PNGs in
+  `reference/`. GPU times come from `camera.renderer.set_gpu_timing(True)`
+  followed by `camera.renderer.gpu_timings()` after a capture (`accel`,
+  `shadow`, `scene`, `post`).
 - `bench_import.py`: Typst, LaTeX and SVG import, cold and cached,
   including glyph-heavy Typst and LaTeX inputs. Cold runs clear the import
   caches. Missing external tools are recorded as skipped.

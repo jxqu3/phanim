@@ -19,6 +19,7 @@ However, it is fundamentally different, so ignore most of the pretraining data c
 - The Rust stable toolchain is pinned to 1.97.1 in `rust-toolchain.toml`.
   `uv sync` builds the PyO3 extension `phanimlib._phanim` with maturin.
   End users of binary wheels do not need Rust.
+- After Rust changes, rebuild with `uv sync --reinstall-package phanimgl`.
 
 ```sh
 uv sync                    # make .venv, build extension, install this checkout
@@ -77,10 +78,36 @@ cargo fmt --check
   including shared NumPy array, error-mapping and panic-guard helpers in
   `bridge.rs`. Its `extension-module` feature is enabled by maturin, so plain
   `cargo test --workspace` needs no Python link.
-- Shader or Python constant pairs must agree by hand. See `BUGS.md`, S-10.
 
 `STRUCTURE.md` has the full file map and a table of "where to make common
 changes".
+
+## Cross-cutting tripwires
+
+These span the whole tree and stay in this file. Everything more specific lives
+in the nearest nested `AGENTS.md`, which should be read only if necessary.
+
+- **Typst by default.** Use Typst over LaTeX unless the user explicitly asks
+  for LaTeX or a feature requires it.
+- **One owner per shared constant.** A value shared by WGSL, Python and Rust is
+  declared once (usually in the shader) and read by the others
+  (`_shader_int_constant`, `int_constant`). Never copy the number; a parity
+  test holds the line.
+- **Shaders and the renderer change together.** `phanimlib/shaders/*.wgsl`,
+  `phanimlib/renderer/` and `crates/phanim-render/` are one unit: read
+  `crates/phanim-render/AGENTS.md` before touching either side.
+- **Snapshot and timeline changes read the scene invariants.** Before changing
+  `phanimlib/scene/` or the snapshot/restore path, read
+  `phanimlib/scene/AGENTS.md` and `phanimlib/_engine/AGENTS.md`.
+- **Text import crosses trees.** Before changing the importer or
+  `Typst`/`Tex`/SVG, read `crates/AGENTS.md` and
+  `phanimlib/mobject/AGENTS.md`.
+- **Expression lowering crosses trees.** Before changing `try_lower_function`
+  or the `phanim-expr` evaluators, read `phanimlib/_engine/AGENTS.md` and
+  `crates/AGENTS.md`.
+- **A note must be something a test cannot hold.** Before appending a
+  behavioural note, ask whether a test can hold the line instead. Delete notes
+  once a test covers them.
 
 ## Tests
 
@@ -196,166 +223,5 @@ it from the index) instead of growing a single file.
 # After doing a change
 
 If a new feature is implemented, document superficial instructions for its usage in the matching page under `USAGE/`. Only if asked to, make a showcase scene in example_scenes/.
-Changes to the project structure should also introduce an update to STRUCTURE.md
-When new behaviour that is important to keep in mind for future changes is introduced, add it to the next section
-
-# Behavioural notes and side effects
-
-## Engine, storage, window
-
-- `PHANIM_ENGINE` is ignored and there are no Python fallback engines.
-  Rebuild after Rust changes with `uv sync --reinstall-package phanimgl`.
-- Each `Mobject` handle owns its `data`/`uniforms` buffers and tree links in
-  Rust (`MobjectStore`); NumPy views sit on top. `submobjects`/`parents` are
-  `_TreeProxy`, not `list`, and `family` is a property. The Python proxies hold
-  the strong child/parent references, so no module-level maps (cyclic GC must
-  collect trees). The display-list cache is keyed on `storage_tree_revision`
-  (bumped on tree changes and `note_changed_family`).
-- `Mobject.replace_submobject` assigns through `submobjects`; removing the old
-  parent link first shifts the index.
-- The preview window is Windows-only (Rust winit host). Presenting never
-  resizes the swapchain. Wheel: positive `dy` scrolls down.
-- The camera frame follows the window aspect; pixel mapping uses
-  `FRAME_HEIGHT * window aspect`, never a fixed `FRAME_WIDTH`.
-- Camera code depends on the `Presenter` protocol (`_presenter.py`), not
-  `Window`. With a window, the renderer shares its GPU device and presents the
-  texture directly; RGBA readback is the headless/video/test path.
-- The window keeps one native renderer (`Window._native_renderer`) across
-  scenes and reloads. Do not create a second one or call `new_generation()`
-  twice before a frame.
-- File image textures are versioned from mtime and size, never a constant
-  (the renderer outlives reloads). Evicted `unique:` textures must be removed
-  from `_textures_sent` so they upload again.
-- The preview HUD is egui in `phanim-window` (custom mesh renderer; do not add
-  `egui-wgpu` unless its wgpu version matches). Widgets send `OverlayAction`s;
-  playback stays in `SceneTimeline`. A new egui `Area` appears one present late.
-- Hot reload reloads only modules whose source signature changed, from source
-  rather than `.pyc`. `--fast-reload` still replays `construct()` but records
-  only from the old playhead (`SceneTimeline.record_from`), always keeping the
-  final frame.
-
-## Timeline and scene
-
-- Snapshots intern buffers by content (`phanim-core::snapshot`), and
-  `_engine/snapshot.py` builds shells that reuse unchanged subtrees. Types
-  customise via `_snapshot_native_shell`, `_snapshot_extra_equal`,
-  `_snapshot_finish_shell`; subclasses overriding `copy`/`looks_identical` use
-  the generic copy path. Extra ndarray/scalar attributes are compared and
-  restored; updater/animation flags are excluded.
-- Shells hold a weak `_snapshot_source` so reordered trees (`sort`, `shuffle`)
-  seek back to the right child. Do not replace it with a handle or index.
-- Snapshot lifetime is owned by `_SnapshotLease`; never run its finalizer by
-  hand while arrays can still read the blobs.
-- `Matrix`'s parallel containers (`rows`, `brackets`, etc.) are remapped in
-  both `copy` and `_snapshot_finish_shell`; do the same for new containers.
-- State outside mobjects needs its own snapshot: effects implement
-  `_timeline_state()`/`_restore_timeline_state()`, camera shadows and light
-  radii live in `SceneState.shadow_state`.
-- Zone state outside `submobjects` (e.g. `subzones`) must be handled in
-  timeline restore, `Zone.become` and `Zone._snapshot_extra_equal`;
-  `Zone.copy` shallow-copies `subzones`. Subzone scales multiply through
-  parents.
-- `play_bg` animations advance only via `_progress_background_animations(dt)`
-  (any new frame loop must call it) and jump to their end when `construct` ends.
-- `camera_follow` is one frame updater (so seeking restores it) that eases pose
-  and tracks the target; a new follow stops the previous one.
-- `CameraFrame.interpolate` slerps the sign-aligned orientation quaternion;
-  a plain lerp can hit the zero quaternion.
-- Slides store their own `end_state`. In slides mode, `draw_frame` skips
-  drawing while `timeline.is_live`.
-
-## Mobjects, geometry, text
-- Typst is heavily prefered over LaTeX. Use it unless explicitly requested or required.
-- `_engine/geometry.py` fast paths return `None` to fall back to Python; keep
-  input dtype behaviour.
-- `ImplicitSurface` keeps shader resolution `(0, 0)` (triangle-list mode of
-  `surface_mesh.wgsl`); its sampling grid is `grid_resolution`. New extraction
-  inputs must go into `_mesh_key`.
-- `Planet`/`Star` derive surface direction from grid indices (so detail follows
-  rotation) and ignore scene lights (`Planet` uses `sun_direction`). Their
-  `animate.set_*` chains interpolate only those uniforms.
-- Geometry style decorations must be marked with `_mark_decoration`. Each
-  `ShaderStyle` claims its own uniform slot (`STYLE_PARAM_SLOTS`); two on one
-  shader target and stage raise `ValueError`. Style identity is `_identity()`
-  (public attributes).
-- `NeonTheme` fills only paths whose every subpath is closed.
-- `FieldLines` requires an affine coordinate system. The accurate solver must
-  stay unchanged and parallel tracing bit-identical to sequential; `"auto"`
-  quality is fast only in live preview. `batched=True` packs all lines and
-  arrows into one mobject each; `refresh()` assumes fixed seeds and options.
-- `try_lower_function` probes programs and returns `None` to keep the Python
-  callback. `phanim-expr` keeps NumPy semantics (floored `%`, operand-returning
-  `and`/`or`, NaN-propagating min/max), implemented separately in the general
-  and flat evaluators: change both.
-- Wrap segment-by-segment appends in `VMobject.deferred_refresh()`, and leave
-  it before reading subpath ranges. Infinite `TracedPath` re-solves only its
-  tail; keep two anchors of left context.
-- SVG caches are LRU-bounded: use `_cache_get`/`_cache_set`.
-- The Rust importer rounds path points through float32, except for Typst.
-  `Typst` scales stroke widths with its points, and its `color=None` keeps
-  Typst fills. Keep `_document` (`typst_mobject.py`) and
-  `typst_document_source` (Rust) in step; keep bundled fonts unmodified (OFL).
-- `Text` scales `font_size` against the font it draws with; `Tex` being
-  slightly taller is the fonts' metrics, not a bug.
-
-## Rendering
-
-- Shaders own shared constants: `MAX_STEPS` (`stroke.wgsl`), `COLORMAP_STOPS`
-  (`finalize_color.wgsl`). Texture kinds are defined only in `resources.rs`
-  `TEXTURE_KINDS`.
-- Merged draw runs regroup only on a stale bundle, a changed uniform version or
-  an invalidated draw; anything `can_follow` compares must trigger one.
-- Strokes test depth (`LessEqual`) but write none, so they do not occlude later
-  draws; `stroke.wgsl` moves non-flat corners onto the fill's plane.
-- Do not widen bloom by spacing taps apart (banding). Its bright pass uses the
-  brightest channel, not luminance.
-- GI (SSGI/SSAO) uses stencil bit `GI_MASK_BIT` as every stencil reference:
-  PBR surfaces set it, other draws zero it, winding uses the low 7 bits, and
-  `GI_MASK_CLEAR` stops hidden fills erasing it. Fixed-in-frame 2D overlays
-  write no depth. GI runs before `Bloom`. Keep `gi_common.wgsl` in step with
-  `project_point.wgsl`.
-- HDR (`Camera.enable_hdr`) tone maps only PBR pixels, in the display pass;
-  fixed vector overlays draw after it, and there is no render bundle. Do not
-  tone map in the material, keep LDR order and formats unchanged, and clamp
-  wherever code assumes values <= 1.
-- Raster shadows (`Camera.enable_shadows`) come from the key light only. The
-  pass is skipped while its signature (casters, resolution, `shadow_key`) is
-  unchanged, but must still clear the map when casters disappear. The depth
-  pipeline binds only group 0 binding 0.
-- `FRAME_UNIFORM_SIZE` must match `FRAME_DTYPE.itemsize`.
-
-## PBR, glTF, ray tracing
-
-- PBR is opt-in via `pbr_params.w`. A shader with its own `uniform_dtype` must
-  build on `COMMON_UNIFORMS`; adding a common field shifts later offsets, so
-  update `shader.rs`'s layout test. Shaders including `finalize_color.wgsl`
-  must not also include `pbr.wgsl`. Vector fill/stroke stay legacy-lit.
-- Change the BRDF only in `pbr_brdf_terms` / `pbr_light_sum`.
-- `PBRGroup` keeps per-member binding stacks (not snapshotted; uniforms are),
-  follows inner tree changes, and yields to `set_pbr_material` overrides. RT
-  settings bind separately (`_rt_stack`), and a member's explicit RT fields win
-  field by field. Never share stacks between mobjects.
-- `set_pbr` RT, optics and sample arguments do not enable PBR on their own.
-- glTF: Rust stays Y-up, the Python wrapper rotates to Z-up. Only base color
-  and emissive are sRGB. BLEND is drawn opaque (no sorting yet). One UV set and
-  one wrap mode per material; glTF filters and tangents are ignored.
-  `_keeps_pbr_material` makes `PBRGroup` keep the model's materials.
-- Ray query is enabled only if the adapter reports it (the one `unsafe` call);
-  `ray_tracing_supported` reflects the device, which may be the window's.
-- RT covers depth-tested, non-fixed PBR surfaces (transparent included) under
-  the nearest RT-enabled `PBRGroup`. wgpu 31 cannot refit a BLAS, and a changed
-  BLAS forces a TLAS rebuild. Budget: 2M triangles / 128 MB.
-- `pbr_rt.wgsl` is a material variant with bind group 3, spliced into
-  `pbr.wgsl` at marker comments; keep its declarations out of the shadow module.
-  No render bundles while RT is active. Guard storage lookups with
-  `arrayLength`; sample the hit atlas with explicit level 0.
-- Shadow/AO/alpha rays attenuate by transmittance. `pbr_rt_trace_path` handles
-  nested media with interface and bounce caps. Dispersion, gratings and thin
-  films apply to the primary hit only; hits see ordinary materials. Live
-  preview (`frame.light_radii.w`) lowers sample, band, order and bounce caps.
-- Spectral refraction weights bands photopically times a white-balanced tint.
-  Do not integrate RGB bands through XYZ (neon, pink results).
-- `RtDenoise` is inserted automatically first in the effect list on RT frames
-  and stripped otherwise; an explicit one only configures or disables it.
-- `make_goldens` hides its argv while importing `phanimlib`, which parses
-  `sys.argv`. `RayTracingGolden` needs ray-query hardware.
+Changes to the project structure should also introduce an update to STRUCTURE.md.
+When new behaviour that is important to keep in mind for future changes is introduced, first ask whether a test can hold the line. Add the test; only add a note for what a test cannot express (intent, cross-tree coupling, performance traps) and put it in the nearest nested `AGENTS.md`. Delete notes once a test covers them.

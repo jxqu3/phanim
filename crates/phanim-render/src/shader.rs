@@ -624,4 +624,15 @@ mod tests {
         assert_eq!(int_constant(source, "VERTS"), Some(6));
         assert_eq!(int_constant(source, "MISSING"), None);
     }
+
+    #[test]
+    fn shaders_declare_constants_that_other_code_reads() {
+        let dir = shader_dir();
+        // material.rs counts stroke vertices from MAX_STEPS.
+        let stroke = read_shader_file("stroke.wgsl", &dir).unwrap();
+        assert!(int_constant(&stroke, "MAX_STEPS").is_some());
+        // Python reads COLORMAP_STOPS from this insert at import.
+        let finalize = read_shader_file("inserts/finalize_color.wgsl", &dir).unwrap();
+        assert!(int_constant(&finalize, "COLORMAP_STOPS").is_some());
+    }
 }

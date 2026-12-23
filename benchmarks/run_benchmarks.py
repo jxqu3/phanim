@@ -18,6 +18,7 @@ import bench_implicit_surface  # noqa: E402
 import bench_import  # noqa: E402
 import bench_ray_tracing  # noqa: E402
 import bench_renderer  # noqa: E402
+import bench_rt_heavy  # noqa: E402
 import bench_ssgi  # noqa: E402
 import bench_timeline  # noqa: E402
 
@@ -28,6 +29,7 @@ BENCHMARKS_MAP = {
     "renderer": bench_renderer,
     "ssgi": bench_ssgi,
     "ray_tracing": bench_ray_tracing,
+    "ray_tracing_heavy": bench_rt_heavy,
     "import": bench_import,
 }
 

@@ -1,0 +1,69 @@
+# AGENTS.md
+
+Rendering, shader, PBR and ray-tracing invariants. These span
+`phanimlib/shaders/`, `phanimlib/renderer/` and `crates/phanim-render/`: read
+this before changing either side. The "shaders and the renderer change
+together" tripwire is in the repository root `AGENTS.md`.
+
+## Rendering
+
+- Shaders own shared constants: `MAX_STEPS` (`stroke.wgsl`), `COLORMAP_STOPS`
+  (`finalize_color.wgsl`). Texture kinds are defined only in `resources.rs`
+  `TEXTURE_KINDS`. Python and Rust read these from the source
+  (`_shader_int_constant`, `int_constant`); never copy the value. A cargo test
+  checks that the declarations other code reads still exist.
+- Merged draw runs regroup only on a stale bundle, a changed uniform version or
+  an invalidated draw; anything `can_follow` compares must trigger one.
+- Strokes test depth (`LessEqual`) but write none, so they do not occlude later
+  draws; `stroke.wgsl` moves non-flat corners onto the fill's plane.
+- Do not widen bloom by spacing taps apart (banding). Its bright pass uses the
+  brightest channel, not luminance.
+- GI (SSGI/SSAO) uses stencil bit `GI_MASK_BIT` as every stencil reference:
+  PBR surfaces set it, other draws zero it, winding uses the low 7 bits, and
+  `GI_MASK_CLEAR` stops hidden fills erasing it. Fixed-in-frame 2D overlays
+  write no depth. GI runs before `Bloom`. Keep `gi_common.wgsl` in step with
+  `project_point.wgsl`.
+- HDR (`Camera.enable_hdr`) tone maps only PBR pixels, in the display pass;
+  fixed vector overlays draw after it, and there is no render bundle. Do not
+  tone map in the material, keep LDR order and formats unchanged, and clamp
+  wherever code assumes values <= 1.
+- Raster shadows (`Camera.enable_shadows`) come from the key light only. The
+  pass is skipped while its signature (casters, resolution, `shadow_key`) is
+  unchanged, but must still clear the map when casters disappear. The depth
+  pipeline binds only group 0 binding 0.
+
+## PBR, glTF, ray tracing
+
+- PBR is opt-in via `pbr_params.w`. A shader with its own `uniform_dtype` must
+  build on `COMMON_UNIFORMS`; adding a common field shifts later offsets, so
+  update `shader.rs`'s layout test. Shaders including `finalize_color.wgsl`
+  must not also include `pbr.wgsl`. Vector fill/stroke stay legacy-lit.
+- Change the BRDF only in `pbr_brdf_terms` / `pbr_light_sum`.
+- `PBRGroup` keeps per-member binding stacks (not snapshotted; uniforms are),
+  follows inner tree changes, and yields to `set_pbr_material` overrides. RT
+  settings bind separately (`_rt_stack`), and a member's explicit RT fields win
+  field by field. Never share stacks between mobjects.
+- `set_pbr` RT, optics and sample arguments do not enable PBR on their own.
+- glTF: Rust stays Y-up, the Python wrapper rotates to Z-up. Only base color
+  and emissive are sRGB. BLEND is drawn opaque (no sorting yet). One UV set and
+  one wrap mode per material; glTF filters and tangents are ignored.
+  `_keeps_pbr_material` makes `PBRGroup` keep the model's materials.
+- Ray query is enabled only if the adapter reports it (the one `unsafe` call);
+  `ray_tracing_supported` reflects the device, which may be the window's.
+- RT covers depth-tested, non-fixed PBR surfaces (transparent included) under
+  the nearest RT-enabled `PBRGroup`. wgpu 31 cannot refit a BLAS, and a changed
+  BLAS forces a TLAS rebuild. Budget: 2M triangles / 128 MB.
+- `pbr_rt.wgsl` is a material variant with bind group 3, spliced into
+  `pbr.wgsl` at marker comments; keep its declarations out of the shadow module.
+  No render bundles while RT is active. Guard storage lookups with
+  `arrayLength`; sample the hit atlas with explicit level 0.
+- Shadow/AO/alpha rays attenuate by transmittance. `pbr_rt_trace_path` handles
+  nested media with interface and bounce caps. Dispersion, gratings and thin
+  films apply to the primary hit only; hits see ordinary materials. Live
+  preview (`frame.light_radii.w`) lowers sample, band, order and bounce caps.
+- Spectral refraction weights bands photopically times a white-balanced tint.
+  Do not integrate RGB bands through XYZ (neon, pink results).
+- `RtDenoise` is inserted automatically first in the effect list on RT frames
+  and stripped otherwise; an explicit one only configures or disables it.
+- `make_goldens` hides its argv while importing `phanimlib`, which parses
+  `sys.argv`. `RayTracingGolden` needs ray-query hardware.

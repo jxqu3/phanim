@@ -30,6 +30,7 @@ use crate::resources::{ResourceStore, RtAtlas, TextureKind, TextureUpload};
 use crate::shared_buffer::SharedBuffer;
 use crate::surface::{SurfaceOrder, order_surface};
 use crate::targets::RenderTargets;
+use crate::timing::GpuTimer;
 
 const FRAMES_BEFORE_BUNDLING: u32 = 2;
 const DEFAULT_UNIFORM_BLOCKS: u64 = 256;
@@ -351,6 +352,8 @@ pub struct Renderer {
     samples: u32,
     ray_tracing_supported: bool,
     acceleration: Option<AccelerationStructures>,
+    /// Present only while GPU timing is switched on.
+    timer: Option<GpuTimer>,
     rebinds: u64,
     readback_rings: HashMap<u64, ReadbackRing>,
     next_ring: u64,
@@ -372,11 +375,12 @@ impl Renderer {
         let ray_query = features.contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("phanim"),
-            required_features: if ray_query {
-                wgpu::Features::EXPERIMENTAL_RAY_QUERY
-            } else {
-                wgpu::Features::empty()
-            },
+            required_features: (features & crate::timing::TIMING_FEATURES)
+                | if ray_query {
+                    wgpu::Features::EXPERIMENTAL_RAY_QUERY
+                } else {
+                    wgpu::Features::empty()
+                },
             // The default limits leave the acceleration structure counts at
             // zero, so ray tracing has to ask for the adapter's own limits.
             required_limits: if ray_query {
@@ -631,6 +635,7 @@ impl Renderer {
             ray_tracing_supported,
             acceleration: ray_tracing_supported
                 .then(|| AccelerationStructures::new(AccelerationBudget::default())),
+            timer: None,
             rebinds: 0,
             readback_rings: HashMap::new(),
             next_ring: 1,
@@ -655,6 +660,31 @@ impl Renderer {
     /// Whether this renderer's device has hardware ray queries enabled.
     pub fn ray_tracing_supported(&self) -> bool {
         self.ray_tracing_supported
+    }
+
+    /// Time the GPU sections of each following frame. Returns whether timing is
+    /// on, which it cannot be without the device's timestamp features.
+    pub fn set_gpu_timing(&mut self, enabled: bool) -> bool {
+        let supported = self
+            .device
+            .features()
+            .contains(crate::timing::TIMING_FEATURES);
+        if !(enabled && supported) {
+            self.timer = None;
+        } else if self.timer.is_none() {
+            self.timer = Some(GpuTimer::new(&self.device));
+        }
+        self.timer.is_some()
+    }
+
+    /// Wait for the last frame and return `(section, milliseconds)` pairs:
+    /// `accel`, `shadow`, `scene` and `post` (which holds the RT denoise).
+    /// Empty while timing is off.
+    pub fn gpu_timings(&self) -> Result<Vec<(&'static str, f64)>, String> {
+        match &self.timer {
+            Some(timer) => timer.read(&self.device, self.queue.get_timestamp_period()),
+            None => Ok(Vec::new()),
+        }
     }
 
     /// Acceleration structure counts from the last frame, or `None` when the
@@ -1536,9 +1566,15 @@ impl Renderer {
             .create_command_encoder(&CommandEncoderDescriptor {
                 label: Some("phanim frame"),
             });
+        if let Some(timer) = &mut self.timer {
+            timer.start(&mut encoder);
+        }
         self.rt_atlas.encode_copies(&mut encoder, &self.resources);
         if let Some(acceleration) = self.acceleration.as_mut() {
             acceleration.encode(&self.device, &mut encoder);
+        }
+        if let Some(timer) = &mut self.timer {
+            timer.mark(&mut encoder, "accel");
         }
         let rt_atlas_view = self
             .rt_atlas
@@ -1643,6 +1679,9 @@ impl Renderer {
                 pass.draw(0..draw.vertices, 0..1);
             }
         }
+        if let Some(timer) = &mut self.timer {
+            timer.mark(&mut encoder, "shadow");
+        }
         {
             let attachments = [Some(RenderPassColorAttachment {
                 view: self.targets.drawn_view(),
@@ -1685,6 +1724,9 @@ impl Renderer {
                 record_batches(&mut pass, batches, self.ray_tracing_bind_group.as_ref());
             }
         }
+        if let Some(timer) = &mut self.timer {
+            timer.mark(&mut encoder, "scene");
+        }
         if !effects.is_empty() {
             self.post.record(
                 &self.device,
@@ -1696,6 +1738,10 @@ impl Renderer {
                 &overlay_batches,
                 &self.frame_bind_group,
             )?;
+        }
+        if let Some(timer) = &mut self.timer {
+            timer.mark(&mut encoder, "post");
+            timer.finish(&mut encoder);
         }
         self.queue.submit([encoder.finish()]);
 

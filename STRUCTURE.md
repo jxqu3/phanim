@@ -59,7 +59,7 @@ surfaces inside `construct()` can briefly delay preview generation.
 | `Cargo.lock` | Exact Rust dependency versions. Commit it. |
 | `rust-toolchain.toml` | Pinned Rust toolchain (1.97.1) with rustfmt and clippy. |
 | `crates/` | Rust crates: `phanim-core` (`math`, `bezier`, `color`, `geometry`, `layout`, `snapshot`, `storage`, `error` plus rayon-parallel field-line solvers with reusable scan workspace and marching cubes), `phanim-expr` (expression IR evaluator with a flat-bytecode fast vector-field path), `phanim-import` (Typst/LaTeX compilation, SVG parsing, and glTF/GLB geometry/material/image parsing), `phanim-render` (wgpu renderer, materials, shared buffers, surfaces, targets, post-processing, cached readback staging, generation-tracked texture signatures and hardware ray-query acceleration structures), `phanim-window` (winit window host, pure position/input/model logic, wgpu present pass with a cached frame bind group, and the egui `InteractiveOverlay` transport/FPS/debug HUD), and `phanim-python` (PyO3 bindings for `phanimlib._phanim`, including `storage.rs`, with shared error/panic/NumPy bridge helpers in `bridge.rs`). |
-| `benchmarks/` | Benchmark scripts, the pre-rewrite `baseline_python.json`, and `final_rust.json` results for the Rust engine. |
+| `benchmarks/` | Benchmark scripts, the pre-rewrite `baseline_python.json`, and `final_rust.json` results for the Rust engine. `bench_rt_heavy.py` records `rt_baseline.json` and the PNGs in `reference/`; its per-pass GPU times come from `crates/phanim-render/src/timing.rs`. |
 | `LICENSE.md` | Project license. |
 | `logo/` | Logo-generation script and logo images used by project materials. |
 | `skybox.png` | Example HDRI/equirectangular skybox image used by the example scene. |

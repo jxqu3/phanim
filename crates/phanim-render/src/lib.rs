@@ -11,6 +11,7 @@ pub mod shader;
 pub mod shared_buffer;
 pub mod surface;
 pub mod targets;
+pub mod timing;
 
 pub use acceleration::*;
 pub use material::*;
@@ -22,3 +23,4 @@ pub use resources::*;
 pub use shader::*;
 pub use shared_buffer::*;
 pub use targets::*;
+pub use timing::TIMING_FEATURES;

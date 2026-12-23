@@ -275,6 +275,18 @@ impl RustRenderer {
         self.inner.ray_tracing_supported()
     }
 
+    /// Switch per-section GPU timing on or off; returns whether it is on.
+    fn set_gpu_timing(&mut self, enabled: bool) -> bool {
+        self.inner.set_gpu_timing(enabled)
+    }
+
+    /// Wait for the last frame and return `(section, milliseconds)` pairs.
+    fn gpu_timings(&self) -> PyResult<Vec<(&'static str, f64)>> {
+        self.inner
+            .gpu_timings()
+            .map_err(pyo3::exceptions::PyRuntimeError::new_err)
+    }
+
     /// `(instances, blas, triangles, skipped, builds)` for the last frame, or
     /// `None` when ray tracing is unavailable.
     fn acceleration_info(&self) -> Option<(u32, u32, u64, u32, u64)> {

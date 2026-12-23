@@ -1,11 +1,9 @@
 # Plan: RT performance — upscaling and denoising
 
-Status: **proposal, not approved (2026-12-23).** This document expands the
-analysis of the RT upscaling/denoising question into a working plan. Per
-`AGENTS.md`, nothing here is implemented until the user confirms the phases and
-their gates. No code, shader, test or other file was changed to write this.
-Revised the same day after checking it against the shaders, the benchmark and
-`BUGS.md`.
+Status: **P0 done (2026-12-23); P1–P9 not started or approved.** This document
+expands the analysis of the RT upscaling/denoising question into a working plan.
+Per `AGENTS.md`, each further phase waits for the user's confirmation. The P0
+baseline is in section 7.
 
 ---
 
@@ -64,8 +62,9 @@ is where better ones plug in.
 - Features: RT shadows, AO, reflections, refraction with a bounded path
   (8 interfaces / 3 reflection bounces / 10 segments recorded; 4 / 1 / 6 in
   preview), spectral refraction, gratings and thin films.
-- Sample counts: defaults 8 shadow / 8 AO / 16 reflection, clamped 1..32;
-  preview caps them at 4 / 8 / 8 in `pbr_rt.wgsl`.
+- Sample counts: defaults 16 shadow / 16 AO / 16 reflection
+  (`RayTracingSettings`), clamped 1..32; preview caps them at 4 / 8 / 8 in
+  `pbr_rt.wgsl`.
 - `frame.light_radii.w` marks a live preview frame (`1`) vs a recorded frame
   (`0`); it already gates the preview path caps.
 - Sampling is a golden-angle spiral rotated by a hash of the **world position**
@@ -450,7 +449,7 @@ quality. No history, fully deterministic.
   mask, reset policy (section 6).
 - **Complexity**: high.
 - **Quality**: 4–10x effective sample gain in static shots, 2–4x with camera
-  motion, for diffuse shadows and AO. On phanim's current defaults (8/8/16
+  motion, for diffuse shadows and AO. On phanim's current defaults (16/16/16
   samples, capped at 4/8/8 in preview) it could allow roughly 2/2/4 samples at
   similar quality in preview.
 - **Sampling must vary per frame** (preview only): rotate the spiral with a
@@ -638,6 +637,32 @@ are rough effort classes, not promises.
 - Capture reference PNGs, including a high-sample reference image.
 - **Gate**: a baseline table in this file or `benchmarks/` that says how much
   of the frame scales with pixels; no image changes.
+
+#### P0 result
+
+`uv run python benchmarks/bench_rt_heavy.py --write` records
+`benchmarks/rt_baseline.json`; `--reference` renders
+`benchmarks/reference/heavy_default.png` and `heavy_reference.png` (1280x720,
+64 seeds of unfiltered 32-sample frames). RTX 4060 Laptop machine, 4x MSAA,
+still scene, median of 8 frames, milliseconds:
+
+| Output, mode | scale 1.0 | 0.75 | 0.67 | 0.5 |
+| --- | --- | --- | --- | --- |
+| 640x360 recorded, GPU | 8.9 | 5.0 | 4.4 | 3.1 |
+| 640x360 preview, GPU | 2.9 | 2.0 | 1.7 | 1.2 |
+| 1920x1080 recorded, GPU | 50.2 | 30.0 | 24.5 | 14.9 |
+| 1920x1080 preview, GPU | 18.8 | 11.3 | 9.4 | 5.5 |
+
+- At 1080p the scene pass is about 98% of GPU time, and 0.5x is 3.4x faster.
+  Denoise (`post`) is 0.9 ms; CPU is about 1 ms; readback 3.7 ms (not paid by
+  the preview).
+- One moving sphere among six surfaces adds only about 0.17 ms (`accel`), so
+  this scene does not show P-25. Gate P-25 on the 40-sphere case in `BUGS.md`,
+  and leave P-26 alone for now.
+- The GPU wins that matter here are in the scene pass: P-28, P3 and lower
+  render scales.
+- The present pass is not timed: it lives in the window presenter, which the
+  headless benchmark cannot drive. Add its timer with P2, whose gate needs it.
 
 ### P1 — Cheaper frames, same image (S/M)
 

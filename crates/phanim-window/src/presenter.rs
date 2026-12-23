@@ -72,11 +72,15 @@ impl WgpuPresenter {
             .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("phanim window"),
-            required_features: if ray_query {
-                wgpu::Features::EXPERIMENTAL_RAY_QUERY
-            } else {
-                wgpu::Features::empty()
-            },
+            // Timestamp queries are for the renderer's opt-in GPU timing.
+            required_features: (adapter.features()
+                & (wgpu::Features::TIMESTAMP_QUERY
+                    | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS))
+                | if ray_query {
+                    wgpu::Features::EXPERIMENTAL_RAY_QUERY
+                } else {
+                    wgpu::Features::empty()
+                },
             // The default limits leave the acceleration structure counts at
             // zero, so ray tracing has to ask for the adapter's own limits.
             required_limits: if ray_query {

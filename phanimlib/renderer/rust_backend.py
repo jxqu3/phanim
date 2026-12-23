@@ -107,6 +107,14 @@ class RustEngineRenderer:
         """Whether the GPU device has hardware ray queries enabled."""
         return bool(self.native.ray_tracing_supported())
 
+    def set_gpu_timing(self, enabled: bool = True) -> bool:
+        """Time each frame's GPU sections; False if the device cannot."""
+        return bool(self.native.set_gpu_timing(enabled))
+
+    def gpu_timings(self) -> dict[str, float]:
+        """Wait for the last frame and return its GPU milliseconds by section."""
+        return dict(self.native.gpu_timings())
+
     @property
     def acceleration_info(self) -> dict | None:
         """Acceleration structure counts from the last frame, if ray tracing."""

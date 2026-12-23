@@ -1,0 +1,25 @@
+# AGENTS.md
+
+Scene and timeline invariants. Read before changing `phanimlib/scene/` or any
+code that snapshots and restores scene state. Snapshot shell mechanics live in
+`phanimlib/_engine/AGENTS.md`.
+
+- State outside mobjects needs its own snapshot: effects implement
+  `_timeline_state()`/`_restore_timeline_state()`, camera shadows and light
+  radii live in `SceneState.shadow_state`.
+- Zone state outside `submobjects` (e.g. `subzones`) must be handled in
+  timeline restore, `Zone.become` and `Zone._snapshot_extra_equal`;
+  `Zone.copy` shallow-copies `subzones`. Subzone scales multiply through
+  parents.
+- `play_bg` animations advance only via `_progress_background_animations(dt)`
+  (any new frame loop must call it) and jump to their end when `construct` ends.
+- `camera_follow` is one frame updater (so seeking restores it) that eases pose
+  and tracks the target; a new follow stops the previous one.
+- `CameraFrame.interpolate` slerps the sign-aligned orientation quaternion;
+  a plain lerp can hit the zero quaternion.
+- Slides store their own `end_state`. In slides mode, `draw_frame` skips
+  drawing while `timeline.is_live`.
+- Hot reload reloads only modules whose source signature changed, from source
+  rather than `.pyc`. `--fast-reload` still replays `construct()` but records
+  only from the old playhead (`SceneTimeline.record_from`), always keeping the
+  final frame.
