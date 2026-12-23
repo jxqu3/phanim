@@ -72,7 +72,7 @@ window:
   upscale_sharpness: 0.5   # 0 to 1; lower it if ray-tracing noise stands out
 ```
 
-It takes a fraction of a millisecond per frame, does nothing while the preview is drawn at full size, and never changes written frames.
+The `FSR` button in the preview window switches it on and off for the session. It takes a fraction of a millisecond per frame, does nothing while the preview is drawn at full size, and never changes written frames.
 
 ### Supersampling
 

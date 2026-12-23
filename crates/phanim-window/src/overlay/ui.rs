@@ -1,8 +1,9 @@
-//! Widgets of the interactive overlay: transport bar, FPS counter and debug panel.
+//! Widgets of the interactive overlay: transport bar, render toggles, FPS counter
+//! and debug panel.
 
-use egui::{Align2, Color32, FontId, Rect, RichText, Sense, Shape, Stroke, pos2, vec2};
+use egui::{Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Shape, Stroke, pos2, vec2};
 
-use super::{OverlayAction, OverlayState};
+use super::{FsrStatus, OverlayAction, OverlayState, Toggle};
 
 fn panel_fill() -> Color32 {
     Color32::from_rgba_unmultiplied(16, 16, 16, 212)
@@ -12,7 +13,7 @@ fn panel_stroke() -> Stroke {
     Stroke::new(1.0, Color32::from_gray(70))
 }
 
-/// Draw whichever overlay parts are enabled.
+/// Draw whichever overlay parts are enabled. Returns where the clickable ones are.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw(
     ctx: &egui::Context,
@@ -22,11 +23,15 @@ pub(super) fn draw(
     debug_visible: bool,
     frame_time_ms: f32,
     target_size: (u32, u32),
+    fsr: FsrStatus,
     actions: &mut Vec<OverlayAction>,
-) -> Option<egui::Rect> {
-    let mut transport_rect = None;
+) -> Vec<egui::Rect> {
+    let mut panel_rects = Vec::new();
     if state.visible {
-        transport_rect = Some(transport(ctx, state, actions));
+        panel_rects.push(transport(ctx, state, actions));
+    }
+    if state.toggles_visible {
+        panel_rects.push(render_toggles(ctx, state, fsr, actions));
     }
     if fps_visible {
         fps_counter(ctx, fps);
@@ -34,7 +39,175 @@ pub(super) fn draw(
     if debug_visible {
         debug_panel(ctx, state, fps, frame_time_ms, target_size);
     }
-    transport_rect
+    panel_rects
+}
+
+fn render_toggles(
+    ctx: &egui::Context,
+    state: &OverlayState,
+    fsr: FsrStatus,
+    actions: &mut Vec<OverlayAction>,
+) -> egui::Rect {
+    let mut button = |ui: &mut egui::Ui,
+                      icon: ToggleIcon,
+                      toggle: Toggle,
+                      action: fn(bool) -> OverlayAction,
+                      unavailable: &str| {
+        if toggle_button(ui, icon, toggle, unavailable).clicked() && toggle.available {
+            actions.push(action(!toggle.enabled));
+        }
+    };
+    egui::Area::new(egui::Id::unique("phanim_render_toggles"))
+        .order(egui::Order::Foreground)
+        .anchor(Align2::RIGHT_TOP, vec2(-10.0, 10.0))
+        .interactable(true)
+        .show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(panel_fill())
+                .stroke(panel_stroke())
+                .corner_radius(8)
+                .inner_margin(4)
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.horizontal(|ui| {
+                        button(
+                            ui,
+                            ToggleIcon::RayTracing,
+                            state.ray_tracing_toggle,
+                            OverlayAction::SetRayTracing,
+                            "nothing here is ray traced, or the GPU cannot do it",
+                        );
+                        button(
+                            ui,
+                            ToggleIcon::Effects,
+                            state.effects_toggle,
+                            OverlayAction::SetEffects,
+                            "the scene has none",
+                        );
+                        button(
+                            ui,
+                            ToggleIcon::Fsr,
+                            fsr,
+                            OverlayAction::SetFsr,
+                            "needs a render_scale below 1",
+                        );
+                    });
+                });
+        })
+        .response
+        .rect
+}
+
+#[derive(Clone, Copy)]
+enum ToggleIcon {
+    RayTracing,
+    Effects,
+    Fsr,
+}
+
+impl ToggleIcon {
+    fn name(self) -> &'static str {
+        match self {
+            Self::RayTracing => "Ray tracing",
+            Self::Effects => "Post-processing effects",
+            Self::Fsr => "FSR upscaling",
+        }
+    }
+}
+
+/// An icon button: blue while on, white while off, dark while unavailable.
+fn toggle_button(
+    ui: &mut egui::Ui,
+    icon: ToggleIcon,
+    toggle: Toggle,
+    unavailable: &str,
+) -> egui::Response {
+    // Not focusable: Tab and Space belong to the scene, and egui would click a
+    // focused button on Space.
+    let sense = if toggle.available {
+        Sense::CLICK
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(vec2(26.0, 26.0), sense);
+    let painter = ui.painter();
+    let on = toggle.available && toggle.enabled;
+    if on {
+        painter.rect_filled(rect, 5, Color32::from_rgb(30, 68, 80));
+    }
+    if toggle.available && response.hovered() {
+        let outline = Stroke::new(1.0, Color32::from_gray(140));
+        painter.rect_stroke(rect, 5, outline, egui::StrokeKind::Inside);
+    }
+    let color = if on {
+        Color32::from_rgb(88, 196, 221)
+    } else if toggle.available {
+        Color32::from_gray(225)
+    } else {
+        Color32::from_gray(85)
+    };
+    draw_toggle_icon(painter, rect.center(), icon, color);
+    let status = if !toggle.available {
+        unavailable
+    } else if toggle.enabled {
+        "on"
+    } else {
+        "off"
+    };
+    response.on_hover_text(format!("{}: {status}", icon.name()))
+}
+
+/// The icons are drawn here rather than taken from an icon set.
+fn draw_toggle_icon(painter: &egui::Painter, center: Pos2, icon: ToggleIcon, color: Color32) {
+    let at = |x: f32, y: f32| center + vec2(x, y);
+    let stroke = Stroke::new(1.6, color);
+    match icon {
+        // A ray bouncing off a surface
+        ToggleIcon::RayTracing => {
+            painter.line_segment([at(-9.0, 7.0), at(9.0, 7.0)], stroke);
+            painter.add(Shape::line(
+                vec![at(-7.0, -6.0), at(0.0, 5.0), at(7.0, -6.0)],
+                stroke,
+            ));
+            painter.add(Shape::line(
+                vec![at(2.5, -5.0), at(7.0, -6.5), at(8.0, -2.0)],
+                stroke,
+            ));
+        }
+        // Sparkles
+        ToggleIcon::Effects => {
+            for (x, y, size) in [(-2.0, 1.5, 8.5), (6.5, -6.0, 4.0)] {
+                let waist = size * 0.24;
+                for (dx, dy) in [(waist, size), (size, waist)] {
+                    painter.add(Shape::convex_polygon(
+                        vec![at(x, y - dy), at(x + dx, y), at(x, y + dy), at(x - dx, y)],
+                        color,
+                        Stroke::NONE,
+                    ));
+                }
+            }
+        }
+        // A small frame growing into a large one
+        ToggleIcon::Fsr => {
+            let small = Rect::from_min_max(at(-8.0, 1.0), at(-1.0, 8.0));
+            painter.rect_filled(small, 1, color);
+            painter.add(Shape::line(
+                vec![
+                    at(-8.0, -2.5),
+                    at(-8.0, -8.0),
+                    at(8.0, -8.0),
+                    at(8.0, 8.0),
+                    at(2.5, 8.0),
+                ],
+                stroke,
+            ));
+            painter.line_segment([at(0.0, 0.0), at(4.5, -4.5)], stroke);
+            painter.add(Shape::line(
+                vec![at(0.5, -4.5), at(4.5, -4.5), at(4.5, -0.5)],
+                stroke,
+            ));
+        }
+    }
 }
 
 fn transport(
@@ -228,6 +401,8 @@ fn debug_panel(
     frame_time_ms: f32,
     target_size: (u32, u32),
 ) {
+    // Below the render toggles, or in their place while they are hidden.
+    let top = if state.toggles_visible { 52.0 } else { 10.0 };
     let pointer = ctx
         .input(|input| input.pointer.latest_pos())
         .map(|pos| format!("{:.0}, {:.0}", pos.x, pos.y))
@@ -260,7 +435,7 @@ fn debug_panel(
     ];
     egui::Area::new(egui::Id::unique("phanim_debug"))
         .order(egui::Order::Foreground)
-        .anchor(Align2::RIGHT_TOP, vec2(-10.0, 10.0))
+        .anchor(Align2::RIGHT_TOP, vec2(-10.0, top))
         .interactable(false)
         .show(ctx, |ui| {
             egui::Frame::new()
@@ -294,7 +469,7 @@ fn debug_panel(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui::{Pos2, RawInput};
+    use egui::RawInput;
 
     #[test]
     fn transport_fps_and_debug_panels_tessellate() {
@@ -311,6 +486,7 @@ mod tests {
             frame_count: 10,
             ray_tracing: true,
             scene_title: "Demo".to_string(),
+            ..Default::default()
         };
         let run = |actions: &mut Vec<OverlayAction>| {
             let input = RawInput {
@@ -326,6 +502,7 @@ mod tests {
                     true,
                     16.0,
                     (1280, 720),
+                    FsrStatus::default(),
                     actions,
                 );
             });
@@ -350,5 +527,144 @@ mod tests {
             })
             .sum();
         assert!(vertices > 0, "the overlay produced no geometry");
+    }
+
+    /// Click across the whole toggle panel and collect what it asks for.
+    fn sweep_toggles(state: &OverlayState, fsr: FsrStatus) -> Vec<OverlayAction> {
+        let ctx = egui::Context::default();
+        let mut found = Vec::new();
+        let mut run = |events: Vec<egui::Event>| {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 720.0))),
+                events,
+                ..Default::default()
+            };
+            let mut rects = Vec::new();
+            let mut actions = Vec::new();
+            ctx.run_ui(input, |ui| {
+                actions.clear();
+                let size = (1280, 720);
+                rects = draw(
+                    ui.ctx(),
+                    state,
+                    60.0,
+                    false,
+                    false,
+                    16.0,
+                    size,
+                    fsr,
+                    &mut actions,
+                );
+            })
+            .textures_delta
+            .clear();
+            for action in actions {
+                if !found.contains(&action) {
+                    found.push(action);
+                }
+            }
+            rects
+        };
+        run(vec![]);
+        let panel = run(vec![])[0];
+        let mut x = panel.left();
+        while x < panel.right() {
+            let pos = pos2(x, panel.center().y);
+            run(vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                run(vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                }]);
+            }
+            x += 8.0;
+        }
+        found
+    }
+
+    #[test]
+    fn render_toggles_ask_for_the_opposite_state_only_when_available() {
+        let on = Toggle {
+            enabled: true,
+            available: true,
+        };
+        let off = Toggle {
+            enabled: false,
+            available: true,
+        };
+        let mut state = OverlayState {
+            toggles_visible: true,
+            ray_tracing_toggle: on,
+            effects_toggle: off,
+            ..Default::default()
+        };
+        assert_eq!(
+            sweep_toggles(&state, off),
+            [
+                OverlayAction::SetRayTracing(false),
+                OverlayAction::SetEffects(true),
+                OverlayAction::SetFsr(true),
+            ]
+        );
+        state.ray_tracing_toggle.available = false;
+        state.effects_toggle.available = false;
+        assert_eq!(sweep_toggles(&state, FsrStatus::default()), []);
+    }
+
+    #[test]
+    fn a_resting_pointer_gets_a_tooltip_and_then_lets_the_window_idle() {
+        let ctx = egui::Context::default();
+        super::super::configure(&ctx);
+        let state = OverlayState {
+            toggles_visible: true,
+            ..Default::default()
+        };
+        let run = |events| {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(640.0, 360.0))),
+                events,
+                ..Default::default()
+            };
+            let mut rects = Vec::new();
+            let mut output = ctx.run_ui(input, |ui| {
+                let fsr = FsrStatus::default();
+                let size = (640, 360);
+                let mut actions = Vec::new();
+                rects = draw(
+                    ui.ctx(),
+                    &state,
+                    60.0,
+                    false,
+                    false,
+                    16.0,
+                    size,
+                    fsr,
+                    &mut actions,
+                );
+            });
+            output.textures_delta.clear();
+            let tooltip = output.shapes.iter().any(|clipped| {
+                matches!(&clipped.shape, Shape::Text(text)
+                    if text.galley.text().starts_with("Ray tracing"))
+            });
+            (rects, super::super::wants_repaint(&output), tooltip)
+        };
+        run(vec![]);
+        let panel = run(vec![]).0[0];
+        let mut repaint = {
+            let pos = panel.left_center() + vec2(12.0, 0.0);
+            run(vec![egui::Event::PointerMoved(pos)]).1
+        };
+        // Only frames that egui asks for, as in an otherwise idle window.
+        let mut tooltip = false;
+        let mut frames = 0;
+        while repaint {
+            (_, repaint, tooltip) = run(vec![]);
+            frames += 1;
+            assert!(frames < 60, "the overlay never stops asking for frames");
+        }
+        assert!(tooltip);
     }
 }

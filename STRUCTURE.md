@@ -269,7 +269,7 @@ with the Python-side bind groups.
 | File | Purpose |
 | --- | --- |
 | `phanimlib/_presenter.py` | The small `Presenter` protocol a camera shows frames through (`show(frame_view)` and `get_size()`), and the `FrameView` RGBA frame it carries. The preview window implements it. |
-| `phanimlib/window.py` | Window facade, event dispatch, key/mouse handling, coordinate helpers and presentation through the phase 5 `_phanim.RustWindow` host. It forwards timeline HUD state to the Rust overlay and routes its actions back to the scene. The old GLFW/rendercanvas path is removed; legacy public methods remain as compatibility shims. |
+| `phanimlib/window.py` | Window facade, event dispatch, key/mouse handling, coordinate helpers and presentation through the phase 5 `_phanim.RustWindow` host. It forwards timeline HUD state to the Rust overlay and routes its actions back to the scene, and holds the preview-only ray tracing and effects toggles. The old GLFW/rendercanvas path is removed; legacy public methods remain as compatibility shims. |
 | `event_handler/event_dispatcher.py` | Registers and dispatches events to listeners. |
 | `event_handler/event_listner.py` | Event-listener abstractions (the filename uses the existing spelling `listner`). |
 | `event_handler/event_type.py` | Event type identifiers. |

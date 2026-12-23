@@ -99,6 +99,7 @@ class RustEngineRenderer:
         ] = {}
         self._rt_warned: set[str] = set()
         self._ray_tracing_active = False
+        self._ray_tracing_wanted = False
         self.drawings: dict[Any, _DrawingInfo] = {}
 
     # -- lifecycle hooks -------------------------------------------------
@@ -157,6 +158,11 @@ class RustEngineRenderer:
     def ray_tracing_active(self) -> bool:
         """Whether the last rendered frame used any ray-traced material."""
         return self._ray_tracing_active
+
+    @property
+    def ray_tracing_wanted(self) -> bool:
+        """Like ``ray_tracing_active``, but also true while the HUD toggle has it off."""
+        return self._ray_tracing_wanted
 
     def _ray_tracing_for(self, mob: Mobject) -> bool:
         """Whether this mobject's drawing takes part in hardware ray tracing."""
@@ -403,7 +409,7 @@ class RustEngineRenderer:
 
     # -- effects and frames ---------------------------------------------
 
-    def _effects(self) -> list[tuple]:
+    def _effects(self, denoise_only: bool = False) -> list[tuple]:
         from phanimlib.renderer.postprocess import (
             Bloom,
             RTDenoise,
@@ -413,6 +419,9 @@ class RustEngineRenderer:
         )
 
         ordered = list(self.camera.post_processing_effects)
+        if denoise_only:
+            # The denoiser is part of ray tracing, which has its own toggle.
+            ordered = [effect for effect in ordered if isinstance(effect, RTDenoise)]
         # Screen-space GI always composites before bloom so bounced light can bloom.
         for effect in [e for e in ordered if isinstance(e, (SSGI, SSAO))]:
             index = ordered.index(effect)
@@ -528,10 +537,15 @@ class RustEngineRenderer:
         materials_by_uid = self._material_by_uid
         infos = self._infos
         pending_ray_tracing_active = False
+        pending_ray_tracing_wanted = False
+        ray_tracing_allowed = camera._preview_allows("ray_tracing_enabled")
         hdr = bool(getattr(camera, "hdr_enabled", False))
         from phanimlib.mobject.mobject import _pbr_eligible
         for mob, drawing_class, uid, _ in active:
             ray_tracing = self._ray_tracing_for(mob)
+            if ray_tracing:
+                pending_ray_tracing_wanted = True
+                ray_tracing = ray_tracing_allowed
             if ray_tracing:
                 pending_ray_tracing_active = True
             gi_mask = bool(_pbr_eligible(mob))
@@ -610,7 +624,7 @@ class RustEngineRenderer:
             int(camera.gpu.samples),
             tuple(float(value) for value in camera.background_rgba),
             frame_uniforms,
-            self._effects(),
+            self._effects(denoise_only=not camera._preview_allows("effects_enabled")),
             draws,
             bool(camera.bundle_draws),
             bool(camera.draw_together),
@@ -623,6 +637,7 @@ class RustEngineRenderer:
 
         # Commit only after the frame succeeded.
         self._ray_tracing_active = pending_ray_tracing_active
+        self._ray_tracing_wanted = pending_ray_tracing_wanted
         self._sent_states = pending_states
         self._textures_sent.update(pending_textures)
         for key in evicted_textures:

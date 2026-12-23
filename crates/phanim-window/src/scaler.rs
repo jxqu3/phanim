@@ -16,11 +16,11 @@ const STRETCHED_FORMAT: TextureFormat = TextureFormat::Rgba8Unorm;
 
 /// How a frame smaller than the window is scaled up to it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub enum Upscaler {
-    #[default]
-    Bilinear,
-    /// FSR 1, with how much of its full sharpening to apply, from 0 to 1.
-    Fsr { sharpness: f64 },
+pub struct Upscaler {
+    /// FSR 1 rather than a bilinear stretch.
+    pub fsr: bool,
+    /// How much of its full sharpening FSR applies, from 0 to 1.
+    pub sharpness: f64,
 }
 
 impl Upscaler {
@@ -31,13 +31,16 @@ impl Upscaler {
                 "upscale_sharpness must be between 0 and 1, not {sharpness}"
             ));
         }
-        match name {
-            "bilinear" => Ok(Self::Bilinear),
-            "fsr" => Ok(Self::Fsr { sharpness }),
-            _ => Err(format!(
-                "upscaler must be 'bilinear' or 'fsr', not '{name}'"
-            )),
-        }
+        let fsr = match name {
+            "bilinear" => false,
+            "fsr" => true,
+            _ => {
+                return Err(format!(
+                    "upscaler must be 'bilinear' or 'fsr', not '{name}'"
+                ));
+            }
+        };
+        Ok(Self { fsr, sharpness })
     }
 }
 
@@ -59,6 +62,11 @@ pub struct FrameScaler {
     layout: BindGroupLayout,
     sampler: Sampler,
     bilinear: RenderPipeline,
+    pipeline_layout: PipelineLayout,
+    format: TextureFormat,
+    upscale_source: String,
+    upscaler: Upscaler,
+    /// Compiled the first time FSR is turned on.
     fsr: Option<Fsr>,
 }
 
@@ -102,40 +110,58 @@ impl FrameScaler {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let module = |label, source: &str| {
-            device.create_shader_module(ShaderModuleDescriptor {
-                label: Some(label),
-                source: ShaderSource::Wgsl(source.into()),
-            })
-        };
         let bilinear = make_pipeline(
             device,
             &pipeline_layout,
-            &module("phanim present shader", &shaders.present),
+            &make_module(device, "phanim present shader", &shaders.present),
             "fs_main",
             format,
             &[],
         );
-        let fsr = match upscaler {
-            Upscaler::Bilinear => None,
-            Upscaler::Fsr { sharpness } => {
-                let shader = module("phanim upscale shader", &shaders.upscale);
-                let make = |entry, format, constants: &[(&str, f64)]| {
-                    make_pipeline(device, &pipeline_layout, &shader, entry, format, constants)
-                };
-                Some(Fsr {
-                    easu: make("fs_easu", STRETCHED_FORMAT, &[]),
-                    rcas: make("fs_rcas", format, &[("SHARPNESS", sharpness)]),
-                    stretched: None,
-                })
-            }
-        };
-        Self {
+        let mut scaler = Self {
             layout,
             sampler,
             bilinear,
-            fsr,
+            pipeline_layout,
+            format,
+            upscale_source: shaders.upscale.clone(),
+            upscaler,
+            fsr: None,
+        };
+        scaler.set_fsr(device, upscaler.fsr);
+        scaler
+    }
+
+    pub fn fsr(&self) -> bool {
+        self.upscaler.fsr
+    }
+
+    /// Choose between FSR and the bilinear stretch, from the next `prepare` on.
+    pub fn set_fsr(&mut self, device: &Device, enabled: bool) {
+        self.upscaler.fsr = enabled;
+        if !enabled || self.fsr.is_some() {
+            return;
         }
+        let shader = make_module(device, "phanim upscale shader", &self.upscale_source);
+        let make = |entry, format, constants: &[(&str, f64)]| {
+            make_pipeline(
+                device,
+                &self.pipeline_layout,
+                &shader,
+                entry,
+                format,
+                constants,
+            )
+        };
+        self.fsr = Some(Fsr {
+            easu: make("fs_easu", STRETCHED_FORMAT, &[]),
+            rcas: make(
+                "fs_rcas",
+                self.format,
+                &[("SHARPNESS", self.upscaler.sharpness)],
+            ),
+            stretched: None,
+        });
     }
 
     /// Bind a frame for `prepare` and `draw`.
@@ -169,7 +195,7 @@ impl FrameScaler {
         if self.fsr.is_none() {
             return;
         }
-        if !needs_upscaling(frame_size, target_size) {
+        if !self.upscaler.fsr || !needs_upscaling(frame_size, target_size) {
             if let Some(fsr) = &mut self.fsr {
                 fsr.stretched = None;
             }
@@ -228,8 +254,15 @@ impl FrameScaler {
 
 /// Whether a frame has to grow to fill the target. One that shrinks in either
 /// direction is left to the bilinear filter.
-fn needs_upscaling(frame: (u32, u32), target: (u32, u32)) -> bool {
+pub(crate) fn needs_upscaling(frame: (u32, u32), target: (u32, u32)) -> bool {
     frame != target && frame.0 <= target.0 && frame.1 <= target.1
+}
+
+fn make_module(device: &Device, label: &str, source: &str) -> ShaderModule {
+    device.create_shader_module(ShaderModuleDescriptor {
+        label: Some(label),
+        source: ShaderSource::Wgsl(source.into()),
+    })
 }
 
 fn make_stretched_view(device: &Device, (width, height): (u32, u32)) -> TextureView {
@@ -301,15 +334,67 @@ mod tests {
     fn settings_name_an_upscaler_and_bound_its_sharpness() {
         assert_eq!(
             Upscaler::from_settings("bilinear", 0.5),
-            Ok(Upscaler::Bilinear)
+            Ok(Upscaler {
+                fsr: false,
+                sharpness: 0.5
+            })
         );
         assert_eq!(
             Upscaler::from_settings("fsr", 1.0),
-            Ok(Upscaler::Fsr { sharpness: 1.0 })
+            Ok(Upscaler {
+                fsr: true,
+                sharpness: 1.0
+            })
         );
         assert!(Upscaler::from_settings("dlss", 0.5).is_err());
         assert!(Upscaler::from_settings("fsr", 1.5).is_err());
         assert!(Upscaler::from_settings("fsr", f64::NAN).is_err());
+    }
+
+    #[test]
+    fn fsr_can_be_switched_while_running() {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let Ok(adapter) =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+        else {
+            return;
+        };
+        let Ok((device, queue)) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+        else {
+            return;
+        };
+        let shaders = ScalerShaders {
+            present: include_str!("../../../phanimlib/shaders/present.wgsl").to_string(),
+            upscale: include_str!("../../../phanimlib/shaders/upscale.wgsl").to_string(),
+        };
+        let upscaler = Upscaler::from_settings("bilinear", 0.5).unwrap();
+        let mut scaler = FrameScaler::new(&device, STRETCHED_FORMAT, &shaders, upscaler);
+        let frame = scaler.bind(&device, &make_stretched_view(&device, (32, 32)));
+        let target = make_stretched_view(&device, (64, 64));
+        for enabled in [false, true, false, true] {
+            scaler.set_fsr(&device, enabled);
+            let mut encoder = device.create_command_encoder(&Default::default());
+            scaler.prepare(&device, &mut encoder, &frame, (32, 32), (64, 64));
+            let stretched = scaler
+                .fsr
+                .as_ref()
+                .is_some_and(|fsr| fsr.stretched.is_some());
+            assert_eq!(stretched, enabled);
+            {
+                let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                    color_attachments: &[Some(RenderPassColorAttachment {
+                        view: &target,
+                        resolve_target: None,
+                        ops: Operations::default(),
+                        depth_slice: None,
+                    })],
+                    ..Default::default()
+                });
+                scaler.draw(&mut pass, &frame);
+            }
+            queue.submit([encoder.finish()]);
+        }
     }
 
     #[test]

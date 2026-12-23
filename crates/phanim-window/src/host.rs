@@ -234,6 +234,13 @@ impl App {
         for action in actions {
             self.push_event(HostEvent::OverlayAction(action));
         }
+        if self
+            .presenter
+            .as_ref()
+            .is_some_and(WgpuPresenter::overlay_wants_repaint)
+        {
+            self.push_event(HostEvent::Wake);
+        }
         let _ = done.send(result);
     }
 

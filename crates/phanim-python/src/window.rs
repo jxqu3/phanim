@@ -7,7 +7,7 @@ use phanim_window::math::{
     select_surface_format_names,
 };
 use phanim_window::model::WindowModel;
-use phanim_window::overlay::OverlayState;
+use phanim_window::overlay::{OverlayState, Toggle};
 use phanim_window::scaler::{ScalerShaders, Upscaler};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -198,7 +198,8 @@ impl RustWindow {
     #[pyo3(signature = (
         visible=false, playing=false, current_time=0.0, total_time=0.0, progress=0.0,
         segments=Vec::new(), slides=Vec::new(), frame_index=-1, frame_count=0,
-        ray_tracing=false, scene_title=String::new()
+        ray_tracing=false, scene_title=String::new(), toggles_visible=false,
+        ray_tracing_toggle=(true, false), effects_toggle=(true, false)
     ))]
     #[allow(clippy::too_many_arguments)]
     fn set_overlay_state(
@@ -214,8 +215,12 @@ impl RustWindow {
         frame_count: i64,
         ray_tracing: bool,
         scene_title: String,
+        toggles_visible: bool,
+        ray_tracing_toggle: (bool, bool),
+        effects_toggle: (bool, bool),
     ) -> PyResult<()> {
         let host = self.host()?;
+        let toggle = |(enabled, available)| Toggle { enabled, available };
         let state = OverlayState {
             visible,
             playing,
@@ -228,6 +233,9 @@ impl RustWindow {
             frame_count,
             ray_tracing,
             scene_title,
+            toggles_visible,
+            ray_tracing_toggle: toggle(ray_tracing_toggle),
+            effects_toggle: toggle(effects_toggle),
         };
         catch_string(|| host.set_overlay_state(state))
     }

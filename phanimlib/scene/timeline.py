@@ -579,7 +579,9 @@ class SceneTimeline:
         return float(np.clip((time_value - self.start_time) / self.duration, 0.0, 1.0))
 
     def overlay_state(self) -> dict:
-        """Snapshot for the Rust ``InteractiveOverlay`` transport bar."""
+        """Snapshot for the Rust ``InteractiveOverlay`` widgets."""
+        from phanimlib.renderer.postprocess import RTDenoise
+
         camera = getattr(self.scene, "camera", None)
         renderer = getattr(camera, "renderer", None)
         ray_tracing = bool(getattr(renderer, "ray_tracing_active", False))
@@ -603,6 +605,13 @@ class SceneTimeline:
             "frame_count": len(self.frames),
             "ray_tracing": ray_tracing,
             "scene_title": type(self.scene).__name__,
+            # Unlike the transport bar, these also serve a scene of one still frame
+            "toggles_visible": self.enabled and self.show_overlay,
+            "ray_tracing_available": bool(getattr(renderer, "ray_tracing_wanted", False)),
+            "effects_available": any(
+                not isinstance(effect, RTDenoise)
+                for effect in getattr(camera, "post_processing_effects", ())
+            ),
         }
 
     def _sync_live_frontier_clock(self) -> None:

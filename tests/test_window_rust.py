@@ -96,6 +96,30 @@ class WindowRustTests(unittest.TestCase):
         self.assertTrue(window.undrawn_event)
         self.assertEqual(received, [("seek", 0.5)])
 
+    def test_render_toggles_stay_with_the_window(self):
+        from types import SimpleNamespace
+
+        from phanimlib.window import Window
+
+        states = []
+        events = [
+            ("overlay_action", {"action": "set_ray_tracing", "value": 0.0}),
+            ("overlay_action", {"action": "set_fsr", "value": 1.0}),
+        ]
+        window = object.__new__(Window)
+        window._rust = SimpleNamespace(
+            poll_events=lambda: events,
+            set_overlay_state=lambda **kwargs: states.append(kwargs),
+        )
+        # A toggle is not the scene's to handle, so it needs no scene.
+        window.scene = None
+        window.undrawn_event = False
+        window.poll_events()
+        self.assertTrue(window.undrawn_event)
+        window.set_overlay_state({"ray_tracing_available": True})
+        self.assertEqual(states[0]["ray_tracing_toggle"], (False, True))
+        self.assertEqual(states[0]["effects_toggle"], (True, False))
+
 
 if __name__ == "__main__":
     unittest.main()

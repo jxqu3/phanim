@@ -11,8 +11,8 @@ use winit::event::WindowEvent;
 use winit::window::Window;
 
 use crate::math::select_surface_format;
-use crate::overlay::{InteractiveOverlay, OverlayAction, OverlayState};
-use crate::scaler::{FrameScaler, ScalerShaders, Upscaler};
+use crate::overlay::{FsrStatus, InteractiveOverlay, OverlayAction, OverlayState};
+use crate::scaler::{FrameScaler, ScalerShaders, Upscaler, needs_upscaling};
 
 /// The explicit opt-in wgpu requires before a device may request an
 /// experimental feature such as `EXPERIMENTAL_RAY_QUERY`.
@@ -241,7 +241,18 @@ impl WgpuPresenter {
             &self.queue,
             &self.window,
             (self.config.width, self.config.height),
+            FsrStatus {
+                enabled: self.scaler.fsr(),
+                available: needs_upscaling(frame_size, (self.config.width, self.config.height)),
+            },
         );
+        // The scaler lives here, so its toggle is applied here. The action still
+        // goes to Python, which draws the next frame.
+        for action in self.overlay.actions() {
+            if let OverlayAction::SetFsr(enabled) = action {
+                self.scaler.set_fsr(&self.device, *enabled);
+            }
+        }
         let frame = match self.surface.get_current_texture() {
             CurrentSurfaceTexture::Success(frame) | CurrentSurfaceTexture::Suboptimal(frame) => {
                 frame
@@ -309,6 +320,11 @@ impl WgpuPresenter {
     /// Drain widget intents produced by the last overlay frame.
     pub fn take_overlay_actions(&mut self) -> Vec<OverlayAction> {
         self.overlay.take_actions()
+    }
+
+    /// Whether the overlay needs another frame, even without new input.
+    pub fn overlay_wants_repaint(&self) -> bool {
+        self.overlay.wants_repaint()
     }
 
     /// Feed a winit event to the overlay. Returns whether it wants the event.

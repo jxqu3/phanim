@@ -11,6 +11,7 @@ from phanimlib.mobject.mobject import Mobject
 from phanimlib.mobject.numbers import DecimalNumber
 from phanimlib.mobject.types.vectorized_mobject import VGroup
 from phanimlib.mobject.value_tracker import ValueTracker
+from phanimlib.renderer.postprocess import Bloom, RTDenoise
 from phanimlib.scene.scene import Scene
 from phanimlib.scene.zone import Subzone, Zone
 from phanimlib.utils.rate_functions import linear
@@ -198,7 +199,15 @@ class TimelineTests(unittest.TestCase):
 
         tl.show_overlay = False
         self.assertFalse(tl.overlay_state()["visible"])
+        self.assertFalse(tl.overlay_state()["toggles_visible"])
         tl.show_overlay = True
+
+        self.assertTrue(state["toggles_visible"])
+        self.assertFalse(state["effects_available"])
+        scene.add_post_processing_effect(RTDenoise())
+        self.assertFalse(tl.overlay_state()["effects_available"])
+        scene.add_post_processing_effect(Bloom())
+        self.assertTrue(tl.overlay_state()["effects_available"])
 
     def test_overlay_actions_drive_the_timeline(self):
         scene = self._build_demo_scene()

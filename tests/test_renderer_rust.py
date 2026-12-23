@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 from PIL import Image
@@ -719,6 +720,47 @@ class RayTracingAccelerationTests(unittest.TestCase):
         frame(self.camera, self.group(sphere, mode="auto"))
         self.assertEqual(self.camera.renderer.acceleration_info["instances"], 1)
         self.assertTrue(self.camera.renderer.ray_tracing_active)
+
+    def test_hud_toggles_change_only_preview_frames(self):
+        window = SimpleNamespace(
+            get_size=lambda: (32, 32),
+            show=lambda view: None,
+            ray_tracing_enabled=True,
+            effects_enabled=True,
+        )
+        camera = Camera(window=window, resolution=(32, 32))
+        camera.set_lighting(ambient_intensity=0.6)
+        sphere = Sphere(radius=3.0, resolution=(12, 8), color=RED)
+        group = self.group(sphere)
+        renderer = camera.renderer
+
+        def written():
+            with camera.at_output_resolution():
+                return frame(camera, group)
+
+        plain = frame(camera, group)
+        invert = camera.add_post_processing_effect(
+            ShaderPostProcessingEffect("color = vec4f(1.0 - color.rgb, color.a);")
+        )
+        inverted = frame(camera, group)
+        expected_written = written()
+        self.assertFalse(np.array_equal(plain, inverted))
+
+        window.effects_enabled = False
+        np.testing.assert_array_equal(frame(camera, group), plain)
+        np.testing.assert_array_equal(written(), expected_written)
+        camera.remove_post_processing_effect(invert)
+
+        window.ray_tracing_enabled = False
+        frame(camera, group)
+        self.assertFalse(renderer.ray_tracing_active)
+        self.assertTrue(renderer.ray_tracing_wanted)
+        self.assertEqual(renderer.acceleration_info["instances"], 0)
+        written()
+        self.assertTrue(renderer.ray_tracing_active)
+        window.ray_tracing_enabled = True
+        np.testing.assert_array_equal(frame(camera, group), plain)
+
 
 @unittest.skipUnless(HAS_GPU, "no GPU adapter available")
 class RayTracingFallbackTests(unittest.TestCase):

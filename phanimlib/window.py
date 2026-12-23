@@ -106,6 +106,11 @@ class Window(object):
     this class translates its events into manim's handlers and keeps the public API.
     """
 
+    # The HUD's render toggles. They are kept here because the window outlives a reloaded
+    # scene, and only change preview frames, see Camera._preview_allows.
+    ray_tracing_enabled: bool = True
+    effects_enabled: bool = True
+
     def __init__(
         self,
         scene: Optional[Scene] = None,
@@ -244,6 +249,13 @@ class Window(object):
             frame_count=int(state.get("frame_count", 0)),
             ray_tracing=bool(state.get("ray_tracing", False)),
             scene_title=str(state.get("scene_title", "")),
+            toggles_visible=bool(state.get("toggles_visible", False)),
+            ray_tracing_toggle=(
+                self.ray_tracing_enabled, bool(state.get("ray_tracing_available", False)),
+            ),
+            effects_toggle=(
+                self.effects_enabled, bool(state.get("effects_available", False)),
+            ),
         )
 
     def draw(self) -> None:
@@ -271,7 +283,15 @@ class Window(object):
                 self.note_event()
                 continue
             if event_type == "overlay_action":
-                if self.scene is not None:
+                # The widget which was clicked has to be drawn again
+                self.note_event()
+                if event["action"] == "set_ray_tracing":
+                    self.ray_tracing_enabled = bool(event["value"])
+                elif event["action"] == "set_effects":
+                    self.effects_enabled = bool(event["value"])
+                elif event["action"] == "set_fsr":
+                    pass  # The Rust presenter has already switched it
+                elif self.scene is not None:
                     self.scene.on_overlay_action(event["action"], event.get("value", 0.0))
                 continue
             handler = getattr(self, f"on_{event_type}", None)

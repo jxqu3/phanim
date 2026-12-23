@@ -1,6 +1,6 @@
 //! The interactive preview overlay.
 //!
-//! The transport bar, FPS counter and debug panel used to be ordinary mobjects
+//! The transport bar, render toggles, FPS counter and debug panel used to be ordinary mobjects
 //! rebuilt by the Python scene every frame. They are now an egui interface
 //! inside the Rust window host: Python only pushes [`OverlayState`] and reacts
 //! to the [`OverlayAction`]s the widgets produce.
@@ -41,7 +41,22 @@ pub struct OverlayState {
     /// Whether the last presented scene frame used a ray-traced PBR material.
     pub ray_tracing: bool,
     pub scene_title: String,
+    /// Whether the render toggles are shown.
+    pub toggles_visible: bool,
+    pub ray_tracing_toggle: Toggle,
+    pub effects_toggle: Toggle,
 }
+
+/// A render feature the HUD can switch.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Toggle {
+    pub enabled: bool,
+    /// Whether switching it changes the current frame; greyed out otherwise.
+    pub available: bool,
+}
+
+/// The FSR toggle, which the presenter owns rather than the Python scene.
+pub type FsrStatus = Toggle;
 
 /// An intent from an overlay widget, handled by the Python timeline.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -50,6 +65,9 @@ pub enum OverlayAction {
     Rewind,
     Seek(f64),
     SeekReleased,
+    SetRayTracing(bool),
+    SetEffects(bool),
+    SetFsr(bool),
 }
 
 impl OverlayAction {
@@ -60,6 +78,9 @@ impl OverlayAction {
             Self::Rewind => "rewind",
             Self::Seek(_) => "seek",
             Self::SeekReleased => "seek_released",
+            Self::SetRayTracing(_) => "set_ray_tracing",
+            Self::SetEffects(_) => "set_effects",
+            Self::SetFsr(_) => "set_fsr",
         }
     }
 
@@ -67,6 +88,9 @@ impl OverlayAction {
     pub fn value(self) -> f64 {
         match self {
             Self::Seek(fraction) => fraction,
+            Self::SetRayTracing(on) | Self::SetEffects(on) | Self::SetFsr(on) => {
+                f64::from(u8::from(on))
+            }
             _ => 0.0,
         }
     }
@@ -113,6 +137,23 @@ impl FpsMeter {
     }
 }
 
+fn configure(ctx: &egui::Context) {
+    ctx.set_visuals(egui::Visuals::dark());
+    // Icon buttons are named by their tooltips, so show those at once.
+    ctx.global_style_mut(|style| {
+        style.interaction.tooltip_delay = 0.0;
+        style.interaction.show_tooltips_only_when_still = false;
+    });
+}
+
+/// Whether egui has to run again even if nothing happens, as a new tooltip does.
+fn wants_repaint(output: &egui::FullOutput) -> bool {
+    output
+        .viewport_output
+        .get(&ViewportId::ROOT)
+        .is_some_and(|viewport| viewport.repaint_delay.is_zero())
+}
+
 /// Owns the egui context, its winit input state and the mesh renderer.
 pub struct InteractiveOverlay {
     ctx: egui::Context,
@@ -123,15 +164,16 @@ pub struct InteractiveOverlay {
     debug_visible: bool,
     fps: FpsMeter,
     actions: Vec<OverlayAction>,
-    /// Last transport-bar rectangle in egui points, for pointer capture.
-    transport_rect: Option<egui::Rect>,
+    repaint: bool,
+    /// Last clickable panel rectangles in egui points, for pointer capture.
+    panel_rects: Vec<egui::Rect>,
     cursor: Option<egui::Pos2>,
 }
 
 impl InteractiveOverlay {
     pub fn new(device: &wgpu::Device, target_format: wgpu::TextureFormat, window: &Window) -> Self {
         let ctx = egui::Context::default();
-        ctx.set_visuals(egui::Visuals::dark());
+        configure(&ctx);
         let input = egui_winit::State::new(
             ctx.clone(),
             ViewportId::ROOT,
@@ -151,7 +193,8 @@ impl InteractiveOverlay {
             debug_visible: false,
             fps: FpsMeter::default(),
             actions: Vec::new(),
-            transport_rect: None,
+            repaint: false,
+            panel_rects: Vec::new(),
             cursor: None,
         }
     }
@@ -220,14 +263,13 @@ impl InteractiveOverlay {
             }
         }
         let consumed = self.input.on_window_event(window, event).consumed;
-        let over_transport = matches!(
+        let over_panel = matches!(
             event,
             WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. }
         ) && self
             .cursor
-            .zip(self.transport_rect)
-            .is_some_and(|(cursor, rect)| rect.contains(cursor));
-        consumed || over_transport
+            .is_some_and(|cursor| self.panel_rects.iter().any(|rect| rect.contains(cursor)));
+        consumed || over_panel
     }
 
     /// Run the interface for this frame and upload its meshes.
@@ -240,21 +282,27 @@ impl InteractiveOverlay {
         queue: &wgpu::Queue,
         window: &Window,
         target_size: (u32, u32),
+        fsr: FsrStatus,
     ) -> bool {
-        if !(self.state.visible || self.fps_visible || self.debug_visible) {
+        if !(self.state.visible
+            || self.state.toggles_visible
+            || self.fps_visible
+            || self.debug_visible)
+        {
             // Keep egui's input queue from growing while the HUD is hidden.
             drop(self.input.take_egui_input(window));
-            self.transport_rect = None;
+            self.panel_rects.clear();
+            self.repaint = false;
             return false;
         }
 
         let raw_input = self.input.take_egui_input(window);
         let mut actions = Vec::new();
-        let mut transport_rect = None;
+        let mut panel_rects = Vec::new();
         let output = self.ctx.run_ui(raw_input, |ui| {
             // A discarded pass runs this closure again; keep only the final pass's intents.
             actions.clear();
-            transport_rect = ui::draw(
+            panel_rects = ui::draw(
                 ui.ctx(),
                 &self.state,
                 self.fps.fps(),
@@ -262,10 +310,12 @@ impl InteractiveOverlay {
                 self.debug_visible,
                 self.fps.frame_time_ms(),
                 target_size,
+                fsr,
                 &mut actions,
             );
         });
-        self.transport_rect = transport_rect;
+        self.panel_rects = panel_rects;
+        self.repaint = wants_repaint(&output);
         let egui::FullOutput {
             platform_output,
             textures_delta,
@@ -292,6 +342,16 @@ impl InteractiveOverlay {
         self.renderer.render(pass);
     }
 
+    /// Widget intents not yet drained by [`Self::take_actions`].
+    pub fn actions(&self) -> &[OverlayAction] {
+        &self.actions
+    }
+
+    /// Whether the last interface run needs another frame to finish.
+    pub fn wants_repaint(&self) -> bool {
+        self.repaint
+    }
+
     pub fn take_actions(&mut self) -> Vec<OverlayAction> {
         std::mem::take(&mut self.actions)
     }
@@ -311,6 +371,11 @@ mod tests {
         assert_eq!(OverlayAction::Seek(0.25).name(), "seek");
         assert_eq!(OverlayAction::Seek(0.25).value(), 0.25);
         assert_eq!(OverlayAction::TogglePlay.value(), 0.0);
+        assert_eq!(OverlayAction::SetRayTracing(true).name(), "set_ray_tracing");
+        assert_eq!(OverlayAction::SetEffects(true).name(), "set_effects");
+        assert_eq!(OverlayAction::SetFsr(true).name(), "set_fsr");
+        assert_eq!(OverlayAction::SetFsr(true).value(), 1.0);
+        assert_eq!(OverlayAction::SetFsr(false).value(), 0.0);
     }
 
     #[test]

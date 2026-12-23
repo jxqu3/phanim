@@ -27,3 +27,15 @@ The preview timeline supports:
 - segment navigation: `[` and `]`
 
 The transport bar at the bottom of the window is clickable and scrubbable; `tab` shows or hides it, `F11` toggles the FPS counter, and `F12` opens the debug panel. The debug panel shows whether the current scene frame uses ray tracing (`ray tracing  on/off`), which confirms when `PBRGroup(ray_tracing="auto")` is active. Audio added with `self.add_sound(...)` follows timeline playback and seeking.
+
+### Render toggles
+
+The icon buttons in the top right corner switch costly features off while you work. An icon is blue while its feature is on and white while it is off; hover over it for its name. They keep their setting across hot reloads, and never change written frames.
+
+| Icon | Switches | Greyed out when |
+| --- | --- | --- |
+| Bouncing ray | Ray tracing: ray-traced `PBRGroup`s, which fall back to ordinary PBR shading | nothing in the scene is ray traced, or the GPU cannot do it |
+| Sparkles | Effects: the scene's post-processing effects, such as bloom and SSGI. The ray-tracing denoiser stays on | the scene has no effects |
+| Growing frame | FSR: the [sharper upscaler](installation.md#sharper-preview), instead of a bilinear stretch | the preview is drawn at full size, so set `render_scale` below 1 |
+
+`tab` hides them together with the transport bar.

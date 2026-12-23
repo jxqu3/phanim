@@ -19,6 +19,6 @@ pub use math::{
     validate_position_string,
 };
 pub use model::WindowModel;
-pub use overlay::{InteractiveOverlay, OverlayAction, OverlayState};
+pub use overlay::{FsrStatus, InteractiveOverlay, OverlayAction, OverlayState};
 pub use presenter::{Presenter, WgpuPresenter};
 pub use scaler::{FrameScaler, ScalerShaders, Upscaler};

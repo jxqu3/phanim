@@ -647,6 +647,13 @@ class Camera(object):
         """True while drawing live preview frames (not recorded output)."""
         return self.window is not None and self.draw_at_window_size
 
+    def _preview_allows(self, toggle: str) -> bool:
+        """
+        Whether a render toggle of the window's HUD, "ray_tracing_enabled" or
+        "effects_enabled", is on. Frames drawn to be written ignore the toggles.
+        """
+        return not self._is_interactive_preview() or getattr(self.window, toggle, True)
+
     def refresh_uniforms(self) -> None:
         """
         What every shader reads about where the frame, the camera and the light are,
