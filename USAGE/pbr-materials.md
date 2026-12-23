@@ -1,0 +1,75 @@
+# PBR materials
+
+3D surfaces can use a physically based shading path instead of the legacy
+Phong-style lighting. It is opt-in per mobject:
+
+```python
+sphere = Sphere(radius=1.0, resolution=(48, 24))
+sphere.set_pbr(metallic=1.0, roughness=0.25)
+```
+
+`set_pbr` takes `metallic`, `roughness`, `specular`, `enabled`, `emission`,
+`emission_strength`, `transmission` and `ior`. Values are clamped to their
+physical ranges; `ior` must be at least 1.0. Giving a material value turns PBR
+on; `set_pbr(enabled=False)` returns to the legacy path. `specular=0.5` is the
+usual dielectric reflectance, and metals take their reflectance from the
+surface color. Emission is added after the reflected light:
+
+```python
+lamp.set_pbr(emission=ORANGE, emission_strength=1.0)
+```
+
+## PBR groups
+
+A `PBRGroup` is a shading scope: every eligible 3D surface inside it uses PBR,
+with `default_material` as the fallback. Per-object materials override it
+(imported glTF materials count as per-object materials):
+
+```python
+gallery = PBRGroup(
+    wall, floor, sphere,
+    default_material=PBRMaterial(metallic=0.0, roughness=0.85),
+)
+sphere.set_pbr_material(PBRMaterial(metallic=1.0, roughness=0.15))
+self.add(gallery)
+```
+
+`PBRMaterial` takes `metallic`, `roughness`, `specular`, `emission`,
+`emission_strength`, `base_color`, `transmission` and `ior`. The group stores
+this fallback in `group.default_material`. A material applies its values when
+passed to `PBRGroup` or `set_pbr_material`; if you change a field on the
+material later, call `group.set_material(...)` or `set_pbr_material(...)` again
+to apply it. Removing a member from a group restores its uniforms and its
+color.
+
+Ray-tracing options such as `rt_reflections`, `rt_reflection_samples`,
+`rt_shadow_samples` and `rt_ao_samples` are set with `set_pbr` on a mobject or
+`PBRGroup`; [ray-tracing.md](ray-tracing.md) explains what each one does.
+
+`clear_pbr_material()` drops a per-object override and returns the member to
+the group default, or to the legacy path if there is no group. Nested or
+overlapping groups form a stack, with the most recently applied group winning.
+`set_pbr` applies to the mobject and its family but skips fixed-in-frame
+mobjects, which stay on the legacy path.
+
+## What PBR applies to
+
+PBR applies to 3D surfaces (`Surface` and subclasses such as `Sphere`, `Cube`
+faces, `TriangularPrism`, `ImplicitSurface`, `Planet` and `Star`).
+`TriangularPrism(width, height, depth)` is a real triangular prism (unlike the
+scaled-cube `Prism`) drawn as one triangle-list surface, so it takes glass,
+dispersion and ray-traced materials directly. 2D vector mobjects, text, images
+and videos keep the legacy lighting, so their appearance does not change. The
+path uses the scene's key/fill/rim lights from `camera.set_lighting(...)` plus
+ambient, and shades surfaces per fragment.
+
+## Showcases
+
+`example_scenes/pbr.py PBRGallery` is the PBR showcase, and
+`example_scenes/pbr.py RayTracingShowcase` shows a mirror and a glass sphere
+with ray-traced reflections and refraction:
+
+```sh
+uv run phanim example_scenes/pbr.py PBRGallery
+uv run phanim example_scenes/pbr.py RayTracingShowcase
+```

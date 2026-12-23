@@ -39,7 +39,7 @@ Some features over Manim:
 - Realtime Field Lines
 - Procedural planets, stars and celestial bodies (useful for astrophysics animations)
 
-More technical info on all that in [USAGE.md](https://github.com/jxqu3/phanim/blob/master/USAGE.md)
+More technical info on all that in [USAGE](USAGE/README.md)
 
 ### Zones
 What are zones? 
@@ -61,7 +61,7 @@ self.go_to_zone("zone1") # And you go back to the first one to explain it furthe
 subzone = zone1.add_subzone(scale=2, offset=LEFT) # Camera will do a 2x zoom by getting physically closer to the zone, and will go 1 unit to the left
 subzone.play(DrawBorderAndThenFill("subzone"))
 ```
-More info in USAGE.md.
+More info in [USAGE/zones-and-camera.md](USAGE/zones-and-camera.md).
 
 ## Styles and Themes
 Phanim implements a Style and Theme system that gives custom looks to VMObjects (style) or full scenes (theme) for more originality.

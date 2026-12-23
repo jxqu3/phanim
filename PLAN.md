@@ -302,7 +302,7 @@ written, and doubles as the manual acceptance gate.
    `set_pbr_material`) even though it cannot run until phase 1 lands. It is the
    specification.
 
-**Files:** `example_scenes.py`, later `USAGE.md`.
+**Files:** `example_scenes.py`, later `USAGE/`.
 
 **Acceptance checklist:**
 
@@ -377,7 +377,7 @@ semantics.
    `TexturedSurface` false by default, `Surface` true.
 5. `copy`, `_snapshot_finish_shell`, `_snapshot_extra_equal`, `become` hooks
    following `Zone`.
-6. Documentation in `USAGE.md`; public API fixture regeneration only if the
+6. Documentation in `USAGE/`; public API fixture regeneration only if the
    public surface changes.
 7. Tests: add/remove/nested/multiple parents; copy/deepcopy/become; seek to
    three timeline times and compare uniform bytes; non-eligible mobjects are
@@ -1089,7 +1089,7 @@ all documented as approximations: `DispersionMaterial` (a named glass preset),
     the new offsets.
 
 **Docs and showcase.**
-11. `USAGE.md` examples; `AGENTS.md` behavioural bullets (uniform packing, ray
+11. `USAGE/` examples; `AGENTS.md` behavioural bullets (uniform packing, ray
     budget, primary-surface limitation, approximations); `PLAN.md` status when
     the gate is reached.
 12. A compact `OpticsShowcase` scene in `example_scenes.py`: a prism rainbow,
@@ -1318,7 +1318,7 @@ recorded / 1.310 ms preview to about 1.40 ms / 1.30 ms (median of several
 isolated runs) on the development machine, so interactive cost stays bounded
 while the glass speckle is gone.
 
-**Docs for the 8C.1-8C.4 gate:** update `USAGE.md` for RT hit behaviour and any
+**Docs for the 8C.1-8C.4 gate:** update `USAGE/` for RT hit behaviour and any
 new limits, `AGENTS.md` for the new buffers, bindings and path caps,
 `STRUCTURE.md` for new files or modules, remove the fixed items from `BUGS.md`
 section 7.5, and update the status line at the top of this file after each
@@ -1355,7 +1355,7 @@ phase gate.
 
 ### Phase 9 — Documentation, benchmarks, cleanup
 
-1. `USAGE.md`: PBR materials, `PBRGroup`, glTF loading, RT settings and
+1. `USAGE/`: PBR materials, `PBRGroup`, glTF loading, RT settings and
    fallback, spectral materials.
 2. `STRUCTURE.md`: new files and where common changes go.
 3. `AGENTS.md`: behavioral notes (RT variant selection, AS caching, glTF

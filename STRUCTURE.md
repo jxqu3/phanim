@@ -48,7 +48,7 @@ surfaces inside `construct()` can briefly delay preview generation.
 | File or directory | Purpose |
 | --- | --- |
 | `README.md` | Upstream project overview and introductory notes. |
-| `USAGE.md` | This fork's installation with `uv`, preview, render, audio, and Typst instructions. |
+| `USAGE/` | This fork's usage manual, one Markdown page per topic: installation, PBR/ray tracing, glTF models, shadows/HDR, skyboxes, planets/stars, animation/slides, zones/camera, post-processing, styles/themes, field lines, physics mobjects, implicit surfaces, preview/hot reload, rendering/performance, migration notes and text/fonts. `USAGE/README.md` is the index. |
 | `STRUCTURE.md` | This architecture and file reference. |
 | `example_scenes/` | Example scenes for the fork's Manim objects and added features, grouped by category (`basics.py`, `math.py`, `text.py`, `animation.py`, `surfaces.py`, `camera.py`, `styles.py`, `physics.py`, `pbr.py`). Use it as a working API reference; `CONTENTS.md` indexes every scene by file. `example_scenes.py` is a compatibility shim that re-exports every scene. |
 | `test.py` | Live preview showcase scenes for style modifiers, including `StyleShowcase` and `ColoredPencilShowcase`. |
@@ -312,24 +312,22 @@ with the Python-side bind groups.
 | `tests/bounding_box.py` | Bounding-box diagnostic. |
 | `tests/surface_order.py` | Surface ordering diagnostic. |
 
-### Documentation source
+### Documentation
 
-`docs/` is the Sphinx documentation project. `docs/Makefile` and
-`docs/make.bat` build it on Unix-like systems and Windows. `docs/requirements.txt`
-lists documentation dependencies. `docs/source/conf.py` configures Sphinx;
-`docs/source/index.rst` is the root page. `docs/source/getting_started/`
-contains installation, quickstart, configuration, examples, and release notes.
-`docs/source/documentation/` contains API reference sections for scenes,
-mobjects, animation, camera, shaders, utilities, and custom configuration.
-`docs/source/development/` contains contributor and project information pages.
-`docs/source/manim_example_ext.py` and `docs/example.py` support documentation
-examples; `docs/source/_static/icon.png` is a documentation image.
+`USAGE/` holds the usage manual as plain Markdown. `USAGE/README.md` indexes
+the pages, and each page covers one category: `installation.md`,
+`text-and-fonts.md`, `pbr-materials.md`, `ray-tracing.md`, `gltf-models.md`,
+`shadows-and-hdr.md`, `skyboxes.md`, `planets-and-stars.md`,
+`animation-and-slides.md`, `zones-and-camera.md`, `post-processing.md`,
+`styles-and-themes.md`, `field-lines.md`, `physics-mobjects.md`,
+`implicit-surfaces.md`, `preview-and-hot-reload.md`,
+`rendering-and-performance.md` and `migration-notes.md`.
 
 ## Where to make common changes
 
 | Goal | Start in | Also check |
 | --- | --- | --- |
-| Add a scene or example | `example_scenes/` (pick the category file) or your own scene file | `USAGE.md` for the CLI command |
+| Add a scene or example | `example_scenes/` (pick the category file) or your own scene file | `USAGE/installation.md` for the CLI command |
 | Change RT shadow/AO transparency or refractive paths | `phanimlib/shaders/inserts/pbr_rt.wgsl`, `crates/phanim-render/src/acceleration.rs` (mesh closedness and instance records), `crates/phanim-render/src/renderer.rs` TLAS eligibility | `tests/test_renderer_rust.py` (`RayTracingShadingTests`) |
 | Add a shape/mobject | The relevant file under `phanimlib/mobject/` | Export from `phanimlib/__init__.py` if users should import it directly |
 | Add an animation | `phanimlib/animation/` | `scene/scene.py` animation lifecycle and timeline state capture |
@@ -357,7 +355,7 @@ examples; `docs/source/_static/icon.png` is a documentation image.
    it via `from phanimlib import *`.
 4. Add or update a focused check under `tests/` and a small scene example when
    the public API is user-facing.
-5. Update `USAGE.md` if the change affects installation or normal scene usage.
+5. Update the matching page under `USAGE/` if the change affects installation or normal scene usage.
 
 For renderer changes, also verify both preview and file rendering paths: the
 preview uses a window canvas and interactive timeline, while file rendering
