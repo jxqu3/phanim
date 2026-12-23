@@ -292,6 +292,7 @@ class SceneTimeline:
         idx = int(np.clip(index, 0, len(self.slides) - 1))
         slide = self.slides[idx]
         self.current_slide = idx
+        self.scene.camera.reset_history()
         has_animation = slide.end_time > slide.start_time + 1e-6 and len(self.frames) > 1
         if play and has_animation:
             self.is_playing = False
@@ -529,6 +530,9 @@ class SceneTimeline:
         self.current_index = idx
         self.scene.restore_state(self.frames[idx].state)
         self.scene.update_mobjects(0)
+        if reset_play_clock:
+            # A jump. Playback also seeks, from frame to frame, but keeps its clock.
+            self.scene.camera.reset_history()
         if sync_audio:
             self._sync_audio()
         if self.is_playing and reset_play_clock:

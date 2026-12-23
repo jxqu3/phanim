@@ -61,6 +61,8 @@ class SurfaceDrawing(Drawing):
         return [
             *super().module_specs(mobject),
             ("shadow", "shadow_surface.wgsl", {}),
+            # With the replacements, since these can move vertices and normals
+            ("temporal", "temporal_surface.wgsl", mobject.shader_code_replacements),
         ]
 
 

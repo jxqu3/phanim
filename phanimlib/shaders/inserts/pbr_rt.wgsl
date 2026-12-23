@@ -131,8 +131,9 @@ fn pbr_rt_gradient_noise(pixel: vec2f) -> f32 {
 /* Two numbers in 0..1 that shift this pixel's copy of the sample sequence.
 Interleaved gradient noise spreads the values evenly over every small block of
 pixels, so the error of neighboring pixels cancels in the denoiser. stream
-separates the effects traced at one pixel. Nothing depends on the frame, so
-renders are reproducible; pbr_options.w (sample_seed) picks another pattern. */
+separates the effects traced at one pixel. frame.sample_frame is 0 except in
+previews that average frames, so renders are reproducible; pbr_options.w
+(sample_seed) picks another pattern. */
 fn pbr_rt_jitter(point: vec3f, stream: f32) -> vec2f {
     let scaled = (frame.view * vec4f(point, 1.0)).xyz * frame.frame_rescale_factors;
     let ndc = scaled.xy / max(1.0 - scaled.z, 1e-4);
@@ -142,7 +143,7 @@ fn pbr_rt_jitter(point: vec3f, stream: f32) -> vec2f {
             / (frame.pixel_size * frame.frame_rescale_factors.xy),
     );
     let pixel = floor((ndc * 0.5 + 0.5) * size) + 5.588238 * stream;
-    let seed = mob.pbr_options.w * vec2f(0.75487767, 0.56984029);
+    let seed = (mob.pbr_options.w + frame.sample_frame) * vec2f(0.75487767, 0.56984029);
     return fract(seed + vec2f(
         pbr_rt_gradient_noise(pixel), pbr_rt_gradient_noise(pixel.yx),
     ));

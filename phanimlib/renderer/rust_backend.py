@@ -139,6 +139,23 @@ class RustEngineRenderer:
         image = np.frombuffer(rgba, dtype=np.uint8).reshape(height, width, 4)
         return image, milliseconds
 
+    def temporal_buffer(self, name: str) -> np.ndarray | None:
+        """The last frame's motion data or history, for tests.
+
+        ``name`` is ``"normal_depth"``, ``"velocity"`` or ``"color"``, or
+        ``"previous_normal_depth"`` or ``"previous_color"`` for the frame before
+        it. None if the frame kept no such buffer. See ``Camera.temporal_history``
+        and ``temporal_surface.wgsl`` for the channels.
+        """
+        buffer = self.native.temporal_buffer(name)
+        if buffer is None:
+            return None
+        width, height, data = buffer
+        half_float = len(data) == 8 * width * height
+        pixels = np.frombuffer(data, dtype=np.float16 if half_float else np.uint8)
+        pixels = pixels.reshape(height, width, 4).astype(np.float32)
+        return pixels if half_float else pixels / 255
+
     @property
     def acceleration_info(self) -> dict | None:
         """Acceleration structure counts from the last frame, if ray tracing."""
@@ -641,6 +658,9 @@ class RustEngineRenderer:
             shadow_key,
             hdr,
             float(getattr(camera, "hdr_exposure", 1.0)),
+            camera.history_epoch
+            if pending_ray_tracing_active and camera._temporal_active()
+            else None,
         )
 
         # Commit only after the frame succeeded.

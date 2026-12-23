@@ -286,6 +286,7 @@ class CameraController:
                 scene.frame.set_orientation(orientation)
             if height is not None:
                 scene.frame.set_height(height)
+            scene.camera.reset_history()
 
     def camera_face(
         self,

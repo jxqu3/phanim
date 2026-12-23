@@ -79,5 +79,10 @@ together" tripwire is in the repository root `AGENTS.md`.
   (`is_rt_denoise`).
 - Judge an `rt_atrous.wgsl` change by its error against a many-seed reference,
   on a textured floor too: more smoothing looks cleaner but scores worse.
+- Frame history (`temporal.rs`) is for live previews only: a recorded frame must
+  never depend on the one before it, or rendering a sub-range changes it. Any new
+  jump in time or view calls `Camera.reset_history()`; playback must not.
+- `temporal_surface.wgsl` must place vertices as the main pass does. A shader
+  that moves them outside `read_surface_vertex` gets a wrong velocity.
 - `make_goldens` hides its argv while importing `phanimlib`, which parses
   `sys.argv`. `RayTracingGolden` needs ray-query hardware.

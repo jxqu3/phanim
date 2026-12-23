@@ -1,6 +1,6 @@
 # Plan: RT performance — upscaling and denoising
 
-Status: **P0 to P4 done (2026-12-23); P5–P9 not started or approved.** This
+Status: **P0 to P5 done (2026-12-23); P6–P9 not started or approved.** This
 document expands the analysis of the RT upscaling/denoising question into a
 working plan.
 Per `AGENTS.md`, each further phase waits for the user's confirmation. The P0
@@ -110,12 +110,12 @@ is where better ones plug in.
 
 ### 2.4 Things that do not exist yet
 
-- No velocity/motion-vector buffer, no previous-frame transforms or history
-  textures.
+- (Before P5) No velocity/motion-vector buffer, no previous-frame transforms or
+  history textures.
 - No G-buffer: the renderer has color + depth/stencil only (a PBR stencil bit,
   no normal/albedo/roughness targets).
 - No per-frame variance output from the RT shader.
-- No image history: the renderer caches buffers, acceleration structures and the
+- (Before P5) No image history: the renderer caches buffers, acceleration structures and the
   shadow map, but no frame's pixels depend on an earlier frame, and the timeline
   can seek to any frame.
 - No GPU timing: there are no timestamp queries, so per-pass costs cannot be
@@ -823,6 +823,44 @@ scene. "Half" is a recorded frame with 8 samples instead of 16:
   sample rotation in preview. Albedo (D1c/D1d) if P4 shows texture loss.
 - **Gate**: velocity of a moving camera and a moving sphere matches a CPU
   reference; history resets on seek; recorded frames and non-RT scenes unchanged.
+
+#### P5 result
+
+`camera.temporal_history = True` turns it on, for ray-traced live preview frames
+only. It is **off by default**: until P6 averages frames, varying the samples
+only makes the preview's noise flicker. The buffers are filled by
+`temporal_surface.wgsl`, run by `crates/phanim-render/src/temporal.rs`.
+`renderer.temporal_buffer(name)` reads them back for tests.
+
+| Buffer (one sample per pixel) | Format | Kept for the next frame |
+| --- | --- | --- |
+| World normal, clip w | RGBA16F | yes |
+| Velocity in uv, previous clip w, known flag | RGBA16F | no |
+| Scene color before post-processing | the scene's | yes |
+
+- **A pass of its own** draws the surfaces again, instead of a second attachment
+  on every pipeline (6.2). Existing pipelines are untouched and there is no MSAA
+  to resolve. The cost at 1080p is 0.17 ms of GPU and about 0.1 ms of CPU, on a
+  17 ms frame.
+- **Previous points, not transforms** (6.3): the renderer keeps the last records
+  of a surface that changed and uploads their points. This is exact for morphs
+  too, and needs no rigid fit. With 40 moving spheres it cost 0.1 ms of 17.7.
+- **Gate**: velocity is within 0.05 pixels of a NumPy reference for a moving
+  camera, a moving sphere and a stretched one, also in timeline playback. Frames
+  of the heavy benchmark are bit-identical to before with the feature off, in
+  LDR and HDR, recorded and preview. Raster scenes are the same on or off.
+- **Resets**: seeks, slides, loops, undo, instant camera moves and a reset view
+  call `Camera.reset_history()`. The renderer itself drops history on a new size
+  or format, a reload, and after any frame without it. Playback does not reset.
+- **Samples**: `frame.sample_frame` picks one of 1024 patterns and restarts at a
+  reset, so frames after a seek repeat exactly. Averaging 8 raw preview frames at
+  least halves their error.
+- **Unknown velocity** (flag 0): a surface's first frame, a changed point count
+  or grid shape, and a vertex style that moved or reads the time. P6 must treat
+  these pixels as new.
+- **Limits**: a pixel cut away by a texture's alpha counts as solid, and vector
+  fills are not in the buffers. P6 should compare depth or use the PBR mask.
+- **Albedo was not added**: P4's textured floor showed no texture loss.
 
 ### P6 — SVGF-style temporal denoise, preview only (L)
 

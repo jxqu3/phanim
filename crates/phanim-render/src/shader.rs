@@ -442,6 +442,14 @@ mod tests {
                 &[],
             ),
             (
+                "temporal_surface.wgsl",
+                &surface_layout,
+                &surface_u,
+                &[],
+                &[],
+                &[],
+            ),
+            (
                 "textured_surface.wgsl",
                 &textured_surface_layout,
                 &textured_u,
@@ -632,6 +640,13 @@ mod tests {
         // material.rs counts stroke vertices from MAX_STEPS.
         let stroke = read_shader_file("stroke.wgsl", &dir).unwrap();
         assert!(int_constant(&stroke, "MAX_STEPS").is_some());
+        // temporal.rs reads what is known of a surface's last frame, and
+        // material.rs switches on STYLE_READS_TIME.
+        let temporal = read_shader_file("temporal_surface.wgsl", &dir).unwrap();
+        for name in ["HISTORY_NONE", "HISTORY_STILL", "HISTORY_MOVED"] {
+            assert!(int_constant(&temporal, name).is_some());
+        }
+        assert!(temporal.contains("const STYLE_READS_TIME: bool = false;"));
         // Python reads COLORMAP_STOPS from this insert at import.
         let finalize = read_shader_file("inserts/finalize_color.wgsl", &dir).unwrap();
         assert!(int_constant(&finalize, "COLORMAP_STOPS").is_some());

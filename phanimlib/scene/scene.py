@@ -1150,11 +1150,13 @@ class Scene(object):
         if self.undo_stack:
             self.redo_stack.append(self.get_state())
             self.restore_state(self.undo_stack.pop())
+            self.camera.reset_history()
 
     def redo(self):
         if self.redo_stack:
             self.undo_stack.append(self.get_state())
             self.restore_state(self.redo_stack.pop())
+            self.camera.reset_history()
 
     @contextmanager
     def temp_skip(self):

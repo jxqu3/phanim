@@ -50,15 +50,17 @@ impl Default for ReadbackScratch {
     }
 }
 
-/// Read an RGBA8 texture into tightly packed rows.
+/// Read a color texture into tightly packed rows.
 pub fn read_output_rgba(
     device: &Device,
     queue: &Queue,
     texture: &Texture,
     scratch: &mut ReadbackScratch,
 ) -> Result<Vec<u8>, String> {
-    let width = texture.width();
     let height = texture.height();
+    // Rows are counted in RGBA8 pixels, so a half-float pixel counts as two.
+    let pixel_bytes = texture.format().block_copy_size(None).unwrap_or(4);
+    let width = texture.width() * pixel_bytes / 4;
     let padded = padded_row(width);
     let buffer = scratch.buffer(device, width, height);
     let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor {
@@ -79,11 +81,7 @@ pub fn read_output_rgba(
                 rows_per_image: Some(height),
             },
         },
-        Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
+        texture.size(),
     );
     queue.submit([encoder.finish()]);
     let slice = buffer.slice(..);

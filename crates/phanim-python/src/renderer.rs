@@ -415,7 +415,7 @@ impl RustRenderer {
     #[pyo3(signature = (
         width, height, samples, background, frame_uniforms, effects, draws,
         bundle=true, together=true, shadows=false, shadow_resolution=2048,
-        shadow_key=0, hdr=false, exposure=1.0
+        shadow_key=0, hdr=false, exposure=1.0, history_epoch=None
     ))]
     #[allow(clippy::type_complexity)]
     fn render_frame(
@@ -434,6 +434,7 @@ impl RustRenderer {
         shadow_key: u64,
         hdr: bool,
         exposure: f32,
+        history_epoch: Option<u64>,
     ) -> PyResult<Vec<String>> {
         let frame_slice = frame_uniforms.as_slice().map_err(|e| {
             PyValueError::new_err(format!("frame uniforms must be contiguous: {e}"))
@@ -488,6 +489,7 @@ impl RustRenderer {
             shadow_key,
             hdr,
             exposure,
+            history_epoch,
         };
         catch_string(|| self.inner.render_frame(&frame))
     }
@@ -495,6 +497,17 @@ impl RustRenderer {
     fn get_frame_bytes<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
         let bytes = catch_string(|| self.inner.get_frame_bytes())?;
         Ok(PyBytes::new(py, &bytes))
+    }
+
+    /// `(width, height, bytes)` of a texture of the last frame's motion data or
+    /// history, or `None` if the frame had none. For tests.
+    fn temporal_buffer<'py>(
+        &self,
+        py: Python<'py>,
+        name: &str,
+    ) -> PyResult<Option<(u32, u32, Bound<'py, PyBytes>)>> {
+        let buffer = catch_string(|| self.inner.temporal_buffer(name))?;
+        Ok(buffer.map(|(width, height, bytes)| (width, height, PyBytes::new(py, &bytes))))
     }
 
     fn create_readback_ring(&mut self, width: u32, height: u32, behind: usize) -> u64 {

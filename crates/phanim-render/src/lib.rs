@@ -12,6 +12,7 @@ pub mod shader;
 pub mod shared_buffer;
 pub mod surface;
 pub mod targets;
+mod temporal;
 pub mod timing;
 
 pub use acceleration::*;

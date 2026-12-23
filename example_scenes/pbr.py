@@ -326,6 +326,7 @@ class RayTracingShowcase(ThreeDScene):
         self.add(SpaceSkybox(star_density=0.8, nebula_strength=0.8, twinkle=0.2))
         self.add_bloom(threshold=0.75, intensity=0.5, radius=4)
         self.add_post_processing_effect(RTDenoise(method="atrous"))
+        self.camera.temporal_history = True
         self.camera.set_lighting(
             ambient_intensity=0.16,
             ambient_color="#eef4ff",

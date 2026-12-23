@@ -18,6 +18,8 @@ pub const DEPTH_STENCIL_FORMAT: TextureFormat = TextureFormat::Depth24PlusStenci
 pub const SHADOW_DEPTH_FORMAT: TextureFormat = TextureFormat::Depth32Float;
 pub const GI_TARGET_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 pub const GI_DEPTH_FORMAT: TextureFormat = TextureFormat::Depth24Plus;
+/// Normals with depth, and velocity, see `temporal.rs`.
+pub const TEMPORAL_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 
 /// Stencil bit written by PBR surfaces and tested by the SSGI/SSAO composite.
 pub const GI_MASK_BIT: u32 = 0x80;
@@ -330,14 +332,14 @@ pub fn pipeline_layout(
     frame_layout: &BindGroupLayout,
     mobject_layout: &BindGroupLayout,
     resource_layout: &BindGroupLayout,
-    ray_tracing_layout: Option<&BindGroupLayout>,
+    fourth_layout: Option<&BindGroupLayout>,
 ) -> PipelineLayout {
     let mut layouts = vec![
         Some(frame_layout),
         Some(mobject_layout),
         Some(resource_layout),
     ];
-    if let Some(layout) = ray_tracing_layout {
+    if let Some(layout) = fourth_layout {
         layouts.push(Some(layout));
     }
     device.create_pipeline_layout(&PipelineLayoutDescriptor {
@@ -554,6 +556,49 @@ pub fn build_shadow_pipeline(
             entry_point: Some("fs_main"),
             compilation_options: Default::default(),
             targets: &[],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// The pass of `temporal_surface.wgsl`: two color targets and its own depth.
+pub fn build_temporal_pipeline(
+    device: &Device,
+    layout: &PipelineLayout,
+    module: &ShaderModule,
+) -> RenderPipeline {
+    let target = Some(ColorTargetState {
+        format: TEMPORAL_FORMAT,
+        blend: None,
+        write_mask: ColorWrites::ALL,
+    });
+    device.create_render_pipeline(&RenderPipelineDescriptor {
+        label: Some("phanim temporal pipeline"),
+        layout: Some(layout),
+        vertex: VertexState {
+            module,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: PrimitiveState {
+            topology: PrimitiveTopology::TriangleList,
+            ..Default::default()
+        },
+        depth_stencil: Some(DepthStencilState {
+            format: GI_DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(CompareFunction::LessEqual),
+            stencil: StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: MultisampleState::default(),
+        fragment: Some(FragmentState {
+            module,
+            entry_point: Some("fs_main"),
+            compilation_options: Default::default(),
+            targets: &[target.clone(), target],
         }),
         multiview_mask: None,
         cache: None,

@@ -26,6 +26,8 @@ struct FrameUniforms {
     shadow_enabled: f32,
     shadow_bias: f32,
     shadow_softness: f32,
+    // Which of a varying set of ray-tracing patterns to use, 0 for the fixed one
+    sample_frame: f32,
     light_radii: vec4f,
 }
 

@@ -30,6 +30,7 @@ use crate::resources::{ResourceStore, RtAtlas, TextureKind, TextureUpload};
 use crate::shared_buffer::SharedBuffer;
 use crate::surface::{SurfaceOrder, order_surface};
 use crate::targets::RenderTargets;
+use crate::temporal::{DrawHistory, TemporalDraw, TemporalHistory};
 use crate::timing::GpuTimer;
 
 const FRAMES_BEFORE_BUNDLING: u32 = 2;
@@ -126,11 +127,18 @@ pub struct FrameInput<'a> {
     pub hdr: bool,
     /// Exposure applied by the display pass before tone mapping.
     pub exposure: f32,
+    /// Asks for motion data and frame history, see `temporal.rs`. A changed
+    /// value drops the history, as after a timeline seek.
+    pub history_epoch: Option<u64>,
 }
 
 struct DrawState {
     material_key: String,
     data: Vec<u8>,
+    /// The records of the last frame, and what is known of it, for the
+    /// temporal pass. Kept up only on frames with a history.
+    previous_data: Vec<u8>,
+    history: DrawHistory,
     data_version: u64,
     data_version_seen: u64,
     uniforms: Vec<u8>,
@@ -161,6 +169,8 @@ impl DrawState {
         Self {
             material_key: input.material_key.to_string(),
             data: Vec::new(),
+            previous_data: Vec::new(),
+            history: DrawHistory::None,
             data_version: input.data_version,
             data_version_seen: 0,
             uniforms: Vec::new(),
@@ -352,6 +362,8 @@ pub struct Renderer {
     samples: u32,
     ray_tracing_supported: bool,
     acceleration: Option<AccelerationStructures>,
+    /// Present only while frames ask for a history.
+    temporal: Option<TemporalHistory>,
     /// Present only while GPU timing is switched on.
     timer: Option<GpuTimer>,
     rebinds: u64,
@@ -635,6 +647,7 @@ impl Renderer {
             ray_tracing_supported,
             acceleration: ray_tracing_supported
                 .then(|| AccelerationStructures::new(AccelerationBudget::default())),
+            temporal: None,
             timer: None,
             rebinds: 0,
             readback_rings: HashMap::new(),
@@ -652,6 +665,7 @@ impl Renderer {
         self.bundling.invalidate();
         self.shadow_signature = u64::MAX;
         self.ray_tracing_bind_group = None;
+        self.temporal = None;
         if let Some(acceleration) = &mut self.acceleration {
             acceleration.clear();
         }
@@ -678,7 +692,8 @@ impl Renderer {
     }
 
     /// Wait for the last frame and return `(section, milliseconds)` pairs:
-    /// `accel`, `shadow`, `scene` and `post` (which holds the RT denoise).
+    /// `accel`, `shadow`, `scene`, `temporal` (on frames with a history) and
+    /// `post` (which holds the RT denoise).
     /// Empty while timing is off.
     pub fn gpu_timings(&self) -> Result<Vec<(&'static str, f64)>, String> {
         match &self.timer {
@@ -883,8 +898,26 @@ impl Renderer {
                 .write_buffer(&self.frame_buffer, 0, &self.frame_uniforms);
         }
 
+        if let Some(epoch) = frame.history_epoch {
+            if self.temporal.is_none() {
+                self.temporal = Some(TemporalHistory::new(
+                    &self.device,
+                    &self.shader_dir,
+                    width,
+                    height,
+                    format,
+                )?);
+            }
+            if let Some(temporal) = &mut self.temporal {
+                temporal.begin(&self.device, width, height, format, epoch);
+            }
+        } else {
+            self.temporal = None;
+        }
+
         // Update cached arrays for active drawings.
         for input in &frame.draws {
+            let drawn_before = self.draws.contains_key(&input.id);
             let state = self
                 .draws
                 .entry(input.id)
@@ -899,11 +932,26 @@ impl Renderer {
             // walk below adds the depth-test change and everything settled there.
             state.invalidated = material_changed;
             state.sort_to_camera = input.sort_to_camera;
+            state.history = if drawn_before && !material_changed {
+                DrawHistory::Still
+            } else {
+                DrawHistory::None
+            };
+            let material = self.materials.get(input.material_key);
+            let styled = material.is_some_and(|material| material.styled_vertices);
             if let Some(bytes) = input.uniforms
                 && (state.uniform_version != input.uniform_version
                     || state.uniforms.len() != bytes.len())
             {
                 state.uniform_version = input.uniform_version;
+                // A style's parameters are uniforms, and so is a grid's shape.
+                if styled
+                    || material.is_some_and(|material| {
+                        material.resolution(bytes) != material.resolution(&state.uniforms)
+                    })
+                {
+                    state.history = DrawHistory::None;
+                }
                 state.uniforms.clear();
                 state.uniforms.extend_from_slice(bytes);
             }
@@ -911,8 +959,19 @@ impl Renderer {
                 && (state.data_version != input.data_version || state.data.len() != bytes.len())
             {
                 state.data_version = input.data_version;
+                if self.temporal.is_some() {
+                    std::mem::swap(&mut state.data, &mut state.previous_data);
+                    if styled || state.previous_data.len() != bytes.len() {
+                        state.history = DrawHistory::None;
+                    } else if state.history == DrawHistory::Still {
+                        state.history = DrawHistory::Moved;
+                    }
+                }
                 state.data.clear();
                 state.data.extend_from_slice(bytes);
+            }
+            if state.history != DrawHistory::Moved {
+                state.previous_data = Vec::new();
             }
         }
 
@@ -1736,6 +1795,23 @@ impl Renderer {
         if let Some(timer) = &mut self.timer {
             timer.mark(&mut encoder, "scene");
         }
+        if let Some(mut temporal) = self.temporal.take() {
+            self.ensure_temporal_pipelines(frame, &temporal)?;
+            let draws = self.build_temporal_draws(frame, &order);
+            temporal.encode(
+                &self.device,
+                &self.queue,
+                &mut encoder,
+                &self.shadow_frame_bind_group,
+                &self.frame_uniforms,
+                &self.targets.color_texture,
+                &draws,
+            );
+            self.temporal = Some(temporal);
+            if let Some(timer) = &mut self.timer {
+                timer.mark(&mut encoder, "temporal");
+            }
+        }
         if !effects.is_empty() {
             self.post.record(
                 &self.device,
@@ -1753,6 +1829,9 @@ impl Renderer {
             timer.finish(&mut encoder);
         }
         self.queue.submit([encoder.finish()]);
+        if let Some(temporal) = &mut self.temporal {
+            temporal.finish(&self.frame_uniforms);
+        }
 
         // Drop state for drawings no longer present.
         let active_inputs: HashSet<u64> = frame.draws.iter().map(|i| i.id).collect();
@@ -2211,6 +2290,88 @@ impl Renderer {
         }
     }
 
+    fn ensure_temporal_pipelines(
+        &mut self,
+        frame: &FrameInput,
+        temporal: &TemporalHistory,
+    ) -> Result<(), String> {
+        for input in &frame.draws {
+            let material = self.materials.get_mut(input.material_key);
+            if let Some(material) = material.filter(|m| m.desc.kind == DrawingKind::Surface) {
+                material.ensure_temporal_pipeline(
+                    &self.device,
+                    &self.shader_dir,
+                    &mut self.caches,
+                    &self.shadow_frame_layout,
+                    &self.mobject_layout,
+                    &temporal.layout,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// List the temporal pass's draws: every depth-tested surface that is not
+    /// fixed in frame, transparent ones included, since those write depth too.
+    fn build_temporal_draws(&self, frame: &FrameInput, order: &[usize]) -> Vec<TemporalDraw<'_>> {
+        let mut draws = Vec::new();
+        for &index in order {
+            let input = &frame.draws[index];
+            if !input.depth_test {
+                continue;
+            }
+            let (Some(material), Some(state)) = (
+                self.materials.get(input.material_key),
+                self.draws.get(&input.id),
+            ) else {
+                continue;
+            };
+            let (Some(pipeline), Some(point_offset)) =
+                (material.temporal_pipeline.clone(), material.point_offset)
+            else {
+                continue;
+            };
+            let fixed = material
+                .uniform_layout
+                .field("is_fixed_in_frame")
+                .and_then(|field| state.uniforms.get(field.offset..field.offset + 4))
+                .is_some_and(|bytes| f32::from_le_bytes(bytes.try_into().unwrap()) > 0.5);
+            let record_size = material.desc.record_size as usize;
+            if fixed || record_size == 0 || state.data.len() < record_size {
+                continue;
+            }
+            let bind_group = |key| {
+                self.shared_buffers
+                    .get(&key)
+                    .and_then(|buffer| buffer.bind_group.clone())
+            };
+            let resource_bg = state
+                .own_bind_group
+                .clone()
+                .or_else(|| bind_group(BufferKey::Data(material.desc.record_size)));
+            let (Some(uniform_bg), Some(resource_bg)) = (
+                bind_group(BufferKey::Uniform(material.desc.uniform_size)),
+                resource_bg,
+            ) else {
+                continue;
+            };
+            let records = (state.data.len() / record_size) as u32;
+            draws.push(TemporalDraw {
+                pipeline,
+                uniform_bg,
+                uniform_offset: state.uniform_offset as DynamicOffset,
+                resource_bg,
+                data_offset: state.data_offset as DynamicOffset,
+                vertices: material.desc.vertex_count(records),
+                history: state.history,
+                previous_data: &state.previous_data,
+                record_size,
+                point_offset,
+            });
+        }
+        draws
+    }
+
     fn record_bundle(&self, batches: &[DrawBatch]) -> RenderBundle {
         let mut encoder =
             self.device
@@ -2244,6 +2405,20 @@ impl Renderer {
             &self.targets.output_texture,
             &mut self.readback_scratch,
         )
+    }
+
+    /// Read back a texture of the last frame's motion data or history, as its
+    /// width, height and bytes. `None` if the frame had none.
+    pub fn temporal_buffer(&self, name: &str) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
+        let Some(temporal) = &self.temporal else {
+            return Ok(None);
+        };
+        let Some(texture) = temporal.texture(name)? else {
+            return Ok(None);
+        };
+        let mut scratch = ReadbackScratch::new();
+        let bytes = read_output_rgba(&self.device, &self.queue, texture, &mut scratch)?;
+        Ok(Some((texture.width(), texture.height(), bytes)))
     }
 
     pub fn device(&self) -> &wgpu::Device {

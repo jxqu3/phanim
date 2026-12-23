@@ -139,6 +139,7 @@ Sources:
 - `tests/test_window_rust.py`
 - `tests/test_style_postprocess_animation.py`
 - `tests/test_ssgi.py`
+- `tests/test_temporal_history.py`
 - `tests/test_renderer_rust.py`
 - `tests/test_public_api.py` (fixture in `tests/fixtures/public_api.json`,
   regenerate with `tests/tools/record_public_api.py` only for deliberate API

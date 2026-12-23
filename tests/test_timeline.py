@@ -152,6 +152,37 @@ class TimelineTests(unittest.TestCase):
         self.assertTrue(tl.is_playing)
         self.assertEqual(tl.current_index, 0)
 
+    def test_jumps_reset_the_frame_history_and_playback_does_not(self):
+        scene = self._build_demo_scene()
+        tl, camera = scene.timeline, scene.camera
+
+        def resets(action) -> bool:
+            before = camera.history_epoch
+            action()
+            return camera.history_epoch != before
+
+        def playback(elapsed):
+            now = tl._play_wall_start + elapsed
+            with patch("phanimlib.scene.timeline.time.time", return_value=now):
+                with patch("phanimlib.scene.timeline.time.sleep"):
+                    tl.step_interact()
+
+        self.assertTrue(resets(tl.rewind))
+        self.assertTrue(resets(lambda: tl.seek(0.5)))
+        self.assertTrue(resets(lambda: tl.step(1)))
+        tl.play()
+        self.assertFalse(resets(lambda: playback(0.3)))
+        self.assertFalse(resets(lambda: playback(60.0)))
+        tl.loop = True
+        tl.play()
+        self.assertTrue(resets(lambda: playback(60.0)))
+
+        scene.add_zone("far", move_camera=False)
+        self.assertTrue(resets(lambda: scene.go_to_zone("far", animate=False)))
+        scene.save_state()
+        self.assertTrue(resets(scene.undo))
+        self.assertTrue(resets(scene.redo))
+
     def test_vgroup_submobject_count_restoration_does_not_mutate_snapshot(self):
         scene = Scene(
             camera_config={"fps": 10},

@@ -12,7 +12,7 @@ use wgpu::{
 use crate::acceleration::{RtInstanceMaterial, SurfaceRtOffsets, surface_rt_material};
 use crate::pipeline::{PipelineState, build_pipeline};
 use crate::resources::TextureKind;
-use crate::shader::{ShaderLayout, build_shader_source_with_directives};
+use crate::shader::{ShaderLayout, build_shader_source, build_shader_source_with_directives};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DrawingKind {
@@ -98,7 +98,15 @@ pub struct Material {
     /// Depth-only pipeline for the key light's shadow map, for surfaces that
     /// have a shadow shader module.
     pub shadow_pipeline: Option<RenderPipeline>,
+    /// Whether a style moves this surface's vertices away from its points.
+    pub styled_vertices: bool,
+    /// Built by `ensure_temporal_pipeline` when a frame first needs it.
+    pub temporal_pipeline: Option<RenderPipeline>,
 }
+
+/// The module of the motion-data pass. Most frames never draw it, so it is not
+/// compiled with the others.
+const TEMPORAL_MODULE: &str = "temporal";
 
 impl Material {
     #[allow(clippy::too_many_arguments)]
@@ -152,7 +160,7 @@ impl Material {
         };
 
         let mut module_sources = HashMap::new();
-        for spec in &desc.modules {
+        for spec in desc.modules.iter().filter(|m| m.name != TEMPORAL_MODULE) {
             let mut replacements = spec.replacements.clone();
             let mut directives = String::new();
             if let Some((rt_directives, rt_body)) = &rt_insert
@@ -262,6 +270,11 @@ impl Material {
             .field("closed_axes")
             .map(|field| field.offset);
         let texture_names = desc.texture_names.clone();
+        let styled_vertices = desc.modules.iter().any(|spec| {
+            spec.replacements
+                .iter()
+                .any(|(_, code)| code.contains("HAS_SURFACE_VERTEX_STYLE: bool = true"))
+        });
 
         Ok(Self {
             desc,
@@ -280,7 +293,58 @@ impl Material {
             resolution_offset,
             closed_axes_offset,
             shadow_pipeline,
+            styled_vertices,
+            temporal_pipeline: None,
         })
+    }
+
+    /// Build the motion-data pipeline if this material has one to build.
+    pub fn ensure_temporal_pipeline(
+        &mut self,
+        device: &Device,
+        shader_dir: &Path,
+        caches: &mut ShaderCaches,
+        frame_layout: &BindGroupLayout,
+        mobject_layout: &BindGroupLayout,
+        temporal_layout: &BindGroupLayout,
+    ) -> Result<(), String> {
+        if self.temporal_pipeline.is_some() {
+            return Ok(());
+        }
+        let Some(spec) = self.desc.modules.iter().find(|m| m.name == TEMPORAL_MODULE) else {
+            return Ok(());
+        };
+        let mut replacements = spec.replacements.clone();
+        if replacements
+            .iter()
+            .any(|(_, code)| code.contains("frame.time"))
+        {
+            replacements.push((
+                "const STYLE_READS_TIME: bool = false;".to_string(),
+                "const STYLE_READS_TIME: bool = true;".to_string(),
+            ));
+        }
+        let source = build_shader_source(
+            &spec.filename,
+            shader_dir,
+            &self.data_layout,
+            &self.uniform_layout,
+            &self.desc.texture_names,
+            &self.desc.texture_kinds,
+            &replacements,
+        )?;
+        let module = caches.module(device, &source)?;
+        let layout = crate::pipeline::pipeline_layout(
+            device,
+            frame_layout,
+            mobject_layout,
+            &self.resource_layout,
+            Some(temporal_layout),
+        );
+        self.temporal_pipeline = Some(crate::pipeline::build_temporal_pipeline(
+            device, &layout, &module,
+        ));
+        Ok(())
     }
 
     /// Build the hit-shading material record for one RT instance.

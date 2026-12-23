@@ -50,9 +50,14 @@ FRAME_UNIFORMS = (
     ("shadow_enabled", 1),
     ("shadow_bias", 1),
     ("shadow_softness", 1),
+    ("sample_frame", 1),
     ("light_radii", 4),
 )
 FRAME_DTYPE = uniform_block_dtype(*FRAME_UNIFORMS)
+
+# How many ray-tracing patterns a preview with a frame history goes through before
+# repeating, few enough for the shader's 32-bit floats to tell them apart.
+_SAMPLE_FRAMES = 1024
 
 
 class _FrameState:
@@ -164,6 +169,12 @@ class Camera(object):
         self.hdr_exposure = 1.0
         self._use_legacy_key_position = True
         self.animation_time = 0.0
+        # Whether ray-traced preview frames keep motion data and the last frame, and
+        # vary their noise so that frames can be averaged. Nothing averages them yet,
+        # so this only makes the noise flicker. Written frames never do this.
+        self.temporal_history = False
+        self.history_epoch = 0
+        self._sample_frame = 0
         self.samples = samples
         self.bundle_draws = bundle_draws
         self.draw_together = draw_together
@@ -245,11 +256,13 @@ class Camera(object):
             raise ValueError("Preview view offset must be a finite 4x4 matrix")
         self._preview_view_offset = matrix.copy()
         self._preview_frame_source_version = None
+        self.reset_history()
 
     def reset_preview_view(self) -> None:
         """Clear live-view navigation without changing the animated camera state."""
         self._preview_view_offset = np.identity(4)
         self._preview_frame_source_version = None
+        self.reset_history()
 
     @staticmethod
     def _set_frame_from_view_matrix(frame: CameraFrame, view: np.ndarray) -> None:
@@ -590,6 +603,8 @@ class Camera(object):
     # Rendering
     def capture(self, *mobjects: Mobject) -> None:
         self.resize_target()
+        if self._temporal_active():
+            self._sample_frame = self._sample_frame % _SAMPLE_FRAMES + 1
         self.refresh_uniforms()
         self.renderer.draw(mobjects, None)
         if self.window is not None:
@@ -642,6 +657,17 @@ class Camera(object):
         self.bloom_effect = effect
         if old_effect is not effect:
             self.init_target()
+
+    def reset_history(self) -> None:
+        """
+        Makes the next frame ignore the ones before it, for when it does not follow from
+        them, as after a seek. A resize or a reload does this by itself.
+        """
+        self.history_epoch += 1
+        self._sample_frame = 0
+
+    def _temporal_active(self) -> bool:
+        return self.temporal_history and self._is_interactive_preview()
 
     def _is_interactive_preview(self) -> bool:
         """True while drawing live preview frames (not recorded output)."""
@@ -709,6 +735,7 @@ class Camera(object):
             shadow_enabled=1.0 if shadows_active else 0.0,
             shadow_bias=self.key_light.shadow_bias,
             shadow_softness=self.shadow_softness,
+            sample_frame=self._sample_frame if self._temporal_active() else 0,
             light_radii=(
                 self.key_light.radius,
                 self.fill_light.radius,
