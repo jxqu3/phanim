@@ -6,7 +6,8 @@ import numpy as np
 from phanimlib import _phanim
 from phanimlib.constants import BLUE, ORANGE, RED, RIGHT, UP
 from phanimlib.mobject.geometry import Square
-from phanimlib.mobject.mobject import Mobject
+from phanimlib.mobject.mobject import Mobject, PBRGroup, PBRMaterial
+from phanimlib.mobject.three_dimensions import Sphere
 from phanimlib.mobject.types.vectorized_mobject import VGroup
 from phanimlib.mobject.types.vectorized_mobject import VMobject
 from phanimlib.mobject.value_tracker import ValueTracker
@@ -242,6 +243,58 @@ class TimelineRustTests(unittest.TestCase):
             if hasattr(node.data, "_length")
         )
         self.assertGreater(per_frame_bytes, unique_bytes)
+
+    def test_playback_leaves_unchanged_arrays_at_their_version(self):
+        # The renderer uploads an array again, and may rebuild its acceleration
+        # structure, whenever the version moves.
+        class RoomScene(Scene):
+            def construct(self):
+                self.still = Sphere(resolution=(5, 5))
+                self.mover = Sphere(resolution=(5, 5))
+                self.room = PBRGroup(self.still, self.mover)
+                self.add(self.room)
+                self.play(self.mover.animate.shift(RIGHT), run_time=0.5, rate_func=linear)
+
+        scene = _build_scene(RoomScene)
+        timeline = scene.timeline
+        first = timeline.frames[1].state.mobjects_to_copies[scene.room]
+        second = timeline.frames[2].state.mobjects_to_copies[scene.room]
+        self.assertIs(first.submobjects[0], second.submobjects[0])
+        self.assertIsNot(first.submobjects[1], second.submobjects[1])
+
+        timeline.seek_frame(1)
+        still = (scene.still.data.version, scene.still.uniforms.version)
+        moved = scene.mover.data.version
+        x = scene.mover.get_x()
+        timeline.seek_frame(2)
+        self.assertEqual((scene.still.data.version, scene.still.uniforms.version), still)
+        self.assertGreater(scene.mover.data.version, moved)
+        self.assertGreater(scene.mover.get_x(), x)
+
+    def test_seek_restores_pbr_group_material_and_members(self):
+        class MaterialScene(Scene):
+            def construct(self):
+                self.first, self.second = Sphere(resolution=(5, 5)), Sphere(resolution=(5, 5))
+                self.room = PBRGroup(
+                    self.first, self.second, default_material=PBRMaterial(roughness=0.2)
+                )
+                self.add(self.room)
+                self.wait(0.2)
+                self.room.set_material(PBRMaterial(roughness=0.9))
+                self.wait(0.2)
+                self.room.remove(self.second)
+                self.wait(0.2)
+
+        scene = _build_scene(MaterialScene)
+        for time, roughness, count in ((0.1, 0.2, 2), (0.3, 0.9, 2), (0.6, 0.9, 1), (0.1, 0.2, 2)):
+            with self.subTest(time=time):
+                scene.seek(time)
+                self.assertEqual(len(scene.room.submobjects), count)
+                self.assertAlmostEqual(scene.room.default_material.roughness, roughness)
+                for member in scene.room.submobjects:
+                    self.assertAlmostEqual(
+                        float(member.uniforms["pbr_params"][1]), roughness, places=5
+                    )
 
 
 if __name__ == "__main__":

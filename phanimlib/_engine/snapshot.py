@@ -164,6 +164,7 @@ def _node_native(live: Mobject) -> bool:
         "Matrix.copy",
         "Zone.copy",
         "BraceLabel.copy",
+        "PBRGroup.copy",
     }:
         return False
     identical_impl = getattr(type(live).looks_identical, "__qualname__", "")
@@ -509,6 +510,11 @@ def restore_array(live, snapshot_array: SnapshotArray, *, uniforms: bool) -> boo
         live.resize_points(len(snapshot_array))
         target = live.data
     destination = target.bytes.reshape(-1)
+    # A new version makes the renderer upload the array again, so an array which
+    # already holds the snapshot keeps its version. Most of a scene is static
+    # from one playback frame to the next.
+    if blob_equals(snapshot_array._snapshot_blob_id, destination):
+        return True
     if not np.shares_memory(destination, target.array):
         destination = destination.copy()
     if not _phanim.snapshot_restore_blob(
