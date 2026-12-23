@@ -152,6 +152,37 @@ def read_shader_file(filename: str) -> str | None:
     return result
 
 
+def _shader_files_signature() -> tuple[tuple[str, int, int], ...]:
+    """Path, modification time and size of every WGSL file."""
+    from pathlib import Path
+
+    entries = []
+    for path in sorted(Path(get_shader_dir()).rglob("*.wgsl")):
+        try:
+            stat = path.stat()
+        except OSError:
+            continue
+        entries.append((str(path), stat.st_mtime_ns, stat.st_size))
+    return tuple(entries)
+
+
+_shader_files_seen = _shader_files_signature()
+
+
+def clear_shader_cache_if_changed() -> bool:
+    """Drop read_shader_file when a WGSL file changed since the last check.
+
+    Returns whether the cache was cleared.
+    """
+    global _shader_files_seen
+    signature = _shader_files_signature()
+    if signature == _shader_files_seen:
+        return False
+    _shader_files_seen = signature
+    read_shader_file.cache_clear()
+    return True
+
+
 def _shader_int_constant(source: str | None, name: str) -> int:
     """The value of a ``const NAME: u32 = N;`` declaration in WGSL source."""
     match = re.search(

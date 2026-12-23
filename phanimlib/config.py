@@ -238,6 +238,12 @@ def parse_cli():
             help="Automatically reload Python modules to pick up code changes " +
                  "across different files",
         )
+        parser.add_argument(
+            "--fast-reload",
+            action="store_true",
+            help="Preview reloads replay the scene but skip recording the " +
+                 "timeline before the playhead",
+        )
         args = parser.parse_args()
         args.write_file = any([args.write_file, args.open, args.finder])
         return args
@@ -354,7 +360,8 @@ def update_run_config(config: Dict, args: Namespace):
         scene_names=args.scene_names,
         quiet=args.quiet or args.write_all,
         write_all=args.write_all,
-        show_in_window=not args.write_file
+        show_in_window=not args.write_file,
+        fast_reload=args.fast_reload,
     )
 
 

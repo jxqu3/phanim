@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 
 import numpy as np
 
@@ -91,7 +92,10 @@ class RustEngineRenderer:
         self._resolved_tops: tuple[Any, ...] = ()
         self._resolved_revision: int | None = None
         self._textures_sent: dict[str, tuple[int, int, int, int]] = {}
-        self._image_cache: dict[str, tuple[int, int, np.ndarray]] = {}
+        # path -> (file signature, width, height, pixels)
+        self._image_cache: dict[
+            str, tuple[tuple[int, int] | None, int, int, np.ndarray]
+        ] = {}
         self._rt_warned: set[str] = set()
         self._ray_tracing_active = False
         self.drawings: dict[Any, _DrawingInfo] = {}
@@ -148,6 +152,21 @@ class RustEngineRenderer:
         self.native.drop_images()
         self._textures_sent.clear()
         self._image_cache.clear()
+
+    @staticmethod
+    def _file_signature(path: str) -> tuple[int, int] | None:
+        try:
+            stat = os.stat(path)
+        except OSError:
+            return None
+        return (stat.st_mtime_ns, stat.st_size)
+
+    def assets_changed(self) -> bool:
+        """Whether a cached image file changed on disk since it was loaded."""
+        return any(
+            cached[0] != self._file_signature(path)
+            for path, cached in self._image_cache.items()
+        )
 
     def new_generation(self) -> None:
         self.native.new_generation()
@@ -285,15 +304,16 @@ class RustEngineRenderer:
         self, source: Any, uid: int, name: str
     ) -> tuple[str, str, int, int, int, int, np.ndarray | None]:
         if isinstance(source, ImageFile):
+            signature = self._file_signature(source.path)
             cached = self._image_cache.get(source.path)
-            if cached is None:
+            if cached is None or cached[0] != signature:
                 from PIL import Image
 
                 image = Image.open(source.path).convert("RGBA")
                 pixels = np.asarray(image, dtype=np.uint8)
-                cached = (int(image.width), int(image.height), pixels)
+                cached = (signature, int(image.width), int(image.height), pixels)
                 self._image_cache[source.path] = cached
-            width, height, pixels = cached
+            _, width, height, pixels = cached
             return (
                 f"shared:image:{source.path}",
                 "2d",

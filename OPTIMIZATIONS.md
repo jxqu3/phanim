@@ -4,8 +4,10 @@ Startup and hot-reload performance notes for `phanim`.
 
 Diagnosis only, except cold-start items 1 (lazy post-process pipelines),
 3 (background Typst warm-up) and 5 (window/GPU setup overlapped with the scene
-import), plus hot-reload item 2 (reusing GPU caches across reloads), which are
-now implemented. Numbers marked
+import), plus hot-reload items 2 (reusing GPU caches across reloads),
+3 (`--fast-reload` skipping timeline snapshots before the playhead),
+4 (clearing caches only when their source changed) and 5 (reloading only
+changed user modules), which are now implemented. Numbers marked
 **measured** were taken on the development machine; numbers marked
 **estimated** come from reading the code and from typical wgpu/DX12 pipeline
 compile costs, and should be confirmed on the target machine before being
@@ -257,13 +259,14 @@ reload.
    `Camera`, so the existing previous-generation reuse actually applies.
    Estimated **0.5-2.5s** per reload, and it avoids re-running naga validation
    of every material module.
-3. **Add a fast-reload mode that restores instead of replaying.** After
-   rebuilding the scene class, restore the snapshot at the playhead
-   (`SceneState.restore_scene`, ~2ms) and continue. Replay drops to
-   milliseconds; total reload becomes roughly module load + renderer init,
-   under ~1s. Trade-off: everything before the playhead reflects the old code,
-   so make it opt-in (`--fast-reload`) or use it only when the edit is after
-   the playhead.
+3. **Add a fast-reload mode that skips timeline snapshots before the
+   playhead.** The scene still replays, so edits apply, but `record_frame`
+   does nothing until the old playhead is reached; recording then resumes for
+   the rest of the scene (`--fast-reload`). The saving is the ~70% snapshot
+   share of the pre-playhead replay (item 2.3). The timeline starts at the
+   playhead, so earlier history is not seekable after the reload. A
+   restore-only variant (adopt the old snapshot, ~2ms, under ~1s total) was
+   rejected: it never shows edits, because `construct()` is not executed.
 4. **Clear caches only when their source changed.** Check shader file mtimes
    before `read_shader_file.cache_clear()`, and keep SVG/glTF/image caches
    keyed by path+mtime. Estimated **0.1-0.5s**, plus cheaper first frame
@@ -281,8 +284,9 @@ reload.
 ## 2.5 Expected outcome
 
 - Conservative set (1, 2, 4, 6): a ~10s reload becomes **~2.5-4s**.
-- With fast-reload mode (3) plus cache reuse: **~0.5-1.5s**, essentially
-  instant for iterative editing.
+- Adding `--fast-reload` (3): the pre-playhead snapshot share disappears. On
+  the measured 200-square, 10s replay that is 8.1s -> ~2.4s of replay, plus
+  renderer init; the deeper the playhead, the closer to the full ~70% cut.
 - Without changes, reload time keeps growing with playhead depth and scene
   size; that is the unbounded part.
 

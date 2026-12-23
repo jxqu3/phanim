@@ -244,6 +244,11 @@ class Scene(object):
             # timeline, where it could appear as a playback hitch.
             from phanimlib.utils.typst_file_writing import warm_typst_compiler
             warm_typst_compiler()
+        if self._reload_state is not None and manim_config.run.fast_reload:
+            # construct() still replays, so code edits apply, but the frames
+            # before the old playhead are not snapshotted. Recording resumes
+            # there and covers the rest of the scene.
+            self.timeline.record_from(self._reload_state["time"])
         self.timeline.begin_recording()
         try:
             self.construct()
@@ -428,20 +433,17 @@ class Scene(object):
             return
 
         log.info("Scene file changed; restarting preview")
-        # Shader files and their #INSERT dependencies are cached after first use.
-        # A scene reload can change Python-provided shader snippets, but it must
-        # also pick up edits to WGSL files before the new scene builds materials.
-        from phanimlib.renderer.shader_source import read_shader_file
-        read_shader_file.cache_clear()
-        # Parsed SVG/path data is keyed by source text, so an edited scene keeps
-        # the old shapes alive unless it is dropped with the other caches.
-        from phanimlib.mobject.svg.svg_mobject import clear_svg_caches
-        clear_svg_caches()
-        from phanimlib._engine import import_gltf
-        import_gltf.clear_gltf_cache()
-        # The device outlives the scene, so an image or a video is read from its file again
-        # rather than drawn as it was first loaded.
-        self.camera._engine_drop_images()
+        # Shader files and their #INSERT dependencies are cached after first use,
+        # and only dropped when a WGSL file actually changed. SVG and glTF caches
+        # are keyed by source text or path+mtime, so edited files are read again
+        # while unchanged ones stay cached.
+        from phanimlib.renderer.shader_source import clear_shader_cache_if_changed
+        clear_shader_cache_if_changed()
+        # The device outlives the scene, so a changed image is read from its
+        # file again rather than drawn as it was first loaded. Unchanged images
+        # keep their textures across the reload.
+        if self.camera._engine_assets_changed():
+            self.camera._engine_drop_images()
         # If another save lands while a previous version is rebuilding, retain
         # the user's original playhead and transport state. The reconstruction
         # timeline itself temporarily reports playing while it catches up.

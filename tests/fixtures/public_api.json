@@ -8715,6 +8715,7 @@
         "TEXTURE_KINDS",
         "TYPE_CHECKING",
         "annotations",
+        "clear_shader_cache_if_changed",
         "data_layout_code",
         "find_file",
         "get_colormap_code",

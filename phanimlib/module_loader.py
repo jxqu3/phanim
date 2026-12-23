@@ -26,13 +26,14 @@ class ModuleLoader:
         Imports a module from a file and returns it.
 
         During reload (when the user calls `reload()` in the IPython shell), we
-        also track the imported modules and reload them as well (they would be
-        cached otherwise). See the reload_manager where the reload parameter is set.
+        also track the imported modules and reload the ones that changed (they
+        would be cached otherwise). See the reload_manager where the reload
+        parameter is set.
 
-        Note that `exec_module()` is called twice when reloading a module:
+        Note that when reloading a module the source may be executed twice:
         1. In exec_module_and_track_imports to track the imports
-        2. Here to actually execute the module again with the respective
-           imported modules reloaded.
+        2. Here again, only if an imported module was actually reloaded, so
+           names imported from it are rebound.
         """
         if file_name is None:
             return None
@@ -43,9 +44,10 @@ class ModuleLoader:
 
         if is_during_reload:
             imported_modules = ModuleLoader._exec_module_and_track_imports(spec, module)
-            reloaded_modules_tracker = set()
-            ModuleLoader._reload_modules(imported_modules, reloaded_modules_tracker)
-            ModuleLoader._exec_module_from_source(spec, module)
+            reloaded_modules_tracker: dict[str, bool] = {}
+            changed = ModuleLoader._reload_modules(imported_modules, reloaded_modules_tracker)
+            if changed:
+                ModuleLoader._exec_module_from_source(spec, module)
         else:
             spec.loader.exec_module(module)
         return module
@@ -95,23 +97,25 @@ class ModuleLoader:
         return imported_modules
 
     @staticmethod
-    def _reload_modules(modules: set[str], reloaded_modules_tracker: set[str]):
+    def _reload_modules(modules: set[str], reloaded_modules_tracker: dict[str, bool]) -> bool:
         """
-        Out of the given modules, reloads the ones that were not already imported.
+        Reloads the changed modules among the given ones.
 
         We skip modules that are not user-defined (see `is_user_defined_module()`).
+        Returns whether any module was reloaded.
         """
+        changed = False
         for mod in modules:
             if mod in reloaded_modules_tracker:
+                changed = reloaded_modules_tracker[mod] or changed
                 continue
 
             if not ModuleLoader._is_user_defined_module(mod):
                 continue
 
             module = sys.modules[mod]
-            ModuleLoader._deep_reload(module, reloaded_modules_tracker)
-
-            reloaded_modules_tracker.add(mod)
+            changed = ModuleLoader._deep_reload(module, reloaded_modules_tracker) or changed
+        return changed
 
     @staticmethod
     def _is_user_defined_module(mod: str) -> bool:
@@ -145,33 +149,66 @@ class ModuleLoader:
 
         return True
 
+    # Source signature last seen for each user module, so unchanged ones are
+    # not reloaded again on the next save.
+    _module_signatures: dict[str, tuple[int, int]] = {}
+
     @staticmethod
-    def _deep_reload(module: Module, reloaded_modules_tracker: set[str]):
+    def _module_changed(module_name: str) -> bool:
+        """Whether the module's source file changed since the last check.
+
+        The first check of a module counts as changed, so a module seen for the
+        first time is reloaded as before.
+        """
+        module = sys.modules.get(module_name)
+        path = getattr(module, "__file__", None) if module is not None else None
+        if path is None:
+            return True
+        try:
+            stat = os.stat(path)
+        except OSError:
+            return True
+        signature = (stat.st_mtime_ns, stat.st_size)
+        previous = ModuleLoader._module_signatures.get(module_name)
+        ModuleLoader._module_signatures[module_name] = signature
+        return previous != signature
+
+    @staticmethod
+    def _deep_reload(module: Module, reloaded_modules_tracker: dict[str, bool]) -> bool:
         """
         Recursively reloads modules imported by the given module.
 
-        Only user-defined modules are reloaded, see `is_user_defined_module()`.
+        Only user-defined modules are reloaded, see `is_user_defined_module()`,
+        and only when their source changed. Returns whether anything under
+        this module was reloaded.
         """
         ignore_phanimlib_modules = manim_config.ignore_phanimlib_modules_on_reload
         if ignore_phanimlib_modules and module.__name__.startswith("phanimlib"):
-            return
+            return False
         if module.__name__.startswith("phanimlib.config"):
             # We don't want to reload global manim_config
-            return
+            return False
 
         if not hasattr(module, "__dict__"):
-            return
+            return False
 
-        # Prevent reloading the same module multiple times
-        if module.__name__ in reloaded_modules_tracker:
-            return
-        reloaded_modules_tracker.add(module.__name__)
+        # Prevent reloading the same module multiple times, and remember what
+        # was decided about it. The placeholder breaks import cycles.
+        name = module.__name__
+        if name in reloaded_modules_tracker:
+            return reloaded_modules_tracker[name]
+        reloaded_modules_tracker[name] = False
+
+        changed = ModuleLoader._module_changed(name)
 
         # Recurse for all imported modules
         for _attr_name, attr_value in module.__dict__.items():
             if isinstance(attr_value, Module):
                 if ModuleLoader._is_user_defined_module(attr_value.__name__):
-                    ModuleLoader._deep_reload(attr_value, reloaded_modules_tracker)
+                    changed = (
+                        ModuleLoader._deep_reload(attr_value, reloaded_modules_tracker)
+                        or changed
+                    )
 
             # Also reload modules that are part of a class or function
             # e.g. when importing `from custom_module import CustomClass`
@@ -179,8 +216,37 @@ class ModuleLoader:
                 attr_module_name = attr_value.__module__
                 if ModuleLoader._is_user_defined_module(attr_module_name):
                     attr_module = sys.modules[attr_module_name]
-                    ModuleLoader._deep_reload(attr_module, reloaded_modules_tracker)
+                    changed = (
+                        ModuleLoader._deep_reload(attr_module, reloaded_modules_tracker)
+                        or changed
+                    )
 
-        # Reload
-        log.debug('Reloading module "%s"', module.__name__)
-        importlib.reload(module)
+        if changed:
+            log.debug('Reloading module "%s"', name)
+            ModuleLoader._reload_module(module)
+        reloaded_modules_tracker[name] = changed
+        return changed
+
+    @staticmethod
+    def _reload_module(module: Module) -> None:
+        """Reload a module from its source, avoiding a stale .pyc.
+
+        importlib.reload goes through the source loader's bytecode cache, which
+        can still hold the old code when a file is saved twice in one second
+        with the same size. The scene file is executed from source for the same
+        reason, see _exec_module_from_source.
+        """
+        spec = getattr(module, "__spec__", None)
+        loader = getattr(spec, "loader", None) if spec is not None else None
+        if loader is None:
+            importlib.reload(module)
+            return
+        try:
+            source = loader.get_source(spec.name)
+        except Exception:
+            source = None
+        if source is None:
+            importlib.reload(module)
+            return
+        filename = spec.origin or getattr(module, "__file__", spec.name)
+        exec(compile(source, filename, "exec"), module.__dict__)

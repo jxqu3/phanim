@@ -111,7 +111,7 @@ class PBRGallery(ThreeDScene):
             ),
         )
         self.add(gallery)
-        self.add(Square(color=RED).shift(UP * 4 + LEFT * 3).rotate(PI / 4))
+        self.add(Square(color=BLUE).shift(UP * 4 + LEFT * 3).rotate(PI / 4))
         title = Text("PBR Gallery", font_size=36, color=WHITE)
         title.fix_in_frame()
         title.to_edge(UP)

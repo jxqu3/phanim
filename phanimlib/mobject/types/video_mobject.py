@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from fractions import Fraction
+import os
 import weakref
 
 import av
@@ -29,6 +30,15 @@ DEFAULT_CACHE_SIZE: int = 32
 PRELOAD_LIMIT: int = 64_000_000
 
 
+def _file_signature(path: str) -> tuple[int, int] | None:
+    """Modification time and size of a file, or None if it cannot be read."""
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return None
+    return (stat.st_mtime_ns, stat.st_size)
+
+
 class VideoSource(object):
     """
     The frames of one video file, decoded on demand and returned as straight rgba, alpha
@@ -48,6 +58,12 @@ class VideoSource(object):
         already read in whole stays that way.
         """
         source = cls._sources.get(path)
+        if source is not None and source.signature != _file_signature(path):
+            # The file changed on disk, so the open container and its decoded
+            # frames are stale. Reopen it instead of dropping every source.
+            source.close()
+            cls._sources.pop(path, None)
+            source = None
         if source is None:
             source = cls(path, preload)
             cls._sources[path] = source
@@ -86,6 +102,7 @@ class VideoSource(object):
 
     def __init__(self, path: str, preload: bool | None = None):
         self.path = path
+        self.signature = _file_signature(path)
         self.cache: OrderedDict[int, np.ndarray] = OrderedDict()
         self.all_frames: np.ndarray | None = None
         self.container = av.open(path)

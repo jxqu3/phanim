@@ -69,6 +69,10 @@ class SceneTimeline:
         self.is_live: bool = False
         self.manually_paused: bool = False
         self.is_scrubbing: bool = False
+        # When set, frames before this scene time are not recorded. Fast reload
+        # uses it to replay construct() without snapshotting the part before
+        # the old playhead.
+        self._record_from: float | None = None
 
         self._active_segment_start_time: float | None = None
         self._active_segment_start_frame: int = 0
@@ -160,7 +164,18 @@ class SceneTimeline:
         if self.enabled and not self.scene.skip_animations:
             self.record_frame()
 
+    def record_from(self, time_value: float) -> None:
+        """Skip recording frames before `time_value`, then record normally.
+
+        The replay still runs every animation, so code edits apply; only the
+        timeline snapshots before the old playhead are skipped.
+        """
+        self._record_from = float(time_value)
+
     def finish_recording(self) -> None:
+        # The scene may have become shorter than the old playhead, in which
+        # case nothing was recorded yet; always keep the final frame.
+        self._record_from = None
         if self.enabled and not self.scene.skip_animations:
             self.record_frame(force=True)
         self._close_active_slide()
@@ -184,16 +199,24 @@ class SceneTimeline:
             return
         self.record_frame(force=True)
         if self._active_segment_start_time is not None:
-            self.segments.append(
-                TimelineSegment(
-                    index=self.scene.num_plays,
-                    label=self._active_segment_label,
-                    start_time=self._active_segment_start_time,
-                    end_time=self.scene.time,
-                    start_frame=self._active_segment_start_frame,
-                    end_frame=max(0, len(self.frames) - 1),
+            start_time = self._active_segment_start_time
+            start_frame = self._active_segment_start_frame
+            if self.frames and start_time < self.frames[0].time:
+                # Fast reload did not record the frames before its playhead,
+                # so this segment can only start at the first kept frame.
+                start_time = self.frames[0].time
+                start_frame = 0
+            if self.frames and start_time < self.scene.time - 1e-9:
+                self.segments.append(
+                    TimelineSegment(
+                        index=self.scene.num_plays,
+                        label=self._active_segment_label,
+                        start_time=start_time,
+                        end_time=self.scene.time,
+                        start_frame=start_frame,
+                        end_frame=max(0, len(self.frames) - 1),
+                    )
                 )
-            )
             self._active_segment_start_time = None
 
     def mark_slide(self, label: str = "", zone: str | None = None) -> Slide:
@@ -313,6 +336,10 @@ class SceneTimeline:
     def record_frame(self, force: bool = False) -> None:
         if not self.enabled or self.scene.skip_animations:
             return
+        if self._record_from is not None:
+            if self.scene.time < self._record_from - 1e-9:
+                return
+            self._record_from = None
         from phanimlib.scene.scene import SceneState
 
         t = float(self.scene.time)

@@ -279,6 +279,10 @@ class Camera(object):
     def _engine_drop_images(self) -> None:
         self._rust_renderer.drop_images()
 
+    def _engine_assets_changed(self) -> bool:
+        """Whether a cached image file changed on disk since it was loaded."""
+        return self._rust_renderer.assets_changed()
+
     def get_target_shape(self) -> tuple[int, int]:
         if self.draw_at_window_size and self.window is not None:
             width, height = self.window.get_size()

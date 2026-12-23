@@ -552,8 +552,9 @@ When new behaviour that is important to keep in mind for future changes is intro
   handle still has two anchors of left context.
 - `SVG_HASH_TO_MOB_MAP`, `PATH_TO_POINTS` and `RAW_PATH_TO_POINTS` are
   LRU-bounded `OrderedDict`s (`SVG_CACHE_LIMIT`) accessed through `_cache_get` /
-  `_cache_set`, and `clear_svg_caches()` drops them on hot reload. Do not insert
-  into them directly, which would bypass the bound.
+  `_cache_set`. They are content-keyed and stay across hot reloads; an edited
+  SVG just misses to a new key. `clear_svg_caches()` remains for tests and
+  benchmarks. Do not insert into them directly, which would bypass the bound.
 - `VMobject.deferred_refresh()` batches point appends: `triggers_refresh`
   skips its range/unit-normal update while `_refresh_deferred` is set, and the
   scope updates once on exit. Leave the scope before anything reads subpath
@@ -707,8 +708,9 @@ When new behaviour that is important to keep in mind for future changes is intro
 - glTF/GLB import (phase 4): `crates/phanim-import/src/gltf.rs` parses through
   the `gltf` crate (`import`, `names`, `utils`, `KHR_materials_emissive_strength`),
   returns encoded image bytes (no Rust image decoder) and caches parsed scenes
-  by canonical path, length and modification time; `import_clear_gltf_cache()`
-  is called on hot reload. Coordinates stay glTF Y-up in Rust; the Python
+  by canonical path, length and modification time. The cache stays across hot
+  reloads (an edited file changes its signature); `import_clear_gltf_cache()`
+  remains for tests and explicit resets. Coordinates stay glTF Y-up in Rust; the Python
   wrapper accumulates node matrices (column-major) and rotates once into
   Phanim's Z-up frame (`(x, y, z) -> (x, -z, y)`) before `set_height(height)`
   and `center()`. `TriangleMeshSurface` is a resolution-zero triangle-list
@@ -1069,3 +1071,14 @@ When new behaviour that is important to keep in mind for future changes is intro
   not create a second renderer for the same window or call `new_generation()`
   twice before a frame: `ShaderCaches::new_generation` keeps the previous
   generation when the current one is empty.
+- Hot-reload module loading (`phanimlib/module_loader.py`) tracks each user
+  module's source signature: unchanged modules are not reloaded, changed ones
+  are reloaded from source rather than through the `.pyc` cache, and the scene
+  file is executed a second time only when a dependency was actually reloaded.
+- `--fast-reload` (preview) still replays `construct()` so code edits apply,
+  but `SceneTimeline.record_from` makes `record_frame` skip every frame before
+  the old playhead; recording resumes there and covers the rest of the scene.
+  The timeline therefore starts at the playhead after the reload, and
+  `end_segment` clamps segments that began before it. `finish_recording` drops
+  the skip and always keeps the final frame, so a scene that became shorter
+  than the old playhead still yields a one-frame timeline.
