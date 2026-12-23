@@ -30,25 +30,37 @@ const BLAS_BYTES_PER_TRIANGLE: u64 = 64;
 const VERTEX_STRIDE: u64 = 12;
 const IDENTITY_TRANSFORM: [f32; 12] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
 
-/// One vertex in the shader-readable hit scene: world position plus shading
-/// normal. Four floats per vector keep the WGSL storage layout free of padding
-/// surprises.
+/// One vertex in the shader-readable hit scene: world position, shading
+/// normal, color (alpha is opacity) and texture coordinates. Four floats per
+/// vector keep the WGSL storage layout free of padding surprises.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct RtVertex {
     pub position: [f32; 4],
     pub normal: [f32; 4],
+    pub color: [f32; 4],
+    pub uv: [f32; 4],
 }
 
-/// The per-instance material record a hit shader reads. `params` holds
-/// metallic, roughness, specular and transmission strength; `optics` holds IOR
-/// and three reserved floats.
+/// The per-instance material record a hit shader reads. `base_color` is the
+/// base-color factor (white when the vertex color carries the albedo),
+/// `params` holds metallic, roughness, specular and transmission strength,
+/// `optics` holds IOR, Abbe number and absorption, `emission` holds RGB and
+/// strength, `pbr_rt_samples` holds the sample counts and spectral fields,
+/// `pbr_optics` and `pbr_optics_extra` hold the grating and thin-film fields,
+/// `options` holds the RT switches and `flags.x` is the PBR model flag.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub struct RtInstanceMaterial {
     pub base_color: [f32; 4],
     pub params: [f32; 4],
     pub optics: [f32; 4],
+    pub emission: [f32; 4],
+    pub pbr_rt_samples: [f32; 4],
+    pub pbr_optics: [f32; 4],
+    pub pbr_optics_extra: [f32; 4],
+    pub options: [f32; 4],
+    pub flags: [f32; 4],
 }
 
 impl Default for RtInstanceMaterial {
@@ -70,6 +82,12 @@ impl RtInstanceMaterial {
             base_color: [base_color[0], base_color[1], base_color[2], 1.0],
             params: [metallic, roughness, specular, transmission],
             optics: [ior, 0.0, 0.0, 0.0],
+            emission: [0.0; 4],
+            pbr_rt_samples: [16.0, 16.0, 0.0, 0.0],
+            pbr_optics: [0.0; 4],
+            pbr_optics_extra: [1.5, 0.0, 0.0, 0.0],
+            options: [1.0, 0.0, 0.0, 0.0],
+            flags: [1.0, 0.0, 0.0, 0.0],
         }
     }
 }
@@ -100,9 +118,17 @@ impl RtMesh {
             .enumerate()
             .map(|(index, point)| {
                 let normal = mesh.normals.get(index).copied().unwrap_or([0.0, 0.0, 1.0]);
+                let color = mesh
+                    .colors
+                    .get(index)
+                    .copied()
+                    .unwrap_or([0.8, 0.8, 0.8, 1.0]);
+                let uv = mesh.uvs.get(index).copied().unwrap_or([0.0, 0.0]);
                 RtVertex {
                     position: [point[0], point[1], point[2], 1.0],
                     normal: [normal[0], normal[1], normal[2], 0.0],
+                    color,
+                    uv: [uv[0], uv[1], 0.0, 0.0],
                 }
             })
             .collect();
@@ -129,6 +155,8 @@ pub struct RtScene {
 pub struct RtHitData {
     pub point: [f32; 3],
     pub normal: [f32; 3],
+    pub color: [f32; 4],
+    pub uv: [f32; 2],
     pub material: RtInstanceMaterial,
 }
 
@@ -200,12 +228,34 @@ impl RtScene {
             v,
         ))
         .unwrap_or([0.0, 0.0, 1.0]);
+        let color = interpolate4(v0.color, v1.color, v2.color, w0, u, v);
+        let uv = interpolate2(
+            [v0.uv[0], v0.uv[1]],
+            [v1.uv[0], v1.uv[1]],
+            [v2.uv[0], v2.uv[1]],
+            w0,
+            u,
+            v,
+        );
         Some(RtHitData {
             point,
             normal,
+            color,
+            uv,
             material,
         })
     }
+}
+
+/// Byte offsets into one surface record needed to expand the hit mesh.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SurfaceRecordLayout {
+    pub record_size: usize,
+    pub point_offset: usize,
+    pub normal_offset: Option<usize>,
+    pub color_offset: Option<usize>,
+    pub opacity_offset: Option<usize>,
+    pub uv_offset: Option<usize>,
 }
 
 /// One eligible surface drawing, as the renderer sees it after the display-list
@@ -216,9 +266,7 @@ pub struct SurfaceSource<'a> {
     pub draw_id: u64,
     pub data_version: u64,
     pub data: &'a [u8],
-    pub record_size: usize,
-    pub point_offset: usize,
-    pub normal_offset: Option<usize>,
+    pub layout: SurfaceRecordLayout,
     pub resolution: (usize, usize),
     pub closed_axes: (bool, bool),
     pub material: RtInstanceMaterial,
@@ -232,6 +280,10 @@ pub struct TriangleMesh {
     pub indices: Vec<u32>,
     /// One shading normal per vertex, in the same order as `vertices`.
     pub normals: Vec<[f32; 3]>,
+    /// One RGBA color per vertex, in the same order as `vertices`.
+    pub colors: Vec<[f32; 4]>,
+    /// One texture coordinate per vertex, in the same order as `vertices`.
+    pub uvs: Vec<[f32; 2]>,
 }
 
 impl TriangleMesh {
@@ -266,6 +318,58 @@ fn read_finite_vec3(
         f32::from_le_bytes(bytes[8..12].try_into().unwrap()),
     ];
     point.iter().all(|value| value.is_finite()).then_some(point)
+}
+
+fn read_record_component(
+    data: &[u8],
+    record_size: usize,
+    offset: usize,
+    component: usize,
+    index: usize,
+) -> Option<f32> {
+    let start = index
+        .checked_mul(record_size)?
+        .checked_add(offset)?
+        .checked_add(component.checked_mul(4)?)?;
+    let bytes = data.get(start..start + 4)?;
+    let value = f32::from_le_bytes(bytes.try_into().ok()?);
+    value.is_finite().then_some(value)
+}
+
+fn read_vertex_color(data: &[u8], layout: &SurfaceRecordLayout, index: usize) -> [f32; 4] {
+    let mut color = [0.8, 0.8, 0.8, 1.0];
+    if let Some(offset) = layout.color_offset
+        && let Some(rgb) = read_finite_vec3(data, layout.record_size, offset, index)
+    {
+        for (out, value) in color.iter_mut().zip(rgb) {
+            *out = value.clamp(0.0, 1.0);
+        }
+        if layout.opacity_offset.is_none()
+            && let Some(alpha) = read_record_component(data, layout.record_size, offset, 3, index)
+        {
+            color[3] = alpha.clamp(0.0, 1.0);
+        }
+    }
+    if let Some(offset) = layout.opacity_offset
+        && let Some(alpha) = read_record_component(data, layout.record_size, offset, 0, index)
+    {
+        color[3] = alpha.clamp(0.0, 1.0);
+    }
+    color
+}
+
+fn read_vertex_uv(data: &[u8], layout: &SurfaceRecordLayout, index: usize) -> [f32; 2] {
+    let mut uv = [0.0, 0.0];
+    if let Some(offset) = layout.uv_offset {
+        for (component, value) in uv.iter_mut().enumerate() {
+            if let Some(found) =
+                read_record_component(data, layout.record_size, offset, component, index)
+            {
+                *value = found;
+            }
+        }
+    }
+    uv
 }
 
 fn read_point(
@@ -303,6 +407,22 @@ fn interpolate3(a: [f32; 3], b: [f32; 3], c: [f32; 3], wa: f32, wb: f32, wc: f32
         a[0] * wa + b[0] * wb + c[0] * wc,
         a[1] * wa + b[1] * wb + c[1] * wc,
         a[2] * wa + b[2] * wb + c[2] * wc,
+    ]
+}
+
+fn interpolate4(a: [f32; 4], b: [f32; 4], c: [f32; 4], wa: f32, wb: f32, wc: f32) -> [f32; 4] {
+    [
+        a[0] * wa + b[0] * wb + c[0] * wc,
+        a[1] * wa + b[1] * wb + c[1] * wc,
+        a[2] * wa + b[2] * wb + c[2] * wc,
+        a[3] * wa + b[3] * wb + c[3] * wc,
+    ]
+}
+
+fn interpolate2(a: [f32; 2], b: [f32; 2], c: [f32; 2], wa: f32, wb: f32, wc: f32) -> [f32; 2] {
+    [
+        a[0] * wa + b[0] * wb + c[0] * wc,
+        a[1] * wa + b[1] * wb + c[1] * wc,
     ]
 }
 
@@ -384,13 +504,13 @@ fn grid_normals(
 /// than guessed at.
 pub fn expand_mesh_with_normals(
     data: &[u8],
-    record_size: usize,
-    point_offset: usize,
-    normal_offset: Option<usize>,
+    layout: &SurfaceRecordLayout,
     resolution: (usize, usize),
     closed_axes: (bool, bool),
 ) -> TriangleMesh {
     let mut mesh = TriangleMesh::default();
+    let record_size = layout.record_size;
+    let point_offset = layout.point_offset;
     if record_size == 0 || point_offset + 12 > record_size {
         return mesh;
     }
@@ -404,11 +524,15 @@ pub fn expand_mesh_with_normals(
             return TriangleMesh::default();
         }
         mesh.vertices.reserve(point_count);
+        mesh.colors.reserve(point_count);
+        mesh.uvs.reserve(point_count);
         for index in 0..point_count {
             let Some(point) = read_point(data, record_size, point_offset, index) else {
                 return TriangleMesh::default();
             };
             mesh.vertices.push(point);
+            mesh.colors.push(read_vertex_color(data, layout, index));
+            mesh.uvs.push(read_vertex_uv(data, layout, index));
         }
         let squares = (nu - 1) * (nv - 1);
         mesh.indices.reserve(6 * squares);
@@ -429,13 +553,19 @@ pub fn expand_mesh_with_normals(
     // Triangle list: three records per triangle, a remainder is ignored.
     let triangles = point_count / 3;
     mesh.vertices.reserve(triangles * 3);
+    mesh.colors.reserve(triangles * 3);
+    mesh.uvs.reserve(triangles * 3);
     for index in 0..triangles * 3 {
         let Some(point) = read_point(data, record_size, point_offset, index) else {
             return TriangleMesh::default();
         };
         mesh.vertices.push(point);
+        mesh.colors.push(read_vertex_color(data, layout, index));
+        mesh.uvs.push(read_vertex_uv(data, layout, index));
     }
-    let normal_offset = normal_offset.filter(|&offset| offset + 12 <= record_size);
+    let normal_offset = layout
+        .normal_offset
+        .filter(|&offset| offset + 12 <= record_size);
     mesh.normals.reserve(mesh.vertices.len());
     for triangle in 0..triangles {
         let first = triangle * 3;
@@ -462,14 +592,12 @@ pub fn expand_mesh(
     point_offset: usize,
     resolution: (usize, usize),
 ) -> TriangleMesh {
-    expand_mesh_with_normals(
-        data,
+    let layout = SurfaceRecordLayout {
         record_size,
         point_offset,
-        None,
-        resolution,
-        (false, false),
-    )
+        ..SurfaceRecordLayout::default()
+    };
+    expand_mesh_with_normals(data, &layout, resolution, (false, false))
 }
 
 fn uniform_f32(uniforms: &[u8], offset: Option<usize>, component: usize) -> Option<f32> {
@@ -479,47 +607,63 @@ fn uniform_f32(uniforms: &[u8], offset: Option<usize>, component: usize) -> Opti
     value.is_finite().then_some(value)
 }
 
-/// Build the material record for one RT instance from the drawing's record and
-/// uniform bytes. The first record's RGB is the base color; surfaces with
-/// uniform color (the usual PBR case) get an exact match, and per-vertex color
-/// gradients use the first corner as the approximation.
-pub fn surface_rt_material(
-    data: &[u8],
-    record_size: usize,
-    color_offset: Option<usize>,
-    uniforms: &[u8],
-    pbr_params_offset: Option<usize>,
-    transmission_offset: Option<usize>,
-) -> RtInstanceMaterial {
-    let base_color = color_offset
-        .filter(|&offset| offset + 16 <= record_size && data.len() >= record_size)
-        .and_then(|offset| {
-            let bytes = data.get(offset..offset + 12)?;
-            let rgb = [
-                f32::from_le_bytes(bytes[0..4].try_into().ok()?),
-                f32::from_le_bytes(bytes[4..8].try_into().ok()?),
-                f32::from_le_bytes(bytes[8..12].try_into().ok()?),
-            ];
-            rgb.iter().all(|value| value.is_finite()).then_some(rgb)
-        })
-        .map(|rgb| rgb.map(|value| value.clamp(0.0, 1.0)))
-        .unwrap_or([0.8, 0.8, 0.8]);
-    let metallic = uniform_f32(uniforms, pbr_params_offset, 0)
-        .unwrap_or(0.0)
-        .clamp(0.0, 1.0);
-    let roughness = uniform_f32(uniforms, pbr_params_offset, 1)
-        .unwrap_or(0.5)
-        .clamp(0.0, 1.0);
-    let specular = uniform_f32(uniforms, pbr_params_offset, 2)
-        .unwrap_or(0.5)
-        .clamp(0.0, 1.0);
-    let transmission = uniform_f32(uniforms, transmission_offset, 0)
-        .unwrap_or(0.0)
-        .clamp(0.0, 1.0);
-    let ior = uniform_f32(uniforms, transmission_offset, 1)
-        .unwrap_or(1.5)
-        .clamp(1.0, 3.0);
-    RtInstanceMaterial::new(base_color, metallic, roughness, specular, transmission, ior)
+/// Byte offsets into a surface drawing's uniform block needed for the RT
+/// instance material record.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SurfaceRtOffsets {
+    pub pbr_params: Option<usize>,
+    pub pbr_emission: Option<usize>,
+    pub pbr_transmission: Option<usize>,
+    pub pbr_rt_samples: Option<usize>,
+    pub pbr_optics: Option<usize>,
+    pub pbr_optics_extra: Option<usize>,
+    pub pbr_options: Option<usize>,
+}
+
+fn uniform_vec4(uniforms: &[u8], offset: Option<usize>, default: [f32; 4]) -> [f32; 4] {
+    let mut value = default;
+    if let Some(offset) = offset {
+        for (component, slot) in value.iter_mut().enumerate() {
+            if let Some(found) = uniform_f32(uniforms, Some(offset), component) {
+                *slot = found;
+            }
+        }
+    }
+    value
+}
+
+/// Build the material record for one RT instance from the drawing's uniform
+/// bytes. The base color comes from the per-vertex records, so the factor is
+/// white and the vertex color carries the albedo.
+pub fn surface_rt_material(uniforms: &[u8], offsets: &SurfaceRtOffsets) -> RtInstanceMaterial {
+    let params = uniform_vec4(uniforms, offsets.pbr_params, [0.0, 0.5, 0.5, 0.0]);
+    let emission = uniform_vec4(uniforms, offsets.pbr_emission, [0.0; 4]);
+    let transmission = uniform_vec4(uniforms, offsets.pbr_transmission, [0.0, 1.5, 16.0, 0.0]);
+    let rt_samples = uniform_vec4(uniforms, offsets.pbr_rt_samples, [16.0, 16.0, 0.0, 0.0]);
+    let optics = uniform_vec4(uniforms, offsets.pbr_optics, [0.0; 4]);
+    let optics_extra = uniform_vec4(uniforms, offsets.pbr_optics_extra, [1.5, 0.0, 0.0, 0.0]);
+    let options = uniform_vec4(uniforms, offsets.pbr_options, [1.0, 0.0, 0.0, 0.0]);
+    RtInstanceMaterial {
+        base_color: [1.0, 1.0, 1.0, 1.0],
+        params: [
+            params[0].clamp(0.0, 1.0),
+            params[1].clamp(0.0, 1.0),
+            params[2].clamp(0.0, 1.0),
+            transmission[0].clamp(0.0, 1.0),
+        ],
+        optics: [
+            transmission[1].clamp(1.0, 3.0),
+            transmission[3].max(0.0),
+            rt_samples[3].max(0.0),
+            0.0,
+        ],
+        emission,
+        pbr_rt_samples: rt_samples,
+        pbr_optics: optics,
+        pbr_optics_extra: optics_extra,
+        options,
+        flags: [params[3], 0.0, 0.0, 0.0],
+    }
 }
 
 fn triangle_size(
@@ -576,9 +720,7 @@ pub struct AccelerationStats {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct MeshKey {
-    record_size: usize,
-    point_offset: usize,
-    normal_offset: Option<usize>,
+    layout: SurfaceRecordLayout,
     resolution: (usize, usize),
     closed_axes: (bool, bool),
 }
@@ -724,9 +866,7 @@ impl AccelerationStructures {
         let mut any_rebuild = false;
         for source in sources {
             let mesh_key = MeshKey {
-                record_size: source.record_size,
-                point_offset: source.point_offset,
-                normal_offset: source.normal_offset,
+                layout: source.layout,
                 resolution: source.resolution,
                 closed_axes: source.closed_axes,
             };
@@ -751,7 +891,7 @@ impl AccelerationStructures {
                     let point_count = source
                         .data
                         .len()
-                        .checked_div(source.record_size)
+                        .checked_div(source.layout.record_size)
                         .unwrap_or(0);
                     let rough_triangles = if nu > 0 {
                         (nu.saturating_sub(1) as u64)
@@ -772,9 +912,7 @@ impl AccelerationStructures {
                     }
                     let mesh = expand_mesh_with_normals(
                         source.data,
-                        source.record_size,
-                        source.point_offset,
-                        source.normal_offset,
+                        &source.layout,
                         source.resolution,
                         source.closed_axes,
                     );
@@ -1124,8 +1262,10 @@ fn upload_storage_buffer(
     }
     let target = buffer.as_ref().unwrap();
     if bytes.is_empty() {
-        let zero = [0u8; 48];
-        queue.write_buffer(target, 0, &zero[..minimum as usize]);
+        // Zero the minimum-sized buffer so an empty scene still has a valid
+        // storage binding for the RT shader.
+        let zero = vec![0u8; minimum as usize];
+        queue.write_buffer(target, 0, &zero);
     } else {
         queue.write_buffer(target, 0, bytes);
     }
@@ -1263,36 +1403,69 @@ mod tests {
             data[color_at + 8..color_at + 12].copy_from_slice(&0.1f32.to_le_bytes());
             data[color_at + 12..color_at + 16].copy_from_slice(&1.0f32.to_le_bytes());
         }
-        let mesh =
-            expand_mesh_with_normals(&data, record_size, 0, Some(12), (0, 0), (false, false));
+        let layout = SurfaceRecordLayout {
+            record_size,
+            point_offset: 0,
+            normal_offset: Some(12),
+            color_offset: Some(24),
+            opacity_offset: None,
+            uv_offset: None,
+        };
+        let mesh = expand_mesh_with_normals(&data, &layout, (0, 0), (false, false));
         assert_eq!(mesh.triangle_count(), 2);
         assert_eq!(mesh.normals[0], [0.0, 0.0, 1.0]);
         // A zero stored normal falls back to the geometric face normal.
         assert_eq!(mesh.normals[3], [0.0, 0.0, 1.0]);
+        assert_eq!(mesh.colors[0], [0.8, 0.2, 0.1, 1.0]);
+        assert_eq!(mesh.uvs[0], [0.0, 0.0]);
 
-        let material_one =
-            surface_rt_material(&data, record_size, Some(24), &[0u8; 32], None, None);
-        assert_eq!(material_one.base_color, [0.8, 0.2, 0.1, 1.0]);
+        let material_one = surface_rt_material(&[0u8; 32], &SurfaceRtOffsets::default());
+        assert_eq!(material_one.base_color, [1.0, 1.0, 1.0, 1.0]);
         assert_eq!(material_one.params, [0.0, 0.5, 0.5, 0.0]);
         assert_eq!(material_one.optics[0], 1.5);
+        assert_eq!(material_one.emission, [0.0; 4]);
+        assert_eq!(material_one.flags[0], 0.0);
 
-        let mut uniforms = [0u8; 32];
-        for (index, value) in [1.0f32, 0.15, 0.5, 1.0].iter().enumerate() {
-            uniforms[index * 4..index * 4 + 4].copy_from_slice(&value.to_le_bytes());
-        }
-        for (index, value) in [0.75f32, 1.4].iter().enumerate() {
-            uniforms[16 + index * 4..20 + index * 4].copy_from_slice(&value.to_le_bytes());
-        }
-        let material_two =
-            surface_rt_material(&data, record_size, Some(24), &uniforms, Some(0), Some(16));
+        let mut uniforms = [0u8; 128];
+        let write = |uniforms: &mut [u8], at: usize, values: [f32; 4]| {
+            for (component, value) in values.iter().enumerate() {
+                uniforms[at + component * 4..at + component * 4 + 4]
+                    .copy_from_slice(&value.to_le_bytes());
+            }
+        };
+        write(&mut uniforms, 0, [1.0, 0.15, 0.5, 1.0]);
+        write(&mut uniforms, 16, [0.1, 0.2, 0.3, 2.0]);
+        write(&mut uniforms, 32, [0.75, 1.4, 8.0, 30.0]);
+        write(&mut uniforms, 48, [8.0, 12.0, 6.0, 0.03]);
+        write(&mut uniforms, 64, [900.0, 2.0, 0.4, 300.0]);
+        write(&mut uniforms, 80, [1.38, 0.0, 0.0, 0.0]);
+        write(&mut uniforms, 96, [1.0, 0.0, 1.0, 0.5]);
+        let offsets = SurfaceRtOffsets {
+            pbr_params: Some(0),
+            pbr_emission: Some(16),
+            pbr_transmission: Some(32),
+            pbr_rt_samples: Some(48),
+            pbr_optics: Some(64),
+            pbr_optics_extra: Some(80),
+            pbr_options: Some(96),
+        };
+        let material_two = surface_rt_material(&uniforms, &offsets);
         assert_eq!(material_two.params, [1.0, 0.15, 0.5, 0.75]);
-        assert_eq!(material_two.optics[0], 1.4);
+        assert_eq!(material_two.optics, [1.4, 30.0, 0.03, 0.0]);
+        assert_eq!(material_two.emission, [0.1, 0.2, 0.3, 2.0]);
+        assert_eq!(material_two.pbr_rt_samples, [8.0, 12.0, 6.0, 0.03]);
+        assert_eq!(material_two.pbr_optics, [900.0, 2.0, 0.4, 300.0]);
+        assert_eq!(material_two.pbr_optics_extra, [1.38, 0.0, 0.0, 0.0]);
+        assert_eq!(material_two.options, [1.0, 0.0, 1.0, 0.5]);
+        assert_eq!(material_two.flags[0], 1.0);
 
         let rt_mesh_one = RtMesh::from_triangle_mesh(&mesh);
         let rt_mesh_two = RtMesh {
             vertices: vec![RtVertex {
                 position: [2.0, 0.0, 0.0, 1.0],
                 normal: [0.0, 0.0, 1.0, 0.0],
+                color: [0.4, 0.5, 0.6, 0.7],
+                uv: [0.25, 0.75, 0.0, 0.0],
             }],
             indices: vec![0, 0, 0],
         };
@@ -1304,11 +1477,48 @@ mod tests {
         let hit = scene.sample_hit(1, 0, [0.25, 0.25]).unwrap();
         assert_eq!(hit.point, [2.0, 0.0, 0.0]);
         assert_eq!(hit.normal, [0.0, 0.0, 1.0]);
+        assert_eq!(hit.color, [0.4, 0.5, 0.6, 0.7]);
+        assert_eq!(hit.uv, [0.25, 0.75]);
         assert_eq!(hit.material, material_two);
         let first = scene.sample_hit(0, 0, [0.5, 0.5]).unwrap();
         assert_eq!(first.point, [0.5, 0.5, 0.0]);
+        assert_eq!(first.color, [0.8, 0.2, 0.1, 1.0]);
         assert_eq!(scene.sample_hit(0, 2, [0.5, 0.5]), None);
         assert_eq!(scene.sample_hit(3, 0, [0.0, 0.0]), None);
+    }
+
+    #[test]
+    fn separate_opacity_and_uv_feed_the_hit_scene() {
+        let record_size = 40;
+        let mut data = vec![0u8; 3 * record_size];
+        for index in 0..3 {
+            let at = index * record_size;
+            for (component, value) in [index as f32, 0.0f32, 0.0f32].iter().enumerate() {
+                data[at + component * 4..at + component * 4 + 4]
+                    .copy_from_slice(&value.to_le_bytes());
+            }
+            for (component, value) in [0.25f32, 0.75f32].iter().enumerate() {
+                let uv_at = at + 12 + component * 4;
+                data[uv_at..uv_at + 4].copy_from_slice(&value.to_le_bytes());
+            }
+            data[at + 20..at + 24].copy_from_slice(&0.4f32.to_le_bytes());
+            for (component, value) in [0.5f32, 0.5, 0.5, 0.1].iter().enumerate() {
+                let color_at = at + 24 + component * 4;
+                data[color_at..color_at + 4].copy_from_slice(&value.to_le_bytes());
+            }
+        }
+        let layout = SurfaceRecordLayout {
+            record_size,
+            point_offset: 0,
+            normal_offset: None,
+            color_offset: Some(24),
+            opacity_offset: Some(20),
+            uv_offset: Some(12),
+        };
+        let mesh = expand_mesh_with_normals(&data, &layout, (0, 0), (false, false));
+        assert_eq!(mesh.colors.len(), 3);
+        assert_eq!(mesh.colors[0], [0.5, 0.5, 0.5, 0.4]);
+        assert_eq!(mesh.uvs[0], [0.25, 0.75]);
     }
 
     #[test]
@@ -1324,8 +1534,13 @@ mod tests {
                 }
             }
         }
-        let open = expand_mesh_with_normals(&data, 12, 0, None, (nu, nv), (false, false));
-        let closed = expand_mesh_with_normals(&data, 12, 0, None, (nu, nv), (true, false));
+        let layout = SurfaceRecordLayout {
+            record_size: 12,
+            point_offset: 0,
+            ..SurfaceRecordLayout::default()
+        };
+        let open = expand_mesh_with_normals(&data, &layout, (nu, nv), (false, false));
+        let closed = expand_mesh_with_normals(&data, &layout, (nu, nv), (true, false));
         let last = (nu - 1) * nv;
         assert!(open.normals[0][1].abs() > 0.5);
         assert!(open.normals[last][1].abs() > 0.5);

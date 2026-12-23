@@ -9,7 +9,7 @@ use wgpu::{
     ShaderModuleDescriptor, ShaderSource, ShaderStages, TextureSampleType,
 };
 
-use crate::acceleration::{RtInstanceMaterial, surface_rt_material};
+use crate::acceleration::{RtInstanceMaterial, SurfaceRtOffsets, surface_rt_material};
 use crate::pipeline::{PipelineState, build_pipeline};
 use crate::resources::TextureKind;
 use crate::shader::{ShaderLayout, build_shader_source_with_directives};
@@ -278,30 +278,19 @@ impl Material {
         })
     }
 
-    /// Build the simplified hit-shading material for one RT instance.
-    pub fn rt_material(
-        &self,
-        data: &[u8],
-        record_size: usize,
-        uniforms: &[u8],
-    ) -> RtInstanceMaterial {
-        let color_offset = self.data_layout.field("rgba").map(|field| field.offset);
-        let params_offset = self
-            .uniform_layout
-            .field("pbr_params")
-            .map(|field| field.offset);
-        let transmission_offset = self
-            .uniform_layout
-            .field("pbr_transmission")
-            .map(|field| field.offset);
-        surface_rt_material(
-            data,
-            record_size,
-            color_offset,
-            uniforms,
-            params_offset,
-            transmission_offset,
-        )
+    /// Build the hit-shading material record for one RT instance.
+    pub fn rt_material(&self, uniforms: &[u8]) -> RtInstanceMaterial {
+        let field_offset = |name: &str| self.uniform_layout.field(name).map(|field| field.offset);
+        let offsets = SurfaceRtOffsets {
+            pbr_params: field_offset("pbr_params"),
+            pbr_emission: field_offset("pbr_emission"),
+            pbr_transmission: field_offset("pbr_transmission"),
+            pbr_rt_samples: field_offset("pbr_rt_samples"),
+            pbr_optics: field_offset("pbr_optics"),
+            pbr_optics_extra: field_offset("pbr_optics_extra"),
+            pbr_options: field_offset("pbr_options"),
+        };
+        surface_rt_material(uniforms, &offsets)
     }
 
     pub fn module_source(&self, name: &str) -> Result<&str, String> {

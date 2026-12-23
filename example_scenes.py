@@ -1542,7 +1542,7 @@ class PBRGallery(ThreeDScene):
             color=RED,
         )
         floor.set_shading(0.15, 0.05, 0.20)
-        return floor.move_to([0, 0, -2])
+        return floor.move_to([0, 0, -2.001])
 
     def _make_ceiling(self) -> Square3D:
         ceiling = Square3D(

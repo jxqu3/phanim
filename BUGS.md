@@ -139,12 +139,11 @@ the far side; AGENTS.md documents it.)
   geometry and `SurfaceOrder` sorting read the raw record positions, so a
   displaced surface casts an undisplaced shadow and takes part in ray tracing
   and depth sorting with its undisplaced shape.
-- RT hit shading is deliberately simplified: secondary hits read the first
-  corner's RGB, metallic/roughness/specular/transmission and IOR only.
-  Textures, normal maps, emission and per-vertex color gradients are not
-  evaluated on hits, transmissive surfaces cast opaque shadows and AO, and
-  refraction steps through at most two transmissive hits before treating the
-  next as opaque.
+- RT hit shading is still partly simplified: secondary hits evaluate per-vertex
+  color, opacity, emission, film coating and the full material record, but
+  textures and normal maps are not sampled on hits yet (8C.2), transmissive
+  surfaces cast opaque shadows and AO (8C.3), and refraction steps through at
+  most two transmissive hits before treating the next as opaque (8C.4).
 - RT denoise is spatial only: a deterministic multi-pass edge-aware bilateral
   filter over PBR pixels (default one pass, radius 2, color-sigma 0.15),
   with no temporal history. Very low RT sample counts can still look noisy,

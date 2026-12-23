@@ -377,7 +377,10 @@ again. Ray-traced
 glass uses `set_pbr(transmission=1.0, ior=1.5)` or the same fields on
 `PBRMaterial`: the shader traces one refracted ray, blends it with the surface
 reflection by Fresnel, and ignores up to two transmissive hits so a glass
-sphere shows the room behind it. Nested glass and multiple internal bounces
+sphere shows the room behind it. Objects seen in reflections and through glass
+use each surface's own vertex color, opacity, emission and thin-film coating
+from its full material record; textures and normal maps on those secondary
+hits are not evaluated yet. Nested glass and multiple internal bounces
 are approximations; without hardware ray tracing or outside an RT group,
 transmission and IOR are ignored and the surface stays opaque.
 

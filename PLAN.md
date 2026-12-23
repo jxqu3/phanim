@@ -1,6 +1,6 @@
 # Plan: PBR materials, optional ray tracing, glTF import and spectral optics
 
-Status: **approved. Phases 0-7 complete; 8A-8C complete (2026-12-22). Phases 8C.1-8C.4 proposed 2026-12-23, waiting for confirmation.**
+Status: **approved. Phases 0-7 complete; 8A-8C complete (2026-12-22); 8C.1 complete (2026-12-23). Phases 8C.2-8C.4 proposed, waiting for confirmation.**
 The previous contents of `PLAN.md` were removed on request; this document
 replaces them.
 
@@ -1163,6 +1163,18 @@ inside/outside flag. Each phase is a gate and leaves the raster path unchanged.
    layout tests in `shader.rs`, and `acceleration.rs` unit tests.
 6. Gate: `tests/test_renderer_rust.py` RT tests and existing RT goldens (no
    unintended change), Rust shader validation and layout tests, full CPU suite.
+
+**Status (2026-12-23): 8C.1 complete.** `RtVertex` now carries position,
+normal, RGBA color and UV; `TriangleMesh` fills `colors`/`uvs` from record
+layouts (`rgba`, optional `opacity`, `im_coords`), and `SurfaceRecordLayout`
+is part of `MeshKey` and `SurfaceSource`. `RtInstanceMaterial` is a fixed
+nine-vector record (base-color factor, params, optics with IOR/Abbe/absorption,
+emission, `pbr_rt_samples`, `pbr_optics`, `pbr_optics_extra`, `options`, model
+flag) filled in `Material::rt_material` through `SurfaceRtOffsets`. The shader
+interpolates color and UV in the trace and shades hits with per-vertex color,
+film-coated direct terms, film-tinted ambient environment and emission.
+Rust unit tests cover the new mesh attributes, offsets and CPU `sample_hit`;
+shader validation and the full CPU suite pass.
 
 **8C.2 — Textures and normal maps on RT hits (L)**
 

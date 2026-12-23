@@ -14,12 +14,20 @@ enable wgpu_ray_query;
 struct RtVertex {
     position: vec4f,
     normal: vec4f,
+    color: vec4f,
+    uv: vec4f,
 }
 
 struct RtInstanceMaterial {
     base_color: vec4f,
     params: vec4f,
     optics: vec4f,
+    emission: vec4f,
+    pbr_rt_samples: vec4f,
+    pbr_optics: vec4f,
+    pbr_optics_extra: vec4f,
+    options: vec4f,
+    flags: vec4f,
 }
 
 struct RtInstanceRange {
@@ -68,6 +76,8 @@ struct PbrRtHit {
     point: vec3f,
     normal: vec3f,
     distance: f32,
+    color: vec4f,
+    uv: vec2f,
 }
 
 /* Any opaque hit between origin and t_max blocks the ray. Naga names the
@@ -118,7 +128,10 @@ the committed result is the nearest confirmed triangle. The instance's
 range maps the BLAS primitive index to three global vertex indices, and the
 barycentrics interpolate both position and the stored shading normal. */
 fn pbr_rt_trace(origin: vec3f, direction: vec3f, t_min: f32, t_max: f32) -> PbrRtHit {
-    var result = PbrRtHit(0.0, 0u, vec3f(0.0), vec3f(0.0, 0.0, 1.0), 0.0);
+    var result = PbrRtHit(
+        0.0, 0u, vec3f(0.0), vec3f(0.0, 0.0, 1.0), 0.0,
+        vec4f(1.0), vec2f(0.0),
+    );
     let direction_length2 = dot(direction, direction);
     if (t_max <= t_min || direction_length2 < 1e-12) {
         return result;
@@ -190,6 +203,8 @@ fn pbr_rt_trace(origin: vec3f, direction: vec3f, t_min: f32, t_max: f32) -> PbrR
     result.point = origin + unit_direction * intersection.t;
     result.normal = normal;
     result.distance = intersection.t;
+    result.color = w0 * v0.color + bary.x * v1.color + bary.y * v2.color;
+    result.uv = w0 * v0.uv.xy + bary.x * v1.uv.xy + bary.y * v2.uv.xy;
     return result;
 }
 
@@ -243,25 +258,6 @@ fn pbr_rt_trace_scene(
         );
     }
     return hit;
-}
-
-/* A simplified opaque shading of one hit: direct light from the three scene
-lights plus the same studio ambient fallback, with no extra shadow rays. */
-fn pbr_rt_shade_hit(hit: PbrRtHit, view_dir_in: vec3f) -> vec3f {
-    let material = rt_instances[hit.instance];
-    let albedo = material.base_color.rgb;
-    let metallic = clamp(material.params.x, 0.0, 1.0);
-    let roughness = clamp(material.params.y, PBR_MIN_ROUGHNESS, 1.0);
-    let specular = clamp(material.params.z, 0.0, 1.0);
-    let f0 = pbr_f0(albedo, metallic, specular);
-    let normal = pbr_safe_normal(hit.normal, vec3f(0.0, 0.0, 1.0));
-    let view_dir = pbr_safe_normal(view_dir_in, normal);
-    var color = pbr_light_sum(
-        albedo, metallic, roughness, f0, hit.point, normal, view_dir,
-        1.0, 1.0, 1.0, vec3f(1.0), 0.0, false,
-    );
-    color += pbr_ambient(albedo, metallic, roughness, f0, normal, view_dir);
-    return color;
 }
 
 fn pbr_rt_reflection_direction(
@@ -405,6 +401,50 @@ fn pbr_rt_cauchy_ior(ior_d: f32, abbe: f32, lambda_nm: f32) -> f32 {
     let b = ((ior_d - 1.0) / abbe) / spread;
     let a = ior_d - b / (PBR_RT_LAMBDA_D * PBR_RT_LAMBDA_D);
     return a + b / (lambda_nm * lambda_nm);
+}
+
+/* Opaque shading of one hit: per-vertex color, the full material record's
+direct terms (including film coating), the studio ambient fallback and
+emission, with no extra shadow rays yet. */
+fn pbr_rt_shade_hit(hit: PbrRtHit, view_dir_in: vec3f) -> vec3f {
+    let material = rt_instances[hit.instance];
+    let albedo = hit.color.rgb * material.base_color.rgb;
+    let metallic = clamp(material.params.x, 0.0, 1.0);
+    let roughness = clamp(material.params.y, PBR_MIN_ROUGHNESS, 1.0);
+    let specular = clamp(material.params.z, 0.0, 1.0);
+    let transmission = clamp(material.params.w, 0.0, 1.0);
+    let ior = clamp(material.optics.x, 1.0, 3.0);
+    let f0 = pbr_f0(albedo, metallic, specular);
+    let normal = pbr_safe_normal(hit.normal, vec3f(0.0, 0.0, 1.0));
+    let view_dir = pbr_safe_normal(view_dir_in, normal);
+    let n_dot_v = max(dot(normal, view_dir), 0.0);
+
+    var film_reflectance = -1.0;
+    var film_color = vec3f(1.0);
+    let film_thickness = max(material.pbr_optics.w, 0.0);
+    if (film_thickness > 0.0) {
+        let film = pbr_rt_thin_film_color(
+            n_dot_v, film_thickness, max(material.pbr_optics_extra.x, 1.0), ior,
+        );
+        film_color = film.rgb;
+        film_reflectance = clamp(film.a, 0.0, 1.0);
+    }
+    let coated_reflectance = transmission > PBR_RT_EPSILON;
+    var color = pbr_light_sum(
+        albedo, metallic, roughness, f0, hit.point, normal, view_dir,
+        1.0, 1.0, 1.0, film_color, film_reflectance, coated_reflectance,
+    );
+    let ambient = frame.ambient_color * clamp(frame.ambient_intensity, 0.0, 1.0);
+    let diffuse_ambient = albedo * ambient * (1.0 - metallic);
+    let reflection_dir = reflect(-view_dir, normal);
+    var env = pbr_environment(reflection_dir, roughness);
+    if (film_reflectance >= 0.0) {
+        env *= film_color;
+    }
+    let fresnel = pbr_fresnel_schlick(n_dot_v, f0);
+    color += diffuse_ambient + fresnel * env;
+    color += material.emission.rgb * max(material.emission.a, 0.0);
+    return color;
 }
 
 fn pbr_rt_trace_outgoing(

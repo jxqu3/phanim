@@ -836,18 +836,28 @@ When new behaviour that is important to keep in mind for future changes is intro
   because `phanimlib.config` parses `sys.argv` at import time, then restores
   them for its own argparse; `--only RayTracingGolden` regenerates the golden.
 - RT hit scene, reflections and refraction (phase 7): `acceleration.rs` keeps
-  `RtScene` with position+normal vertices, globally offset triangle indices,
-  per-instance `RtInstanceMaterial` records (base color, metallic, roughness,
-  specular, transmission, IOR) and `RtInstanceRange` offsets in TLAS
-  custom-index order. `TriangleMesh` now carries one normal per vertex: grid
-  surfaces use the `surface_mesh.wgsl` finite-difference rule (closed-axis seam
-  averaging and pole fallbacks included), triangle lists
-  use a stored `normal` field when valid or the geometric face normal, and the
-  hit scene is rebuilt only when geometry, order or instance material changes.
+  `RtScene` with hit vertices, globally offset triangle indices, per-instance
+  `RtInstanceMaterial` records and `RtInstanceRange` offsets in TLAS
+  custom-index order. `RtVertex` stores position, normal, color (alpha is
+  opacity) and UV in four-float rows; `TriangleMesh` builds `colors` and `uvs`
+  from the record `rgba`/`opacity`/`im_coords` fields using
+  `SurfaceRecordLayout` (delta shape: `opacity` replaces the `rgba` alpha when
+  present; grid surfaces use the `surface_mesh.wgsl` finite-difference normal
+  rule, triangle lists use a stored `normal` field when valid or the geometric
+  face normal). `RtInstanceMaterial` carries the base-color factor (white; the
+  vertex color carries albedo), parameters, optics (IOR, Abbe number,
+  absorption), emission, `pbr_rt_samples`, `pbr_optics`, `pbr_optics_extra`,
+  `options` and `flags.x` (PBR model). `Material::rt_material` fills it from
+  the uniform bytes through `SurfaceRtOffsets`. The hit scene is rebuilt only
+  when geometry, layout, order or instance material changes; `MeshKey` includes
+  `SurfaceRecordLayout`. Secondary hit shading uses interpolated color, full
+  material direct terms including film coating, ambient with film-tinted
+  environment and emission; textures and normal maps on secondary hits are not
+  evaluated until 8C.2.
   Bind group 3 binds the TLAS plus four read-only storage buffers at bindings
   1-4; the shader guards every array lookup with `arrayLength`. `pbr_rt.wgsl`
   traces closest hits with a candidate/confirm ray-query loop and shades hits
-  with simplified direct light plus ambient, without shadow rays.
+  with direct light plus ambient and emission, without shadow rays.
   `pbr_options.z` traces reflection rays for metallic, low-roughness or
   transmissive surfaces. Smooth surfaces use one ray; rough surfaces average
   `rt_reflection_samples` golden-angle disk samples over a roughness-sized cone

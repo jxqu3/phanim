@@ -1310,18 +1310,29 @@ impl Renderer {
                 let Some(point_offset) = material.point_offset else {
                     continue;
                 };
-                let normal_offset = material
-                    .data_layout
-                    .field("normal")
-                    .map(|field| field.offset);
-                let rt_material = material.rt_material(&state.data, record_size, &state.uniforms);
+                let layout = crate::acceleration::SurfaceRecordLayout {
+                    record_size,
+                    point_offset,
+                    normal_offset: material
+                        .data_layout
+                        .field("normal")
+                        .map(|field| field.offset),
+                    color_offset: material.data_layout.field("rgba").map(|field| field.offset),
+                    opacity_offset: material
+                        .data_layout
+                        .field("opacity")
+                        .map(|field| field.offset),
+                    uv_offset: material
+                        .data_layout
+                        .field("im_coords")
+                        .map(|field| field.offset),
+                };
+                let rt_material = material.rt_material(&state.uniforms);
                 sources.push(SurfaceSource {
                     draw_id: input.id,
                     data_version: state.data_version,
                     data: &state.data,
-                    record_size,
-                    point_offset,
-                    normal_offset,
+                    layout,
                     resolution: material.resolution(&state.uniforms),
                     closed_axes: material.closed_axes(&state.uniforms),
                     material: rt_material,
