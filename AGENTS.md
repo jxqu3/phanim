@@ -65,15 +65,15 @@ cargo fmt --check
   holds shared math, bezier, color, geometry, layout and snapshot modules (`math`,
   `bezier`, `color`, `geometry`, `layout`, `snapshot`, `error`), field-line tracing
   (`field_lines`), marching cubes (`implicit`), and other shared numerics.
-  `crates/phanim-expr/` evaluates the expression IR; `crates/phanim-import/`
+- `crates/phanim-expr/` evaluates the expression IR; `crates/phanim-import/`
   embeds the Typst compiler and SVG exporter, parses SVG paths/shapes/styles,
   and runs the LaTeX/dvisvgm toolchain; `crates/phanim-render/` owns the wgpu
   device, shader/pipeline caches, shared buffers, generic materials,
   vector/surface passes, render targets, post-processing, readback and the
   ray-query acceleration structures (`acceleration.rs`);
-  `crates/phanim-window/` owns the winit window host, pure position/workarea/
+- `crates/phanim-window/` owns the winit window host, pure position/workarea/
   key/input/model modules and the wgpu `present.wgsl` presenter.
-  `crates/phanim-python/` holds the PyO3 bindings for `phanimlib._phanim`,
+- `crates/phanim-python/` holds the PyO3 bindings for `phanimlib._phanim`,
   including shared NumPy array, error-mapping and panic-guard helpers in
   `bridge.rs`. Its `extension-module` feature is enabled by maturin, so plain
   `cargo test --workspace` needs no Python link.
@@ -161,7 +161,7 @@ Sources:
   loosen a tolerance to hide a difference. `GOLDEN_SAMPLES` in
   `golden_scenes.py` pins MSAA, so the `Scene.samples` default does not matter.
 - For the expected side of a Rust-vs-Python comparison use
-  `parity.python_reference()`. Setting `PHANIM_ENGINE` compares Rust to Rust.
+  `parity.python_reference()`. Setting `PHANIM_ENGINE` compares Rust to Rust, because it is ignored.
 - Creating a `Camera` compiles pipelines and takes most of a second. Test
   classes that build many cameras enter `parity.shared_renderer()`; within it,
   only the newest camera may capture.
@@ -213,10 +213,10 @@ it from the index) instead of growing a single file.
   existing feature.
 - When there's a big feature or process involved, write a **detailed** step by step plan in PLAN.md, and ask the user to revise it and confirm.
 - Update the status at the top of `PLAN.md` after every phase gate.
-- **Do not refactor, reformat, or "clean up"** code outside the exact scope of the requested task. Preserve existing architectural quirks, naming conventions, and workarounds, even if they seem suboptimal, unless one of those tasks are specifically requested.
+- **Do not refactor, reformat, or "clean up"** code outside the exact scope of the requested task. Preserve existing architectural quirks, naming conventions, and workarounds, even if they seem suboptimal, unless one of those tasks is specifically requested.
 - If you encounter a complex issue that requires deep architectural changes, **stop and explain the trade-offs** rather than guessing or writing speculative code.
 
-# After doing a change
+### After doing a change
 
 If a new feature is implemented, document superficial instructions for its usage in the matching page under `USAGE/`. Only if asked to, make a showcase scene in example_scenes/.
 Changes to the project structure should also introduce an update to STRUCTURE.md.
