@@ -162,21 +162,21 @@ class TemporalHistoryTests(unittest.TestCase):
 
     def test_history_is_the_previous_frame_until_a_reset(self):
         self.capture()
-        self.assertIsNone(self.buffer("previous_color"))
+        self.assertIsNone(self.buffer("previous_average"))
         self.assertEqual(self.buffer("velocity")[..., 3].max(), 0.0)
-        color, normal_depth = self.buffer("color"), self.buffer("normal_depth")
+        average, normal_depth = self.buffer("average"), self.buffer("normal_depth")
         self.ball.shift([0.4, 0.0, 0.0])
         self.capture()
-        np.testing.assert_array_equal(self.buffer("previous_color"), color)
+        np.testing.assert_array_equal(self.buffer("previous_average"), average)
         np.testing.assert_array_equal(self.buffer("previous_normal_depth"), normal_depth)
-        self.assertFalse(np.array_equal(self.buffer("color"), color))
+        self.assertFalse(np.array_equal(self.buffer("average"), average))
 
         def check_dropped():
             self.capture()
-            self.assertIsNone(self.buffer("previous_color"))
+            self.assertIsNone(self.buffer("previous_average"))
             self.assertEqual(self.buffer("velocity")[..., 3].max(), 0.0)
             self.capture()
-            self.assertIsNotNone(self.buffer("previous_color"))
+            self.assertIsNotNone(self.buffer("previous_average"))
 
         self.camera.reset_history()
         check_dropped()
@@ -187,7 +187,7 @@ class TemporalHistoryTests(unittest.TestCase):
         self.camera.disable_hdr()
         with self.camera.at_output_resolution():
             self.capture()
-            self.assertIsNone(self.buffer("color"))
+            self.assertIsNone(self.buffer("average"))
         check_dropped()
 
     def test_only_what_has_a_past_has_a_velocity(self):
@@ -235,7 +235,7 @@ class TemporalHistoryTests(unittest.TestCase):
 
         scene.timeline.seek(0.4)
         before = self.capture(*scene.mobjects)
-        self.assertIsNone(self.buffer("previous_color"))
+        self.assertIsNone(self.buffer("previous_average"))
         start = self.ball.get_center().copy()
         # As SceneTimeline._playback_step does
         scene.timeline.seek(0.6, sync_audio=False, reset_play_clock=False)
@@ -247,7 +247,7 @@ class TemporalHistoryTests(unittest.TestCase):
         )
         scene.timeline.seek(0.8)
         self.capture(*scene.mobjects)
-        self.assertIsNone(self.buffer("previous_color"))
+        self.assertIsNone(self.buffer("previous_average"))
 
     def test_varied_samples_average_out_and_replay_after_a_reset(self):
         self.camera.add_post_processing_effect(RTDenoise(enabled=False))
@@ -266,6 +266,75 @@ class TemporalHistoryTests(unittest.TestCase):
         self.capture()
         np.testing.assert_array_equal(self.image(), frames[0])
 
+    def converged(self, *mobjects):
+        """The scene as it is now, from many unfiltered frames of many samples."""
+        camera, self.camera = self.camera, self.make_camera(preview=False, history=False)
+        self.camera.frame.become(camera.frame)
+        self.camera.key_light = camera.key_light
+        self.camera.add_post_processing_effect(RTDenoise(enabled=False))
+        images = []
+        for seed in range(24):
+            self.group.set_pbr(
+                sample_seed=1000.0 + seed, rt_shadow_samples=32, rt_ao_samples=32,
+            )
+            self.capture(*mobjects)
+            images.append(self.image())
+        self.group.set_pbr(sample_seed=0.0, rt_shadow_samples=16, rt_ao_samples=16)
+        self.camera = camera
+        return np.mean(images, axis=0)
+
+    def denoised(self, history, frames=24, move=lambda index: None):
+        """The last of some preview frames of the à-trous denoiser."""
+        camera = self.camera
+        self.camera = self.make_camera(history=history)
+        self.camera.add_post_processing_effect(RTDenoise(method="atrous"))
+        for index in range(frames):
+            move(index)
+            self.capture()
+        image, drawn = self.image(), self.camera
+        self.camera = camera
+        return image, drawn
+
+    def test_averaged_frames_are_closer_to_a_converged_one(self):
+        reference = self.converged()
+        errors = [
+            np.sqrt(np.mean((self.denoised(history)[0] - reference) ** 2))
+            for history in (True, False)
+        ]
+        self.assertLess(errors[0], errors[1])
+
+    def test_a_moving_shadow_leaves_no_trail(self):
+        start = self.ball.get_center().copy()
+
+        def move(index):
+            self.ball.move_to(start + [0.08 * max(index - 14, 0), 0.0, 0.0])
+
+        image, _ = self.denoised(True, move=move)
+        lag = np.abs(image - self.converged()).max(axis=2)
+        # The shadow is about 80 display steps darker than the floor around it
+        self.assertLess(np.quantile(lag, 0.99), 12.0)
+
+    def test_only_surfaces_that_reflect_or_refract_start_over(self):
+        self.ball.set_pbr_material(PBRMaterial(metallic=1.0, roughness=0.3))
+        self.group.set_pbr(rt_reflections=True)
+        averaged, camera = self.denoised(True)
+        self.camera = camera
+        ball = self.on_ball(view_of(camera))
+        frames = self.buffer("average")[..., 3]
+        drawn = self.buffer("normal_depth")[..., 3] > 0
+        self.assertEqual(frames[drawn & ball].max(), 1.0)
+        self.assertGreater(np.median(frames[drawn & ~ball]), 8.0)
+        # Their noise must not flicker, so they are drawn as without a history.
+        # The denoiser reaches two levels of two pixels past the edge.
+        plain, _ = self.denoised(False)
+        inner = ball & drawn
+        for _ in range(9):
+            inner[1:-1, 1:-1] &= (
+                inner[:-2, 1:-1] & inner[2:, 1:-1] & inner[1:-1, :-2] & inner[1:-1, 2:]
+            )
+        self.assertGreater(int(inner.sum()), 100)
+        np.testing.assert_array_equal(averaged[inner], plain[inner])
+
     def test_written_frames_and_raster_scenes_ignore_it(self):
         for preview, mode in ((False, "on"), (True, "off")):
             images = []
@@ -275,7 +344,7 @@ class TemporalHistoryTests(unittest.TestCase):
                 self.capture(group)
                 self.capture(group)
                 images.append(self.image())
-                self.assertIsNone(self.buffer("color"))
+                self.assertIsNone(self.buffer("velocity"))
             np.testing.assert_array_equal(*images)
 
 

@@ -1804,7 +1804,6 @@ impl Renderer {
                 &mut encoder,
                 &self.shadow_frame_bind_group,
                 &self.frame_uniforms,
-                &self.targets.color_texture,
                 &draws,
             );
             self.temporal = Some(temporal);
@@ -1822,6 +1821,7 @@ impl Renderer {
                 frame.frame_uniforms,
                 &overlay_batches,
                 &self.frame_bind_group,
+                self.temporal.as_mut(),
             )?;
         }
         if let Some(timer) = &mut self.timer {

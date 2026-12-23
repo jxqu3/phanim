@@ -82,6 +82,11 @@ together" tripwire is in the repository root `AGENTS.md`.
 - Frame history (`temporal.rs`) is for live previews only: a recorded frame must
   never depend on the one before it, or rendering a sub-range changes it. Any new
   jump in time or view calls `Camera.reset_history()`; playback must not.
+- Judge an `rt_accumulate.wgsl` change on moving scenes too, against a converged
+  frame of the same moment: a longer average looks better only while still. Keep
+  the average 32-bit and in linear light; both biases look like noise.
+- `pbr_can_average_frames` picks both the samples a pixel traces and whether it is
+  averaged. If the two ever disagree, pixels flicker or stay noisy.
 - `temporal_surface.wgsl` must place vertices as the main pass does. A shader
   that moves them outside `read_surface_vertex` gets a wrong velocity.
 - `make_goldens` hides its argv while importing `phanimlib`, which parses

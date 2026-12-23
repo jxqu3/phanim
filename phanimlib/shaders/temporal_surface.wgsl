@@ -24,6 +24,12 @@ const HISTORY_MOVED: u32 = 2u;
 // is not kept, so its motion is unknown while time runs.
 const STYLE_READS_TIME: bool = false;
 
+// The last channel of the velocity: not known, known, and known but of no use for
+// averaging colors, since what the surface shows moves otherwise.
+const VELOCITY_UNKNOWN: f32 = 0.0;
+const VELOCITY_KNOWN: f32 = 1.0;
+const VELOCITY_REFLECTS: f32 = 0.5;
+
 @group(3) @binding(0) var<uniform> previous_frame: FrameUniforms;
 // One of the values above, then the x, y and z of every record's previous point
 // if it is HISTORY_MOVED
@@ -41,8 +47,8 @@ struct VertexOutput {
 struct FragmentOutput {
     // World normal towards the viewer, and clip w, which grows with distance
     @location(0) normal_depth: vec4f,
-    // Screen uv now minus the uv a frame ago, the clip w it had then, and
-    // whether those are known
+    // Screen uv now minus the uv a frame ago, the clip w it had then, and one
+    // of the values below
     @location(1) velocity: vec4f,
 }
 
@@ -95,7 +101,8 @@ fn fs_main(
     // Behind the previous camera there is no place on its screen
     if (in.known != HISTORY_NONE && previous_w > 1e-4) {
         let moved = in.clip.xy / in.clip.w - in.previous_clip.xy / previous_w;
-        out.velocity = vec4f(moved * vec2f(0.5, -0.5), previous_w, 1.0);
+        let kind = select(VELOCITY_REFLECTS, VELOCITY_KNOWN, pbr_can_average_frames());
+        out.velocity = vec4f(moved * vec2f(0.5, -0.5), previous_w, kind);
     }
     return out;
 }

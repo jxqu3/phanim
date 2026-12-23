@@ -204,11 +204,28 @@ ignored by `"atrous"`. Use `set_method`, `set_levels`, `set_noise_sigma` and
 passes, or a wider radius or color sigma, smooth more noise at a higher cost
 and can soften texture detail; the defaults aim for sharp textures and clean
 rough reflections. `RTDenoise` always runs before other post-processing
-(including SSGI and bloom), is deterministic (no temporal history), and is
+(including SSGI and bloom), is deterministic (except in the live preview,
+see below), and is
 ignored on frames without ray tracing. Its settings serialize for timeline
 seeking. Very low sample counts can still look noisy; raise
 `rt_reflection_samples`, `rt_shadow_samples` or `rt_ao_samples` to trade speed
 for quality.
+
+### Averaging preview frames
+
+The live preview averages each ray-traced frame with the ones before it. It
+traces half the shadow and AO samples, so it runs faster, and a still view gets
+cleaner than without it. Moving objects and cameras are followed; a moving view is
+slightly noisier than with all samples. Mirrors, glossy metal and glass are drawn
+as before, because what they show moves differently from their surface.
+
+```python
+self.camera.temporal_history = False   # default True
+```
+
+turns this off. A preview that averages always uses the `"atrous"` filter, with the settings of your
+`RTDenoise` if you added one. `RTDenoise(enabled=False)` also turns the averaging
+off and shows the raw noise. Written frames and saved images never use it.
 
 `Light(radius=...)` sets the light radius in scene units for soft shadows; 0
 gives hard shadows. `phanimlib._engine.engine_info()` reports the capability as

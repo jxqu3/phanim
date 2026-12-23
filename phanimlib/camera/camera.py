@@ -169,10 +169,9 @@ class Camera(object):
         self.hdr_exposure = 1.0
         self._use_legacy_key_position = True
         self.animation_time = 0.0
-        # Whether ray-traced preview frames keep motion data and the last frame, and
-        # vary their noise so that frames can be averaged. Nothing averages them yet,
-        # so this only makes the noise flicker. Written frames never do this.
-        self.temporal_history = False
+        # Whether ray-traced preview frames vary their noise and are averaged with the
+        # ones before them, which lets them trace fewer samples. Written frames never do.
+        self.temporal_history = True
         self.history_epoch = 0
         self._sample_frame = 0
         self.samples = samples

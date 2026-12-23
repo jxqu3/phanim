@@ -225,7 +225,7 @@ with the Python-side bind groups.
 | `shaders/inserts/finalize_color.wgsl` | Shared final color/alpha calculation. |
 | `shaders/inserts/pbr.wgsl` | Shared physically based shading (GGX, Fresnel, tone mapping, shadow lookup). |
 | `shaders/shadow_surface.wgsl` | Depth-only key-light shadow pass for surface grids. |
-| `shaders/temporal_surface.wgsl` | Normal, depth and velocity pass for ray-traced previews with a frame history (`Camera.temporal_history`), run by `crates/phanim-render/src/temporal.rs`, which also keeps the previous frame. |
+| `shaders/temporal_surface.wgsl` | Normal, depth and velocity pass for ray-traced previews with a frame history (`Camera.temporal_history`), run by `crates/phanim-render/src/temporal.rs`, which also keeps the previous frame and the running average. |
 | `shaders/inserts/fill_color.wgsl` | Shared fill color calculation. |
 | `shaders/inserts/clip_test.wgsl` | Shared clipping checks. |
 | `shaders/inserts/frame_units.wgsl` | Coordinate conversion into camera-frame units. |
@@ -236,7 +236,7 @@ with the Python-side bind groups.
 | `shaders/inserts/quad_corners.wgsl` | Shared quad corner coordinates. |
 | `shaders/inserts/read_data.wgsl` | Helpers for reading packed object data. |
 | `shaders/inserts/surface_mesh.wgsl` | Shared surface mesh logic. |
-| `shaders/postprocess/*.wgsl` | Full-screen post-process shaders: bloom bright/blur/composite, custom shader template, SSGI/SSAO trace and bilateral blur with shared depth helpers (`gi_common.wgsl`), GI stencil composite, RT denoise (`rt_denoise.wgsl` bilateral, `rt_atrous.wgsl` variance-guided, run by `crates/phanim-render/src/rt_atrous.rs`), the HDR display pass (`display.wgsl`), copy and MSAA depth resolve. |
+| `shaders/postprocess/*.wgsl` | Full-screen post-process shaders: bloom bright/blur/composite, custom shader template, SSGI/SSAO trace and bilateral blur with shared depth helpers (`gi_common.wgsl`), GI stencil composite, RT denoise (`rt_denoise.wgsl` bilateral, `rt_atrous.wgsl` variance-guided, run by `crates/phanim-render/src/rt_atrous.rs`; `rt_accumulate.wgsl` averages preview frames before it), the HDR display pass (`display.wgsl`), copy and MSAA depth resolve. |
 
 #### `phanimlib/utils/`: reusable infrastructure
 
@@ -299,7 +299,7 @@ with the Python-side bind groups.
 | `tests/test_window_rust.py` | `Window` wrapper tests without a real window: position strings, zero-size guard, overlay state and events. The pure window math is covered by cargo tests. |
 | `tests/test_style_postprocess_animation.py` | Live style parameter updates, effect setters, and timeline restoration of style and effect parameters. |
 | `tests/test_ssgi.py` | SSGI/SSAO effect API, off-path bit identity, color bleed and contact darkening, stencil masking of vector/image overlays, MSAA/denoise modes, and timeline restore. |
-| `tests/test_temporal_history.py` | Velocity, normals and depth of ray-traced previews against a NumPy reference, frame history and its resets, varied samples, and written frames staying unchanged. |
+| `tests/test_temporal_history.py` | Velocity, normals and depth of ray-traced previews against a NumPy reference, frame history and its resets, varied samples, averaging (error, moving shadows, reflective surfaces), and written frames staying unchanged. |
 | `tests/test_public_api.py` | Compares the public API snapshot against `tests/fixtures/public_api.json`. Regenerate with `tests/tools/record_public_api.py` only for deliberate changes. |
 | `tests/test_engine_info.py` | Extension binding and `phanimlib._engine` backend selection checks. |
 | `tests/test_engine_expr.py` | Expression lowering, dynamic bindings, grid/vector parity, and fallback checks. |

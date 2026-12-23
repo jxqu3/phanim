@@ -2,7 +2,8 @@
 //!
 //! A frame that asks for history gets one more pass over its surfaces, after the
 //! scene pass, which writes normals, depth and velocity at one sample per pixel.
-//! These, and the scene color before post-processing, are kept for one frame.
+//! The denoiser then averages the frame's color with the one before (`accumulate`).
+//! The surfaces and the average are kept for one frame.
 //! Other frames skip all of this and forget what was kept.
 
 use std::path::Path;
@@ -11,13 +12,21 @@ use wgpu::{
     BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
     BindGroupLayoutEntry, BindingResource, BindingType, Buffer, BufferBinding, BufferBindingType,
     BufferDescriptor, BufferUsages, Color, CommandEncoder, Device, DynamicOffset, Extent3d, LoadOp,
-    Operations, Queue, RenderPassColorAttachment, RenderPassDepthStencilAttachment,
-    RenderPassDescriptor, RenderPipeline, ShaderStages, StoreOp, Texture, TextureDescriptor,
-    TextureDimension, TextureFormat, TextureUsages, TextureView,
+    Operations, PipelineLayoutDescriptor, Queue, RenderPassColorAttachment,
+    RenderPassDepthStencilAttachment, RenderPassDescriptor, RenderPipeline, ShaderModuleDescriptor,
+    ShaderSource, ShaderStages, StoreOp, Texture, TextureDescriptor, TextureDimension,
+    TextureFormat, TextureSampleType, TextureUsages, TextureView, TextureViewDimension,
 };
 
-use crate::pipeline::{FRAME_UNIFORM_SIZE, GI_DEPTH_FORMAT, TEMPORAL_FORMAT, buffer_size_nonzero};
+use crate::pipeline::{
+    COLOR_FORMAT, FRAME_UNIFORM_SIZE, GI_DEPTH_FORMAT, TEMPORAL_FORMAT, buffer_size_nonzero,
+    build_postprocess_pipeline_entry,
+};
 use crate::shader::{int_constant, read_shader_file};
+
+/// Half floats round every new frame the same way, and the average drifts with it
+/// by up to a display step.
+const AVERAGE_FORMAT: TextureFormat = TextureFormat::Rgba32Float;
 
 /// What is known of a drawing's previous frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,15 +54,16 @@ pub(crate) struct TemporalDraw<'a> {
 struct Targets {
     width: u32,
     height: u32,
-    color_format: TextureFormat,
+    scene_format: TextureFormat,
     normal_depth: [Texture; 2],
-    color: [Texture; 2],
+    /// Averaged color, with the number of frames in it.
+    average: [Texture; 2],
     velocity: Texture,
     depth: Texture,
 }
 
 impl Targets {
-    fn new(device: &Device, width: u32, height: u32, color_format: TextureFormat) -> Self {
+    fn new(device: &Device, width: u32, height: u32, scene_format: TextureFormat) -> Self {
         let texture = |label, format, usage| {
             device.create_texture(&TextureDescriptor {
                 label: Some(label),
@@ -75,19 +85,13 @@ impl Targets {
             | TextureUsages::TEXTURE_BINDING
             | TextureUsages::COPY_SRC;
         let normal_depth = || texture("phanim normal and depth", TEMPORAL_FORMAT, drawn);
-        let color = || {
-            texture(
-                "phanim color history",
-                color_format,
-                drawn | TextureUsages::COPY_DST,
-            )
-        };
+        let average = || texture("phanim color average", AVERAGE_FORMAT, drawn);
         Self {
             width,
             height,
-            color_format,
+            scene_format,
             normal_depth: [normal_depth(), normal_depth()],
-            color: [color(), color()],
+            average: [average(), average()],
             velocity: texture("phanim velocity", TEMPORAL_FORMAT, drawn),
             depth: texture(
                 "phanim temporal depth",
@@ -115,6 +119,12 @@ pub(crate) struct TemporalHistory {
     finished: bool,
     /// Whether the last frame had a frame before it to use.
     pub has_previous: bool,
+    /// Whether the last frame, and the one before it, averaged its color.
+    averaged: [bool; 2],
+    accumulate_layout: BindGroupLayout,
+    accumulate_pipeline: RenderPipeline,
+    /// The shader's values for having an average, and for display colors.
+    accumulate_flags: [u32; 2],
 }
 
 fn points_buffer(device: &Device, size: u64) -> Buffer {
@@ -132,7 +142,7 @@ impl TemporalHistory {
         shader_dir: &Path,
         width: u32,
         height: u32,
-        color_format: TextureFormat,
+        scene_format: TextureFormat,
     ) -> Result<Self, String> {
         let source = read_shader_file("temporal_surface.wgsl", shader_dir)?;
         let value = |name: &str| {
@@ -166,6 +176,42 @@ impl TemporalHistory {
                 ),
             ],
         });
+        let texture_entry = |binding| BindGroupLayoutEntry {
+            binding,
+            visibility: ShaderStages::FRAGMENT,
+            ty: BindingType::Texture {
+                sample_type: TextureSampleType::Float { filterable: false },
+                view_dimension: TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let accumulate_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("phanim rt accumulate layout"),
+            entries: &[0, 1, 2, 3, 4, 5].map(texture_entry),
+        });
+        let accumulate_source = read_shader_file("postprocess/rt_accumulate.wgsl", shader_dir)?;
+        let flag = |name: &str| {
+            int_constant(&accumulate_source, name)
+                .ok_or_else(|| format!("rt_accumulate.wgsl no longer declares {name}"))
+        };
+        let accumulate_flags = [flag("HAS_AVERAGE")?, flag("DISPLAY_COLORS")?];
+        let accumulate_pipeline = build_postprocess_pipeline_entry(
+            device,
+            &device.create_pipeline_layout(&PipelineLayoutDescriptor {
+                label: Some("phanim rt accumulate pipeline layout"),
+                bind_group_layouts: &[Some(&accumulate_layout)],
+                immediate_size: 0,
+            }),
+            &device.create_shader_module(ShaderModuleDescriptor {
+                label: Some("phanim rt accumulate shader"),
+                source: ShaderSource::Wgsl(accumulate_source.into()),
+            }),
+            "fs_accumulate",
+            AVERAGE_FORMAT,
+            1,
+            None,
+        );
         Ok(Self {
             layout,
             frame_buffer: device.create_buffer(&BufferDescriptor {
@@ -178,11 +224,15 @@ impl TemporalHistory {
             points: Vec::new(),
             points_buffer: points_buffer(device, 4096),
             history_values,
-            targets: Targets::new(device, width, height, color_format),
+            targets: Targets::new(device, width, height, scene_format),
             current: 0,
             epoch: 0,
             finished: false,
             has_previous: false,
+            averaged: [false; 2],
+            accumulate_layout,
+            accumulate_pipeline,
+            accumulate_flags,
         })
     }
 
@@ -193,23 +243,23 @@ impl TemporalHistory {
         device: &Device,
         width: u32,
         height: u32,
-        color_format: TextureFormat,
+        scene_format: TextureFormat,
         epoch: u64,
     ) {
         let targets = &self.targets;
         let fits =
-            (targets.width, targets.height, targets.color_format) == (width, height, color_format);
+            (targets.width, targets.height, targets.scene_format) == (width, height, scene_format);
         if !fits {
-            self.targets = Targets::new(device, width, height, color_format);
+            self.targets = Targets::new(device, width, height, scene_format);
         }
         self.has_previous = self.finished && fits && self.epoch == epoch;
         self.epoch = epoch;
         self.finished = false;
+        self.averaged = [false, self.averaged[0]];
         self.current ^= 1;
     }
 
-    /// Draw the surfaces' motion data, and keep the scene's color.
-    #[allow(clippy::too_many_arguments)]
+    /// Draw the surfaces' motion data.
     pub fn encode(
         &mut self,
         device: &Device,
@@ -217,7 +267,6 @@ impl TemporalHistory {
         encoder: &mut CommandEncoder,
         frame_bind_group: &BindGroup,
         frame_uniforms: &[u8],
-        scene_color: &Texture,
         draws: &[TemporalDraw],
     ) {
         let previous_frame = if self.has_previous {
@@ -267,11 +316,77 @@ impl TemporalHistory {
                 pass.draw(0..draw.vertices, 0..1);
             }
         }
-        encoder.copy_texture_to_texture(
-            scene_color.as_image_copy(),
-            self.targets.color[self.current].as_image_copy(),
-            scene_color.size(),
-        );
+    }
+
+    /// Blend a frame's color into the average of the ones before it, and return
+    /// the new average. `guide` holds the PBR coverage in its last channel.
+    pub fn accumulate(
+        &mut self,
+        device: &Device,
+        encoder: &mut CommandEncoder,
+        color: &TextureView,
+        guide: &TextureView,
+    ) -> TextureView {
+        let view = |texture: &Texture| -> TextureView { texture.create_view(&Default::default()) };
+        let previous = self.current ^ 1;
+        let targets = &self.targets;
+        let velocity = view(&targets.velocity);
+        let surface = view(&targets.normal_depth[self.current]);
+        let previous_surface = view(&targets.normal_depth[previous]);
+        let previous_average = view(&targets.average[previous]);
+        let output = view(&targets.average[self.current]);
+        let inputs = [
+            color,
+            guide,
+            &velocity,
+            &surface,
+            &previous_surface,
+            &previous_average,
+        ];
+        let entries: Vec<BindGroupEntry> = (0..)
+            .zip(inputs)
+            .map(|(binding, input)| BindGroupEntry {
+                binding,
+                resource: BindingResource::TextureView(input),
+            })
+            .collect();
+        let bind_group = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("phanim rt accumulate bind group"),
+            layout: &self.accumulate_layout,
+            entries: &entries,
+        });
+        {
+            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                label: Some("phanim rt accumulate"),
+                color_attachments: &[Some(RenderPassColorAttachment {
+                    view: &output,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: Operations {
+                        load: LoadOp::Clear(Color::TRANSPARENT),
+                        store: StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.accumulate_pipeline);
+            pass.set_bind_group(0, &bind_group, &[]);
+            // The shader takes its flags from the instance index.
+            let [has_average, display_colors] = self.accumulate_flags;
+            let mut flags = 0;
+            if self.has_previous && self.averaged[1] {
+                flags |= has_average;
+            }
+            if targets.scene_format == COLOR_FORMAT {
+                flags |= display_colors;
+            }
+            pass.draw(0..3, flags..flags + 1);
+        }
+        self.averaged[0] = true;
+        output
     }
 
     /// Upload every drawing's history and bind each to its own stretch of it.
@@ -348,13 +463,17 @@ impl TemporalHistory {
     /// history to fill.
     pub fn texture(&self, name: &str) -> Result<Option<&Texture>, String> {
         let previous = self.current ^ 1;
-        let kept = |texture| self.has_previous.then_some(texture);
+        let [averaged, previous_averaged] = self.averaged;
         Ok(match name {
             "normal_depth" => Some(&self.targets.normal_depth[self.current]),
             "velocity" => Some(&self.targets.velocity),
-            "color" => Some(&self.targets.color[self.current]),
-            "previous_normal_depth" => kept(&self.targets.normal_depth[previous]),
-            "previous_color" => kept(&self.targets.color[previous]),
+            "average" => averaged.then_some(&self.targets.average[self.current]),
+            "previous_normal_depth" => self
+                .has_previous
+                .then_some(&self.targets.normal_depth[previous]),
+            "previous_average" => {
+                (self.has_previous && previous_averaged).then_some(&self.targets.average[previous])
+            }
             other => return Err(format!("unknown temporal buffer '{other}'")),
         })
     }

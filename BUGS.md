@@ -146,7 +146,7 @@ the far side; AGENTS.md documents it.)
   and depth sorting with its undisplaced shape.
 - RT denoise is spatial only: a deterministic multi-pass edge-aware bilateral
   filter over PBR pixels (default one pass, radius 2, color-sigma 0.15),
-  with no temporal history. Very low RT sample counts can still look noisy,
+  with no temporal history except in live previews (`Camera.temporal_history`). Very low RT sample counts can still look noisy,
   and increasing denoise passes/radius/color sigma can soften texture detail;
   raise `rt_shadow_samples`, `rt_ao_samples` or `rt_reflection_samples`, or
   tune `RTDenoise` in Python. In a frame mixing RT and raster PBR groups the

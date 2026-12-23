@@ -647,6 +647,10 @@ mod tests {
             assert!(int_constant(&temporal, name).is_some());
         }
         assert!(temporal.contains("const STYLE_READS_TIME: bool = false;"));
+        let accumulate = read_shader_file("postprocess/rt_accumulate.wgsl", &dir).unwrap();
+        for name in ["HAS_AVERAGE", "DISPLAY_COLORS"] {
+            assert!(int_constant(&accumulate, name).is_some());
+        }
         // Python reads COLORMAP_STOPS from this insert at import.
         let finalize = read_shader_file("inserts/finalize_color.wgsl", &dir).unwrap();
         assert!(int_constant(&finalize, "COLORMAP_STOPS").is_some());

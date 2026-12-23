@@ -30,6 +30,17 @@ const PBR_SHADOW_NORMAL_OFFSET: f32 = 0.02;
 
 ///// INSERT PBR RAY TRACING /////
 
+/* Whether what this surface shows stays in place on it, so that ray-traced
+previews can average it over frames. What is seen in a mirror or through glass
+moves otherwise. Only the uniforms count: the pass that draws motion data, see
+temporal_surface.wgsl, must come to the same answer without reading textures. */
+fn pbr_can_average_frames() -> bool {
+    let metallic = mob.pbr_params.x;
+    let roughness = mob.pbr_params.y;
+    let reflects = mob.pbr_options.z > 0.5 && (metallic > 0.01 || roughness < 0.4);
+    return !reflects && mob.pbr_transmission.x <= 0.001;
+}
+
 fn pbr_safe_normal(direction: vec3f, fallback: vec3f) -> vec3f {
     let length2 = dot(direction, direction);
     if (length2 < 1e-12) {

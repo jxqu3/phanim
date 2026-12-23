@@ -24,6 +24,7 @@ use crate::renderer::{DrawBatch, record_batches};
 use crate::rt_atrous::{AtrousDenoiser, AtrousSettings};
 use crate::shader::{read_shader_file, validate_wgsl};
 use crate::targets::RenderTargets;
+use crate::temporal::TemporalHistory;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GiKind {
@@ -1115,6 +1116,7 @@ impl PostProcessCache {
         frame_uniforms: &[u8],
         overlay_batches: &[DrawBatch],
         frame_bind_group: &BindGroup,
+        mut temporal: Option<&mut TemporalHistory>,
     ) -> Result<(), String> {
         if effects.is_empty() {
             return Ok(());
@@ -1457,6 +1459,7 @@ impl PostProcessCache {
                         &self.gi_frame_buffer,
                         &source_view,
                         &output_view,
+                        temporal.as_deref_mut(),
                     )?;
                 }
                 EffectDesc::Shader {
@@ -2161,6 +2164,7 @@ mod tests {
             "postprocess/ssgi_composite.wgsl",
             "postprocess/rt_denoise.wgsl",
             "postprocess/rt_atrous.wgsl",
+            "postprocess/rt_accumulate.wgsl",
             "postprocess/display.wgsl",
             "postprocess/copy.wgsl",
             "postprocess/depth_resolve.wgsl",

@@ -142,19 +142,18 @@ class RustEngineRenderer:
     def temporal_buffer(self, name: str) -> np.ndarray | None:
         """The last frame's motion data or history, for tests.
 
-        ``name`` is ``"normal_depth"``, ``"velocity"`` or ``"color"``, or
-        ``"previous_normal_depth"`` or ``"previous_color"`` for the frame before
-        it. None if the frame kept no such buffer. See ``Camera.temporal_history``
-        and ``temporal_surface.wgsl`` for the channels.
+        ``name`` is ``"normal_depth"``, ``"velocity"`` or ``"average"``, or
+        ``"previous_normal_depth"`` or ``"previous_average"`` for the frame before
+        it. None if the frame kept no such buffer. See ``Camera.temporal_history``,
+        and ``temporal_surface.wgsl`` and ``rt_accumulate.wgsl`` for the channels.
         """
         buffer = self.native.temporal_buffer(name)
         if buffer is None:
             return None
         width, height, data = buffer
-        half_float = len(data) == 8 * width * height
-        pixels = np.frombuffer(data, dtype=np.float16 if half_float else np.uint8)
-        pixels = pixels.reshape(height, width, 4).astype(np.float32)
-        return pixels if half_float else pixels / 255
+        wide = len(data) == 16 * width * height
+        pixels = np.frombuffer(data, dtype=np.float32 if wide else np.float16)
+        return pixels.reshape(height, width, 4).astype(np.float32)
 
     @property
     def acceleration_info(self) -> dict | None:
@@ -426,7 +425,9 @@ class RustEngineRenderer:
 
     # -- effects and frames ---------------------------------------------
 
-    def _effects(self, denoise_only: bool = False) -> list[tuple]:
+    def _effects(
+        self, denoise_only: bool = False, average_frames: bool = False
+    ) -> list[tuple]:
         from phanimlib.renderer.postprocess import (
             Bloom,
             RTDenoise,
@@ -439,6 +440,9 @@ class RustEngineRenderer:
         if denoise_only:
             # The denoiser is part of ray tracing, which has its own toggle.
             ordered = [effect for effect in ordered if isinstance(effect, RTDenoise)]
+        # Only the à-trous filter averages frames, so it stands in for the other one.
+        if average_frames and not any(isinstance(e, RTDenoise) for e in ordered):
+            ordered.append(RTDenoise())
         # Screen-space GI always composites before bloom so bounced light can bloom.
         for effect in [e for e in ordered if isinstance(e, (SSGI, SSAO))]:
             index = ordered.index(effect)
@@ -451,7 +455,9 @@ class RustEngineRenderer:
                 ordered.insert(first_bloom, effect)
         effects: list[tuple] = []
         for effect in ordered:
-            if isinstance(effect, RTDenoise) and effect.method == "atrous":
+            if isinstance(effect, RTDenoise) and (
+                effect.method == "atrous" or average_frames
+            ):
                 effects.append((
                     "rt_atrous",
                     float(effect.strength) if effect.enabled else 0.0,
@@ -649,7 +655,10 @@ class RustEngineRenderer:
             int(camera.gpu.samples),
             tuple(float(value) for value in camera.background_rgba),
             frame_uniforms,
-            self._effects(denoise_only=not camera._preview_allows("effects_enabled")),
+            self._effects(
+                denoise_only=not camera._preview_allows("effects_enabled"),
+                average_frames=camera._temporal_active(),
+            ),
             draws,
             bool(camera.bundle_draws),
             bool(camera.draw_together),

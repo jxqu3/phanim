@@ -18,6 +18,7 @@ use crate::pipeline::{
     depth_stencil_state,
 };
 use crate::targets::RenderTargets;
+use crate::temporal::TemporalHistory;
 
 pub const MAX_ATROUS_LEVELS: u32 = 5;
 
@@ -67,7 +68,8 @@ impl AtrousDenoiser {
             view_dimension: TextureViewDimension::D2,
             multisampled: false,
         };
-        let color = texture(TextureSampleType::Float { filterable: true });
+        // The average of a temporal history is 32-bit, which cannot be filtered.
+        let color = texture(TextureSampleType::Float { filterable: false });
         let uniform = BindingType::Buffer {
             ty: wgpu::BufferBindingType::Uniform,
             has_dynamic_offset: false,
@@ -128,6 +130,39 @@ impl AtrousDenoiser {
             .clone()
     }
 
+    fn bind_group(
+        &self,
+        device: &Device,
+        input: &TextureView,
+        source: &TextureView,
+        guide: &TextureView,
+        depth: &TextureView,
+        frame_uniforms: &Buffer,
+    ) -> BindGroup {
+        let view = |binding, view| BindGroupEntry {
+            binding,
+            resource: BindingResource::TextureView(view),
+        };
+        device.create_bind_group(&BindGroupDescriptor {
+            label: Some("phanim rt atrous bg"),
+            layout: &self.layout,
+            entries: &[
+                view(0, input),
+                view(1, source),
+                view(2, guide),
+                view(3, depth),
+                BindGroupEntry {
+                    binding: 4,
+                    resource: self.params.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 5,
+                    resource: frame_uniforms.as_entire_binding(),
+                },
+            ],
+        })
+    }
+
     fn ensure_targets(
         &mut self,
         device: &Device,
@@ -170,28 +205,7 @@ impl AtrousDenoiser {
             make("phanim rt atrous pong", GI_TARGET_FORMAT),
         ];
         let group = |input: &TextureView, guide: &TextureView| {
-            let view = |binding, view| BindGroupEntry {
-                binding,
-                resource: BindingResource::TextureView(view),
-            };
-            device.create_bind_group(&BindGroupDescriptor {
-                label: Some("phanim rt atrous bg"),
-                layout: &self.layout,
-                entries: &[
-                    view(0, input),
-                    view(1, source),
-                    view(2, guide),
-                    view(3, depth),
-                    BindGroupEntry {
-                        binding: 4,
-                        resource: self.params.as_entire_binding(),
-                    },
-                    BindGroupEntry {
-                        binding: 5,
-                        resource: frame_uniforms.as_entire_binding(),
-                    },
-                ],
-            })
+            self.bind_group(device, input, source, guide, depth, frame_uniforms)
         };
         self.targets = Some(AtrousTargets {
             targets_generation: targets.generation,
@@ -207,8 +221,9 @@ impl AtrousDenoiser {
         });
     }
 
-    /// Denoise `source` into `output`. Overwrites the multisampled scene
-    /// color, whose resolved content the caller has as `source`.
+    /// Denoise `source` into `output`, averaging it with earlier frames first if
+    /// there is a history. Overwrites the multisampled scene color, whose resolved
+    /// content the caller has as `source`.
     #[allow(clippy::too_many_arguments)]
     pub fn record(
         &mut self,
@@ -221,6 +236,7 @@ impl AtrousDenoiser {
         frame_uniforms: &Buffer,
         source: &TextureView,
         output: &TextureView,
+        temporal: Option<&mut TemporalHistory>,
     ) -> Result<(), String> {
         let params = [
             settings.strength.clamp(0.0, 1.0),
@@ -283,36 +299,47 @@ impl AtrousDenoiser {
             pass.draw(0..3, 0..1);
         }
 
-        let mut step =
-            |pipeline: &RenderPipeline, group: &BindGroup, view: &TextureView, level: u32| {
-                let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-                    label: Some("phanim rt atrous step"),
-                    color_attachments: &[Some(RenderPassColorAttachment {
-                        view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: Operations {
-                            load: LoadOp::Clear(Color::TRANSPARENT),
-                            store: StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                pass.set_pipeline(pipeline);
-                pass.set_bind_group(0, group, &[]);
-                // The instance index is the level.
-                pass.draw(0..3, level..level + 1);
-            };
-        step(&guide, &own.guide_group, &own.guide, 0);
-        step(&firefly, &own.source_group, &own.ping[0], 0);
-        step(&detail, &own.ping_groups[0], &own.ping[1], 0);
-        step(&variance, &own.ping_groups[1], &own.ping[0], 0);
+        let step = |encoder: &mut CommandEncoder,
+                    pipeline: &RenderPipeline,
+                    group: &BindGroup,
+                    view: &TextureView,
+                    level: u32| {
+            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                label: Some("phanim rt atrous step"),
+                color_attachments: &[Some(RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: Operations {
+                        load: LoadOp::Clear(Color::TRANSPARENT),
+                        store: StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, group, &[]);
+            // The instance index is the level.
+            pass.draw(0..3, level..level + 1);
+        };
+        step(encoder, &guide, &own.guide_group, &own.guide, 0);
+        step(encoder, &firefly, &own.source_group, &own.ping[0], 0);
+        // The noise is then measured on the average, so the longer a pixel has been
+        // averaged, the less the levels blur it.
+        let averaged = temporal.map(|temporal| {
+            let average = temporal.accumulate(device, encoder, &own.ping[0], &own.guide);
+            self.bind_group(device, &average, source, &own.guide, depth, frame_uniforms)
+        });
+        let detail_group = averaged.as_ref().unwrap_or(&own.ping_groups[0]);
+        step(encoder, &detail, detail_group, &own.ping[1], 0);
+        step(encoder, &variance, &own.ping_groups[1], &own.ping[0], 0);
         let mut current = 0;
         for level in 0..settings.levels.clamp(1, MAX_ATROUS_LEVELS) {
             step(
+                encoder,
                 &atrous,
                 &own.ping_groups[current],
                 &own.ping[1 - current],
@@ -320,7 +347,7 @@ impl AtrousDenoiser {
             );
             current = 1 - current;
         }
-        step(&composite, &own.ping_groups[current], output, 0);
+        step(encoder, &composite, &own.ping_groups[current], output, 0);
         Ok(())
     }
 }

@@ -144,6 +144,15 @@ class ScreenSpaceGIStateTests(unittest.TestCase):
             method="atrous", levels=9, noise_sigma=1.5, firefly_clamp=False
         )
         self.assertIn(("rt_atrous", 0.8, 5, 1.5, False), renderer._effects())
+        # Only that filter averages frames, so a preview that does always uses it
+        averaging = renderer._effects(average_frames=True)
+        self.assertIn(("rt_atrous", 0.8, 5, 1.5, False), averaging)
+        tuned.set_method("bilateral")
+        self.assertEqual(renderer._effects(average_frames=True), averaging)
+        renderer.camera.post_processing_effects = []
+        self.assertEqual(
+            [effect[0] for effect in renderer._effects(average_frames=True)], ["rt_atrous"],
+        )
         with self.assertRaises(ValueError):
             tuned.set_method("median")
         state = tuned._timeline_state()

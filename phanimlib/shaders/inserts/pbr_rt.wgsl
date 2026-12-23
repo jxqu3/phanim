@@ -98,6 +98,9 @@ const PBR_RT_MAX_MEDIUM_STACK: u32 = 8u;
 const PBR_RT_PREVIEW_MAX_SHADOW_SAMPLES: i32 = 4;
 const PBR_RT_PREVIEW_MAX_AO_SAMPLES: i32 = 8;
 const PBR_RT_PREVIEW_MAX_REFLECTION_SAMPLES: i32 = 8;
+// The caps where a preview averages frames.
+const PBR_RT_AVERAGED_MAX_SHADOW_SAMPLES: i32 = 2;
+const PBR_RT_AVERAGED_MAX_AO_SAMPLES: i32 = 4;
 // Rec. 709 luminance weights, used to read a band's scalar spectral power
 // from its RGB radiance.
 const PBR_RT_LUMINANCE: vec3f = vec3f(0.2126, 0.7152, 0.0722);
@@ -124,6 +127,18 @@ struct PbrRtTraceResult {
     transmittance: vec3f,
 }
 
+/* Which of the varying sample patterns to use, 0 for the fixed one. Pixels that
+are not averaged keep the fixed one, since their noise would only flicker. */
+fn pbr_rt_sample_frame() -> f32 {
+    return select(0.0, frame.sample_frame, pbr_can_average_frames());
+}
+
+/* A sample cap of the live preview. The first frame after a reset has no average
+to join, so it gets as many samples as other previews. */
+fn pbr_rt_preview_cap(cap: i32, averaged_cap: i32) -> i32 {
+    return select(cap, averaged_cap, pbr_rt_sample_frame() > 1.5);
+}
+
 fn pbr_rt_gradient_noise(pixel: vec2f) -> f32 {
     return fract(52.9829189 * fract(dot(pixel, vec2f(0.06711056, 0.00583715))));
 }
@@ -143,7 +158,7 @@ fn pbr_rt_jitter(point: vec3f, stream: f32) -> vec2f {
             / (frame.pixel_size * frame.frame_rescale_factors.xy),
     );
     let pixel = floor((ndc * 0.5 + 0.5) * size) + 5.588238 * stream;
-    let seed = (mob.pbr_options.w + frame.sample_frame) * vec2f(0.75487767, 0.56984029);
+    let seed = (mob.pbr_options.w + pbr_rt_sample_frame()) * vec2f(0.75487767, 0.56984029);
     return fract(seed + vec2f(
         pbr_rt_gradient_noise(pixel), pbr_rt_gradient_noise(pixel.yx),
     ));
@@ -1143,7 +1158,9 @@ fn pbr_rt_shadow_visibility(
         mob.pbr_rt_samples.x, 1.0, f32(PBR_RT_MAX_SAMPLES),
     ));
     if (frame.light_radii.w > 0.5) {
-        sample_count = min(sample_count, PBR_RT_PREVIEW_MAX_SHADOW_SAMPLES);
+        sample_count = min(sample_count, pbr_rt_preview_cap(
+            PBR_RT_PREVIEW_MAX_SHADOW_SAMPLES, PBR_RT_AVERAGED_MAX_SHADOW_SAMPLES,
+        ));
     }
     var visible = vec3f(0.0);
     var lowest = vec3f(1.0);
@@ -1194,7 +1211,9 @@ fn pbr_rt_ambient_visibility(point: vec3f, normal: vec3f) -> vec3f {
         mob.pbr_rt_samples.y, 1.0, f32(PBR_RT_MAX_SAMPLES),
     ));
     if (frame.light_radii.w > 0.5) {
-        sample_count = min(sample_count, PBR_RT_PREVIEW_MAX_AO_SAMPLES);
+        sample_count = min(sample_count, pbr_rt_preview_cap(
+            PBR_RT_PREVIEW_MAX_AO_SAMPLES, PBR_RT_AVERAGED_MAX_AO_SAMPLES,
+        ));
     }
     var visible = vec3f(0.0);
     for (var i: i32 = 0; i < sample_count; i = i + 1) {

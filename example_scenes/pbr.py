@@ -352,7 +352,7 @@ class RayTracingShowcase(ThreeDScene):
             depth=1.5,
             color="#e8f4ff",
         )
-        prism.move_to([1.4, -2.4, -0.9])
+        prism.move_to([1.4, -2.4, 0])
         prism.set_pbr_material(
             PBRMaterial(
                 metallic=0.0,

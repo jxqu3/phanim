@@ -1,6 +1,6 @@
 # Plan: RT performance — upscaling and denoising
 
-Status: **P0 to P5 done (2026-12-23); P6–P9 not started or approved.** This
+Status: **P0 to P6 done (2026-12-24); P7–P9 not started or approved.** This
 document expands the analysis of the RT upscaling/denoising question into a
 working plan.
 Per `AGENTS.md`, each further phase waits for the user's confirmation. The P0
@@ -827,8 +827,8 @@ scene. "Half" is a recorded frame with 8 samples instead of 16:
 #### P5 result
 
 `camera.temporal_history = True` turns it on, for ray-traced live preview frames
-only. It is **off by default**: until P6 averages frames, varying the samples
-only makes the preview's noise flicker. The buffers are filled by
+only. It was off by default until P6: before frames are averaged, varying the
+samples only makes the preview's noise flicker. The buffers are filled by
 `temporal_surface.wgsl`, run by `crates/phanim-render/src/temporal.rs`.
 `renderer.temporal_buffer(name)` reads them back for tests.
 
@@ -868,6 +868,50 @@ only makes the preview's noise flicker. The buffers are filled by
   rejected on reflective and transmissive pixels at first.
 - **Gate**: cleaner than P4 at half the samples, no visible ghosting on an
   animated test scene, and a measured frame-time win.
+
+#### P6 result
+
+`camera.temporal_history` now averages ray-traced preview frames. The
+step is `postprocess/rt_accumulate.wgsl`, run inside the à-trous denoiser after
+its firefly clamp, so P4's filter then works on the average. Averaged pixels
+trace 2 shadow and 4 AO samples instead of 4 and 8. It is **on by default**, as
+decided after the gate, and such a preview always uses the à-trous filter.
+
+RMS error out of 255 at 1280x720, 4x MSAA, after 30 preview frames, against
+48-seed references of 32 samples. Only the averaged pixels count (88% of the
+frame); all three columns use the à-trous filter:
+
+| Heavy benchmark | P4, full samples | P4, half | P6, half |
+| --- | --- | --- | --- |
+| Still | 0.63 | 0.91 | 0.60 |
+| Still, textured floor | 0.94 | 1.28 | 0.70 |
+| Still, HDR | 0.59 | 0.78 | 0.50 |
+| Orbiting camera | 0.64 | 0.91 | 0.81 |
+| Panning camera, textured floor | 0.93 | 1.27 | 1.01 |
+| Moving ball | 0.73 | 1.04 | 0.93 |
+| Moving key light | 0.64 | 0.90 | 0.88 |
+| 3 frames after the key light dims | 0.60 | 0.89 | 0.60 |
+
+- **Gate, quality**: better than P4 at the same halved samples in every case. A
+  still view also beats P4 at full samples; a moving one does not quite.
+- **Gate, ghosting**: none visible behind a fast ball, its shadow or text moving
+  over the floor. The largest remains are a few display steps.
+- **Gate, time**: GPU time at 1080p fell from 18.8 to 15.8 ms in the heavy
+  benchmark, and from 31.8 to 29.4 ms in `RayTracingShowcase`. The scene pass
+  saves 4.0 ms in the benchmark; averaging costs 0.9 ms and motion data 0.14 ms.
+- **Reflective and transmissive surfaces** are not averaged. They keep their full
+  samples and the fixed pattern, so they look exactly as without a history.
+  `pbr_can_average_frames` decides, from the uniforms alone.
+- **Lag**: clipping to the neighborhood's variance was not enough, since a soft
+  shadow is as noisy as it is wide. The shader also compares the old and new mean
+  of a 5x5 area, moves the average by what noise cannot explain, and shortens it.
+- **Averaging needs linear light and 32-bit floats.** Averaging tone-mapped colors
+  darkened soft shadows, and half floats drifted by up to a display step. The two
+  averages take 66 MB at 1080p.
+- P5's scene color history is gone; the average takes its place.
+- **Limits**: a see-through surface moves what is behind it with itself, which only
+  the clipping holds back. A new surface starts at half samples, so it is noisier
+  for a few frames. Only the first frame after a reset gets full samples.
 
 ### P7 — Temporal upscale, preview only (L)
 

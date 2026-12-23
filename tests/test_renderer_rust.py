@@ -957,6 +957,8 @@ class RayTracingShadingTests(unittest.TestCase):
         camera = Camera(resolution=(96, 96))
         if preview:
             camera._is_interactive_preview = lambda: True
+            # These compare the caps of a frame that is not averaged
+            camera.temporal_history = False
         if lights:
             camera.set_lighting(
                 ambient_intensity=0.1,
@@ -1353,6 +1355,8 @@ class RayTracingShadingTests(unittest.TestCase):
         camera = Camera(resolution=(64, 64))
         if preview:
             camera._is_interactive_preview = lambda: True
+            # These compare the caps of a frame that is not averaged
+            camera.temporal_history = False
         camera.set_lighting(
             ambient_intensity=0.05,
             key=Light([0, 0, 20], color=WHITE, intensity=1.5, radius=0.0),
@@ -1404,6 +1408,8 @@ class RayTracingShadingTests(unittest.TestCase):
         camera = Camera(resolution=resolution)
         if preview:
             camera._is_interactive_preview = lambda: True
+            # These compare the caps of a frame that is not averaged
+            camera.temporal_history = False
         camera.set_lighting(
             ambient_intensity=0.18,
             key=Light([-4, -3, 8], color=WHITE, intensity=1.4, radius=0.3),
