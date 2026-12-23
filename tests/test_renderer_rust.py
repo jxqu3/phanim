@@ -1006,6 +1006,32 @@ class RayTracingShadingTests(unittest.TestCase):
         again = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
         np.testing.assert_array_equal(occluded, again)
 
+    def test_rough_reflections_keep_the_raster_brightness(self):
+        # A lone convex metal only reflects the studio environment, which the
+        # raster path looks up once. Averaging it over the GGX lobe may blur
+        # it, but must not darken it.
+        means = []
+        for mode in ("off", "on"):
+            camera = Camera(resolution=(128, 128), samples=1)
+            camera.set_lighting(
+                ambient_intensity=0.5,
+                key=Light([0, 0, 5], intensity=0.0),
+                fill=Light([0, 0, 5], intensity=0.0),
+                rim=Light([0, 0, 5], intensity=0.0),
+            )
+            sphere = Sphere(radius=3.0, resolution=(32, 20), color=WHITE)
+            group = PBRGroup(
+                sphere,
+                default_material=PBRMaterial(metallic=1.0, roughness=0.5),
+                ray_tracing=mode,
+            )
+            group.set_pbr(rt_shadows=False, rt_reflections=True)
+            camera.capture(group)
+            image = np.asarray(camera.get_image().convert("RGB"), dtype=np.float64)
+            means.append(image[34:94, 34:94].mean())
+        self.assertGreater(means[0], 20.0)
+        self.assertAlmostEqual(means[0], means[1], delta=3.0)
+
     def test_preview_caps_shadow_and_ao_ray_samples(self):
         recorded_shadow, _, _ = self._render(rt_shadows=True)
         preview_shadow, camera, group = self._render(rt_shadows=True, preview=True)

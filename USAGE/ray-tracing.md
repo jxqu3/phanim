@@ -14,15 +14,16 @@ lights, replacing the raster shadow map for those surfaces, and can optionally
 trace ambient occlusion with `set_pbr(rt_ao=True)` (or
 `group.set_pbr(rt_ao=True)` for every eligible member). AO uses `rt_ao_samples`
 cosine-weighted hemisphere rays (clamped to 1..32, default 16) and scales only
-the ambient term; its fixed per-fragment hash is seeded by `sample_seed`
+the ambient term; its fixed per-pixel pattern is seeded by `sample_seed`
 (`pbr_options.w`), so renders are reproducible. Ray-traced shadows use
-`rt_shadow_samples` fixed disk samples over the light's radius (clamped to
-1..32, default 16) and are on by default for RT materials;
+up to `rt_shadow_samples` samples over the light's radius (clamped to 1..32,
+default 16), and stop after 8 where those agree, so raising the count costs
+little outside soft shadow edges. They are on by default for RT materials;
 `set_pbr(rt_shadows=False)` keeps the RT material but falls back to the raster
 key-light shadow. `set_pbr(rt_reflections=True)` enables traced reflections for
 metallic and low-roughness surfaces. Rough surfaces average
-`rt_reflection_samples` rays (clamped to 1..32, default 16) over a cone sized
-by roughness; smooth surfaces use one ray. Each ray returns the hit color or
+`rt_reflection_samples` rays (clamped to 1..32, default 16) over the GGX lobe
+for their roughness, the same one the light highlights use; smooth surfaces use one ray. Each ray returns the hit color or
 the studio environment on a miss. Higher sample counts give smoother rough
 reflections, shadows and AO at a higher render cost;
 `set_pbr(rt_shadow_samples=16, rt_ao_samples=16, rt_reflection_samples=24)`

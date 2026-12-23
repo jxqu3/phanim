@@ -1,6 +1,6 @@
 # Plan: RT performance — upscaling and denoising
 
-Status: **P0, P1 and P2 done (2026-12-23); P3–P9 not started or approved.** This
+Status: **P0 to P3 done (2026-12-23); P4–P9 not started or approved.** This
 document expands the analysis of the RT upscaling/denoising question into a
 working plan.
 Per `AGENTS.md`, each further phase waits for the user's confirmation. The P0
@@ -68,11 +68,11 @@ is where better ones plug in.
   `pbr_rt.wgsl`.
 - `frame.light_radii.w` marks a live preview frame (`1`) vs a recorded frame
   (`0`); it already gates the preview path caps.
-- Sampling is a golden-angle spiral rotated by a hash of the **world position**
+- (Before P3) Sampling is a golden-angle spiral rotated by a hash of the **world position**
   and `sample_seed`. Nothing depends on the frame, so renders are reproducible,
   a still shot repeats the same noise pattern, and noise on a moving surface
   changes as it moves.
-- Every requested sample is always traced; there is no early out for fully lit
+- (Before P3) Every requested sample is always traced; there is no early out for fully lit
   or fully shadowed pixels.
 - GPU ray cost scales with pixels × samples × path length. The RT benchmark
   (`benchmarks/bench_ray_tracing.py`, 640×360) measured about **1.40 ms recorded
@@ -745,6 +745,32 @@ full size (RMS out of 255):
   VNDF. Comes before the denoiser so the denoiser is tuned against final noise.
 - **Gate**: less noise against the reference at equal GPU time, or equal noise
   in less time. Changed RT goldens are inspected and re-recorded on purpose.
+
+#### P3 result
+
+All in `pbr_rt.wgsl`. Heavy benchmark scene; error is RMS out of 255 against a
+64-seed, 32-sample reference (GGX reflections, no early out), at 1280x720 with
+the default denoiser on. GPU time is the scene pass at 1080p:
+
+| Frame | Error before | after | GPU before | after |
+| --- | --- | --- | --- | --- |
+| Recorded | 1.08 | 0.75 | 43.2 ms | 30.3 ms |
+| Preview | 1.79 | 1.51 | 15.3 ms | 15.8 ms |
+
+- **Early out**: a shadow pixel stops after 8 agreeing samples, traced from the
+  light's rim inward. Shadows alone went from 15.7 to 8.5 ms at 720p with the
+  same noise. Preview traces 4 samples, so it never stops early. Under thin rods
+  and small spheres the mean error rose from 0.09 to 0.12 (3.6 at the worst
+  pixel). AO keeps all its samples: stopping saved 7% and added error.
+- **Sequence**: a jittered Fibonacci lattice, shifted per pixel by interleaved
+  gradient noise in screen space. Raw noise is unchanged; the gain appears after
+  the denoiser. The pattern now stays with the screen, not the surface.
+- **GGX VNDF**: rough reflections are wider and softer than the old narrow cone.
+  Part of the lower error is this change of look, since the reference uses it.
+  It is also most of the 0.5 ms the preview gained.
+- Leftover AO noise under the mirror sphere is as strong as before but shows as
+  a regular pattern. The current denoiser hardly filters it there; P4 should.
+- Every golden still passed within tolerance, so none was re-recorded.
 
 ### P4 — Denoiser v2, deterministic spatial (M)
 

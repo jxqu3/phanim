@@ -65,6 +65,12 @@ together" tripwire is in the repository root `AGENTS.md`.
   `FORCE_NO_OPAQUE` (`blocks_light` in `acceleration.rs`), and other rays pass
   `RAY_FLAG_FORCE_OPAQUE`. Tracing opaque and see-through instances as two
   masked queries was measured slower, since most rays hit nothing.
+- RT samples are a lattice shifted by a per-pixel screen-space pattern
+  (`pbr_rt_jitter`). Neighbors are spread on purpose so the denoiser cancels
+  their error: judge a sampling change on denoised frames, not raw ones.
+- Shadow rays stop after `PBR_RT_PROBE_SAMPLES` agree, tracing the light's rim
+  first. Fewer probes, or probes spread over the disk, lose thin occluders. AO
+  has no early stop: it saved 7% there and missed nearby occluders.
 - Spectral refraction weights bands photopically times a white-balanced tint.
   Do not integrate RGB bands through XYZ (neon, pink results).
 - `RtDenoise` is inserted automatically first in the effect list on RT frames

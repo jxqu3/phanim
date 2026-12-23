@@ -61,8 +61,11 @@ const PBR_RT_MAX_REFLECTION_SAMPLES: i32 = 32;
 const PBR_RT_ROUGH_REFLECTION_THRESHOLD: f32 = 0.05;
 const PBR_RT_AO_RADIUS: f32 = 1.5;
 const PBR_RT_TAU: f32 = 6.28318530718;
-// Golden angle spreads the fixed sample sequence evenly over a disk.
-const PBR_RT_GOLDEN_ANGLE: f32 = 2.39996323;
+const PBR_RT_GOLDEN_RATIO: f32 = 0.61803399;
+// Shadow rays traced per light before a pixel may stop early, and how far apart
+// their results may be to count as agreeing.
+const PBR_RT_PROBE_SAMPLES: i32 = 8;
+const PBR_RT_PROBE_TOLERANCE: f32 = 0.001;
 // Visible spectrum and the Fraunhofer lines an Abbe number is defined at.
 const PBR_RT_LAMBDA_MIN: f32 = 380.0;
 const PBR_RT_LAMBDA_MAX: f32 = 780.0;
@@ -121,10 +124,44 @@ struct PbrRtTraceResult {
     transmittance: vec3f,
 }
 
-fn pbr_rt_hash(point: vec3f, seed: f32) -> f32 {
-    let p = point * vec3f(91.345, 47.123, 73.456)
-        + vec3f(seed * 31.7, seed * 17.3, seed * 53.9);
-    return fract(sin(dot(p, vec3f(12.9898, 78.233, 37.719))) * 43758.5453);
+fn pbr_rt_gradient_noise(pixel: vec2f) -> f32 {
+    return fract(52.9829189 * fract(dot(pixel, vec2f(0.06711056, 0.00583715))));
+}
+
+/* Two numbers in 0..1 that shift this pixel's copy of the sample sequence.
+Interleaved gradient noise spreads the values evenly over every small block of
+pixels, so the error of neighboring pixels cancels in the denoiser. stream
+separates the effects traced at one pixel. Nothing depends on the frame, so
+renders are reproducible; pbr_options.w (sample_seed) picks another pattern. */
+fn pbr_rt_jitter(point: vec3f, stream: f32) -> vec2f {
+    let scaled = (frame.view * vec4f(point, 1.0)).xyz * frame.frame_rescale_factors;
+    let ndc = scaled.xy / max(1.0 - scaled.z, 1e-4);
+    // Rounding the frame size puts pixel centers at k + 0.5, where floor is safe.
+    let size = round(
+        2.0 * frame.frame_scale
+            / (frame.pixel_size * frame.frame_rescale_factors.xy),
+    );
+    let pixel = floor((ndc * 0.5 + 0.5) * size) + 5.588238 * stream;
+    let seed = mob.pbr_options.w * vec2f(0.75487767, 0.56984029);
+    return fract(seed + vec2f(
+        pbr_rt_gradient_noise(pixel), pbr_rt_gradient_noise(pixel.yx),
+    ));
+}
+
+/* Point sample_index of sample_count in the unit square: a Fibonacci lattice,
+shifted by the pixel's jitter. x is the squared radius on a disk and y the turn. */
+fn pbr_rt_sample(sample_index: i32, sample_count: i32, jitter: vec2f) -> vec2f {
+    return vec2f(
+        (f32(sample_index) + jitter.x) / f32(sample_count),
+        fract(f32(sample_index) * PBR_RT_GOLDEN_RATIO + jitter.y),
+    );
+}
+
+/* The order shadow samples are traced in: the middle of the disk, then its
+rim inward. The first PBR_RT_PROBE_SAMPLES are the ones most likely to disagree
+when an occluder's edge crosses the disk. */
+fn pbr_rt_probe_order(step: i32, sample_count: i32) -> i32 {
+    return select(sample_count - step, 0, step == 0);
 }
 
 fn pbr_rt_basis(normal: vec3f) -> mat3x3f {
@@ -509,29 +546,35 @@ fn pbr_rt_trace_path(
     return max(radiance, vec3f(0.0));
 }
 
-fn pbr_rt_reflection_direction(
-    reflection: vec3f,
+/* One reflected direction off a rough surface, from the GGX normals visible to
+the viewer (Dupuy and Benyoub, 2023), and in w the share of it that is not
+masked on the way out. A direction that leaves through the surface has w = 0. */
+fn pbr_rt_reflection_sample(
+    view_dir: vec3f,
     normal: vec3f,
     roughness: f32,
-    rotation: f32,
-    sample_index: i32,
-    sample_count: i32,
-) -> vec3f {
-    let spread = roughness * roughness;
-    if (spread <= PBR_RT_EPSILON || sample_count <= 1) {
-        return reflection;
+    square: vec2f,
+) -> vec4f {
+    let alpha = roughness * roughness;
+    let basis = pbr_rt_basis(normal);
+    var view = view_dir * basis;
+    view.z = max(view.z, 1e-3);
+    view = normalize(view);
+    let stretched = normalize(vec3f(view.xy * alpha, view.z));
+    let z = (1.0 - square.x) * (1.0 + stretched.z) - stretched.z;
+    let radial = sqrt(clamp(1.0 - z * z, 0.0, 1.0));
+    let angle = square.y * PBR_RT_TAU;
+    let cap = vec3f(cos(angle) * radial, sin(angle) * radial, z) + stretched;
+    let half_dir = normalize(vec3f(cap.xy * alpha, max(cap.z, 1e-5)));
+    let direction = reflect(-view, half_dir);
+    if (direction.z <= 1e-3) {
+        return vec4f(0.0);
     }
-    let basis = pbr_rt_basis(reflection);
-    let radial = sqrt((f32(sample_index) + 0.5) / f32(sample_count)) * spread;
-    let angle = f32(sample_index) * PBR_RT_GOLDEN_ANGLE + rotation;
-    var direction = normalize(
-        reflection
-        + (basis[0] * cos(angle) + basis[1] * sin(angle)) * radial
+    let cos2 = direction.z * direction.z;
+    let masking = 2.0 / (
+        1.0 + sqrt(1.0 + alpha * alpha * (1.0 - cos2) / cos2)
     );
-    if (dot(direction, normal) < 0.01) {
-        direction = normalize(direction + normal * (0.02 - dot(direction, normal)));
-    }
-    return direction;
+    return vec4f(basis * direction, masking);
 }
 
 fn pbr_rt_dielectric_f0(ior: f32) -> f32 {
@@ -1067,14 +1110,15 @@ fn pbr_rt_shadow_transmittance(
 }
 
 /* Fraction of a disk-shaped light visible from point, as a transmittance
-color. A zero radius casts one hard ray; otherwise fixed stratified disk
-samples give the penumbra. */
+color. A zero radius casts one hard ray; otherwise samples over the disk
+give the penumbra, stopping after the first few when they all agree. An
+occluder that covers only a small part of the disk can be missed. */
 fn pbr_rt_shadow_visibility(
     point: vec3f,
     normal: vec3f,
     light_position: vec3f,
     light_radius: f32,
-    rotation: f32,
+    jitter: vec2f,
     n_dot_l: f32,
 ) -> vec3f {
     let to_light = light_position - point;
@@ -1101,35 +1145,48 @@ fn pbr_rt_shadow_visibility(
         sample_count = min(sample_count, PBR_RT_PREVIEW_MAX_SHADOW_SAMPLES);
     }
     var visible = vec3f(0.0);
+    var lowest = vec3f(1.0);
+    var highest = vec3f(0.0);
     for (var i: i32 = 0; i < sample_count; i = i + 1) {
-        let radial = sqrt((f32(i) + 0.5) / f32(sample_count)) * light_radius;
-        let angle = f32(i) * PBR_RT_GOLDEN_ANGLE + rotation;
+        let square = pbr_rt_sample(
+            pbr_rt_probe_order(i, sample_count), sample_count, jitter,
+        );
+        let radial = sqrt(square.x) * light_radius;
+        let angle = square.y * PBR_RT_TAU;
         let sample_position = light_position
             + (tangent * cos(angle) + bitangent * sin(angle)) * radial;
         let to_sample = sample_position - origin;
         let sample_distance = length(to_sample);
-        if (sample_distance <= PBR_RT_EPSILON) {
-            visible += vec3f(1.0);
-            continue;
+        var light = vec3f(1.0);
+        if (sample_distance > PBR_RT_EPSILON) {
+            light = pbr_rt_shadow_transmittance(
+                origin, to_sample / sample_distance,
+                sample_distance - PBR_RT_EPSILON,
+            );
         }
-        let direction = to_sample / sample_distance;
-        visible += pbr_rt_shadow_transmittance(
-            origin, direction, sample_distance - PBR_RT_EPSILON,
-        );
+        visible += light;
+        lowest = min(lowest, light);
+        highest = max(highest, light);
+        if (
+            i + 1 == PBR_RT_PROBE_SAMPLES
+            && all(highest - lowest < vec3f(PBR_RT_PROBE_TOLERANCE))
+        ) {
+            return visible / f32(PBR_RT_PROBE_SAMPLES);
+        }
     }
     return visible / f32(sample_count);
 }
 
 /* Cosine-weighted hemisphere visibility around the normal, as a transmittance
 color through the same traversal as shadows. pbr_options.y is the strength:
-0 skips the rays, 1 applies full occlusion. The hash uses the fragment's
-world position and pbr_options.w, so renders are reproducible. */
+0 skips the rays, 1 applies full occlusion. It does not stop early like the
+shadows: that saved little time and missed nearby occluders. */
 fn pbr_rt_ambient_visibility(point: vec3f, normal: vec3f) -> vec3f {
     let strength = clamp(mob.pbr_options.y, 0.0, 1.0);
     if (strength <= 0.0) {
         return vec3f(1.0);
     }
-    let rotation = pbr_rt_hash(point, mob.pbr_options.w + 19.19) * PBR_RT_TAU;
+    let jitter = pbr_rt_jitter(point, 4.0);
     let basis = pbr_rt_basis(normal);
     let origin = point + normal * PBR_SHADOW_NORMAL_OFFSET;
     var sample_count = i32(clamp(
@@ -1140,8 +1197,9 @@ fn pbr_rt_ambient_visibility(point: vec3f, normal: vec3f) -> vec3f {
     }
     var visible = vec3f(0.0);
     for (var i: i32 = 0; i < sample_count; i = i + 1) {
-        let radial = sqrt((f32(i) + 0.5) / f32(sample_count));
-        let angle = f32(i) * PBR_RT_GOLDEN_ANGLE + rotation;
+        let square = pbr_rt_sample(i, sample_count, jitter);
+        let radial = sqrt(square.x);
+        let angle = square.y * PBR_RT_TAU;
         let local = vec3f(
             cos(angle) * radial,
             sin(angle) * radial,
@@ -1161,7 +1219,7 @@ disabled the key light falls back to the raster shadow map and fill/rim stay
 unshadowed. AO always depends on pbr_options.y and scales ambient only.
 pbr_options.z turns on reflection rays for metallic, low-roughness or
 transmissive surfaces; smooth surfaces trace one ray, rough surfaces average
-rt_reflection_samples golden-angle rays, and a miss falls back to the studio
+rt_reflection_samples rays over the GGX lobe, and a miss falls back to the studio
 environment. A transmission > 0 material traces one refracted ray through the
 interface and blends it with the surface reflection by Fresnel. */
 fn pbr_rt_lighting_ex(
@@ -1184,7 +1242,7 @@ fn pbr_rt_lighting_ex(
     let preview_quality = frame.light_radii.w > 0.5;
     let transmission = clamp(mob.pbr_transmission.x, 0.0, 1.0);
     let ior = clamp(mob.pbr_transmission.y, 1.0, 3.0);
-    let rotation = pbr_rt_hash(point, mob.pbr_options.w) * PBR_RT_TAU;
+    let rotation = pbr_rt_jitter(point, 0.0).y * PBR_RT_TAU;
 
     var key_visibility = vec3f(1.0);
     if (frame.key_color.a > 0.0) {
@@ -1194,7 +1252,7 @@ fn pbr_rt_lighting_ex(
             if (use_rt_shadows) {
                 key_visibility = pbr_rt_shadow_visibility(
                     point, normal, frame.light_position, frame.light_radii.x,
-                    rotation, key_n_dot_l,
+                    pbr_rt_jitter(point, 0.0), key_n_dot_l,
                 );
             } else {
                 key_visibility = vec3f(
@@ -1210,7 +1268,7 @@ fn pbr_rt_lighting_ex(
         if (fill_n_dot_l > 0.0) {
             fill_visibility = pbr_rt_shadow_visibility(
                 point, normal, frame.fill_position, frame.light_radii.y,
-                rotation + 1.3, fill_n_dot_l,
+                pbr_rt_jitter(point, 1.0), fill_n_dot_l,
             );
         }
     }
@@ -1221,7 +1279,7 @@ fn pbr_rt_lighting_ex(
         if (rim_n_dot_l > 0.0) {
             rim_visibility = pbr_rt_shadow_visibility(
                 point, normal, frame.rim_position, frame.light_radii.z,
-                rotation + 2.6, rim_n_dot_l,
+                pbr_rt_jitter(point, 2.0), rim_n_dot_l,
             );
         }
     }
@@ -1274,28 +1332,41 @@ fn pbr_rt_lighting_ex(
             requested_samples,
             roughness > PBR_RT_ROUGH_REFLECTION_THRESHOLD,
         );
-        let reflection_rotation = rotation + 1.9;
+        let reflection_jitter = pbr_rt_jitter(point, 3.0);
+        let reflection_rotation = reflection_jitter.y * PBR_RT_TAU;
         let origin = point + normal * PBR_SHADOW_NORMAL_OFFSET;
         var accumulated = vec3f(0.0);
+        var weight_total = 0.0;
         for (
             var sample_index: i32 = 0;
             sample_index < sample_count;
             sample_index = sample_index + 1
         ) {
-            let jittered = pbr_rt_reflection_direction(
-                reflection_dir, normal, roughness, reflection_rotation,
-                sample_index, sample_count,
-            );
-            accumulated += pbr_rt_trace_path(
+            var direction = vec4f(reflection_dir, 1.0);
+            if (sample_count > 1) {
+                direction = pbr_rt_reflection_sample(
+                    view_dir, normal, roughness,
+                    pbr_rt_sample(sample_index, sample_count, reflection_jitter),
+                );
+                if (direction.w <= 0.0) {
+                    continue;
+                }
+            }
+            weight_total += direction.w;
+            accumulated += direction.w * pbr_rt_trace_path(
                 origin,
-                jittered,
+                direction.xyz,
                 roughness,
                 1.0,
                 0.0,
                 reflection_rotation + f32(sample_index) * 3.17,
             );
         }
-        reflected = accumulated / f32(sample_count);
+        // Dividing by the weights keeps the lobe's average brightness, as the
+        // raster path does; Fresnel scales it below.
+        if (weight_total > 0.0) {
+            reflected = accumulated / weight_total;
+        }
     }
     if (film_reflectance >= 0.0) {
         reflected *= film_color;
