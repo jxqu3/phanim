@@ -1,19 +1,13 @@
-import os
 import shutil
 import unittest
-from unittest.mock import patch
 
 import numpy as np
 
-from phanimlib import _engine, _phanim
+from phanimlib import _phanim
 
 
 HAS_LATEX = shutil.which("latex") is not None and shutil.which("dvisvgm") is not None
 HAS_XELATEX = HAS_LATEX and shutil.which("xelatex") is not None
-
-
-def _set_engine(name):
-    return patch.dict(os.environ, {"PHANIM_ENGINE": name}, clear=False)
 
 
 def _clear_import_caches():
@@ -52,104 +46,74 @@ class ImportKernelTests(unittest.TestCase):
     def tearDown(self):
         _clear_import_caches()
 
-    def test_capability_flag_is_enabled(self):
-        self.assertTrue(_engine.capability_flags()["import"])
-        self.assertEqual(_engine.subsystem_engine("import"), "rust")
-
-    def test_typst_differential_points_and_height(self):
-        from phanimlib.mobject.svg.typst_mobject import MathTypst, Typst
-
-        sources = [
-            lambda: Typst("Hello"),
-            lambda: Typst("#text(fill: red)[Red] blue"),
-            lambda: Typst("#circle(radius: 1cm)"),
-            lambda: MathTypst("sum_(k=1)^n k = (n(n+1))/2"),
-        ]
-        for make in sources:
-            _clear_import_caches()
-            with _set_engine("rust"):
-                rust = make()
-            _clear_import_caches()
-            with _set_engine("python"):
-                reference = make()
-            self.assertEqual(len(rust.submobjects), len(reference.submobjects))
-            self.assertAlmostEqual(rust.get_height(), reference.get_height(), places=4)
-            self.assertAlmostEqual(rust.get_width(), reference.get_width(), places=4)
-            for a, b in zip(rust.submobjects, reference.submobjects):
-                self.assertEqual(a.get_num_points(), b.get_num_points())
-                np.testing.assert_allclose(a.get_points(), b.get_points(), atol=1e-4)
-                np.testing.assert_allclose(a.get_center(), b.get_center(), atol=1e-4)
-
-    def test_typst_document_cache_and_reference_height(self):
-        from phanimlib.mobject.svg.typst_mobject import Typst, _typst_layout
-
-        _typst_layout.cache_clear()
-        with _set_engine("rust"):
-            first = Typst("cache check")
-            misses = _typst_layout.cache_info().misses
-            second = Typst("cache check")
-            info = _typst_layout.cache_info()
-        self.assertEqual(info.misses, misses)
-        self.assertGreaterEqual(info.hits, 1)
-        self.assertAlmostEqual(first.get_height(), second.get_height())
-        with _set_engine("rust"):
-            self.assertAlmostEqual(Typst("0", font_size=144).get_height(), 1.0, places=3)
-
-    def test_svg_differential_geometry_styles_and_transforms(self):
+    def test_svg_shapes_styles_and_transforms(self):
         from phanimlib.mobject.svg.svg_mobject import SVGMobject, get_svg_content_height
 
-        _clear_import_caches()
-        with _set_engine("rust"):
-            rust = SVGMobject(svg_string=SVG_SAMPLE)
-            rust_height = get_svg_content_height(SVG_SAMPLE)
-        _clear_import_caches()
-        with _set_engine("python"):
-            reference = SVGMobject(svg_string=SVG_SAMPLE)
-            reference_height = get_svg_content_height(SVG_SAMPLE)
-        self.assertEqual(len(rust.submobjects), len(reference.submobjects))
-        self.assertAlmostEqual(rust_height, reference_height, places=3)
-        for a, b in zip(rust.submobjects, reference.submobjects):
-            self.assertAlmostEqual(a.get_width(), b.get_width(), places=4)
-            self.assertAlmostEqual(a.get_height(), b.get_height(), places=4)
-            np.testing.assert_allclose(a.get_center(), b.get_center(), atol=1e-4)
-            self.assertEqual(a.get_fill_color(), b.get_fill_color())
-            self.assertAlmostEqual(a.get_fill_opacity(), b.get_fill_opacity(), places=5)
-            self.assertEqual(a.get_stroke_color(), b.get_stroke_color())
-            self.assertAlmostEqual(
-                float(a.get_stroke_width()), float(b.get_stroke_width()), places=4
-            )
+        # At its content height, a mobject keeps the SVG's own units.
+        mob = SVGMobject(
+            svg_string=SVG_SAMPLE, height=get_svg_content_height(SVG_SAMPLE),
+        )
+        self.assertEqual(len(mob.submobjects), 7)
+        rect, ellipse, line, *_, used, arc = mob.submobjects
+
+        # Its own fill wins over the group's; the transform is inherited.
+        self.assertEqual(rect.get_fill_color().lower(), "#00ff00")
+        self.assertEqual(rect.get_stroke_color().lower(), "#0000ff")
+        self.assertEqual(ellipse.get_fill_color().lower(), "#ff0000")
+        self.assertEqual(arc.get_stroke_color().lower(), "#123456")
+        self.assertEqual(arc.get_fill_opacity(), 0.0)
+
+        # The 10x10 diagonal, scaled by 2 and rotated by 30 degrees.
+        length = np.linalg.norm(line.get_end() - line.get_start())
+        self.assertAlmostEqual(length, 2 * np.hypot(10, 10), places=1)
+        # An ellipse with radii (20, 10) after scaling, rotated by 30 degrees.
+        angle = np.pi / 6
+        # The anchors do not land exactly on the extremes.
+        self.assertAlmostEqual(
+            np.ptp(ellipse.get_anchors()[:, 0]),
+            2 * np.hypot(20 * np.cos(angle), 10 * np.sin(angle)),
+            delta=0.5,
+        )
+        # <use> keeps the referenced triangle: legs of 10, scaled by 2.
+        legs = np.linalg.norm(np.diff(used.get_anchors(), axis=0), axis=1)
+        self.assertAlmostEqual(legs.max(), 20 * np.sqrt(2), places=1)
 
     def test_svg_arc_and_subpath_path_points(self):
-        from phanimlib.mobject.svg.svg_mobject import SVGMobject
+        from phanimlib.mobject.svg.svg_mobject import SVGMobject, get_svg_content_height
 
         svg = (
             '<svg xmlns="http://www.w3.org/2000/svg">'
             '<path d="M 10 10 A 5 5 0 0 1 20 10 M 30 30 C 35 10, 45 10, 50 30 '
             'S 65 50, 70 30 Z"/></svg>'
         )
-        _clear_import_caches()
-        with _set_engine("rust"):
-            rust = SVGMobject(svg_string=svg)
-        _clear_import_caches()
-        with _set_engine("python"):
-            reference = SVGMobject(svg_string=svg)
-        self.assertEqual(len(rust.submobjects), len(reference.submobjects))
-        for a, b in zip(rust.submobjects, reference.submobjects):
-            self.assertEqual(a.get_num_points(), b.get_num_points())
-            np.testing.assert_allclose(a.get_points(), b.get_points(), atol=1e-4)
+        # At its content height, a mobject keeps the SVG's own units.
+        (path,) = SVGMobject(
+            svg_string=svg, height=get_svg_content_height(svg),
+        ).submobjects
+        arc, curve = sorted(path.get_subpaths(), key=lambda points: np.ptp(points, axis=0).max())
+        # A half circle of radius 5 between points 10 apart.
+        center = 0.5 * (arc[0] + arc[-1])
+        np.testing.assert_allclose(
+            np.linalg.norm(arc[::2] - center, axis=1), 5.0, atol=1e-2,
+        )
+        np.testing.assert_allclose(np.abs(arc[-1] - arc[0]), [10, 0, 0], atol=1e-4)
+        # Closed by Z, and S mirrors the first bump below the line.
+        np.testing.assert_allclose(curve[0], curve[-1], atol=1e-4)
+        heights = curve[:, 1] - curve[0, 1]
+        self.assertAlmostEqual(heights.max(), -heights.min(), places=2)
+        self.assertGreater(heights.max(), 10.0)
 
     def test_raw_path_cache_and_invalid_svg_error(self):
-        with _set_engine("rust"):
-            _phanim.import_clear_raw_path_cache()
-            path_d = "M0 0 L10 0 L10 10 L0 10 Z"
-            first = _phanim.import_raw_path_points(path_d)
-            second = _phanim.import_raw_path_points(path_d)
-            self.assertIsNotNone(first)
-            np.testing.assert_allclose(first, second)
-            self.assertGreaterEqual(_phanim.import_raw_path_cache_size(), 1)
-            self.assertIsNone(_phanim.import_raw_path_points("not a path @@"))
-            with self.assertRaises(Exception):
-                _phanim.import_svg_records("<svg><not closed>")
+        _phanim.import_clear_raw_path_cache()
+        path_d = "M0 0 L10 0 L10 10 L0 10 Z"
+        first = _phanim.import_raw_path_points(path_d)
+        second = _phanim.import_raw_path_points(path_d)
+        self.assertIsNotNone(first)
+        np.testing.assert_allclose(first, second)
+        self.assertGreaterEqual(_phanim.import_raw_path_cache_size(), 1)
+        self.assertIsNone(_phanim.import_raw_path_points("not a path @@"))
+        with self.assertRaises(Exception):
+            _phanim.import_svg_records("<svg><not closed>")
 
     def test_svg_caches_are_bounded_and_clearable(self):
         from phanimlib.mobject.svg import svg_mobject as svg
@@ -173,23 +137,6 @@ class ImportKernelTests(unittest.TestCase):
             svg.clear_svg_caches()
         self.assertEqual(svg.PATH_TO_POINTS, {})
 
-    def test_text_pango_simple_quadratic_approx_matches_reference(self):
-        from phanimlib.mobject.svg.text_mobject import Text
-
-        _clear_import_caches()
-        with _set_engine("rust"):
-            rust = Text("Golden text", font_size=56)
-        _clear_import_caches()
-        with _set_engine("python"):
-            reference = Text("Golden text", font_size=56)
-        rust_family = list(rust.family_members_with_points())
-        reference_family = list(reference.family_members_with_points())
-        self.assertEqual(len(rust_family), len(reference_family))
-        for a, b in zip(rust_family, reference_family):
-            self.assertEqual(a.get_num_points(), b.get_num_points())
-            np.testing.assert_allclose(a.get_points(), b.get_points(), atol=1e-5)
-            np.testing.assert_allclose(a.get_center(), b.get_center(), atol=1e-5)
-
     def test_bundled_text_fonts_are_registered(self):
         from phanimlib.mobject.svg.text_mobject import _FONTS_DIR, Text, _register_bundled_fonts
 
@@ -211,53 +158,19 @@ class ImportKernelTests(unittest.TestCase):
         ):
             char_to_cached_mob("1", t2c={"1": "red"})
 
-    def test_latex_differential_and_error(self):
+    def test_latex_errors(self):
         if not HAS_LATEX:
             self.skipTest("latex or dvisvgm not found")
-        from phanimlib.config import manim_config
         from phanimlib.utils.tex_file_writing import (
             LatexError,
             full_tex_to_svg,
             get_full_tex,
         )
 
-        # Compile the same full document with both implementations directly.
-        full_tex = get_full_tex(r"$x^2 + y^2 = r^2$", "")
-        cache_dir = str(manim_config.directories.latex_cache)
-        from phanimlib._engine import import_engine
-
-        with _set_engine("python"):
-            reference = full_tex_to_svg.__wrapped__(full_tex, "latex", "")
-        _engine.RUST_CAPABILITIES["import"] = True
-        with _set_engine("rust"):
-            rust = import_engine.latex_to_svg(full_tex, "latex", cache_dir)
-        self.assertEqual(rust, reference)
-
-        with _set_engine("rust"):
-            bad_tex = get_full_tex(r"\frac{1}{", "")
-            with self.assertRaises(LatexError):
-                full_tex_to_svg.__wrapped__(bad_tex, "latex", "")
-            with self.assertRaises(NotImplementedError):
-                full_tex_to_svg.__wrapped__(full_tex, "unknown", "")
-
-    def test_tex_differential_with_labels(self):
-        if not HAS_XELATEX:
-            self.skipTest("latex, xelatex or dvisvgm not found")
-        from phanimlib.mobject.svg.tex_mobject import Tex
-
-        _clear_import_caches()
-        with _set_engine("rust"):
-            rust = Tex(r"e^{i\pi} + 1 = 0")
-        _clear_import_caches()
-        with _set_engine("python"):
-            reference = Tex(r"e^{i\pi} + 1 = 0")
-        self.assertEqual(len(rust.submobjects), len(reference.submobjects))
-        self.assertAlmostEqual(rust.get_height(), reference.get_height(), places=4)
-        self.assertAlmostEqual(rust.get_width(), reference.get_width(), places=4)
-        for a, b in zip(rust.submobjects, reference.submobjects):
-            self.assertEqual(a.get_num_points(), b.get_num_points())
-            np.testing.assert_allclose(a.get_points(), b.get_points(), atol=1e-4)
-            np.testing.assert_allclose(a.get_center(), b.get_center(), atol=1e-4)
+        with self.assertRaises(LatexError):
+            full_tex_to_svg.__wrapped__(get_full_tex(r"\frac{1}{", ""), "latex", "")
+        with self.assertRaises(NotImplementedError):
+            full_tex_to_svg.__wrapped__(get_full_tex("$x$", ""), "unknown", "")
 
 
 if __name__ == "__main__":

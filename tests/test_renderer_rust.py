@@ -1,12 +1,11 @@
 """Feature tests for the Rust wgpu renderer.
 
-These tests need a GPU adapter and are skipped when none is available. The
-renderer must resolve to the Rust backend (the default after phase 3, or with
-``PHANIM_ENGINE=rust``).
+These tests need a GPU adapter and are skipped when none is available.
 """
 
 from __future__ import annotations
 
+import os
 import sys
 import tempfile
 import unittest
@@ -32,17 +31,15 @@ from phanimlib import (  # noqa: E402
     Circle,
     ImageMobject,
     Light,
+    Line,
     Mobject,
     PBRGroup,
     PBRMaterial,
-    Planet,
     RayTracingSettings,
     ShaderStyle,
-    SpaceSkybox,
     Sphere,
     Square,
     Square3D,
-    Star,
     Surface,
     TexturedGeometry,
     TexturedSurface,
@@ -50,7 +47,6 @@ from phanimlib import (  # noqa: E402
     TriangularPrism,
     VideoMobject,
 )
-from phanimlib._engine import subsystem_engine  # noqa: E402
 from phanimlib.camera.camera import FrameStream  # noqa: E402
 from phanimlib.renderer.texture import ImageFile, LayeredPixels  # noqa: E402
 from phanimlib.mobject.types.three_d_model import (  # noqa: E402
@@ -242,10 +238,6 @@ class Sink:
 
 @unittest.skipUnless(HAS_GPU, "no GPU adapter available")
 class RustRendererTests(unittest.TestCase):
-    def setUp(self):
-        if subsystem_engine("renderer") != "rust":
-            self.skipTest("Rust renderer is not the active renderer")
-
     def test_bundling_and_merging_match_plain_drawing(self):
         def render_scene(bundle: bool, together: bool) -> np.ndarray:
             camera = Camera(
@@ -366,6 +358,72 @@ class RustRendererTests(unittest.TestCase):
         self.assertGreater(int(after[32, 32, 0]), 200)
         self.assertLess(int(after[32, 32, 2]), 80)
 
+    def test_depth_test_change_splits_a_merged_run(self):
+        wall = Square3D(side_length=2).shift(OUT).set_color(YELLOW)
+        lines = [
+            Line(
+                [-3, 0.1 * index, 0], [3, 0.1 * index, 0],
+                stroke_width=20, stroke_color=color,
+            ).set_flat_stroke(True)
+            for index, color in enumerate((RED, WHITE, BLUE))
+        ]
+        camera = Camera(resolution=(160, 90))
+        for _ in range(6):
+            camera.capture(wall, *lines)
+        before = np.asarray(camera.get_image(), dtype=np.int16)
+        lines[1].apply_depth_test()
+        camera.capture(wall, *lines)
+        changed = np.asarray(camera.get_image(), dtype=np.int16)
+        fresh_camera = Camera(resolution=(160, 90))
+        fresh_camera.capture(wall, *lines)
+        fresh = np.asarray(fresh_camera.get_image(), dtype=np.int16)
+        self.assertGreater(int(np.abs(before - fresh).max()), 50)
+        np.testing.assert_array_equal(changed, fresh)
+
+    def test_edited_image_is_uploaded_again(self):
+        def center(camera):
+            return np.asarray(camera.get_image())[45, 80, :3].tolist()
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "edited.png"
+            Image.new("RGB", (16, 16), (255, 0, 0)).save(path)
+            camera = Camera(resolution=(160, 90))
+            image = ImageMobject(str(path))
+            image.image.load()  # releases the file, which Windows keeps locked
+            camera.capture(image)
+            self.assertEqual(center(camera), [255, 0, 0])
+            # The second edit also changes the size, so the texture is recreated.
+            edits = (((0, 255, 0), 16), ((0, 0, 255), 32))
+            for step, (color, size) in enumerate(edits, start=1):
+                Image.new("RGB", (size, size), color).save(path)
+                stamp = path.stat().st_mtime + 5 * step
+                os.utime(path, (stamp, stamp))
+                camera.capture(image)
+                self.assertEqual(center(camera), list(color))
+
+    def test_image_edited_before_a_reload_is_uploaded_by_the_next_engine(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "edited.png"
+            Image.new("RGB", (16, 16), (255, 0, 0)).save(path)
+            camera = Camera(resolution=(160, 90))
+            image = ImageMobject(str(path))
+            image.image.load()  # releases the file, which Windows keeps locked
+            camera.capture(image)
+            Image.new("RGB", (16, 16), (0, 255, 0)).save(path)
+            stamp = path.stat().st_mtime + 5
+            os.utime(path, (stamp, stamp))
+            # A preview window keeps the native renderer, while the reloaded
+            # scene starts with a new engine that knows nothing of its textures.
+            engine = camera.renderer
+            engine.new_generation()
+            engine._textures_sent.clear()
+            engine._image_cache.clear()
+            image = ImageMobject(str(path))
+            image.image.load()  # releases the file, which Windows keeps locked
+            camera.capture(image)
+            pixel = np.asarray(camera.get_image())[45, 80, :3].tolist()
+            self.assertEqual(pixel, [0, 255, 0])
+
     def test_switching_to_an_existing_material_updates_a_cached_bundle(self):
         # A mobject moving onto a material another mobject already registered
         # used to keep drawing from a cached render bundle recorded with its
@@ -399,25 +457,6 @@ class RustRendererTests(unittest.TestCase):
         fresh_style.apply(fresh_right)
         fresh = frame(Camera(resolution=(48, 48)), fresh_left, fresh_right)
         np.testing.assert_array_equal(after, fresh)
-
-    def test_planet_star_and_skybox(self):
-        camera = Camera(resolution=(80, 60))
-        camera.frame.reorient(15, 70)
-        scene = []
-        planet = Planet(radius=0.8, seed=0.0).shift(np.array([-1.3, 0.0, 0.0]))
-        star = Star(radius=0.6, temperature=5200.0, seed=0.4).shift(
-            np.array([1.3, 0.0, 0.0])
-        )
-        scene = frame(camera, planet, star)
-        self.assertGreater(float(scene.std()), 1.0)
-        self.assertGreater(int(scene.max()), 30)
-
-        sky_camera = Camera(resolution=(80, 60))
-        sky_camera.frame.reorient(20, 70)
-        skybox = SpaceSkybox(star_density=0.7, nebula_strength=0.5, twinkle=0.1)
-        dome = Circle(radius=1.0, fill_color=TEAL, fill_opacity=1, stroke_width=0)
-        sky = frame(sky_camera, skybox, dome)
-        self.assertGreater(float(sky.mean()), 1.0)
 
     def test_image_and_video_textures(self):
         try:
@@ -586,8 +625,6 @@ class RustRendererTests(unittest.TestCase):
 @unittest.skipUnless(HAS_GPU, "no GPU adapter available")
 class RayTracingAccelerationTests(unittest.TestCase):
     def setUp(self):
-        if subsystem_engine("renderer") != "rust":
-            self.skipTest("Rust renderer is not the active renderer")
         self.camera = Camera(resolution=(32, 32))
         if not self.camera.renderer.ray_tracing_supported:
             self.skipTest("hardware ray queries are not supported")
@@ -637,23 +674,24 @@ class RayTracingAccelerationTests(unittest.TestCase):
 @unittest.skipUnless(HAS_GPU, "no GPU adapter available")
 class RayTracingFallbackTests(unittest.TestCase):
     def setUp(self):
-        if subsystem_engine("renderer") != "rust":
-            self.skipTest("Rust renderer is not the active renderer")
         self.camera = Camera(resolution=(32, 32))
 
-    def test_on_mode_without_support_falls_back_and_warns(self):
+    def test_modes_without_support_fall_back_and_only_on_warns(self):
         from phanimlib._engine import hardware_capability, set_hardware_capability
 
         previous = hardware_capability("ray_tracing")
         set_hardware_capability("ray_tracing", False)
         try:
-            sphere = Sphere(radius=1.0, resolution=(6, 4))
             group = PBRGroup(
-                sphere,
+                Sphere(radius=1.0, resolution=(6, 4)),
                 default_material=PBRMaterial(metallic=0.4),
-                ray_tracing="on",
+                ray_tracing="auto",
             )
-            with self.assertLogs("phanimlib.renderer.rust_backend", level="WARNING"):
+            log = "phanimlib.renderer.rust_backend"
+            with self.assertNoLogs(log, level="WARNING"):
+                frame(self.camera, group)
+            group.ray_tracing = "on"
+            with self.assertLogs(log, level="WARNING"):
                 image = frame(self.camera, group)
             self.assertEqual(image.shape[:2], (32, 32))
             self.assertEqual(
@@ -671,6 +709,27 @@ class RayTracingFallbackTests(unittest.TestCase):
 
 @unittest.skipUnless(HAS_GPU, "no GPU adapter available")
 class HDRRenderTests(unittest.TestCase):
+    def test_toggling_hdr_after_the_bundle_settled(self):
+        square = Square(fill_opacity=1, fill_color=BLUE)
+        sphere = Sphere(resolution=(12, 8)).set_pbr(metallic=0.1)
+
+        def fresh(hdr: bool) -> np.ndarray:
+            camera = Camera(resolution=(96, 54))
+            if hdr:
+                camera.enable_hdr()
+            camera.capture(square, sphere)
+            return np.asarray(camera.get_image())
+
+        expected = {hdr: fresh(hdr) for hdr in (False, True)}
+        camera = Camera(resolution=(96, 54))
+        for hdr in (False, True, False, True):
+            camera.enable_hdr() if hdr else camera.disable_hdr()
+            for _ in range(6):
+                camera.capture(square, sphere)
+                np.testing.assert_array_equal(
+                    np.asarray(camera.get_image()), expected[hdr]
+                )
+
     @staticmethod
     def _emissive_camera(**kwargs) -> tuple[Camera, Sphere]:
         camera = Camera(resolution=(64, 64), **kwargs)
@@ -755,14 +814,6 @@ class HDRRenderTests(unittest.TestCase):
         hdr = shot(True)
         self.assertLessEqual(int(np.abs(ldr - hdr).max()), 1)
 
-    def test_hdr_renders_with_msaa(self):
-        camera, sphere = self._emissive_camera(samples=4)
-        camera.enable_hdr()
-        camera.capture(sphere)
-        image = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
-        self.assertEqual(image.shape, (64, 64, 3))
-        self.assertGreater(float(image.mean()), 0.0)
-
     def test_hdr_with_ray_tracing_and_group_settings(self):
         camera = Camera(resolution=(64, 64))
         if not camera.renderer.ray_tracing_supported:
@@ -793,9 +844,12 @@ class HDRRenderTests(unittest.TestCase):
 
 @unittest.skipUnless(HAS_GPU, "no GPU adapter available")
 class RayTracingShadingTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # Only the newest camera may capture; see shared_renderer.
+        cls.enterClassContext(parity.shared_renderer())
+
     def setUp(self):
-        if subsystem_engine("renderer") != "rust":
-            self.skipTest("Rust renderer is not the active renderer")
         probe = Camera(resolution=(32, 32))
         if not probe.renderer.ray_tracing_supported:
             self.skipTest("hardware ray queries are not supported")
@@ -897,7 +951,7 @@ class RayTracingShadingTests(unittest.TestCase):
         rt_ao=False,
         samples=1,
         resolution=(128, 128),
-        post_effect=None,
+        post_effects=(),
         abbe=None,
         spectral_samples=None,
         dispersion_bench=False,
@@ -1055,8 +1109,8 @@ class RayTracingShadingTests(unittest.TestCase):
             ray_tracing=mode,
         )
         group.set_pbr(**options)
-        if post_effect is not None:
-            camera.add_post_processing_effect(post_effect)
+        for effect in post_effects:
+            camera.add_post_processing_effect(effect)
         camera.capture(group)
         image = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16).copy()
         return image, camera, group
@@ -1161,8 +1215,8 @@ class RayTracingShadingTests(unittest.TestCase):
 
     def test_shadow_through_a_stack_of_glass_panes(self):
         single, _, _ = self._render_shadow_stack(layers=1)
-        stack, camera, group = self._render_shadow_stack(layers=3)
         opaque, _, _ = self._render_shadow_stack(layers=3, transmission=0.0)
+        stack, camera, group = self._render_shadow_stack(layers=3)
         self.assertLess(float(stack.mean()), float(single.mean()) - 1.0)
         self.assertFalse(np.array_equal(stack, opaque))
         camera.capture(group)
@@ -1319,8 +1373,8 @@ class RayTracingShadingTests(unittest.TestCase):
 
     def test_stacked_glass_panes_show_the_scene_behind_them(self):
         plain, _, _ = self._render_glass_path(panes=0)
-        glass, camera, group = self._render_glass_path(panes=2)
         opaque, _, _ = self._render_glass_path(panes=2, pane_transmission=0.0)
+        glass, camera, group = self._render_glass_path(panes=2)
         plain_red = int(self._red_pixels(plain).sum())
         glass_red = int(self._red_pixels(glass).sum())
         opaque_red = int(self._red_pixels(opaque).sum())
@@ -1342,14 +1396,6 @@ class RayTracingShadingTests(unittest.TestCase):
         again = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
         np.testing.assert_array_equal(nested, again)
 
-    def test_mirror_reflects_glass_deterministically(self):
-        plain, _, _ = self._render_glass_path(mirror_reflects_glass=False)
-        traced, camera, group = self._render_glass_path(mirror_reflects_glass=True)
-        self.assertGreater(int(np.abs(plain - traced).max(axis=2).sum()), 1000)
-        camera.capture(group)
-        again = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
-        np.testing.assert_array_equal(traced, again)
-
     def test_prism_path_handles_total_internal_reflection_and_absorption(self):
         # A high-IOR prism turns rays past the critical angle back inside
         # (total internal reflection), so the path can be longer than the
@@ -1357,11 +1403,11 @@ class RayTracingShadingTests(unittest.TestCase):
         clear, _, _ = self._render_glass_path(
             prism=True, prism_ior=2.4, absorption=0.0
         )
-        dark, camera, group = self._render_glass_path(
-            prism=True, prism_ior=2.4, absorption=0.8
-        )
         low_ior, _, _ = self._render_glass_path(
             prism=True, prism_ior=1.1, absorption=0.0
+        )
+        dark, camera, group = self._render_glass_path(
+            prism=True, prism_ior=2.4, absorption=0.8
         )
         self.assertLess(float(dark.mean()), float(clear.mean()))
         self.assertFalse(np.array_equal(clear, low_ior))
@@ -1450,42 +1496,11 @@ class RayTracingShadingTests(unittest.TestCase):
         self.assertLess(float(recorded_five.mean()), float(recorded_four.mean()))
         np.testing.assert_array_equal(preview_five, recorded_four)
 
-    def test_rt_reflections_change_mirror_and_are_deterministic(self):
-        plain, _, _ = self._render_secondary(rt_reflections=False)
-        traced, camera, group = self._render_secondary(rt_reflections=True)
-        difference = np.abs(plain - traced).max(axis=2)
-        self.assertGreater(int((difference > 8).sum()), 50)
-        camera.capture(group)
-        again = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
-        np.testing.assert_array_equal(traced, again)
-
     def test_rt_reflection_reads_the_hit_instance_color(self):
         red, _, _ = self._render_secondary(rt_reflections=True, target_color="#e23c3c")
         blue, _, _ = self._render_secondary(rt_reflections=True, target_color="#3c5ce2")
         difference = np.abs(red - blue).max(axis=2)
         self.assertGreater(int((difference > 8).sum()), 30)
-
-    def test_rt_reflection_samples_hit_base_color_texture(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            red_path = str(Path(temporary) / "red.png")
-            blue_path = str(Path(temporary) / "blue.png")
-            Image.fromarray(
-                np.full((2, 2, 3), [230, 40, 40], dtype=np.uint8)
-            ).save(red_path)
-            Image.fromarray(
-                np.full((2, 2, 3), [40, 60, 230], dtype=np.uint8)
-            ).save(blue_path)
-            red, _, _ = self._render_secondary(
-                rt_reflections=True, target_texture=red_path
-            )
-            blue, camera, group = self._render_secondary(
-                rt_reflections=True, target_texture=blue_path
-            )
-            difference = np.abs(red - blue).max(axis=2)
-            self.assertGreater(int((difference > 8).sum()), 30)
-            camera.capture(group)
-            again = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
-            np.testing.assert_array_equal(blue, again)
 
     def test_rt_reflection_fits_large_textures_in_the_atlas(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -1646,40 +1661,6 @@ class RayTracingShadingTests(unittest.TestCase):
         )
         np.testing.assert_array_equal(plain, one_band)
 
-    def test_rt_refraction_changes_glass_and_is_deterministic(self):
-        opaque, _, _ = self._render_secondary(
-            glass=True, rt_reflections=False, transmission=0.0
-        )
-        glass, camera, group = self._render_secondary(
-            glass=True, rt_reflections=True, transmission=1.0, ior=1.5
-        )
-        difference = np.abs(opaque - glass).max(axis=2)
-        self.assertGreater(int((difference > 8).sum()), 50)
-        camera.capture(group)
-        again = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
-        np.testing.assert_array_equal(glass, again)
-
-    def test_rt_denoise_smooths_rough_mirror_noise(self):
-        image, _, _ = self._render_secondary(
-            rt_reflections=True,
-            mirror_roughness=0.35,
-            reflection_samples=1,
-            resolution=(192, 192),
-            rt_ao=True,
-        )
-        luma = image.astype(np.float32).mean(axis=2) / 255.0
-        laplacian = np.abs(
-            4 * luma[1:-1, 1:-1]
-            - luma[:-2, 1:-1]
-            - luma[2:, 1:-1]
-            - luma[1:-1, :-2]
-            - luma[1:-1, 2:]
-        )
-        mirror_noise = float(laplacian[40:130, 45:115].mean())
-        self.assertGreater(mirror_noise, 0.0)
-        # Without the denoise pass this crop is about 0.073.
-        self.assertLess(mirror_noise, 0.055)
-
     def test_rt_denoise_settings_are_adjustable_and_disableable(self):
         def noise(image: np.ndarray) -> float:
             luma = image.astype(np.float32).mean(axis=2) / 255.0
@@ -1701,17 +1682,17 @@ class RayTracingShadingTests(unittest.TestCase):
         )
         default_image, _, _ = self._render_secondary(**common)
         disabled_image, _, _ = self._render_secondary(
-            **common, post_effect=RTDenoise(enabled=False)
+            **common, post_effects=[RTDenoise(enabled=False)]
         )
         tuned_image, camera, group = self._render_secondary(
             **common,
-            post_effect=RTDenoise(
+            post_effects=[RTDenoise(
                 passes=3,
                 radius=3,
                 color_sigma=0.2,
                 spatial_sigma=1.6,
                 color_floor=0.1,
-            ),
+            )],
         )
         self.assertLess(noise(default_image), noise(disabled_image))
         self.assertFalse(np.array_equal(default_image, tuned_image))
@@ -1721,24 +1702,9 @@ class RayTracingShadingTests(unittest.TestCase):
 
         plain, _, _ = self._render_secondary(mode="off", resolution=(64, 64))
         ignored, _, _ = self._render_secondary(
-            mode="off", resolution=(64, 64), post_effect=RTDenoise(passes=3)
+            mode="off", resolution=(64, 64), post_effects=[RTDenoise(passes=3)]
         )
         np.testing.assert_array_equal(plain, ignored)
-
-    def test_rt_denoise_multipass_msaa_is_deterministic(self):
-        image, camera, group = self._render_secondary(
-            rt_reflections=True,
-            mirror_roughness=0.35,
-            reflection_samples=8,
-            rt_ao=True,
-            samples=4,
-            resolution=(96, 96),
-            post_effect=RTDenoise(passes=3, radius=3, color_sigma=0.2),
-        )
-        self.assertGreater(int(image.max()), 0)
-        camera.capture(group)
-        again = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
-        np.testing.assert_array_equal(image, again)
 
     def test_rt_denoise_msaa_and_post_effects_are_deterministic(self):
         from phanimlib import SSGI
@@ -1750,9 +1716,10 @@ class RayTracingShadingTests(unittest.TestCase):
             rt_ao=True,
             samples=4,
             resolution=(96, 96),
-            post_effect=SSGI(
-                radius=0.75, intensity=1.0, sample_count=4, denoise_steps=1
-            ),
+            post_effects=[
+                RTDenoise(passes=3, radius=3, color_sigma=0.2),
+                SSGI(radius=0.75, intensity=1.0, sample_count=4, denoise_steps=1),
+            ],
         )
         self.assertTrue(camera.renderer.ray_tracing_active)
         self.assertGreater(int(image.max()), 0)

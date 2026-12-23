@@ -405,3 +405,10 @@ class TimelineSeekGolden(Scene):
             run_time=1.0,
             rate_func=linear,
         )
+
+
+# Pinned so a changed Scene.samples default does not alter every golden. Change
+# it only together with a full `make_goldens.py` run.
+GOLDEN_SAMPLES = 4
+for _spec in GOLDEN_SCENES:
+    globals()[_spec["name"]].samples = GOLDEN_SAMPLES

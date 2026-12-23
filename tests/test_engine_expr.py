@@ -148,14 +148,20 @@ class ExpressionLoweringTests(unittest.TestCase):
         out = program.program.eval_vector_field(coords, bindings)
         return out.reshape(coords.shape)
 
-    def test_rotation_field_compiles_and_matches(self):
+    def test_fields_compile_and_match_numpy(self):
         coords = self.make_coords()
-        program = lower_function(rotation_field)
-        np.testing.assert_allclose(
-            self.compiled_values(program, coords),
-            rotation_field(coords),
-            atol=1e-12,
-        )
+        for func in (
+            rotation_field, math_field, boolean_field, clip_field,
+            scaled_coords, shifted_coords, negated_coords, positive_part,
+            modulo_columns, modulo_field, minmax_field,
+        ):
+            with self.subTest(func=func.__name__):
+                program = lower_function(func)
+                np.testing.assert_allclose(
+                    self.compiled_values(program, coords),
+                    func(coords),
+                    atol=1e-12,
+                )
 
     def test_dipole_with_dynamic_dict_binding(self):
         state = {"offset": 1.5}
@@ -192,42 +198,6 @@ class ExpressionLoweringTests(unittest.TestCase):
             atol=1e-12,
         )
 
-    def test_math_boolean_and_clip_expressions(self):
-        coords = self.make_coords()
-        for func in (math_field, boolean_field, clip_field):
-            with self.subTest(func=func.__name__):
-                program = lower_function(func)
-                np.testing.assert_allclose(
-                    self.compiled_values(program, coords),
-                    func(coords),
-                    atol=1e-12,
-                )
-
-    def test_column_matrix_arithmetic_compiles_and_matches(self):
-        coords = self.make_coords()
-        for func in (
-            scaled_coords, shifted_coords, negated_coords, positive_part,
-            modulo_columns,
-        ):
-            with self.subTest(func=func.__name__):
-                program = lower_function(func)
-                np.testing.assert_allclose(
-                    self.compiled_values(program, coords),
-                    func(coords),
-                    atol=1e-12,
-                )
-
-    def test_modulo_and_minmax_match_numpy(self):
-        coords = self.make_coords()
-        for func in (modulo_field, minmax_field):
-            with self.subTest(func=func.__name__):
-                program = lower_function(func)
-                np.testing.assert_allclose(
-                    self.compiled_values(program, coords),
-                    func(coords),
-                    atol=1e-12,
-                )
-
     def test_try_lower_probes_the_shapes_callers_use(self):
         self.assertIsNotNone(try_lower_function(scaled_coords, expected_arity=1))
         # A grid program may not evaluate to a column matrix
@@ -257,7 +227,7 @@ class ExpressionLoweringTests(unittest.TestCase):
             lower_function(unsupported_loop)
         self.assertIsNone(try_lower_function(rotation_field, expected_arity=2))
 
-    def test_malformed_ir_raises_value_error(self):
+    def test_malformed_ir_and_wrong_arity_raise_value_error(self):
         with self.assertRaises(ValueError):
             _phanim.ExprProgram("{")
         program = _phanim.ExprProgram(
@@ -265,11 +235,9 @@ class ExpressionLoweringTests(unittest.TestCase):
         )
         with self.assertRaises(ValueError):
             program.eval_vector_field(np.zeros((2, 1)), [])
-
-    def test_arity_mismatch_raises_value_error(self):
-        program = lower_function(gyroid_field, expected_arity=3)
+        grid = lower_function(gyroid_field, expected_arity=3)
         with self.assertRaises(ValueError):
-            program.program.eval_vector_field(np.zeros((2, 3)), [])
+            grid.program.eval_vector_field(np.zeros((2, 3)), [])
 
 
 if __name__ == "__main__":

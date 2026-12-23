@@ -1,0 +1,729 @@
+# Plan: RT performance — upscaling and denoising
+
+Status: **proposal, not approved (2026-12-23).** This document expands the
+analysis of the RT upscaling/denoising question into a working plan. Per
+`AGENTS.md`, nothing here is implemented until the user confirms the phases and
+their gates. No code, shader, test or other file was changed to write this.
+
+---
+
+## 1. Summary
+
+Two independent quality-per-cost goals, both sitting after the RT scene pass:
+
+| Track | Goal | Best cheap step | Best ambitious step |
+| --- | --- | --- | --- |
+| **U** — upscaling | Recover output resolution when rendering below it (`render_scale` < 1) | FSR 1-style spatial upscale (EASU + RCAS) in the preview present path | FSR 2-style temporal upscale, preview only |
+| **D** — denoising | Remove RT noise without blurring detail | Variance-guided à-trous filter + albedo demodulation + firefly clamp | SVGF-style temporal denoise (preview), OIDN (offline) |
+
+The shared prerequisite for both ambitious steps is the same: **per-pixel
+auxiliary data** (velocity, normal, albedo, roughness, variance) and **frame
+history**. That is the architectural decision worth making deliberately; doing
+it once unlocks the temporal upscaler *and* the temporal denoiser.
+
+Recommended order: measure first, then the deterministic wins, then the
+auxiliary buffers, then temporal preview techniques, then the offline ML
+denoiser. Details in section 7.
+
+---
+
+## 2. Current state (verified in this checkout)
+
+### 2.1 Resolution and presentation
+
+- `Camera.render_scale` (`phanimlib/camera/camera.py`) is validated to
+  `0 < scale <= 1`; `--render_scale` and `camera.render_scale` in the config
+  file set it. Frames are drawn at `scale * output` and scaled back up.
+- In a window, frames are drawn at window size × `render_scale`
+  (`draw_at_window_size`); headless/video frames at output resolution ×
+  `render_scale` (`get_render_pixel_shape`).
+- The preview presents through `phanimlib/shaders/present.wgsl`: **one
+  bilinear `textureSample`** onto the surface, whose size follows the window.
+- Frames written to disk are resized to the output resolution with PIL
+  **Lanczos** in `phanimlib/scene/scene_file_writer.py`.
+- `present.wgsl` lives in `phanimlib/shaders/` but is compiled and run by the
+  `phanim-window` presenter, which owns the surface and the swapchain.
+
+So an upscaler already exists in the cheapest form, and the `render_scale` hook
+is where better ones plug in.
+
+### 2.2 Ray tracing
+
+- RT is opt-in per `PBRGroup` (`ray_tracing="auto" | "on" | "off"`), needs
+  `EXPERIMENTAL_RAY_QUERY`, and is a separate material variant (`pbr_rt.wgsl`
+  inserted at a marker in `pbr.wgsl`; bind group 3 holds the TLAS and the hit
+  scene buffers).
+- Features: RT shadows, AO, reflections, refraction with a bounded path
+  (8 interfaces / 3 reflection bounces / 10 segments recorded; 4 / 1 / 6 in
+  preview), spectral refraction, gratings and thin films.
+- Sample counts: defaults 8 shadow / 8 AO / 16 reflection, clamped 1..32;
+  preview caps them at 4 / 8 / 8 in `pbr_rt.wgsl`.
+- `frame.light_radii.w` marks a live preview frame (`1`) vs a recorded frame
+  (`0`); it already gates the preview path caps.
+- RT cost scales with pixels × samples × path length. The RT benchmark
+  (`benchmarks/bench_ray_tracing.py`, 640×360, mirror + glass + prism + three
+  panes) measured about **1.40 ms recorded / 1.30 ms preview** per frame after
+  8C.4 on the development machine. That is a small scene; heavy scenes with
+  many RT surfaces and high sample counts scale much higher.
+
+### 2.3 Denoiser
+
+- `phanimlib/shaders/postprocess/rt_denoise.wgsl`: a deterministic edge-aware
+  bilateral filter.
+  - `params.a = (strength, color_sigma, spatial_sigma, color_floor)`,
+    `params.b.x = radius`.
+  - Weights: spatial Gaussian, tangent-plane distance to the center, relative
+    depth, reconstructed normal from depth, and a color-range term with a
+    configurable floor.
+  - Tolerances scale with the pixel footprint (`frame.pixel_size`, depth), so
+    it behaves the same at any resolution.
+- `Renderer::render_frame` inserts an internal `EffectDesc::RtDenoise` at the
+  front of the effect list whenever an active material uses RT. `PostProcessCache`
+  chains 1..4 passes through two ping-pong single-sample textures; each pass
+  first copies its input so non-PBR pixels are preserved, then runs a
+  stencil-masked `GI_COMPOSITE` pipeline so only PBR pixels change.
+- MSAA frames resolve depth into the GI depth target; single-sample frames copy
+  depth (`depth_copy.wgsl`). The filter runs in LDR or HDR (it clamps to 60000
+  rather than 1 in HDR).
+- Python: `RTDenoise` in `phanimlib/renderer/postprocess.py` with `set_*`
+  methods, `get_params`, timeline state and a `phanimlib` export. An explicit
+  disabled effect removes the automatic denoise, showing raw RT output.
+- The pass has **no temporal history, no variance estimate, no albedo, no
+  material/roughness guide and no hit-distance guide**. It filters final lit
+  color, not irradiance.
+
+### 2.4 Things that do not exist yet
+
+- No velocity/motion-vector buffer, no previous-frame transforms or history
+  textures.
+- No G-buffer: the renderer has color + depth/stencil only (a PBR stencil bit,
+  no normal/albedo/roughness targets).
+- No per-frame variance output from the RT shader.
+- No frame-to-frame state in the renderer at all; every frame is independent,
+  and the timeline can seek to any frame.
+
+---
+
+## 3. Constraints and non-goals
+
+### 3.1 Constraints
+
+1. **Cross-platform**: Windows, macOS, Linux through wgpu 31. No CUDA, no
+   OptiX, no NGX, no vendor SDK in the core render path.
+2. **Deterministic output**: golden renders and timeline seeks assume a frame
+   is a pure function of the scene state at that time. Anything with history
+   breaks this unless it is preview-only or explicitly given a reset/warm-up
+   policy.
+3. **Opt-in and no default change**: existing scenes and goldens must render
+   byte-identically when the new features are off.
+4. **Preview vs final render are different products**: preview tolerates
+   artifacts and needs latency; final video is baked forever and can afford
+   time.
+5. **No G-buffer today**: adding one touches every pipeline and is the largest
+   single cost in this plan.
+6. **MSAA and HDR paths must keep working**: the denoiser already runs in both;
+   any new pass has to as well.
+7. **Lean dependencies**: the project removed `wgpu`, `rendercanvas`,
+   `svgelements` and the Python `typst` package; a new heavyweight dependency
+   needs a strong reason.
+
+### 3.2 Non-goals
+
+- DLSS, MetalFX or any vendor-locked upscaler in the main pipeline.
+- OptiX as the denoiser of the cross-platform path.
+- Unreal's TSR as a library (there is no standalone TSR).
+- Frame generation (useless offline, adds latency in preview).
+- Path tracing or a full path-tracing denoiser redesign.
+- Changing the default look of any existing scene.
+
+---
+
+## 4. Track U: upscaling
+
+### 4.1 Terminology
+
+- **DLSS** (NVIDIA): temporal, ML-based, RTX Tensor cores, proprietary NGX SDK.
+- **TSR**: Unreal Engine 5's temporal upscaler, part of UE. There is no "AMD
+  TSR"; AMD's is FSR.
+- **FSR 1**: spatial, EASU (edge-adaptive interpolation) + RCAS
+  (contrast-adaptive sharpening), MIT.
+- **FSR 2/3**: temporal, MIT, needs motion vectors, jitter, depth, exposure,
+  history.
+- **FSR 4**: ML-based, hardware-gated, proprietary.
+- **XeSS** (Intel): SDK-based temporal upscaler with a DP4a path for non-Intel
+  GPUs.
+- **NIS** (NVIDIA): spatial upscale + sharpening, open source.
+
+### 4.2 What each family needs from the renderer
+
+| Need | Spatial (FSR1/NIS/CAS) | Temporal (FSR2/TSR/DLSS/XeSS) |
+| --- | --- | --- |
+| Color | yes | yes |
+| Depth | optional | yes |
+| Motion vectors | no | yes |
+| Per-frame jitter | no | yes |
+| History buffer | no | yes |
+| Exposure | no | yes |
+| Disocclusion/reactive mask | no | yes (depth/normal test or mask) |
+| Determinism impact | none | stateful, needs resets |
+
+### 4.3 Options
+
+#### U0 — Keep bilinear (status quo)
+
+- **What**: `present.wgsl` samples the frame texture once.
+- **Complexity**: zero.
+- **Quality**: soft; preserves aliasing; thin strokes and text lose coherence
+  at 0.5x.
+- **Performance**: free.
+- **Verdict**: keep as the default and fallback.
+
+#### U1 — High-quality spatial resampling (bicubic/Lanczos/Catmull-Rom) + CAS
+
+- **What**: replace the bilinear tap with a 4x4 bicubic/Lanczos kernel in
+  `present.wgsl`, optionally followed by contrast-adaptive sharpening.
+- **Complexity**: low (one shader, 16 taps; CAS is a few lines more).
+- **Quality**: visibly sharper than bilinear. Lanczos rings on hard text
+  edges; CAS amplifies RT noise, so it should run *before* the denoiser or be
+  disabled while RT is noisy.
+- **Performance**: <0.1 ms at 1080p output.
+- **Verdict**: cheap improvement, but EASU dominates it at similar cost.
+
+#### U2 — FSR 1 (EASU + RCAS) or NIS
+
+- **What**: EASU's 12-tap edge-adaptive directional interpolation, then RCAS
+  sharpening. MIT-licensed algorithm; ports exist in HLSL/WGSL (verify license
+  and wgpu compatibility before depending on one; a self-contained port is
+  ~200–400 lines).
+- **Where in this codebase**: the preview present path. `present.wgsl` is
+  compiled by `phanim-window`; EASU needs the source resolution and a
+  neighborhood of texel fetches, so pass the frame size as a uniform and use
+  `textureLoad`. Two passes (EASU then RCAS) or one combined pass with a 3x3
+  RCAS neighborhood.
+- **Complexity**: low-medium (shader + uniform + a setting to choose the
+  filter; no renderer changes, no history).
+- **Quality**: clearly better than bilinear at 0.5–0.75x; keeps stroke edges
+  coherent. No sub-pixel detail recovery, text still soft.
+- **Performance**: roughly 0.1–0.3 ms at 1080p output; essentially all of the
+  `render_scale` savings are kept.
+- **Risks**: matching the exact FSR1 edge-detection conventions; RCAS
+  interacts with noise; must not affect written frames (they stay Lanczos).
+- **Verdict**: **recommended first upscaler**. Deterministic, no history,
+  preview-only, fits `render_scale`.
+
+#### U3 — ML spatial upscaler (Anime4K-style CNN / ESPCN)
+
+- **What**: a small convolutional network in WGSL, weights shipped as data.
+- **Complexity**: medium-high (weights, inference cost, model maintenance).
+- **Quality**: good on line art, potentially the best spatial result; training
+  or sourcing weights is the hard part.
+- **Performance**: several conv passes at output resolution, likely 1–5 ms at
+  1080p.
+- **Verdict**: not worth it before U2; a later experiment at most.
+
+#### U4 — TAA (temporal AA at native resolution)
+
+- **What**: jitter the projection each frame, reproject history, clamp to the
+  neighborhood.
+- **Complexity**: medium (needs velocity, history, jitter plumbing).
+- **Quality**: better edge AA and RT noise stability; can ghost.
+- **Performance**: +0.3–1 ms; no resolution savings on its own.
+- **Verdict**: a stepping stone to U5, not a goal by itself.
+
+#### U5 — FSR 2-style temporal upscaler
+
+- **What**: render at `render_scale` with jitter, reproject history with motion
+  vectors and depth, clamp/clip history, handle disocclusion with a reactive
+  mask, sharpen with RCAS.
+- **Complexity**: high. Needs everything in section 6 plus history management,
+  reset policy, HDR-safe clamping, MSAA handling and a lot of tuning.
+- **Quality**: near-native at 0.67x, good at 0.5x. Ghosts on fast animation
+  without a good reactive mask.
+- **Performance**: +0.5–2 ms at 1080p, while pixels drop by `1/s²`
+  (4x at 0.5x, 2.25x at 0.67x). Net win in pixel-heavy frames.
+- **Risks in phanim**: fast-moving animated objects (the main use case) are the
+  worst case for temporal methods; history must reset on seek/slide/reload/
+  resize/zone jumps; text and vector overlays shimmer unless drawn at native
+  resolution after the upscale.
+- **Verdict**: worth it only as a **preview-only** feature and only after the
+  auxiliary buffers exist for the denoiser too.
+
+#### U6 — TSR proper
+
+- **What**: UE5's algorithm, part of the engine, source-available under Epic's
+  license.
+- **Complexity**: not a library; reimplementing its ideas is U5-scale work.
+- **Verdict**: no direct path; U5 covers the same ground.
+
+#### U7 — DLSS
+
+- **What**: NVIDIA's temporal ML upscaler through NGX.
+- **Why it does not fit**: proprietary license, NVIDIA RTX only, Windows/DX/
+  Vulkan integration points that wgpu does not expose, Tensor-core dependency,
+  and it *still* requires motion vectors, jitter, depth and exposure from us.
+  In a cross-platform open-source animation tool it cannot ship. A hypothetical
+  NVIDIA-only Windows plugin would contradict the project's portability for a
+  preview-only gain.
+- **Verdict**: **not viable**; same verdict for MetalFX (Apple-only).
+
+#### U8 — XeSS
+
+- **What**: Intel's SDK; the DP4a path runs on non-Intel GPUs.
+- **Complexity**: high integration, same velocity/jitter/history needs, plus
+  license and SDK distribution questions.
+- **Verdict**: no advantage over U5 for this project.
+
+#### U9 — Frame generation (FSR 3 / DLSS 3)
+
+- **Verdict**: skip. Offline video can render the real frame; preview gains
+  latency and artifacts.
+
+### 4.4 Offline supersampling (the "anti-upscaler")
+
+`render_scale` is capped at 1, so there is no supersampling today. For final
+output the higher-quality move is the opposite direction: allow `render_scale`
+above 1 (render 2x, Lanczos down), or adaptive per-region sampling. Trivial to
+medium effort, best possible quality, 4x cost at 2x. For a teaching animation
+tool this is a better default for final frames than any upscaler.
+
+### 4.5 Track U recommendation
+
+1. Keep bilinear as the default.
+2. Implement **U2 (EASU + RCAS)** in the preview present path behind a
+   setting; leave written frames on Lanczos.
+3. Only consider **U5** after section 6 lands and only for preview.
+4. Do not pursue U7/U8/U9.
+
+---
+
+## 5. Track D: denoising
+
+### 5.1 What the current filter does
+
+One bilateral iteration per pass, chained 1..4 times, radius 1..4 texels. Each
+pass weighs neighbors by:
+
+```
+guide   = exp(-spatial² / 2σs² - plane / tol_plane - |Δdepth| / tol_depth)
+color   = floor + (1 - floor) * exp(-|Δcolor|² / 2σc²)
+weight  = guide * color
+```
+
+It is deterministic, masked to PBR pixels and guided by geometry reconstructed
+from depth. It is a *filter*, not a *reconstruction*: it cannot invent detail
+that was never sampled, and it has no idea how noisy a given pixel is.
+
+### 5.2 Why it is limited
+
+1. **No variance**: every pixel is blurred with the same strength, so clean
+   areas lose detail while noisy areas stay noisy.
+2. **Filters lit color**: texture and lighting gradients are treated as
+   noise or as edges by color alone, instead of filtering irradiance and
+   re-applying albedo.
+3. **No specular/diffuse split**: glossy reflections need a much tighter
+   filter than diffuse bounce light.
+4. **Small support**: 5x5-ish kernels per pass cannot remove low-frequency
+   noise without many passes and heavy blur.
+5. **No material guide**: roughness, hit distance and sample count are known
+   during tracing but not available to the post pass.
+6. **No history**: the cheapest possible variance reduction (average over
+   frames) is unused.
+7. **No outlier handling**: fireflies from specular or glass paths survive and
+   get smeared.
+
+### 5.3 Tier 1: better spatial filtering (deterministic, no motion vectors)
+
+#### D1a — Variance estimate
+
+- **What**: the RT shader already loops over N samples. Also accumulate
+  `mean²` so each pixel can carry variance.
+- **Options**:
+  - *RT output attachment*: add a second color target to RT surface pipelines
+    (accurate; touches every RT pipeline and the postprocess bindings).
+  - *Local estimate in the denoise pass*: derive variance from a 3x3 color
+    neighborhood (zero pipeline changes, less accurate, biased at edges).
+- **Complexity**: medium-low (attachment) / low (local estimate).
+- **Value**: the missing signal for D1b, adaptive passes and adaptive sampling.
+
+#### D1b — À-trous edge-avoiding wavelet (SVGF's spatial half)
+
+- **What**: 4–5 iterations with step sizes 1, 2, 4, 8, 16 and edge-stopping
+  weights on depth/normal/luminance/variance.
+- **Complexity**: medium-low (one shader + per-level bind groups).
+- **Quality**: removes wide, low-frequency noise that the current bilateral
+  cannot, without over-blurring small features.
+- **Performance**: ~1–2 ms at 1080p for 5 levels.
+- **Verdict**: the single best spatial upgrade, especially with D1a.
+
+#### D1c — Albedo demodulation
+
+- **What**: filter `radiance / albedo`, then multiply the result by albedo.
+- **Complexity**: low-medium, but needs per-pixel albedo in the post pass: a
+  G-buffer or an extra RT output. Primary-surface albedo is in the material
+  uniforms; hit albedo is in the hit scene.
+- **Quality**: large for textured surfaces; stops the filter from eating
+  texture detail.
+
+#### D1d — Diffuse/specular split
+
+- **What**: two color outputs (or a mask) denoised with different radii.
+- **Complexity**: medium (RT shader writes two targets; two denoise chains).
+- **Quality**: the biggest visible win for reflections and glass.
+
+#### D1e — Firefly clamp and outlier rejection
+
+- **What**: clamp a sample to a multiple of the local median/luminance before
+  filtering.
+- **Complexity**: low (denoise pass only).
+- **Quality**: removes bright specks that otherwise smear into blobs.
+
+#### D1f — Prefiltered guides
+
+- **What**: median or weighted prefilter of depth and normals before computing
+  weights, plus a tighter disocclusion test at silhouettes.
+- **Complexity**: low.
+- **Quality**: fewer halos around silhouettes.
+
+#### D1g — Non-local means / guided filter
+
+- Medium effort, modest gain over D1b, slower. Low priority.
+
+**Expected Tier 1 outcome** (to be measured, not promised): a clearly cleaner
+image at the same sample count, or roughly a 1.5–2x sample reduction at equal
+quality. No history, fully deterministic.
+
+### 5.4 Tier 2: temporal denoising
+
+#### D2a — SVGF (temporal + variance + à-trous)
+
+- **What**: accumulate the current frame into history using motion vectors,
+  clamp the history to the current neighborhood (variance clipping), estimate
+  variance, then run the à-trous spatial pass. This is the canonical real-time
+  path-tracing denoiser and is feasible in WGSL.
+- **Needs**: velocity buffer, history texture, disocclusion test, reactive
+  mask, reset policy (section 6).
+- **Complexity**: high.
+- **Quality**: 4–10x effective sample gain in static shots, 2–4x with camera
+  motion. On phanim's current defaults (8/8/16 samples, capped at 4/8/8 in
+  preview) it could allow roughly 2/2/4 samples at similar quality in preview,
+  i.e. ~4x fewer RT rays in heavy scenes.
+- **Risks**: ghosting on animated geometry is exactly phanim's use case;
+  history resets on seek/render-range changes make results depend on history.
+- **Verdict**: preview-only recommendation. High effort, high payoff.
+
+#### D2b — FidelityFX Denoiser / NVIDIA NRD ports
+
+- **What**: production real-time denoisers for shadows/reflections, compute-based.
+- **Complexity**: high; NRD is NVIDIA-licensed; both assume a G-buffer and
+  motion vectors.
+- **Verdict**: not obviously better than D2a for this renderer, and heavier to
+  integrate.
+
+#### D2c — ReSTIR (reservoir sampling for shadows/AO/reflections)
+
+- **What**: reuse light samples across pixels and frames.
+- **Complexity**: highest; bias and temporal stability pitfalls; research-grade.
+- **Quality**: potentially 10–100x effective samples in the best case.
+- **Verdict**: stretch goal, not part of this plan.
+
+### 5.5 Tier 3: ML denoisers
+
+#### D3a — Intel Open Image Denoise (OIDN) — the "Blender" answer
+
+- **What**: Blender's default denoiser (OptiX is the optional NVIDIA one). A
+  pre-trained neural denoiser, Apache-2.0, cross-platform, CPU always
+  supported with GPU backends in recent versions, and it can use albedo/normal
+  auxiliary buffers for better quality.
+- **Where in this codebase**: an optional post-readback step for final frames
+  (`--denoise oidn`), before the file writer, via the OIDN C API (a small Rust
+  FFI wrapper or an existing binding crate) or a Python binding. Preview stays
+  untouched.
+- **Complexity**: medium (dependency, model files, packaging per platform,
+  CLI/API surface, tests).
+- **Quality**: the best quality-per-effort for final renders; handles the
+  residual noise that spatial filters smear.
+- **Performance**: roughly 0.3–2 s per 1080p frame on CPU (irrelevant for
+  video, unusable for preview); GPU backends are faster.
+- **Verdict**: **recommended for final renders** if an optional dependency is
+  acceptable.
+
+#### D3b — NVIDIA OptiX AI Denoiser
+
+- **What**: NVIDIA's fast, high-quality denoiser.
+- **Cost**: NVIDIA-only, CUDA/OptiX, closed source. wgpu has no CUDA interop,
+  so it means a GPU→CPU→CUDA→GPU round trip or a DX12 interop detour, plus
+  shipping OptiX DLLs.
+- **Quality**: excellent; **performance**: milliseconds.
+- **Verdict**: only if NVIDIA-only offline rendering is acceptable. It is not
+  the universal solution.
+
+#### D3c — Learned denoiser trained on phanim frames
+
+- **Verdict**: needs a dataset, training infrastructure and model maintenance;
+  not realistic now.
+
+### 5.6 Tier 4: reduce noise at the source
+
+Often the best return on effort, and it helps every denoiser:
+
+- **GGX VNDF** importance sampling for rough specular reflections instead of
+  disk-averaging around the specular direction.
+- **Low-discrepancy sequences** (Sobol, R2, blue noise) instead of the current
+  hash rotation, plus per-pixel decorrelation.
+- **Adaptive sampling**: skip rays where variance (D1a) is already low.
+- **Light sampling** improvements for the area lights.
+- **Reservoir reuse** (D2c) for shadows/AO/reflections.
+
+These improve both preview and final output and are denoiser-agnostic.
+
+### 5.7 Denoiser + upscaler synergy
+
+Both tracks want the same buffers. If section 6 lands, the natural pipeline is:
+
+```
+trace at render_scale
+  -> temporal accumulate / denoise at low resolution
+  -> spatial or temporal upscale to output
+  -> draw fixed-in-frame text/HUD at native resolution
+```
+
+Denoising before upscaling is cheaper (fewer pixels) and reduces the noise the
+upscaler would otherwise amplify.
+
+### 5.8 Track D recommendation
+
+1. **Now, low risk**: D1e + D1f + D1b + D1a(local) + D1c (if albedo is
+   available) behind the existing `RTDenoise` settings. Deterministic, no
+   timeline implications.
+2. **Offline quality**: D3a (OIDN) as an optional final-render step.
+3. **Preview performance**: D2a (SVGF) after section 6.
+4. **Later**: D2c.
+5. **Skip**: D3b unless NVIDIA-only is acceptable; D3c.
+
+---
+
+## 6. Shared prerequisite: auxiliary buffers and history
+
+This is the pivotal architectural choice. It unlocks D1c/D1d/D2a and U4/U5.
+
+### 6.1 What to add
+
+| Buffer | Format | Size at 1080p | Needed by |
+| --- | --- | --- | --- |
+| Velocity | RG16F | ~8.3 MB | U4, U5, D2a |
+| Normal | RGB10A2 or octahedral RGBA8 | ~8.3 MB | D1b, D2a, U5 |
+| Albedo (+roughness) | RGBA8 | ~8.3 MB | D1c, D1d, D2a |
+| Variance | R16F or packed in alpha | ~4.1 MB | D1a, D1b, D2a |
+| History color (×2 ping-pong) | RGBA16F | ~16.6 MB each | U5, D2a |
+| Reactive mask | R8 | ~2 MB | U5, D2a |
+
+At 4K these multiply by 4 (~66 MB per RGBA16F buffer), so a full temporal stack
+can cost a few hundred MB. That is acceptable for an offline tool but worth
+stating.
+
+### 6.2 Two strategies
+
+- **Full G-buffer (normal + albedo + roughness + velocity).** Best quality,
+  highest cost: a second color attachment across every surface pipeline, new
+  bindings in the denoise/upscale passes, MSAA interplay, snapshot/readback
+  changes. Months-scale.
+- **Minimal velocity + normal.** Velocity and normal only, albedo approximated
+  from lit color (the current SSGI approach), roughness ignored. Lower cost,
+  still unlocks temporal reprojection, and a normal guide for the denoiser.
+  Recommended as the first step.
+
+### 6.3 How motion vectors would be computed
+
+- **Camera motion**: exact. Store the previous view-projection (and previous
+  jitter) on `Camera`; the frame updater already moves the pose each frame.
+- **Object motion**: mobjects bake transforms into points, so there is no
+  persistent model matrix to reuse. Options:
+  - Keep a per-mobject previous model matrix when the change between frames is
+    a rigid transform, and project the *current* local position with it. Exact
+    for rigid motion, approximate for morphs.
+  - Double-buffer mobject data and read the previous positions. Exact but
+    doubles geometry memory and upload cost for animated surfaces.
+  - Compute velocity from current and previous clip positions in the vertex
+    shader (two matrix multiplies), writing `current - previous`.
+- **Morphs/deformations**: transform-based velocity is wrong; the reactive mask
+  (color/depth difference) suppresses ghosting. Document the approximation.
+
+### 6.4 History reset policy
+
+History must be dropped on every timeline discontinuity: seek, slide show,
+zone teleport, camera jump, resize, `render_scale` change, hot reload, and
+scene change. `SceneTimeline` knows about seeks; a small `history_epoch`
+counter on `Camera` or `Scene` incremented at those points is enough for the
+renderer to reset. For preview-only techniques this is simple; for output it is
+the reason temporal methods are not recommended for final renders: a video
+rendered as a sub-range would differ from a full render.
+
+---
+
+## 7. Proposed phases
+
+Each phase is a gate: no next phase until the previous one passes. Estimates
+are rough effort classes, not promises.
+
+### P0 — Measurement and plumbing (S)
+
+- Add an upscale/denoise quality preset (`off | spatial | temporal`) to
+  `RTDenoise`/camera settings and document it.
+- Record baselines with `benchmarks/run_benchmarks.py` for: the RT benchmark
+  scene at 640×360 and 1080p, and a heavy RT scene (many surfaces, reflections,
+  glass) at `render_scale` 1.0 / 0.75 / 0.67 / 0.5.
+- Capture reference PNGs for visual comparison.
+- **Gate**: a baseline table in this file or `benchmarks/`, no behavior change.
+
+### P1 — Spatial upscaler for preview (S/M)
+
+- Implement EASU + RCAS in the preview present path (`present.wgsl` variant or
+  two passes in the presenter), with a setting to choose bilinear vs the new
+  filter.
+- Keep written frames on Lanczos.
+- Tests: byte-identical written frames; preview present smoke test; shader
+  validation.
+- **Gate**: at `render_scale` 0.67 the preview is visibly sharper than
+  bilinear, costs <0.5 ms, and no golden render changes.
+
+### P2 — Denoiser v2, deterministic spatial (M)
+
+- Firefly clamp, depth/normal prefilter, à-trous levels, local variance
+  estimate, albedo demodulation if an albedo source is available without a
+  G-buffer.
+- Expose per-feature toggles; keep the current filter as the default until the
+  new one is proven.
+- Tests: determinism, no change when off, a rough-mirror golden with generous
+  tolerances, HDR and MSAA.
+- **Gate**: visibly cleaner at equal samples, or equal quality at half the
+  samples, with all existing RT goldens within current tolerances.
+
+### P3 — Auxiliary buffers and history (L)
+
+- Velocity + normal targets (strategy in 6.2), previous view-projection and
+  per-mobject previous transforms, history textures, `history_epoch` resets.
+- **Gate**: velocity of a moving camera and a moving sphere matches a CPU
+  reference; history resets on seek; non-RT scenes unchanged.
+
+### P4 — SVGF-style temporal denoise, preview only (L)
+
+- Temporal accumulation with variance clipping + à-trous spatial pass.
+- Preview-only by policy; final renders keep the deterministic denoiser.
+- **Gate**: a noisy rough mirror is cleaner than P2 at half the samples; no
+  ghosting on a seek test; the benchmark records the win.
+
+### P5 — Temporal upscale, preview only (L)
+
+- FSR2-style reprojection, clipping, reactive mask, RCAS; reuse P3's buffers.
+- **Gate**: at 0.67x, quality close to native in a side-by-side; no text
+  shimmer worse than bilinear; preview frame time improves in heavy RT scenes.
+
+### P6 — OIDN offline denoise for final renders (M)
+
+- Optional `--denoise oidn` step after readback; model files shipped; per-
+  platform packaging; skip gracefully when unavailable.
+- Pass auxiliary albedo/normal if P3 is done.
+- **Gate**: a low-sample RT render denoised by OIDN is closer to a
+  high-sample reference than the spatial denoiser, and the default path is
+  unchanged.
+
+### P7 — Sampling improvements (M)
+
+- GGX VNDF, low-discrepancy sequences, adaptive sampling using variance.
+- **Gate**: equal-quality noise drops measurably at the same sample count.
+
+### P8 (stretch) — ReSTIR
+
+Only if P4–P7 leave headroom and the user wants research-grade work.
+
+---
+
+## 8. Performance estimates
+
+All numbers below are **estimates** derived from pixel scaling and typical GPU
+costs, not measurements from this machine. They must be replaced by benchmark
+results in P0.
+
+**Pixel-scaling formula.** If a fraction `f` of frame time scales with pixels
+and the render scale is `s`, the expected speedup is
+`1 / ((1 - f) + f * s²)`.
+
+| Pixel-scaling share `f` | s = 0.75 | s = 0.67 | s = 0.5 |
+| --- | --- | --- | --- |
+| 0.5 | 1.29x | 1.40x | 1.60x |
+| 0.7 | 1.46x | 1.63x | 2.10x |
+| 0.9 | 1.61x | 1.86x | 3.08x |
+
+For RT-heavy preview frames `f` approaches 1, so 0.5x internal resolution approaches
+a 4x reduction in rays and shaded fragments; fixed costs (AS build, post
+passes, presentation) keep the real number lower.
+
+Other estimates:
+
+- FSR1/EASU+RCAS: ~0.1–0.3 ms at 1080p.
+- Temporal upscaler overhead: ~0.5–2 ms at 1080p.
+- SVGF: ~1–3 ms at 1080p.
+- À-trous spatial denoise: ~1–2 ms at 1080p.
+- OIDN CPU: ~0.3–2 s per 1080p frame; GPU faster.
+- OptiX denoiser: ~2–10 ms on NVIDIA GPUs (plus interop cost).
+- Temporal denoise effective sample gain: 4–10x static, 2–4x moving.
+- Spatial denoiser v2: target 1.5–2x sample reduction at equal quality.
+
+Memory: history/aux buffers at 1080p are tens of MB; at 4K a few hundred MB for
+a full temporal stack.
+
+---
+
+## 9. Testing strategy
+
+- **Determinism**: existing goldens must be byte-identical with new features
+  off. Spatial upscaler and P2 denoiser must be deterministic; temporal
+  features are preview-only and excluded from goldens.
+- **Unit**: velocity math against a CPU reference; variance estimate;
+  à-trous weights; history clipping; reset on seek.
+- **GPU**: rough mirror, glass, textured hit, MSAA and HDR variants; generous
+  tolerances for stochastic content.
+- **Visual**: side-by-side PNGs at fixed sample counts for each gate.
+- **Benchmarks**: `benchmarks/bench_ray_tracing.py` extended with a heavy scene
+  and each `render_scale`; record before/after in `benchmarks/final_rust.json`.
+- **Full gates**: `uv run python -m unittest discover -s tests`,
+  `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D
+  warnings`, `cargo fmt --check`.
+
+---
+
+## 10. Risks and mitigations
+
+| Risk | Mitigation |
+| --- | --- |
+| Temporal ghosting on fast animation | Preview-only; reactive mask; clamp history; document |
+| History breaks timeline reproducibility | Reset epoch on every discontinuity; never use temporal in final renders |
+| G-buffer cost/complexity explodes | Start with velocity + normal only; add albedo later |
+| Motion vectors wrong for morphs | Transform-based velocity + reactive mask; document the approximation |
+| Upscaler sharpens RT noise | Denoise before upscale; CAS off while noisy |
+| Text/vector overlays shimmer | Draw fixed-in-frame content at native resolution after upscale |
+| OIDN dependency bloat | Optional extra, skip gracefully, ship models only when enabled |
+| Vendor-locked path creeps in | Keep DLSS/OptiX out of the core; no NGX/CUDA in the main pipeline |
+| Denoiser over-blur | Variance-guided weights, albedo demodulation, specular split |
+| HDR/MSAA regressions | Test both variants in every phase gate |
+| Cost without measured benefit | P0 baselines; each phase must show a measured win |
+
+---
+
+## 11. Open decisions to confirm
+
+1. **Preview-only temporal methods** (recommended) vs allowing them in final
+   renders with a warm-up policy.
+2. **Auxiliary buffer strategy**: velocity + normal first (recommended) vs a
+   full G-buffer in one step.
+3. **Spatial upscaler**: in-house WGSL port of EASU+RCAS (recommended) vs a
+   community wgpu implementation.
+4. **OIDN**: optional extra dependency (recommended) vs not adding it.
+5. **Supersampling**: allow `render_scale` > 1 for final renders (recommended
+   for quality) vs keeping the cap at 1.
+6. **Preview history resets**: reset on seek and accept a noisy first frame
+   (recommended) vs rendering warm-up frames.
+7. **Native-resolution overlay split** for text/HUD after upscale
+   (recommended) vs accepting soft text.
+8. **Phase order**: P1/P2 first (recommended, immediate wins) vs P3 first
+   (unlocks the temporal work sooner).

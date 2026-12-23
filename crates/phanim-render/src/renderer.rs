@@ -1071,7 +1071,10 @@ impl Renderer {
 
         // Group runs when needed. A run merges neighbours only while their uniforms
         // repeat, so the comparison is refreshed before every rebuild of the runs.
-        if self.bundling.stale || regroup {
+        // Depth testing, stroke order, fill groups and materials also decide what may
+        // merge. A change to one of those only marks the draw invalidated, and the
+        // bundle is not marked stale until after this point.
+        if self.bundling.stale || regroup || any_invalidated {
             self.update_repeats(frame, &order)?;
             self.group_draws(frame, &order)?;
             let lengths: Vec<usize> = self.runs.iter().map(Vec::len).collect();
@@ -1305,7 +1308,12 @@ impl Renderer {
         let mut overlay_batches = Vec::new();
         if frame.hdr {
             // Overlays are drawn in the display pass, so the main and overlay
-            // batch lists are built separately. HDR frames do not use a bundle.
+            // batch lists are built separately. HDR frames do not use a bundle, and
+            // the scene pass runs any bundle it finds, so one recorded for the LDR
+            // target has to be dropped here.
+            self.bundling.stale = false;
+            self.bundling.settled = 0;
+            self.bundling.bundle = None;
             let (main, overlay) = self.build_draw_batches(gi_active, true)?;
             batches = Some(main);
             overlay_batches = overlay;

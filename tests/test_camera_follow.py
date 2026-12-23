@@ -6,6 +6,7 @@ from phanimlib.constants import LEFT, RIGHT, UP
 from phanimlib.mobject.geometry import Square
 from phanimlib.scene.scene import Scene
 from phanimlib.utils.rate_functions import linear
+from tests.parity import shared_renderer
 
 
 class CameraFollowDemoScene(Scene):
@@ -43,6 +44,10 @@ class SwitchingTargetScene(Scene):
 
 
 class CameraFollowTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.enterClassContext(shared_renderer())
+
     def _build_scene(self) -> CameraFollowDemoScene:
         scene = CameraFollowDemoScene(
             camera_config={"fps": 10},

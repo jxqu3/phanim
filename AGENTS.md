@@ -114,13 +114,12 @@ suite on three OSes, and the wheel matrix.
 uv run python -m unittest discover -s tests
 ```
 
-326 tests, about one to two minutes on a development machine; golden render and
+316 tests, about a minute and a half on a development machine; golden render and
 Rust renderer feature tests run only when a GPU adapter, recorded PNGs, and
 optional external tools (LaTeX) are present. Typst is built in. Sources:
 
 - `tests/test_timeline.py`
 - `tests/test_sounds.py`
-- `tests/test_space_ops.py`
 - `tests/test_coordinate_systems.py`
 - `tests/test_field_lines.py`
 - `tests/test_changing.py`
@@ -152,6 +151,21 @@ optional external tools (LaTeX) are present. Typst is built in. Sources:
   `tests/tools/make_goldens.py`)
 
 `tests/parity.py`, `tests/golden_scenes.py` and `tests/tools/` hold test helpers.
+
+- Prefer extending an existing test or its case table over adding a near copy.
+  Do not test default values, or behaviour a golden or cargo test covers.
+- CI has no GPU, so goldens are only checked locally. After any change to how
+  scenes render, run `uv run python -m unittest tests.test_golden_renders`. If
+  the new look is deliberate, look at the image and re-record it in the same
+  change with `uv run python tests/tools/make_goldens.py --only NAME`. Do not
+  loosen a tolerance to hide a difference. `GOLDEN_SAMPLES` in
+  `golden_scenes.py` pins MSAA, so the `Scene.samples` default does not matter.
+- For the expected side of a Rust-vs-Python comparison use
+  `parity.python_reference()`. Setting `PHANIM_ENGINE` compares Rust to Rust.
+- Creating a `Camera` compiles pipelines and takes most of a second. Test
+  classes that build many cameras enter `parity.shared_renderer()`; within it,
+  only the newest camera may capture.
+
 Benchmarks live in `benchmarks/`; run `uv run python benchmarks/run_benchmarks.py`
 to write `benchmarks/final_rust.json` for comparison with
 `benchmarks/baseline_python.json`.
@@ -826,10 +840,10 @@ When new behaviour that is important to keep in mind for future changes is intro
 - RT tests and golden (phase 6E): Rust unit tests cover the 3x3 grid vertex
   positions and full index list, triangle-list passthrough, budget clamp and
   naga validation of both PBR variants. Python tests in `test_pbr.py` use a
-  fake renderer to check that `ray_tracing="on"` warns and falls back without
-  support, `"auto"` stays silent, and vectors/fixed mobjects keep their own PBR
-  options and never resolve as RT. `RayTracingFallbackTests` runs with any GPU
-  adapter (no native ray-query requirement) and simulates an unsupported device.
+  fake renderer to check that vectors/fixed mobjects keep their own PBR options
+  and never resolve as RT. `RayTracingFallbackTests` runs with any GPU adapter
+  (no native ray-query requirement), simulates an unsupported device, and checks
+  that `ray_tracing="on"` warns and falls back while `"auto"` stays silent.
   `tests/goldens/RayTracingGolden.png` records the shadowed sphere with RT
   shadows and AO; its `GOLDEN_SCENES` spec requires `ray_tracing` (the harness
   probes `Camera.renderer.ray_tracing_supported`) and sets generous tolerances
@@ -1071,6 +1085,13 @@ When new behaviour that is important to keep in mind for future changes is intro
   not create a second renderer for the same window or call `new_generation()`
   twice before a frame: `ShaderCaches::new_generation` keeps the previous
   generation when the current one is empty.
+- Merged draw runs in `Renderer::render_frame` are regrouped when the bundle is stale,
+  a uniform version changed, or any draw was invalidated before grouping. Anything
+  `can_follow` compares must set one of those before that point. HDR frames drop the
+  cached bundle, because the scene pass executes any bundle it finds.
+- File image textures use a version derived from the file's mtime and size. Do not
+  send a constant version: the window's native renderer outlives a reload and skips
+  uploads whose version it already has.
 - Hot-reload module loading (`phanimlib/module_loader.py`) tracks each user
   module's source signature: unchanged modules are not reloaded, changed ones
   are reloaded from source rather than through the `.pyc` cache, and the scene

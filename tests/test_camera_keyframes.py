@@ -16,21 +16,15 @@ def angles_in_degrees(frame):
 
 
 class CameraKeyframeTrackTests(unittest.TestCase):
-    def test_empty_track_leaves_the_frame_alone(self):
+    def test_frame_is_untouched_until_the_first_keyframe(self):
         frame = make_frame().reorient(theta_degrees=25)
         track = CameraKeyframeTrack()
 
         track.apply(frame, 4.0)
-
         self.assertAlmostEqual(angles_in_degrees(frame)[0], 25, places=4)
 
-    def test_track_does_nothing_before_the_first_keyframe(self):
-        frame = make_frame().reorient(theta_degrees=25)
-        track = CameraKeyframeTrack()
         track.add(CameraKeyframe(time=2.0, theta=80))
-
         track.apply(frame, 1.0)
-
         self.assertAlmostEqual(angles_in_degrees(frame)[0], 25, places=4)
 
     def test_track_holds_the_last_pose_after_the_last_keyframe(self):
@@ -43,38 +37,20 @@ class CameraKeyframeTrackTests(unittest.TestCase):
 
         self.assertAlmostEqual(angles_in_degrees(frame)[0], 90, places=4)
 
-    def test_start_time_and_end_time(self):
+    def test_keyframes_are_sorted_unique_and_clearable(self):
         track = CameraKeyframeTrack()
         track.add(CameraKeyframe(time=3.0, theta=10))
         track.add(CameraKeyframe(time=1.0, theta=0))
 
+        self.assertEqual([kf.time for kf in track.keyframes], [1.0, 3.0])
         self.assertAlmostEqual(track.start_time, 1.0)
         self.assertAlmostEqual(track.end_time, 3.0)
-
-    def test_out_of_order_keyframes_are_sorted(self):
-        track = CameraKeyframeTrack()
-        track.add(CameraKeyframe(time=2.0, theta=90))
-        track.add(CameraKeyframe(time=0.0, theta=0))
-
-        self.assertEqual([kf.time for kf in track.keyframes], [0.0, 2.0])
-
-    def test_two_keyframes_cannot_share_a_time(self):
-        track = CameraKeyframeTrack()
-        track.add(CameraKeyframe(time=1.0, theta=0))
-
         with self.assertRaises(ValueError):
             track.add(CameraKeyframe(time=1.0, theta=90))
 
-    def test_rotation_is_smooth_and_hits_the_smooth_rate(self):
-        frame = make_frame()
-        track = CameraKeyframeTrack()
-        track.add(CameraKeyframe(time=0.0, theta=0))
-        track.add(CameraKeyframe(time=2.0, theta=90))
-
-        track.apply(frame, 1.0)
-
-        # smooth(0.5) is exactly 0.5
-        self.assertAlmostEqual(angles_in_degrees(frame)[0], 45, places=4)
+        track.clear()
+        self.assertEqual(len(track), 0)
+        self.assertIsNone(track.start_time)
 
     def test_rotation_moves_monotonically_between_keyframes(self):
         frame = make_frame()
@@ -89,6 +65,8 @@ class CameraKeyframeTrackTests(unittest.TestCase):
 
         self.assertTrue(np.all(np.diff(values) > 0))
         self.assertAlmostEqual(values[0], 0, places=4)
+        # smooth(0.5) is exactly 0.5
+        self.assertAlmostEqual(values[5], 60, places=4)
         self.assertAlmostEqual(values[-1], 120, places=4)
 
     def test_rotation_takes_the_shorter_way_around(self):
@@ -111,26 +89,17 @@ class CameraKeyframeTrackTests(unittest.TestCase):
 
         self.assertAlmostEqual(angles_in_degrees(frame)[1], 90, places=4)
 
-    def test_center_and_height_interpolate(self):
+    def test_center_and_height_interpolate_without_wrapping(self):
+        # Values past 360 must not be treated as angles.
         frame = make_frame()
         track = CameraKeyframeTrack()
         track.add(CameraKeyframe(time=0.0, center=[0, 0, 0], height=8.0))
-        track.add(CameraKeyframe(time=2.0, center=[4, 2, 0], height=4.0))
+        track.add(CameraKeyframe(time=2.0, center=[400, 2, 0], height=200.0))
 
         track.apply(frame, 1.0)
 
-        np.testing.assert_allclose(frame.get_center(), [2.0, 1.0, 0.0], atol=1e-6)
-        self.assertAlmostEqual(frame.get_height(), 6.0, places=6)
-
-    def test_center_and_height_do_not_wrap_a_full_turn(self):
-        track = CameraKeyframeTrack()
-        track.add(CameraKeyframe(time=0.0, center=[0, 0, 0], height=8.0))
-        track.add(CameraKeyframe(time=2.0, center=[400, 0, 0], height=200.0))
-
-        np.testing.assert_allclose(
-            track.value_at("center", 1.0), [200.0, 0.0, 0.0], atol=1e-6
-        )
-        self.assertAlmostEqual(track.value_at("height", 1.0), 104.0, places=6)
+        np.testing.assert_allclose(frame.get_center(), [200.0, 1.0, 0.0], atol=1e-4)
+        self.assertAlmostEqual(frame.get_height(), 104.0, places=4)
 
     def test_unused_channels_are_not_touched(self):
         frame = make_frame().move_to([1.0, 2.0, 0.0])
@@ -155,29 +124,6 @@ class CameraKeyframeTrackTests(unittest.TestCase):
         angles = angles_in_degrees(frame)
         self.assertAlmostEqual(angles[0], 60, places=4)
         self.assertAlmostEqual(angles[1], 45, places=4)
-
-    def test_same_time_gives_the_same_camera(self):
-        frame = make_frame()
-        track = CameraKeyframeTrack()
-        track.add(CameraKeyframe(time=0.0, theta=10, phi=20, height=6.0))
-        track.add(CameraKeyframe(time=3.0, theta=200, phi=80, height=3.0))
-
-        track.apply(frame, 1.7)
-        first = frame.get_euler_angles().copy()
-
-        frame.reorient(theta_degrees=0, phi_degrees=0, height=8.0)
-        track.apply(frame, 1.7)
-
-        np.testing.assert_allclose(frame.get_euler_angles(), first, atol=1e-9)
-
-    def test_clear_removes_every_keyframe(self):
-        track = CameraKeyframeTrack()
-        track.add(CameraKeyframe(time=0.0, theta=0))
-
-        track.clear()
-
-        self.assertEqual(len(track), 0)
-        self.assertIsNone(track.start_time)
 
 
 if __name__ == "__main__":

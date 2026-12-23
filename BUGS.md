@@ -16,7 +16,7 @@ output or crash, the second the ones that cost time.
 
 ## 1. Correctness bugs
 
-None open.
+None open here; see 8.1 for the rendering pipeline.
 
 ---
 
@@ -65,8 +65,10 @@ None open.
 
 ## Suggested order
 
-1. The frame-time work, measured first: P-14's shared preview device.
-2. P-02 last: it is real, it is larger, and it changes behaviour a user can see
+1. B-76 with S-27, then B-77, B-78 and B-80.
+2. P-25, then P-29, P-30 and the first step of P-27. Measure before starting P-26.
+3. S-26.
+4. P-02 last: it is real, it is larger, and it changes behaviour a user can see
    (snapshot granularity).
 
 ---
@@ -82,11 +84,9 @@ A pass over the Rust crates (`crates/phanim-*`), the Python engine bridge
 
 ### 6.2 Performance bottlenecks
 
-#### P-14 — Preview presentation performs a full GPU→CPU→GPU roundtrip across two `wgpu::Device`s
-**Files:** `crates/phanim-render/src/readback.rs` (`read_output_rgba`); `crates/phanim-window/src/presenter.rs` (`WgpuPresenter`); `phanimlib/camera/camera.py` (`_present_rust_frame`)
-**Problem:** `phanim-render` and `phanim-window` each create their own `wgpu::Instance`/`Adapter`/`Device`. Every preview frame blocks on `read_output_rgba` (`device.poll(wait_indefinitely)` with a freshly allocated staging buffer), copies RGBA bytes to Python, copies them again over an `mpsc::channel` to the window thread, and re-uploads them to the window's separate GPU device (`queue.write_texture` + new `BindGroup` per frame).
-**Fix:** Cache the staging buffer in `read_output_rgba` and cache `BindGroup` on `WgpuPresenter.frame_texture` (S); longer term, share a single `wgpu::Instance`/`Device` or surface target between `phanim-render` and `phanim-window` when previewing (L).
-**Complexity:** L (S for staging buffer + bind group caching). | **Severity:** 6/10. **Status:** staging buffer and presenter bind-group caching fixed in FieldLines plan Phase D; shared preview `wgpu::Instance`/surface deferred.
+(P-14, the GPU to CPU to GPU preview roundtrip, is resolved: the renderer now uses the
+window's device and presents its output texture directly. The RGBA path is only a
+fallback for renderers without a shared window.)
 
 ---
 
@@ -152,6 +152,304 @@ the far side; AGENTS.md documents it.)
   tune `RTDenoise` in Python. In a frame mixing RT and raster PBR groups the
   pass also filters the raster PBR pixels (non-PBR pixels are left untouched
   by the PBR stencil mask).
+
+## 8. Rendering pipeline review (2026-12-23)
+
+A pass over the whole frame path: `camera.py` and `rust_backend.py`, `phanim-render`
+(draw list, shared buffers, bundles, shadows, ray tracing, post-processing), the window
+presenter and the WGSL shaders. IDs continue the historical numbering (B-73+, P-25+,
+S-26+). Not covered: the planet, star, fractal, image, video, skybox and dot shaders, the
+egui overlay, and the video file writer.
+
+Each entry says how it was checked. **Reproduced** and **Measured** entries were run
+headless on the development GPU; timings are medians at 640x360 and show relative cost,
+not a target. **Read only** entries come from reading the code and were not run.
+
+### 8.1 Correctness bugs
+
+(B-73, B-74 and B-75 are resolved: HDR frames drop a cached LDR bundle, a changed
+depth-test, stroke-order, fill-group or material setting regroups merged draws, and file
+images take their texture version from the file. Tests in `tests/test_renderer_rust.py`.)
+
+#### B-76 — Seeking does not restore lights, ambient or HDR
+**File:** `phanimlib/camera/camera.py`, `_timeline_shadow_state`; `phanimlib/scene/scene.py`, `SceneState.restore_scene`
+**Problem:** snapshots keep the shadow settings and light radii only. Light position,
+color and intensity, ambient, `_use_legacy_key_position`, `hdr_enabled` and
+`hdr_exposure` keep their latest values, so a scene that changes lighting part way
+through shows the end lighting when seeking back.
+**Check:** Reproduced. After `set_lighting(...)` and `enable_hdr(2)`, `restore_scene` left
+all of the new values in place (up to 161/255 pixel difference).
+**Fix:** replace the shadow tuple with one named camera render state that covers lights,
+ambient, HDR and shadows (see S-27).
+**Complexity:** M. | **Severity:** 6/10.
+
+#### B-77 — An open glass pane is rendered as an endless block of glass
+**File:** `phanimlib/shaders/inserts/pbr_rt.wgsl`, `pbr_rt_lighting_ex`, `pbr_rt_trace_transmitted`
+**Problem:** a secondary hit on an open surface is a thin interface, but the primary
+surface always refracts and pushes its IOR and absorption as a medium. An open pane has
+no back face, so the ray never leaves: what is behind is displaced, and absorption runs to
+the next hit, or over the full 1000 units on a miss. This contradicts 7.5, which describes
+a single `Square3D` pane as one thin interface.
+**Check:** Reproduced. A stripe behind a tilted pane moved from x=313-326 to 342-352. With
+nothing behind it, `absorption=0.05` takes a pane from 62 to 17 (black), while a sphere
+goes from 67 to 64.
+**Fix:** give the primary draw the `closed` flag already computed for
+`RtInstanceMaterial.flags.y`, and use the thin-interface branch when it is open.
+**Complexity:** M. | **Severity:** 5/10.
+
+#### B-78 — `camera.key_light.set_position(...)` is ignored by default
+**File:** `phanimlib/camera/camera.py`, `refresh_uniforms`
+**Problem:** while `_use_legacy_key_position` is true (the default until
+`set_lighting(key=...)`), the position comes from `light_source`. Color and intensity set
+on `key_light` do apply, so only the position is dropped, silently.
+**Check:** Reproduced: moving the key light changes no pixel.
+**Fix:** make `light_source` and `key_light` share one position, or clear the flag when the
+key light is moved.
+**Complexity:** S. | **Severity:** 5/10.
+
+#### B-79 — Bloom changes size with output resolution
+**File:** `phanimlib/shaders/postprocess/blur.wgsl`; `crates/phanim-render/src/postprocess.rs`
+**Problem:** the radius is in texels, so the glow covers less of the picture as the
+resolution grows. The preview window, `render_scale` and the final render do not match.
+The 17-tap kernel also limits how far a large radius can spread.
+**Check:** Reproduced. The same scene's glowing row covers 2.3%, 1.1% and 0.8% of the
+width at 360p, 720p and 1080p.
+**Fix:** define the radius against a reference frame height and scale it to texels. Reach
+large radii with a downsample chain, not wider tap spacing (AGENTS.md explains why).
+Changes the look of existing scenes and goldens.
+**Complexity:** M. | **Severity:** 5/10.
+
+#### B-80 — Ray-traced AO darkens traced reflections
+**File:** `phanimlib/shaders/inserts/pbr_rt.wgsl`, `pbr_rt_lighting_ex`
+**Problem:** `ambient_visibility` multiplies `diffuse_ambient + fresnel * reflected`. A
+traced reflection already accounts for occlusion, so it is occluded twice and mirrors
+darken near other objects. The comments and AGENTS.md say AO scales ambient only.
+**Check:** Reproduced on a mirror beside a sphere: `rt_ao=1` takes a pixel from
+(189, 126, 146) to (156, 93, 111).
+**Fix:** apply AO to the diffuse term, and to the reflection only when it is the untraced
+environment fallback.
+**Complexity:** S. | **Severity:** 4/10.
+
+#### B-81 — Raster shadows ignore glTF alpha cutouts
+**File:** `phanimlib/shaders/shadow_surface.wgsl`
+**Problem:** the shadow shader discards on clip planes only. Leaves, fences and other MASK
+materials cast solid shadows, while the ray-traced path skips cut-out hits.
+**Check:** Reproduced: a fully cut-out, invisible quad darkens the floor by 93/255.
+**Fix:** a second shadow pipeline for MASK materials with base-color texture, UVs and
+cutoff; keep the current one for the rest.
+**Complexity:** M. | **Severity:** 4/10.
+
+#### B-82 — Storage buffer sizes are not checked against device limits
+**Files:** `crates/phanim-render/src/shared_buffer.rs`, `acceleration.rs`, `renderer.rs`
+**Problem:** devices without ray queries are created with default limits (128 MB per
+storage binding), and nothing compares shared data windows or the RT hit-vertex buffer
+(80 bytes per vertex) with the real limit. Too large a mesh ends in a wgpu validation
+panic, not a clear message. The RT memory budget does not count the hit vertices.
+**Check:** Read only.
+**Fix:** check `max_storage_buffer_binding_size` when claiming and return an error naming
+the mobject; count hit vertices in the RT budget.
+**Complexity:** M. | **Severity:** 3/10.
+
+#### B-83 — Shadow, AO and ray offsets are fixed world distances
+**Files:** `phanimlib/shaders/inserts/pbr.wgsl`, `pbr_rt.wgsl`
+**Problem:** the normal offset (0.02), ray step (0.004) and AO radius (1.5) do not follow
+scene scale. In a small subzone they are large compared with the objects, so contact
+shadows detach and AO reaches everything; in a very large scene they are too small.
+**Check:** Read only.
+**Fix:** scale them by the frame scale or distance to the camera, and expose the AO radius.
+**Complexity:** M. | **Severity:** 3/10.
+
+#### B-84 — Edited post-processing shaders are not hot reloaded
+**File:** `crates/phanim-render/src/renderer.rs`, `new_generation`; `postprocess.rs`
+**Problem:** `PostProcessCache` reads its WGSL once, in `with_device`. The window keeps one
+renderer across reloads and `new_generation` does not touch this cache, so edits to
+`postprocess/*.wgsl` need a restart while material shaders reload. `custom_pipelines` also
+keeps every variant of a custom effect edited during a session.
+**Check:** Read only.
+**Fix:** rebuild built-in passes when their source changed, and evict unused custom ones.
+**Complexity:** S. | **Severity:** 3/10.
+
+#### B-85 — Growing a shared buffer can lose data past the bytes in use
+**File:** `crates/phanim-render/src/shared_buffer.rs`, `grow_to`
+**Problem:** the new GPU buffer is empty, but only `[0, used)` is marked dirty, where
+`used` covers the claims made so far in this frame. An unchanged later draw at an
+unchanged offset is not written again and would read zeros. It needs growth with later
+offsets unmoved, so it should be very rare.
+**Check:** Read only; no scene was found that triggers it.
+**Fix:** mark the whole copied length dirty.
+**Complexity:** S. | **Severity:** 2/10.
+
+#### B-86 — `ImageMobject` keeps its image file open
+**File:** `phanimlib/mobject/types/image_mobject.py`, `init_texture`
+**Problem:** `Image.open` is lazy and the handle is kept on `self.image` until something reads
+a pixel. On Windows the file then cannot be deleted or replaced while the mobject lives,
+which blocks programs that save by replacing the file.
+**Check:** Reproduced: deleting the file raises `PermissionError` (WinError 32).
+**Fix:** call `self.image.load()`, or keep only the size and open the file in `point_to_rgb`.
+**Complexity:** S. | **Severity:** 3/10.
+
+#### B-87 — SVG `opacity` is ignored
+**File:** `crates/phanim-import/src/svg.rs`, style parsing
+**Problem:** only `fill-opacity` and `stroke-opacity` are read. A plain `opacity` attribute, on
+a shape or a group, has no effect, so faded parts of an SVG import fully opaque.
+**Check:** Reproduced: shapes in `<g opacity="0.5">` import with fill opacity 1.
+**Fix:** multiply `opacity` into both values, and through nested groups.
+**Complexity:** S. | **Severity:** 3/10.
+
+### 8.2 Performance bottlenecks
+
+#### P-25 — One changed object rebuilds the whole ray-tracing hit scene
+**File:** `crates/phanim-render/src/acceleration.rs`, `prepare` (~1187), `upload_rt_scene`
+**Problem:** one `rt_scene_dirty` flag covers vertices, indices, materials and ranges. A
+moved mesh, or only a roughness or color change, concatenates and uploads every mesh again.
+**Check:** Measured, per frame: 40 spheres take 2.3 ms static, 14.0 ms with one moving and
+14.7 ms with one changing roughness. With 8 spheres: 1.0, 3.3 and 2.7 ms. The same 40
+spheres in raster: 0.9 and 1.1 ms.
+**Fix:** track materials separately and write only the changed record (S, fixes the
+material case); then give each mesh a stable range and upload only changed ranges (M).
+**Complexity:** M. | **Severity:** 7/10.
+
+#### P-26 — Moving a rigid object rebuilds its mesh and BLAS
+**File:** `crates/phanim-render/src/acceleration.rs`; `phanimlib/mobject/mobject.py` (transforms are baked into points)
+**Problem:** TLAS instances always use an identity transform, so a pure shift or rotation
+expands the mesh again, recomputes normals, tangents and the closed test, and rebuilds the
+BLAS. Moving a TLAS instance would be nearly free.
+**Check:** Read only; its cost is part of the "moving" figures in P-25.
+**Fix:** record rigid transforms next to the points and pass them as instance transforms,
+or detect a rigid change between data versions. Do P-25 first and measure again.
+**Complexity:** L. | **Severity:** 6/10.
+
+#### P-27 — Every mobject is inspected in Python on every frame, even a static one
+**File:** `phanimlib/renderer/rust_backend.py`, `draw`, `_ray_tracing_for`
+**Problem:** the draw list is cached, but each frame still checks material, versions,
+`_pbr_eligible` and the nearest PBR group for every mobject, and builds a 15-element tuple.
+The PBR group walk goes through the parent proxies even if the scene has no `PBRGroup`.
+**Check:** Measured. 1,000 static squares take 6.9 ms, 2.6 ms of it in Rust. In a profile,
+`_ray_tracing_for` was about 40% of the frame (profiling inflates small calls).
+**Fix:** cache the ray-tracing and PBR results by tree revision plus a PBR revision, and
+skip the walk when no `PBRGroup` exists (S). Then send only changed draws and let Rust keep
+the rest (M).
+**Complexity:** M. | **Severity:** 5/10.
+
+#### P-28 — Opaque shadow and AO rays pay for full closest-hit shading data
+**File:** `phanimlib/shaders/inserts/pbr_rt.wgsl`, `pbr_rt_shadow_transmittance`
+**Problem:** each ray finds the closest hit, fetches three 80-byte vertices and
+interpolates normal, UV, tangent and color, only to learn that the surface is opaque. This
+is the most common ray. Any hit is enough when nothing can transmit light.
+**Check:** Read only.
+**Fix:** flag scenes, or instances through the cull mask, that have no transmission, alpha
+or cutout, and use `RAY_FLAG_TERMINATE_ON_FIRST_HIT` for them. In mixed scenes trace the
+opaque mask first. Read only UV and color in the slow path.
+**Complexity:** M. | **Severity:** 5/10.
+
+#### P-29 — Pipeline lookup copies and hashes the full shader source per draw
+**File:** `crates/phanim-render/src/material.rs`, `ShaderCaches::pipeline`
+**Problem:** `PipelineKey` owns the WGSL string, so every pass of every batch clones, hashes
+and compares it. Bundled LDR frames skip this; HDR and ray-traced frames never bundle, so
+they always pay.
+**Check:** Measured by padding the source with a comment. An unbundled frame of 300 spheres
+goes from 5.8 ms to 14.1 ms (+100 KB) and 31.8 ms (+300 KB), about 0.27 µs per KB per draw.
+**Fix:** give each source a small id when the material is built and use it in the key, or
+keep the resolved pipelines on `Material`.
+**Complexity:** S. | **Severity:** 4/10.
+
+#### P-30 — Two small changes upload everything between them
+**File:** `crates/phanim-render/src/shared_buffer.rs`
+**Problem:** a buffer has a single min/max dirty range.
+**Check:** Measured. Two small moving spheres cost 0.3 ms per frame when adjacent, and
+1.6 ms with a static 700x700 surface between them.
+**Fix:** keep a short sorted list of ranges and merge only nearby ones.
+**Complexity:** S. | **Severity:** 4/10.
+
+#### P-31 — Surfaces over the RT budget are expanded and discarded every frame
+**File:** `crates/phanim-render/src/acceleration.rs`, `prepare` (~1126-1178)
+**Problem:** the cheap check counts triangles only, while the exact one adds vertex and
+index bytes. A surface between the two is fully expanded, rejected and not remembered.
+**Check:** Read only.
+**Fix:** estimate vertices and indices in the first check, or cache the rejection by data
+version.
+**Complexity:** S. | **Severity:** 3/10.
+
+#### P-32 — Changed vertex data is copied up to four times on its way to the GPU
+**Files:** `crates/phanim-python/src/renderer.rs`; `crates/phanim-render/src/renderer.rs`, `shared_buffer.rs`
+**Problem:** store to a new `Vec`, to `DrawState.data`, to `SharedBuffer.blocks`, then into
+wgpu's staging memory.
+**Check:** Read only.
+**Fix:** move the parsed `Vec` into `DrawState` (S); later write from the store straight
+into the shared block (M).
+**Complexity:** M. | **Severity:** 3/10.
+
+#### P-33 — Rendering, readback and present hold the GIL
+**Files:** `crates/phanim-python/src/renderer.rs`, `window.rs`, `bridge.rs` (`catch_string`)
+**Problem:** these calls do not detach, so audio, file watching and video writing threads
+stop while the GPU or the window thread is waited for.
+**Check:** Read only.
+**Fix:** use the existing `detach_core` for readback and present, where no Python object is
+touched.
+**Complexity:** S. | **Severity:** 3/10.
+
+### 8.3 Structure and design debt
+
+#### S-26 — `render_frame` is one 924-line function
+**File:** `crates/phanim-render/src/renderer.rs` (774-1698)
+**Problem:** it handles targets, effects, draw state, grouping, uploads, bind groups,
+acceleration structures, bundling and every pass. Correctness depends on the order in which
+`stale`, `regroup`, `invalidated` and `any_invalidated` are set and read; the fixed B-73 and
+B-74 both came from that. The `is_fixed_in_frame` read appears three times, and in a multi-member run
+`moved = offset != leader.data_offset` is always false, because the member loop has already
+written the leader's offset.
+**Fix:** split it into stages (sync draws, group, upload, bind, select bundle, record) which
+return explicit change flags.
+**Complexity:** L. | **Severity:** 6/10.
+
+#### S-27 — Camera render settings have no single owner
+**Files:** `phanimlib/camera/camera.py`, `phanimlib/renderer/lighting.py`, `phanimlib/scene/scene.py`
+**Problem:** lights, ambient, HDR, shadows and the legacy light source are loose attributes.
+Snapshots use a positional tuple with a special case for its old length, so new settings are
+easily missed (B-76), and the key light has two positions (B-78).
+**Fix:** one dataclass which produces the frame uniforms, the snapshot and the restore.
+**Complexity:** M. | **Severity:** 5/10.
+
+#### S-28 — Draws and effects cross the FFI as long positional tuples
+**Files:** `phanimlib/renderer/rust_backend.py`; `crates/phanim-python/src/renderer.rs`
+**Problem:** a draw has 15 positions, effects depend on position, and `_material_by_uid`
+holds seven values while its annotation lists six. Its validity check is written twice (`draw`
+and `_material_for`).
+**Fix:** a small `#[pyclass]` draw record and named effect structs, and one validity check.
+This also enables the second step of P-27.
+**Complexity:** M. | **Severity:** 4/10.
+
+#### S-29 — The frame uniform layout is kept by hand in four places
+**Files:** `FRAME_DTYPE` in Python; `frame_uniforms.wgsl`; the `FramePrefix` copies in the GI and denoise shaders; `camera_position` and `FRAME_UNIFORM_SIZE` in Rust
+**Problem:** only the total size is checked, so two swapped fields of equal size pass. Rust
+reads the camera position from a hardcoded offset.
+**Fix:** generate the WGSL and the offsets from `FRAME_DTYPE`, as mobject uniforms already do.
+**Complexity:** M. | **Severity:** 4/10.
+
+#### S-30 — Duplicated GPU setup and shader code
+**Files:** `crates/phanim-render/src/renderer.rs`, `crates/phanim-window/src/presenter.rs`; `phanimlib/shaders/postprocess/*.wgsl`
+**Problem:** adapter, limits and ray-query setup exist twice, although the renderer often
+uses the window's device. Twelve post-processing shaders repeat the full-screen vertex stage,
+and the ACES curve exists in both `pbr.wgsl` and `display.wgsl`, where a change to one makes
+LDR and HDR drift apart.
+**Fix:** a shared device-request helper, and `#INSERT` files for the vertex stage and tone map.
+**Complexity:** S. | **Severity:** 3/10.
+
+#### S-31 — Calls to the window thread wait forever
+**File:** `crates/phanim-window/src/host.rs` (`present_rgba`, `present_texture`, `render_device`)
+**Problem:** each call blocks on `recv()` without a timeout while holding the GIL. If the
+window thread stalls, Python stalls with it, Ctrl+C does not work and nothing is logged. This
+might be related to the random freezes listed below, but that is a guess: no freeze was
+reproduced.
+**Fix:** `recv_timeout` with a logged warning naming the command, and release the GIL while
+waiting (P-33). This makes the next freeze diagnosable even if it is not the cause.
+**Complexity:** S. | **Severity:** 4/10.
+
+#### S-32 — Leftovers of the Python renderer in the frame path
+**Files:** `phanimlib/camera/camera.py` (`_FrameState` no-op methods, always-`None` texture attributes); `crates/phanim-render/src/targets.rs` (`_formats_are_plain`), `pipeline.rs` (`_assert_size`)
+**Problem:** they look live and make the real path harder to follow.
+**Fix:** delete the private ones; deprecate the public attributes first.
+**Complexity:** S. | **Severity:** 2/10.
 
 ## Other known issues with unknown causes:
 - Sometimes scenes randomly freeze permanently. It's not always reproducible: often rerrunning phanim fixes it.

@@ -2,37 +2,10 @@ import unittest
 
 import numpy as np
 
-from phanimlib.mobject.three_dimensions import Sphere, Star
-from phanimlib.renderer.shader_source import get_shader_code
-from phanimlib.scene.scene import Scene
-
-
-class _StarOverlapScene(Scene):
-    def construct(self):
-        star = Star(resolution=(11, 6))
-        self.star = star
-        self.add(star)
-        self.play_bg(
-            star.animate.set_temperature(9000.0),
-            run_time=1.0,
-        )
-        self.play(
-            star.animate.set_forced_color("#00ff00").set_granulation(0.9),
-            run_time=1.0,
-        )
+from phanimlib.mobject.three_dimensions import Star
 
 
 class StarTests(unittest.TestCase):
-    def test_star_is_sphere_with_procedural_shader(self):
-        star = Star(radius=2.0, resolution=(21, 11))
-        self.assertIsInstance(star, Sphere)
-        self.assertEqual(star.shader_file, "star.wgsl")
-        self.assertEqual(star.get_resolution(), (21, 11))
-        self.assertEqual(star.get_num_points(), 21 * 11)
-        self.assertAlmostEqual(float(star.uniforms["temperature"]), 5778.0)
-        self.assertAlmostEqual(float(star.uniforms["use_forced_color"]), 0.0)
-        self.assertAlmostEqual(float(star.uniforms["granulation"]), 0.6)
-
     def test_star_setters_update_uniforms(self):
         star = Star(resolution=(21, 11))
         self.assertIs(star.set_temperature(8000.0), star)
@@ -93,33 +66,6 @@ class StarTests(unittest.TestCase):
             0.6 + 0.3 * color_anim.rate_func(0.5),
             places=5,
         )
-
-    def test_star_play_bg_temperature_and_foreground_color(self):
-        scene = _StarOverlapScene(
-            camera_config={"fps": 10},
-            file_writer_config={"write_to_movie": False, "quiet": True},
-        )
-        scene.setup()
-        scene.timeline.begin_recording()
-        scene.construct()
-        scene.timeline.finish_recording()
-        scene.seek(1.0)
-        self.assertAlmostEqual(float(scene.star.uniforms["temperature"]), 9000.0, places=2)
-        np.testing.assert_allclose(scene.star.uniforms["forced_color"], [0.0, 1.0, 0.0], atol=1e-5)
-        self.assertAlmostEqual(float(scene.star.uniforms["granulation"]), 0.9, places=5)
-
-    def test_star_shader_source_assembles(self):
-        star = Star(resolution=(21, 11))
-        code = get_shader_code(
-            star.shader_file,
-            star.data.dtype,
-            star.uniforms.dtype,
-        )
-        self.assertIsNotNone(code)
-        self.assertIn("temperature: f32", code)
-        self.assertIn("fn star_blackbody", code)
-        self.assertIn("fn star_local_direction", code)
-        self.assertIn("fn fs_main", code)
 
 
 if __name__ == "__main__":

@@ -185,6 +185,11 @@ class _SSGITimelineScene(Scene):
 
 @unittest.skipUnless(HAS_GPU, "no GPU adapter available")
 class SSGIRenderTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # Only the newest camera may capture; see shared_renderer.
+        cls.enterClassContext(parity.shared_renderer())
+
     def build_scene(self, size=(160, 120), samples=1):
         camera = Camera(resolution=size, samples=samples)
         camera.frame.reorient(20, 65)
@@ -435,28 +440,6 @@ class SSGIRenderTests(unittest.TestCase):
         self.assertEqual(effect.sample_count, 8)
         self.assertEqual(effect.denoise_steps, 2)
         self.assertAlmostEqual(effect.ao_intensity, 0.6)
-
-    def test_golden_scene_matches_when_recorded(self):
-        from make_goldens import GOLDENS, render_golden
-
-        golden_path = GOLDENS / "SSGIGolden.png"
-        if not golden_path.exists():
-            self.skipTest(f"golden PNG not recorded: {golden_path}")
-        spec = {"name": "SSGIGolden", "requires": ()}
-        with tempfile.TemporaryDirectory() as temporary:
-            rendered = render_golden(spec, Path(temporary))
-            self.assertIsNotNone(rendered)
-            actual = parity.load_image(rendered)
-        expected = parity.load_image(golden_path)
-        self.assertTrue(np.isfinite(actual).all())
-        ok, report = parity.frames_close(
-            expected,
-            actual,
-            mean_tolerance=8 / 255.0,
-            max_tolerance=64 / 255.0,
-            bad_fraction=0.05,
-        )
-        self.assertTrue(ok, f"SSGIGolden differs: {report}")
 
 
 if __name__ == "__main__":

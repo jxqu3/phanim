@@ -280,9 +280,8 @@ with the Python-side bind groups.
 | --- | --- |
 | `tests/test_timeline.py` | Timeline recording, background animation, playback, and seeking checks. |
 | `tests/test_sounds.py` | Sound utility and playback checks. |
-| `tests/test_space_ops.py` | 3D and vector math checks. |
 | `tests/test_coordinate_systems.py` | Coordinate-system behavior checks. |
-| `tests/test_field_lines.py` | `FieldLines` integration, bounds, determinism, batching/draw-count, callback refresh and style checks. |
+| `tests/test_field_lines.py` | `FieldLines` integration, bounds, batching, compiled-vs-callback parity, refresh and style checks. |
 | `tests/test_changing.py` | `TracedPath` anchor stride, incremental tail smoothing against a full rebuild, and bounded finite windows. |
 | `tests/test_camera_keyframes.py` | Camera keyframe track: holds, interpolation, angle wrapping and unused channels. |
 | `tests/test_camera_follow.py` | `Scene.camera_follow`: approach animation, distance, following, stopping, and timeline restore. |
@@ -290,19 +289,19 @@ with the Python-side bind groups.
 | `tests/test_matrix.py` | `Matrix` container remapping on copy and in snapshot shells. |
 | `tests/test_implicit_surface.py` | `ImplicitSurface` Rust mesh extraction, winding, watertightness, level changes, empty fields, and mesh cache. |
 | `tests/test_planet.py`, `tests/test_star.py` | Planet and Star uniform animation and shader-state checks. |
-| `tests/test_typst.py` | Typst import, color, cache, height, and SVG importer parity checks. |
-| `tests/test_geometry_rust.py` | Differential checks for Rust transforms, bounds, corner paths, interpolation and colored-pencil hatching. |
-| `tests/test_import_rust.py` | Differential checks for Rust Typst, LaTeX, Text and SVG import: points, styles, transforms, cache and errors. |
+| `tests/test_typst.py` | Typst import, color, cache, height, stroke width and bundled font checks. |
+| `tests/test_geometry_rust.py` | Differential checks against the Python reference code for Rust transforms, bounds, corner paths, interpolation and colored-pencil hatching. |
+| `tests/test_import_rust.py` | SVG import against known geometry and styles, LaTeX errors, bundled fonts, and import caches. |
 | `tests/test_gltf.py` | glTF/GLB parser, geometry, hierarchy, Y-up conversion, material mapping, textures, copy/become/snapshot and GPU render; fixtures in `tests/fixtures/gltf_triangle.gltf` and `gltf_cube.glb` are made by `tests/tools/make_gltf_fixtures.py`. |
 | `tests/test_timeline_rust.py` | Phase 4 timeline snapshot tests: record/seek consistency, branch recording, slides, effect state, custom subclasses, snapshot dedupe and memory payload. |
-| `tests/test_window_rust.py` | Phase 5 pure window tests: window model lifecycle and resize guard, position-string/workarea math, monitor clamping, key translation, surface format choice. |
+| `tests/test_window_rust.py` | `Window` wrapper tests without a real window: position strings, zero-size guard, overlay state and events. The pure window math is covered by cargo tests. |
 | `tests/test_style_postprocess_animation.py` | Live style parameter updates, effect setters, and timeline restoration of style and effect parameters. |
-| `tests/test_ssgi.py` | SSGI/SSAO effect API, off-path bit identity, color bleed and contact darkening, stencil masking of vector/image overlays, MSAA/denoise modes, timeline restore, and optional `SSGIGolden` comparison. |
+| `tests/test_ssgi.py` | SSGI/SSAO effect API, off-path bit identity, color bleed and contact darkening, stencil masking of vector/image overlays, MSAA/denoise modes, and timeline restore. |
 | `tests/test_public_api.py` | Compares the public API snapshot against `tests/fixtures/public_api.json`. Regenerate with `tests/tools/record_public_api.py` only for deliberate changes. |
 | `tests/test_engine_info.py` | Extension binding and `phanimlib._engine` backend selection checks. |
 | `tests/test_engine_expr.py` | Expression lowering, dynamic bindings, grid/vector parity, and fallback checks. |
 | `tests/test_golden_renders.py` | Renders `tests/golden_scenes.py` and compares against `tests/goldens/` (needs GPU; skips missing tools/goldens). |
-| `tests/parity.py` | Array/frame comparison helpers and CLI scene-run helpers. |
+| `tests/parity.py` | Array/frame comparison and CLI scene-run helpers, `python_reference()` and `shared_renderer()`. |
 | `tests/golden_scenes.py` | Small scenes covering vector, surface, texture, post-processing, text, field-line, implicit-surface, and timeline-seek rendering. |
 | `tests/tools/make_goldens.py` | Records golden PNGs into `tests/goldens/`. |
 | `tests/tools/record_public_api.py` | Regenerates `tests/fixtures/public_api.json`. |

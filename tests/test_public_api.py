@@ -57,17 +57,6 @@ class PublicApiFixtureTests(unittest.TestCase):
             + str(difference),
         )
 
-    def test_snapshot_has_core_sections(self):
-        for section in ("package", "modules", "classes", "constants", "example_scenes"):
-            self.assertIn(section, self.current)
-        self.assertIn("phanimlib.scene.scene.Scene", self.current["classes"])
-        used = self.current["example_scenes"]["public_names_used"]
-        self.assertIn("ElectrostaticFieldLines", used)
-        self.assertIn("GravitationalFieldLines", used)
-        self.assertIn("Particle", used)
-        self.assertIn("ThreeDParticle", used)
-        self.assertIn("BohrAtom", used)
-
 
 if __name__ == "__main__":
     unittest.main()

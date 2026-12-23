@@ -2,8 +2,7 @@ import unittest
 
 import numpy as np
 
-from phanimlib.mobject.three_dimensions import Planet, Sphere
-from phanimlib.renderer.shader_source import get_shader_code
+from phanimlib.mobject.three_dimensions import Planet
 from phanimlib.scene.scene import Scene
 
 
@@ -23,19 +22,6 @@ class _PlanetOverlapScene(Scene):
 
 
 class PlanetTests(unittest.TestCase):
-    def test_planet_is_sphere_with_procedural_shader(self):
-        planet = Planet(radius=2.0, resolution=(21, 11))
-        self.assertIsInstance(planet, Sphere)
-        self.assertEqual(planet.shader_file, "planet.wgsl")
-        self.assertEqual(planet.get_resolution(), (21, 11))
-        self.assertEqual(planet.get_num_points(), 21 * 11)
-        np.testing.assert_allclose(
-            planet.uniforms["sun_direction"],
-            np.array([1.0, 0.6, 0.8]) / np.linalg.norm([1.0, 0.6, 0.8]),
-        )
-        self.assertAlmostEqual(planet.uniforms["cloud_amount"], 0.45)
-        self.assertAlmostEqual(planet.uniforms["sea_level"], 0.52)
-
     def test_planet_setters_update_uniforms(self):
         planet = Planet(resolution=(21, 11))
         self.assertIs(planet.set_sun_direction((0.0, 0.0, 2.0)), planet)
@@ -121,18 +107,6 @@ class PlanetTests(unittest.TestCase):
         )
         self.assertAlmostEqual(float(scene.planet.uniforms["cloud_amount"]), 0.75, places=5)
         self.assertAlmostEqual(float(scene.planet.uniforms["seed"]), 1.0, places=4)
-
-    def test_planet_shader_source_assembles(self):
-        planet = Planet(resolution=(21, 11))
-        code = get_shader_code(
-            planet.shader_file,
-            planet.data.dtype,
-            planet.uniforms.dtype,
-        )
-        self.assertIsNotNone(code)
-        self.assertIn("sun_direction: vec3f", code)
-        self.assertIn("fn planet_local_direction", code)
-        self.assertIn("fn fs_main", code)
 
 
 if __name__ == "__main__":

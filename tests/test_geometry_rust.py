@@ -1,4 +1,3 @@
-import os
 import unittest
 from unittest.mock import patch
 
@@ -11,10 +10,7 @@ from phanimlib.mobject.style import ColoredPencilStyle
 from phanimlib.mobject.types.vectorized_mobject import VMobject
 from phanimlib.utils.iterables import resize_with_interpolation
 from phanimlib.utils.structured_array import StructuredArray
-
-
-def _engine_env(name):
-    return patch.dict(os.environ, {"PHANIM_ENGINE": name}, clear=False)
+from tests.parity import python_reference
 
 
 class GeometryKernelTests(unittest.TestCase):
@@ -34,19 +30,18 @@ class GeometryKernelTests(unittest.TestCase):
         matrix = np.array([[1.2, 0.3, -0.1], [0.0, 0.8, 0.4], [0.2, 0.0, 1.1]])
         vector = np.array([0.4, -1.1, 0.25])
 
-        with _engine_env("rust"):
-            self.assertEqual(_engine.subsystem_engine("field_lines"), "rust")
-            self.assertTrue(hasattr(_engine._extension(), "geometry_transform_points"))
-            rust = Square()
-            rust.set_points(points)
-            rust.shift(vector)
-            rust.rotate(angle, axis)
-            rust.apply_matrix(matrix)
-            rust.scale(np.array([1.7, 0.6, 2.1]))
-            rust.move_to(np.array([-0.3, 0.9, 0.1]))
-            rust.center()
+        self.assertEqual(_engine.subsystem_engine("field_lines"), "rust")
+        self.assertTrue(hasattr(_engine._extension(), "geometry_transform_points"))
+        rust = Square()
+        rust.set_points(points)
+        rust.shift(vector)
+        rust.rotate(angle, axis)
+        rust.apply_matrix(matrix)
+        rust.scale(np.array([1.7, 0.6, 2.1]))
+        rust.move_to(np.array([-0.3, 0.9, 0.1]))
+        rust.center()
 
-        with _engine_env("python"):
+        with python_reference():
             reference = Square()
             reference.set_points(points)
             reference.shift(vector)
@@ -62,17 +57,16 @@ class GeometryKernelTests(unittest.TestCase):
     def test_group_transform_and_bounds(self):
         rng = np.random.default_rng(19)
         children_points = [rng.normal(size=(13, 3)) for _ in range(4)]
-        with _engine_env("rust"):
-            group = Mobject()
-            for points in children_points:
-                child = Circle()
-                child.set_points(points)
-                group.add(child)
-            group.shift(np.array([1.0, 2.0, -0.5]))
-            rust_box = group.get_bounding_box().copy()
-            rust_scale = group.copy().scale(0.35)
+        group = Mobject()
+        for points in children_points:
+            child = Circle()
+            child.set_points(points)
+            group.add(child)
+        group.shift(np.array([1.0, 2.0, -0.5]))
+        rust_box = group.get_bounding_box().copy()
+        rust_scale = group.copy().scale(0.35)
 
-        with _engine_env("python"):
+        with python_reference():
             group = Mobject()
             for points in children_points:
                 child = Circle()
@@ -91,10 +85,9 @@ class GeometryKernelTests(unittest.TestCase):
         left = Square()
         right = Square()
         right.set_fill("#ff0000", opacity=1)
-        with _engine_env("rust"):
-            self.assertFalse(left.looks_identical(right))
-            self.assertTrue(left.looks_identical(left.copy()))
-            self.assertFalse(left.looks_identical(right.copy()))
+        self.assertFalse(left.looks_identical(right))
+        self.assertTrue(left.looks_identical(left.copy()))
+        self.assertFalse(left.looks_identical(right.copy()))
 
         dtype = left.data.dtype
         a = StructuredArray(dtype, 5)
@@ -104,10 +97,9 @@ class GeometryKernelTests(unittest.TestCase):
         b["point"] = np.arange(15, dtype=np.float32).reshape(5, 3) * 2 + 1
         out.array[:] = 0
         out.prepare_interpolation(a, b)
-        with _engine_env("rust"):
-            out.interpolate(a, b, 0.25)
-            rust_values = out["point"].copy()
-        with _engine_env("python"):
+        out.interpolate(a, b, 0.25)
+        rust_values = out["point"].copy()
+        with python_reference():
             out.interpolate(a, b, 0.25)
             py_values = out["point"].copy()
         np.testing.assert_allclose(rust_values, py_values, rtol=0, atol=1e-6)
@@ -115,26 +107,23 @@ class GeometryKernelTests(unittest.TestCase):
     def test_resize_with_interpolation_matches_reference(self):
         rng = np.random.default_rng(4)
         array = rng.normal(size=(7, 3))
-        with _engine_env("rust"):
-            rust = resize_with_interpolation(array, 17)
-        with _engine_env("python"):
+        rust = resize_with_interpolation(array, 17)
+        with python_reference():
             reference = resize_with_interpolation(array, 17)
         np.testing.assert_allclose(rust, reference, atol=1e-12)
         constant = np.ones((4, 2)) * 3.0
-        with _engine_env("rust"):
-            np.testing.assert_allclose(resize_with_interpolation(constant, 9), np.ones((9, 2)) * 3.0)
+        np.testing.assert_allclose(resize_with_interpolation(constant, 9), np.ones((9, 2)) * 3.0)
 
     def test_corners_and_partial_curve_paths(self):
         rng = np.random.default_rng(31)
         corners = rng.normal(size=(9, 3))
-        with _engine_env("rust"):
-            rust = VMobject()
-            rust.set_points_as_corners(corners)
-            rust_path = rust.get_points().copy()
-            rust_partial = VMobject()
-            rust_partial.pointwise_become_partial(rust, 0.2, 0.77)
-            rust_partial_points = rust_partial.get_points().copy()
-        with _engine_env("python"):
+        rust = VMobject()
+        rust.set_points_as_corners(corners)
+        rust_path = rust.get_points().copy()
+        rust_partial = VMobject()
+        rust_partial.pointwise_become_partial(rust, 0.2, 0.77)
+        rust_partial_points = rust_partial.get_points().copy()
+        with python_reference():
             reference = VMobject()
             reference.set_points_as_corners(corners)
             py_path = reference.get_points().copy()
@@ -145,11 +134,10 @@ class GeometryKernelTests(unittest.TestCase):
         np.testing.assert_allclose(rust_partial_points, py_partial_points, atol=1e-5)
 
     def test_colored_pencil_hatching_matches_reference(self):
-        with _engine_env("rust"):
-            rust = Circle(fill_opacity=1)
-            ColoredPencilStyle(spacing=0.25, crosshatch=True).apply(rust)
-            rust_layers = [layer.get_points().copy() for layer in rust.submobjects[0].submobjects]
-        with _engine_env("python"):
+        rust = Circle(fill_opacity=1)
+        ColoredPencilStyle(spacing=0.25, crosshatch=True).apply(rust)
+        rust_layers = [layer.get_points().copy() for layer in rust.submobjects[0].submobjects]
+        with python_reference():
             reference = Circle(fill_opacity=1)
             ColoredPencilStyle(spacing=0.25, crosshatch=True).apply(reference)
             py_layers = [layer.get_points().copy() for layer in reference.submobjects[0].submobjects]

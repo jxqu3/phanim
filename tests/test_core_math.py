@@ -1,15 +1,14 @@
 import colorsys
 import math
-import os
 import threading
 import unittest
-from unittest.mock import patch
 
 import numpy as np
 from colour import hex2rgb, rgb2hex
 from scipy.spatial.transform import Rotation
 
-from phanimlib import _engine, _phanim
+from phanimlib import _phanim
+from phanimlib.constants import OUT
 from phanimlib.renderer.shader_source import (
     TEXTURE_KINDS,
     data_layout_code,
@@ -22,10 +21,7 @@ from phanimlib.renderer.uniform_block import (
 )
 from phanimlib.utils import bezier, color, space_ops
 from phanimlib._engine import layout as engine_layout
-
-
-def _env(engine):
-    return patch.dict(os.environ, {"PHANIM_ENGINE": engine}, clear=False)
+from tests.parity import python_reference
 
 
 class CoreSpaceMathTests(unittest.TestCase):
@@ -70,10 +66,9 @@ class CoreSpaceMathTests(unittest.TestCase):
         batch_a = rng.normal(size=(6, 3))
         batch_b = rng.normal(size=(6, 3))
         self.assertTrue(np.allclose(_phanim.space_cross_batch(batch_a, batch_b).reshape(batch_a.shape), np.cross(batch_a, batch_b), atol=1e-12))
-        with _env("rust"):
+        self.assertTrue(np.allclose(space_ops.cross(batch_a, batch_b), np.cross(batch_a, batch_b), atol=1e-12))
+        with python_reference():
             self.assertTrue(np.allclose(space_ops.cross(batch_a, batch_b), np.cross(batch_a, batch_b), atol=1e-12))
-            with _env("python"):
-                self.assertTrue(np.allclose(space_ops.cross(batch_a, batch_b), np.cross(batch_a, batch_b), atol=1e-12))
         c2a = rng.normal(size=(5, 2))
         c2b = rng.normal(size=(5, 2))
         expected2 = c2a[:, 0] * c2b[:, 1] - c2a[:, 1] * c2b[:, 0]
@@ -139,115 +134,113 @@ class CoreSpaceMathTests(unittest.TestCase):
                 )
             )
 
-        with _env("rust"):
-            angle = 0.7
-            axis = np.array([0.3, -0.4, 0.5])
-            self.assertTrue(
-                np.allclose(
-                    space_ops.rotation_matrix(angle, axis),
-                    Rotation.from_rotvec(angle * axis / np.linalg.norm(axis)).as_matrix(),
-                    atol=1e-12,
-                )
+        angle = 0.7
+        axis = np.array([0.3, -0.4, 0.5])
+        self.assertTrue(
+            np.allclose(
+                space_ops.rotation_matrix(angle, axis),
+                Rotation.from_rotvec(angle * axis / np.linalg.norm(axis)).as_matrix(),
+                atol=1e-12,
             )
-            self.assertTrue(
-                np.allclose(
-                    space_ops.rotate_vector([1.0, 2.0, 3.0], angle, axis),
-                    np.dot([1.0, 2.0, 3.0], Rotation.from_rotvec(angle * axis / np.linalg.norm(axis)).as_matrix().T),
-                    atol=1e-12,
-                )
+        )
+        self.assertTrue(
+            np.allclose(
+                space_ops.rotate_vector([1.0, 2.0, 3.0], angle, axis),
+                np.dot([1.0, 2.0, 3.0], Rotation.from_rotvec(angle * axis / np.linalg.norm(axis)).as_matrix().T),
+                atol=1e-12,
             )
-            q = np.array([0.1, 0.2, 0.3, 0.9])
-            self.assertTrue(
-                np.allclose(
-                    space_ops.rotation_matrix_transpose_from_quaternion(q),
-                    Rotation.from_quat(q).as_matrix(),
-                    atol=1e-12,
-                )
+        )
+        q = np.array([0.1, 0.2, 0.3, 0.9])
+        self.assertTrue(
+            np.allclose(
+                space_ops.rotation_matrix_transpose_from_quaternion(q),
+                Rotation.from_quat(q).as_matrix(),
+                atol=1e-12,
             )
-            self.assertTrue(
-                np.allclose(
-                    space_ops.rotation_matrix_from_quaternion(q),
-                    Rotation.from_quat(q).as_matrix().T,
-                    atol=1e-12,
-                )
+        )
+        self.assertTrue(
+            np.allclose(
+                space_ops.rotation_matrix_from_quaternion(q),
+                Rotation.from_quat(q).as_matrix().T,
+                atol=1e-12,
             )
-            v1 = np.array([0.2, 0.7, -0.3])
-            v2 = np.array([-0.5, 0.1, 0.8])
-            with _env("python"):
-                expected_rot_between = space_ops.rotation_between_vectors(v1, v2)
-            self.assertTrue(
-                np.allclose(space_ops.rotation_between_vectors(v1, v2), expected_rot_between, atol=1e-12)
-            )
+        )
+        v1 = np.array([0.2, 0.7, -0.3])
+        v2 = np.array([-0.5, 0.1, 0.8])
+        with python_reference():
+            expected_rot_between = space_ops.rotation_between_vectors(v1, v2)
+        self.assertTrue(
+            np.allclose(space_ops.rotation_between_vectors(v1, v2), expected_rot_between, atol=1e-12)
+        )
 
     def test_angle_projection_normal_and_lines(self):
         rng = np.random.default_rng(7)
-        with _env("rust"):
-            for _ in range(15):
-                v1 = rng.normal(size=3)
-                v2 = rng.normal(size=3)
-                p = rng.normal(size=3)
-                self.assertAlmostEqual(space_ops.angle_of_vector(v1[:2]), math.atan2(v1[1], v1[0]), places=12)
-                with _env("python"):
-                    expected_angle = space_ops.angle_between_vectors(v1, v2)
-                    expected_project = space_ops.project_along_vector(p, v2)
-                    expected_normal = space_ops.get_unit_normal(v1, v2, 1e-6)
-                self.assertAlmostEqual(space_ops.angle_between_vectors(v1, v2), expected_angle, places=12)
-                self.assertTrue(np.allclose(space_ops.project_along_vector(p, v2), expected_project, atol=1e-12))
-                self.assertTrue(np.allclose(space_ops.get_unit_normal(v1, v2, 1e-6), expected_normal, atol=1e-12))
-                self.assertAlmostEqual(space_ops.get_norm(v1), float(np.linalg.norm(v1)), places=12)
-                self.assertAlmostEqual(space_ops.get_dist(v1, v2), float(np.linalg.norm(v2 - v1)), places=12)
-            arr = rng.normal(size=(4, 3))
-            expected_norm = arr / np.where(
-                np.sqrt((arr * arr).sum(1))[:, None] == 0, 1, np.sqrt((arr * arr).sum(1))[:, None]
-            )
-            self.assertTrue(np.allclose(space_ops.normalize_along_axis(arr, 1), expected_norm, atol=1e-12))
-            self.assertTrue(np.allclose(_phanim.space_normalize_along_axis_rows(arr).reshape(arr.shape), expected_norm, atol=1e-12))
-            pts = rng.normal(size=(6, 3))
-            expected_len = float(np.sqrt((np.diff(pts, axis=0) ** 2).sum(1)).sum())
-            self.assertAlmostEqual(space_ops.poly_line_length(pts), expected_len, places=12)
+        for _ in range(15):
+            v1 = rng.normal(size=3)
+            v2 = rng.normal(size=3)
+            p = rng.normal(size=3)
+            self.assertAlmostEqual(space_ops.angle_of_vector(v1[:2]), math.atan2(v1[1], v1[0]), places=12)
+            with python_reference():
+                expected_angle = space_ops.angle_between_vectors(v1, v2)
+                expected_project = space_ops.project_along_vector(p, v2)
+                expected_normal = space_ops.get_unit_normal(v1, v2, 1e-6)
+            self.assertAlmostEqual(space_ops.angle_between_vectors(v1, v2), expected_angle, places=12)
+            self.assertTrue(np.allclose(space_ops.project_along_vector(p, v2), expected_project, atol=1e-12))
+            self.assertTrue(np.allclose(space_ops.get_unit_normal(v1, v2, 1e-6), expected_normal, atol=1e-12))
+            self.assertAlmostEqual(space_ops.get_norm(v1), float(np.linalg.norm(v1)), places=12)
+            self.assertAlmostEqual(space_ops.get_dist(v1, v2), float(np.linalg.norm(v2 - v1)), places=12)
+        arr = rng.normal(size=(4, 3))
+        expected_norm = arr / np.where(
+            np.sqrt((arr * arr).sum(1))[:, None] == 0, 1, np.sqrt((arr * arr).sum(1))[:, None]
+        )
+        self.assertTrue(np.allclose(space_ops.normalize_along_axis(arr, 1), expected_norm, atol=1e-12))
+        self.assertTrue(np.allclose(_phanim.space_normalize_along_axis_rows(arr).reshape(arr.shape), expected_norm, atol=1e-12))
+        pts = rng.normal(size=(6, 3))
+        expected_len = float(np.sqrt((np.diff(pts, axis=0) ** 2).sum(1)).sum())
+        self.assertAlmostEqual(space_ops.poly_line_length(pts), expected_len, places=12)
 
-            line1 = np.array([[0.0, 0.0, 0.0], [2.0, 2.0, 0.0]])
-            line2 = np.array([[0.0, 2.0, 0.0], [2.0, 0.0, 0.0]])
-            expected_inter = space_ops.line_intersection(line1, line2)
-            self.assertTrue(np.allclose(expected_inter, [1.0, 1.0, 0.0], atol=1e-12))
-            self.assertTrue(np.allclose(_phanim.space_line_intersection(line1, line2), [1.0, 1.0, 0.0]))
-            self.assertTrue(
-                np.allclose(
-                    _phanim.space_find_intersection(
-                        np.array([0.0, 0.0]), np.array([1.0, 0.0]),
-                        np.array([1.0, -1.0]), np.array([0.0, 1.0]), 1e-5,
-                    ),
-                    [1.0, 0.0],
-                    atol=1e-12,
-                )
+        line1 = np.array([[0.0, 0.0, 0.0], [2.0, 2.0, 0.0]])
+        line2 = np.array([[0.0, 2.0, 0.0], [2.0, 0.0, 0.0]])
+        expected_inter = space_ops.line_intersection(line1, line2)
+        self.assertTrue(np.allclose(expected_inter, [1.0, 1.0, 0.0], atol=1e-12))
+        self.assertTrue(np.allclose(_phanim.space_line_intersection(line1, line2), [1.0, 1.0, 0.0]))
+        self.assertTrue(
+            np.allclose(
+                _phanim.space_find_intersection(
+                    np.array([0.0, 0.0]), np.array([1.0, 0.0]),
+                    np.array([1.0, -1.0]), np.array([0.0, 1.0]), 1e-5,
+                ),
+                [1.0, 0.0],
+                atol=1e-12,
             )
-            p0 = np.array([0.0, 0.0, 0.0])
-            v0 = np.array([1.0, 0.0, 0.0])
-            p1 = np.array([1.0, -1.0, 0.0])
-            v1 = np.array([0.0, 1.0, 0.0])
-            self.assertTrue(
-                np.allclose(
-                    _phanim.space_find_intersection(p0, v0, p1, v1, 1e-5),
-                    [1.0, 0.0, 0.0],
-                    atol=1e-12,
-                )
+        )
+        p0 = np.array([0.0, 0.0, 0.0])
+        v0 = np.array([1.0, 0.0, 0.0])
+        p1 = np.array([1.0, -1.0, 0.0])
+        v1 = np.array([0.0, 1.0, 0.0])
+        self.assertTrue(
+            np.allclose(
+                _phanim.space_find_intersection(p0, v0, p1, v1, 1e-5),
+                [1.0, 0.0, 0.0],
+                atol=1e-12,
             )
-            a = np.array([0.0, 0.0])
-            b = np.array([2.0, 0.0])
-            p = np.array([1.0, 1.5])
-            self.assertTrue(
-                np.allclose(_phanim.space_closest_point_on_line(a, b, p), [1.0, 0.0], atol=1e-12)
-            )
-            self.assertTrue(
-                np.allclose(space_ops.get_closest_point_on_line(a, b, p), [1.0, 0.0], atol=1e-12)
-            )
-            path = np.array([[0.0, 1.0], [1.0, 1.0], [1.0, -1.0]])
-            self.assertTrue(
-                space_ops.line_intersects_path(np.array([0.0, 0.0]), np.array([2.0, 0.0]), path)
-            )
-            self.assertFalse(
-                space_ops.line_intersects_path(np.array([0.0, 3.0]), np.array([2.0, 3.0]), path)
-            )
+        )
+        a = np.array([0.0, 0.0])
+        b = np.array([2.0, 0.0])
+        p = np.array([1.0, 1.5])
+        self.assertTrue(
+            np.allclose(_phanim.space_closest_point_on_line(a, b, p), [1.0, 0.0], atol=1e-12)
+        )
+        self.assertTrue(
+            np.allclose(space_ops.get_closest_point_on_line(a, b, p), [1.0, 0.0], atol=1e-12)
+        )
+        path = np.array([[0.0, 1.0], [1.0, 1.0], [1.0, -1.0]])
+        self.assertTrue(
+            space_ops.line_intersects_path(np.array([0.0, 0.0]), np.array([2.0, 0.0]), path)
+        )
+        self.assertFalse(
+            space_ops.line_intersects_path(np.array([0.0, 3.0]), np.array([2.0, 3.0]), path)
+        )
 
     def test_boxes_are_disjoint_matches_python_including_flat_boxes(self):
         rng = np.random.default_rng(432)
@@ -264,10 +257,9 @@ class CoreSpaceMathTests(unittest.TestCase):
             maxs = mins + sizes
             cases.append((mins, maxs))
         for mins, maxs in cases:
-            with _env("python"):
+            with python_reference():
                 expected = space_ops.boxes_are_disjoint(mins, maxs)
-            with _env("rust"):
-                actual = space_ops.boxes_are_disjoint(mins, maxs)
+            actual = space_ops.boxes_are_disjoint(mins, maxs)
             self.assertEqual(actual, expected)
             self.assertEqual(bool(_phanim.space_boxes_are_disjoint(mins, maxs)), expected)
 
@@ -288,8 +280,7 @@ class CoreBezierTests(unittest.TestCase):
             expected_mid = (start + end) / 2.0
             self.assertTrue(np.allclose(bezier.mid(start, end), expected_mid, atol=1e-12))
             self.assertTrue(np.allclose(bezier.inverse_interpolate(start, end + 1.0, end), np.true_divide(end - start, (end + 1.0) - start), atol=1e-12))
-            with _env("rust"):
-                scalar_inverse = bezier.inverse_interpolate(-2.0, 3.0, start)
+            scalar_inverse = bezier.inverse_interpolate(-2.0, 3.0, start)
             self.assertTrue(np.allclose(scalar_inverse, (start + 2.0) / 5.0, atol=1e-12))
 
     def test_bezier_eval_partial_and_handles(self):
@@ -307,7 +298,7 @@ class CoreBezierTests(unittest.TestCase):
                 self.assertTrue(np.allclose(bezier.bezier(points)(t), expected, atol=1e-12))
                 a = float(rng.uniform(0.0, 0.6))
                 b = float(rng.uniform(a + 0.01, 1.0))
-                with _env("python"):
+                with python_reference():
                     expected_partial = np.array(bezier.partial_bezier_points(points, a, b))
                 got_partial = _phanim.bezier_partial(points, a, b).reshape(rows, dim)
                 self.assertTrue(np.allclose(got_partial, expected_partial, atol=1e-12))
@@ -317,7 +308,7 @@ class CoreBezierTests(unittest.TestCase):
             points = rng.normal(size=(3, dim))
             a = float(rng.uniform(0.0, 0.7))
             b = float(rng.uniform(a + 0.01, 1.0))
-            with _env("python"):
+            with python_reference():
                 expected_q = np.array(bezier.partial_quadratic_bezier_points(points, a, b))
             got_q = _phanim.bezier_partial_quadratic(points, a, b).reshape(3, dim)
             self.assertTrue(np.allclose(got_q, expected_q, atol=1e-12))
@@ -337,7 +328,7 @@ class CoreBezierTests(unittest.TestCase):
 
         for _ in range(4):
             handles_points = rng.normal(size=(6, 2))
-            with _env("python"):
+            with python_reference():
                 expected_handles = bezier.approx_smooth_quadratic_bezier_handles(handles_points)
             got_handles = bezier.approx_smooth_quadratic_bezier_handles(handles_points)
             self.assertTrue(np.allclose(got_handles, expected_handles, atol=1e-12))
@@ -352,12 +343,11 @@ class CoreColorTests(unittest.TestCase):
             self.assertTrue(np.allclose(_phanim.color_hex_to_rgb(text), expected, atol=1e-15))
         for text in ("123456", "#12", "#1234", "#12345678", "#zzzzzz"):
             with self.subTest(text=text):
-                with _env("python"):
+                with python_reference():
                     with self.assertRaises(ValueError) as expected_ctx:
                         color.hex_to_rgb(text)
-                with _env("rust"):
-                    with self.assertRaises(ValueError) as actual_ctx:
-                        color.hex_to_rgb(text)
+                with self.assertRaises(ValueError) as actual_ctx:
+                    color.hex_to_rgb(text)
                 self.assertEqual(str(actual_ctx.exception), str(expected_ctx.exception))
         rng = np.random.default_rng(5)
         samples = list(rng.uniform(0.0, 1.0, size=(20, 3))) + [
@@ -392,7 +382,7 @@ class CoreColorTests(unittest.TestCase):
             expected.append(tuple(colors[low] + (colors[high] - colors[low]) * weight))
         expected = np.array(expected)
         self.assertTrue(np.allclose(np.asarray(resample_colors(colors, count)), expected, atol=1e-12))
-        with _env("python"):
+        with python_reference():
             self.assertTrue(np.allclose(np.asarray(resample_colors(colors, count)), expected, atol=1e-12))
         self.assertTrue(np.allclose(_phanim.color_resample(colors, count).reshape(count, 3), expected, atol=1e-12))
 
@@ -405,9 +395,8 @@ class CoreColorTests(unittest.TestCase):
         ])
         values = np.array([-0.5, 0.0, 0.1, 0.33, 0.99, 1.0, 2.0])
         function = color.get_colormap_from_colors(hexes)
-        with _env("rust"):
-            mapped = function(values)
-        with _env("python"):
+        mapped = function(values)
+        with python_reference():
             expected_lookup = function(values)
         self.assertTrue(np.allclose(mapped, expected_lookup, atol=1e-12))
         clipped = np.clip(values, 0.0, 1.0)
@@ -438,7 +427,7 @@ class CoreLayoutAndBridgeTests(unittest.TestCase):
             self.assertEqual(uniform_code, engine_layout._python_uniform_block_code(descriptor))
             self.assertEqual(data_layout_code(dtype), data_code)
             self.assertEqual(uniform_block_code(dtype), uniform_code)
-            with _env("python"):
+            with python_reference():
                 self.assertEqual(data_layout_code(dtype), data_code)
                 self.assertEqual(uniform_block_code(dtype), uniform_code)
             with self.assertRaises(ValueError):
@@ -496,9 +485,20 @@ class CoreLayoutAndBridgeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             texture_binding_code(("C",), ("cube",))
 
-    def test_core_enabled_and_library_wrappers(self):
-        self.assertTrue(_engine.core_enabled())
-        self.assertTrue(np.allclose(space_ops.get_norm(np.array([3.0, 4.0])), 5.0))
+    def test_rotate_vector_accepts_single_and_batched_vectors(self):
+        cases = [
+            ([1.0, 0.0], (), [0.0, 1.0]),
+            ([[1.0, 0.0], [0.0, 1.0]], (), [[0.0, 1.0], [-1.0, 0.0]]),
+            ([1.0, 0.0, 0.0], (OUT,), [0.0, 1.0, 0.0]),
+            (
+                [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], (OUT,),
+                [[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]],
+            ),
+        ]
+        for vectors, axis, expected in cases:
+            with self.subTest(vectors=vectors):
+                result = space_ops.rotate_vector(np.array(vectors), math.pi / 2, *axis)
+                np.testing.assert_allclose(result, expected, atol=1e-8)
 
     def test_gil_release_and_threaded_calls(self):
         stop = threading.Event()

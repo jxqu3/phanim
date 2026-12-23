@@ -314,10 +314,14 @@ class RustEngineRenderer:
                 cached = (signature, int(image.width), int(image.height), pixels)
                 self._image_cache[source.path] = cached
             _, width, height, pixels = cached
+            # The version comes from the file itself, so an edited image is
+            # uploaded again, also by a new engine which reuses the window's
+            # native renderer after a reload.
+            version = hash(signature) & 0x7FFFFFFFFFFFFFFF
             return (
                 f"shared:image:{source.path}",
                 "2d",
-                1,
+                version,
                 width,
                 height,
                 1,

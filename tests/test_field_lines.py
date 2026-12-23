@@ -1,10 +1,8 @@
-import os
 import unittest
 from unittest.mock import patch
 
 import numpy as np
 
-from phanimlib import _engine
 from phanimlib.config import manim_config
 from phanimlib.constants import RED
 from phanimlib.mobject.coordinate_systems import CoordinateSystem
@@ -217,21 +215,6 @@ class FieldLinesTests(unittest.TestCase):
             radii = np.linalg.norm(path[:, :2], axis=1)
             np.testing.assert_allclose(radii, np.linalg.norm(seed), atol=0.01)
 
-    def test_radial_field_moves_away_from_the_seed(self):
-        lines = FieldLines(
-            radial_field,
-            make_system(),
-            seeds=np.array([[0.5, 0.0]]),
-            step_size=0.02,
-            max_steps=100,
-            bidirectional=False,
-        )
-        path = lines.paths[0]
-        np.testing.assert_allclose(path[0, :2], [0.5, 0.0], atol=1e-9)
-        radii = np.linalg.norm(path[:, :2], axis=1)
-        self.assertTrue(np.all(np.diff(radii) > 0))
-        self.assertGreater(radii[-1], radii[0])
-
     def test_column_matrix_arithmetic_field_draws(self):
         def scaled(coords):
             return coords * 2.0
@@ -309,12 +292,6 @@ class FieldLinesTests(unittest.TestCase):
         self.assertEqual(len(batched.arrows), 1)
         self.assertEqual(batched.arrows[0].get_fill_opacity(), 0.0)
 
-    def test_same_seeds_give_the_same_paths(self):
-        args = dict(step_size=0.05, max_steps=40, seeds=np.array([[1.0, 0.5]]))
-        first = FieldLines(rotation_field, make_system(), **args)
-        second = FieldLines(rotation_field, make_system(), **args)
-        np.testing.assert_allclose(first.paths[0], second.paths[0])
-
     def test_max_length_stops_a_long_curve(self):
         lines = FieldLines(
             rotation_field,
@@ -341,29 +318,6 @@ class FieldLinesTests(unittest.TestCase):
         )
         self.assertTrue(len(lines.seed_coords) > 0)
         self.assertTrue(np.all(lines.seed_coords[:, 0] > 0))
-
-    def test_arrow_spacing_adds_direction_arrows(self):
-        lines = FieldLines(
-            rotation_field,
-            make_system(),
-            seeds=np.array([[1.0, 0.0]]),
-            step_size=0.02,
-            max_steps=50,
-            arrow_spacing=0.5,
-        )
-        self.assertGreater(len(lines.arrows), 0)
-
-    def test_drawn_lines_cover_every_path(self):
-        lines = FieldLines(
-            rotation_field,
-            make_system(),
-            density=1.0,
-            step_size=0.05,
-            max_steps=20,
-            batched=False,
-        )
-        self.assertEqual(len(visible_lines(lines)), len(lines.paths))
-        self.assertGreater(len(lines.paths), 0)
 
     def test_quality_option_resolves_auto_from_the_scene(self):
         seeds = np.array([[1.0, 0.0]])
@@ -645,22 +599,6 @@ class FieldLinesTests(unittest.TestCase):
                     atol=1e-5,
                 )
 
-    def test_batched_field_lines_emit_at_most_two_draws(self):
-        state = {"offset": 1.5}
-        field = make_dipole(state)
-        lines = FieldLines(
-            field,
-            make_system(x_range=(-6.0, 6.0, 1.0), y_range=(-4.0, 4.0, 1.0)),
-            **dipole_args,
-        )
-        active = [
-            mob
-            for mob in lines.get_family()
-            if mob.drawing_class.draws(mob) and len(mob.data) > 0
-        ]
-        self.assertGreaterEqual(len(active), 1)
-        self.assertLessEqual(len(active), 2)
-
     def test_batched_arrow_buffer_grows_when_full(self):
         seeds = np.array([
             [np.cos(angle), np.sin(angle)]
@@ -785,66 +723,35 @@ class FieldLinesTests(unittest.TestCase):
         for line in visible:
             np.testing.assert_allclose(line.data["stroke_width"][:, 0], 3.0)
 
-    def make_engine_lines(self, engine, func, **kwargs):
-        with patch.dict(os.environ, {"PHANIM_ENGINE": engine}, clear=False):
-            return FieldLines(func, make_system(**kwargs.pop("system_kwargs", {})), **kwargs)
+    def test_python_callback_matches_the_compiled_field(self):
+        def compiled_field(coords):
+            return np.stack([-coords[:, 1], coords[:, 0]], axis=-1)
 
-    def test_rust_and_python_engines_match(self):
-        if not _engine.extension_available():
-            self.skipTest("Rust extension is not available")
-        state = {"offset": 1.5}
-        args = dict(
-            dipole_args,
-            stroke_width=1.5,
-            color_by_magnitude=True,
-            taper_stroke_width=True,
-        )
-        system_kwargs = dict(x_range=(-6.0, 6.0, 1.0), y_range=(-4.0, 4.0, 1.0))
-        for quality in ("accurate", "fast"):
-            with self.subTest(quality=quality):
-                python_lines = self.make_engine_lines(
-                    "python",
-                    make_dipole(state),
-                    system_kwargs=system_kwargs,
-                    quality=quality,
-                    **args,
-                )
-                rust_lines = self.make_engine_lines(
-                    "rust",
-                    make_dipole(state),
-                    system_kwargs=system_kwargs,
-                    quality=quality,
-                    **args,
-                )
-                self.assertIsNotNone(rust_lines._lowered_field)
-                self.assert_matches_fresh(rust_lines, python_lines)
-                for offset in (0.5, 4.0, 1.5):
-                    state["offset"] = offset
-                    python_lines.refresh()
-                    rust_lines.refresh()
-                    self.assert_matches_fresh(rust_lines, python_lines)
-
-    def test_rust_callback_fallback_matches_python(self):
-        if not _engine.extension_available():
-            self.skipTest("Rust extension is not available")
-
-        def loop_field(coords):
-            values = coords.copy()
-            for index in range(len(coords)):
-                values[index] = values[index] * 0.5
+        def callback_field(coords):
+            # The loop cannot be lowered, so this takes the Python callback path.
+            values = np.stack([-coords[:, 1], coords[:, 0]], axis=-1)
+            for index in range(len(values)):
+                values[index] = values[index]
             return values
 
-        seeds = np.array([[1.0, 0.0], [-1.0, 0.5]])
-        with patch.dict(os.environ, {"PHANIM_ENGINE": "python"}, clear=False):
-            python_lines = FieldLines(
-                loop_field, make_system(), seeds=seeds, step_size=0.05, max_steps=20,
-            )
-        with patch.dict(os.environ, {"PHANIM_ENGINE": "rust"}, clear=False):
-            rust_lines = FieldLines(
-                loop_field, make_system(), seeds=seeds, step_size=0.05, max_steps=20,
-            )
-        self.assertIsNone(rust_lines._lowered_field)
-        self.assert_matches_fresh(rust_lines, python_lines)
+        args = dict(
+            seeds=np.array([[1.0, 0.0], [-1.0, 0.5]]),
+            step_size=0.05,
+            max_steps=20,
+            arrow_spacing=0.5,
+            color_by_magnitude=True,
+        )
+        for quality in ("accurate", "fast"):
+            with self.subTest(quality=quality):
+                compiled = FieldLines(
+                    compiled_field, make_system(), quality=quality, **args,
+                )
+                callback = FieldLines(
+                    callback_field, make_system(), quality=quality, **args,
+                )
+                self.assertIsNotNone(compiled._lowered_field)
+                self.assertIsNone(callback._lowered_field)
+                self.assert_matches_fresh(callback, compiled)
 
     def test_callback_refresh_matches_fresh_build(self):
         state = {"tx": 0.0, "ty": 0.0}

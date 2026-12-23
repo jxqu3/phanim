@@ -9,6 +9,7 @@ from __future__ import annotations
 import sys
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 TESTS = Path(__file__).parent
@@ -26,23 +27,41 @@ HAS_GPU = parity.gpu_available()
 @unittest.skipUnless(HAS_GPU, "no GPU adapter available")
 class GoldenRenderTests(unittest.TestCase):
     def test_golden_scenes_match(self):
-        for spec in GOLDEN_SCENES:
-            name = spec["name"]
-            with self.subTest(scene=name):
-                if not scene_available(spec):
-                    self.skipTest(f"missing {', '.join(spec['requires'])}")
-                golden_path = GOLDENS / f"{name}.png"
-                if not golden_path.exists():
-                    self.skipTest(f"golden PNG not recorded: {golden_path}")
-                with tempfile.TemporaryDirectory() as temporary:
-                    rendered = render_golden(spec, Path(temporary))
+        with (
+            tempfile.TemporaryDirectory() as temporary,
+            ThreadPoolExecutor(max_workers=4) as pool,
+        ):
+            # Most scenes render in a CLI process of their own, so they can run
+            # side by side; seek scenes render in this process, one at a time.
+            renders = {
+                spec["name"]: pool.submit(render_golden, spec, Path(temporary))
+                for spec in GOLDEN_SCENES
+                if spec.get("kind") != "seek" and scene_available(spec)
+            }
+            for spec in GOLDEN_SCENES:
+                name = spec["name"]
+                with self.subTest(scene=name):
+                    if not scene_available(spec):
+                        self.skipTest(f"missing {', '.join(spec['requires'])}")
+                    golden_path = GOLDENS / f"{name}.png"
+                    if not golden_path.exists():
+                        self.skipTest(f"golden PNG not recorded: {golden_path}")
+                    if name in renders:
+                        rendered = renders[name].result()
+                    else:
+                        rendered = render_golden(spec, Path(temporary))
                     self.assertIsNotNone(rendered)
-                    expected = parity.load_image(golden_path)
-                    actual = parity.load_image(rendered)
-                ok, report = parity.frames_close(
-                    expected, actual, **spec.get("tolerances", {})
-                )
-                self.assertTrue(ok, f"{name} differs from golden: {report}")
+                    ok, report = parity.frames_close(
+                        parity.load_image(golden_path),
+                        parity.load_image(rendered),
+                        **spec.get("tolerances", {}),
+                    )
+                    self.assertTrue(
+                        ok,
+                        f"{name} differs from golden: {report}\nIf the change is "
+                        "deliberate, look at the new image and record it with: uv run "
+                        f"python tests/tools/make_goldens.py --only {name}",
+                    )
 
 
 if __name__ == "__main__":

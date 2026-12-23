@@ -1,4 +1,3 @@
-import time
 import unittest
 from unittest.mock import patch
 
@@ -15,6 +14,7 @@ from phanimlib.mobject.value_tracker import ValueTracker
 from phanimlib.scene.scene import Scene
 from phanimlib.scene.zone import Subzone, Zone
 from phanimlib.utils.rate_functions import linear
+from tests.parity import shared_renderer
 
 
 class AnimatedDemoScene(Scene):
@@ -42,6 +42,10 @@ class SlideDemoScene(Scene):
 
 
 class TimelineTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.enterClassContext(shared_renderer())
+
     def _build_demo_scene(self) -> AnimatedDemoScene:
         scene = AnimatedDemoScene(
             camera_config={"fps": 10},

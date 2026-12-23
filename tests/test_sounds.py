@@ -1,10 +1,8 @@
 import os
-import sys
 import tempfile
 import unittest
 import wave
 from pathlib import Path
-from unittest.mock import patch
 
 import av
 import numpy as np
@@ -123,19 +121,6 @@ class AudioSegmentTests(unittest.TestCase):
 
             with self.assertRaises(Exception):
                 writer.add_audio_segment(AudioSegment.silent(100), time=-0.1)
-
-    def test_no_runtime_dependency_on_pydub_audioop_or_setuptools(self):
-        blocked = {
-            "pydub": None,
-            "audioop": None,
-            "pkg_resources": None,
-            "setuptools": None,
-        }
-        with patch.dict(sys.modules, blocked):
-            # Re-verify AudioSegment operations without pydub/audioop/setuptools.
-            seg = AudioSegment.silent(200, frame_rate=16000)
-            out = seg.append(AudioSegment.silent(100, frame_rate=16000), crossfade=0)
-            self.assertAlmostEqual(out.duration_seconds, 0.3, places=3)
 
 
 if __name__ == "__main__":

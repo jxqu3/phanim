@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import subprocess
 import sys
+from contextlib import contextmanager
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 from PIL import Image
@@ -200,3 +202,46 @@ def run_scene(scene_file, scene_name: str, *extra_args, timeout: float | None = 
         text=True,
         timeout=timeout,
     )
+
+
+@contextmanager
+def python_reference():
+    """Run the math and geometry wrappers on their Python code, without Rust.
+
+    Use it for the expected side of a Rust-vs-Python comparison. The old
+    ``PHANIM_ENGINE`` variable is ignored, so setting it compares Rust to Rust.
+    """
+    from phanimlib import _engine
+    from phanimlib.utils import bezier, color, space_ops
+
+    with patch.object(_engine, "core", return_value=None), \
+            patch.object(bezier, "_core", return_value=None), \
+            patch.object(color, "_core", return_value=None), \
+            patch.object(space_ops, "_core", return_value=None):
+        yield
+
+
+@contextmanager
+def shared_renderer():
+    """Give every new camera the same native renderer, reset for each one.
+
+    Compiling pipelines takes most of a second per camera, and scenes in a
+    preview window share a renderer the same way. Only the newest camera may
+    capture, because creating the next one resets the renderer's drawing state.
+    Do not use it for tests that compare against a freshly built renderer.
+    """
+    from phanimlib import _phanim
+
+    create = _phanim.RustRenderer
+    native = None
+
+    def reuse(*args):
+        nonlocal native
+        if native is None:
+            native = create(*args)
+        else:
+            native.new_generation()
+        return native
+
+    with patch.object(_phanim, "RustRenderer", reuse):
+        yield

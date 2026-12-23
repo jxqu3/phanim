@@ -18,15 +18,6 @@ from phanimlib.renderer.lighting import shadow_view_projection
 
 
 class LightShadowTests(unittest.TestCase):
-    def test_shadow_defaults(self):
-        light = Light([0, 0, 5])
-        self.assertTrue(light.shadow)
-        self.assertEqual(light.shadow_angle, 60.0)
-        self.assertEqual(light.shadow_distance, 100.0)
-        self.assertEqual(light.shadow_bias, 0.0)
-        self.assertEqual(light.radius, 0.0)
-        np.testing.assert_array_equal(light.shadow_target, [0.0, 0.0, 0.0])
-
     def test_invalid_shadow_fields_are_rejected(self):
         with self.assertRaises(ValueError):
             Light([0, 0, 5], shadow_angle=0.0)
@@ -66,64 +57,35 @@ class LightShadowTests(unittest.TestCase):
         beyond_far = ndc(np.asarray(light.position) * 2.0)
         self.assertGreater(beyond_far[2], 1.0)
 
-    def test_matrix_matches_frame_upload_shape(self):
-        matrix = shadow_view_projection([0, 0, 5])
-        self.assertEqual(matrix.shape, (4, 4))
-        self.assertTrue(np.all(np.isfinite(matrix)))
-        self.assertEqual(matrix.T.flatten().shape, (16,))
-
 
 class CameraShadowTests(unittest.TestCase):
-    def test_shadows_are_off_by_default(self):
-        camera = Camera(resolution=(32, 32))
-        self.assertFalse(camera.shadows_enabled)
-        camera.refresh_uniforms()
-        self.assertEqual(camera.gpu.frame_uniforms["shadow_enabled"], 0.0)
-        self.assertFalse(camera._shadows_active())
-
     def test_enable_shadows_sets_state_and_uniforms(self):
         camera = Camera(resolution=(32, 32))
-        camera.enable_shadows(resolution=512, softness=0.75)
-        self.assertTrue(camera.shadows_enabled)
-        self.assertEqual(camera.shadow_resolution, 512)
-        self.assertAlmostEqual(camera.shadow_softness, 0.75)
+        uniforms = camera.gpu.frame_uniforms
         camera.refresh_uniforms()
-        self.assertEqual(camera.gpu.frame_uniforms["shadow_enabled"], 1.0)
-        self.assertAlmostEqual(camera.gpu.frame_uniforms["shadow_softness"], 0.75)
-        camera.enable_shadows(False)
-        camera.refresh_uniforms()
-        self.assertEqual(camera.gpu.frame_uniforms["shadow_enabled"], 0.0)
-
-    def test_key_light_flag_can_disable_its_shadow(self):
-        camera = Camera(resolution=(32, 32))
-        camera.set_lighting(key=Light([-3, -2, 8], shadow=False))
-        camera.enable_shadows()
         self.assertFalse(camera._shadows_active())
+        self.assertEqual(uniforms["shadow_enabled"], 0.0)
 
-    def test_invalid_shadow_settings_are_rejected(self):
-        camera = Camera(resolution=(32, 32))
+        camera.enable_shadows(resolution=512, softness=0.75)
+        camera.refresh_uniforms()
+        self.assertEqual(camera.shadow_resolution, 512)
+        self.assertEqual(uniforms["shadow_enabled"], 1.0)
+        self.assertAlmostEqual(uniforms["shadow_softness"], 0.75)
         with self.assertRaises(ValueError):
             camera.enable_shadows(resolution=0)
         with self.assertRaises(ValueError):
             camera.enable_shadows(softness=-1.0)
 
+        # The key light can opt out while shadows stay enabled.
+        camera.set_lighting(key=Light([-3, -2, 8], shadow=False))
+        camera.refresh_uniforms()
+        self.assertFalse(camera._shadows_active())
+        self.assertEqual(uniforms["shadow_enabled"], 0.0)
+
     def test_frame_uniform_size_matches_the_rust_const(self):
         self.assertEqual(FRAME_DTYPE.itemsize, _phanim.frame_uniform_size())
 
-    def test_light_radii_are_uploaded_as_frame_uniforms(self):
-        camera = Camera(resolution=(32, 32))
-        camera.set_lighting(
-            key=Light([-3, -2, 8], radius=0.25),
-            fill=Light([2, 1, 5], radius=0.5),
-            rim=Light([0, -4, 6], radius=0.75),
-        )
-        camera.refresh_uniforms()
-        np.testing.assert_allclose(
-            camera.gpu.frame_uniforms["light_radii"],
-            [0.25, 0.5, 0.75, 0.0],
-        )
-
-    def test_preview_frames_set_the_light_radii_quality_flag(self):
+    def test_light_radii_and_preview_quality_flag(self):
         class Presenter:
             def get_size(self):
                 return (64, 48)
@@ -131,15 +93,23 @@ class CameraShadowTests(unittest.TestCase):
             def show(self, frame_view):
                 pass
 
+        def light_radii(camera):
+            camera.refresh_uniforms()
+            return camera.gpu.frame_uniforms["light_radii"]
+
+        lights = dict(
+            key=Light([-3, -2, 8], radius=0.25),
+            fill=Light([2, 1, 5], radius=0.5),
+            rim=Light([0, -4, 6], radius=0.75),
+        )
         headless = Camera(resolution=(32, 32))
-        headless.refresh_uniforms()
-        self.assertEqual(headless.gpu.frame_uniforms["light_radii"][3], 0.0)
+        headless.set_lighting(**lights)
+        np.testing.assert_allclose(light_radii(headless), [0.25, 0.5, 0.75, 0.0])
         preview = Camera(window=Presenter(), resolution=(32, 32))
-        preview.refresh_uniforms()
-        self.assertEqual(preview.gpu.frame_uniforms["light_radii"][3], 1.0)
+        preview.set_lighting(**lights)
+        np.testing.assert_allclose(light_radii(preview), [0.25, 0.5, 0.75, 1.0])
         with preview.at_output_resolution():
-            preview.refresh_uniforms()
-            self.assertEqual(preview.gpu.frame_uniforms["light_radii"][3], 0.0)
+            self.assertEqual(light_radii(preview)[3], 0.0)
 
     def test_close_light_does_not_clip_a_near_surface(self):
         matrix = shadow_view_projection(
@@ -160,23 +130,7 @@ class ShadowSeekScene(Scene):
 
 
 class ShadowTimelineTests(unittest.TestCase):
-    def test_timeline_seek_restores_shadow_settings(self):
-        scene = ShadowSeekScene(
-            camera_config={"fps": 10},
-            file_writer_config={"write_to_movie": False, "quiet": True},
-        )
-        scene.setup()
-        scene.timeline.begin_recording()
-        scene.construct()
-        scene.timeline.finish_recording()
-        scene.seek(0.25)
-        self.assertTrue(scene.camera.shadows_enabled)
-        self.assertEqual(scene.camera.shadow_resolution, 256)
-        self.assertAlmostEqual(scene.camera.shadow_softness, 0.0)
-        scene.seek(0.75)
-        self.assertFalse(scene.camera.shadows_enabled)
-
-    def test_timeline_seek_restores_light_radii(self):
+    def test_timeline_seek_restores_shadow_settings_and_light_radius(self):
         scene = ShadowSeekScene(
             camera_config={"fps": 10},
             file_writer_config={"write_to_movie": False, "quiet": True},
@@ -188,7 +142,12 @@ class ShadowTimelineTests(unittest.TestCase):
         scene.timeline.finish_recording()
         scene.camera.key_light.radius = 1.5
         scene.seek(0.25)
+        self.assertTrue(scene.camera.shadows_enabled)
+        self.assertEqual(scene.camera.shadow_resolution, 256)
+        self.assertAlmostEqual(scene.camera.shadow_softness, 0.0)
         self.assertAlmostEqual(scene.camera.key_light.radius, 0.4)
+        scene.seek(0.75)
+        self.assertFalse(scene.camera.shadows_enabled)
 
 
 def _shadow_scene(shadows, key_shadow=True, from_below=False):
@@ -221,16 +180,6 @@ class ShadowRenderTests(unittest.TestCase):
         self.assertLess(float(shadowed[changed].mean()), float(plain[changed].mean()))
         # The lit corners of the frame do not change.
         self.assertEqual(plain[0, 0].tolist(), shadowed[0, 0].tolist())
-
-    def test_shadows_off_matches_default_render(self):
-        default = _shadow_scene(None)
-        disabled = _shadow_scene(False)
-        np.testing.assert_array_equal(default, disabled)
-
-    def test_key_light_shadow_false_leaves_scene_unchanged(self):
-        default = _shadow_scene(None)
-        excluded = _shadow_scene(True, key_shadow=False)
-        np.testing.assert_array_equal(default, excluded)
 
     def test_shadows_do_not_show_on_the_back_of_an_opaque_surface(self):
         # From below the floor, the floor hides everything on its lit side, so

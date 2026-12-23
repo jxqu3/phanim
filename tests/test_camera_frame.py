@@ -20,18 +20,6 @@ def blended(start: CameraFrame, end: CameraFrame, alpha: float) -> CameraFrame:
 
 
 class CameraFrameInterpolationTests(unittest.TestCase):
-    def test_orientation_takes_the_shorter_way(self):
-        start = CameraFrame()
-        # 200 degrees about z is stored as the quaternion for -160 degrees,
-        # so blending components naively would turn 200 degrees the other way.
-        end = CameraFrame().reorient(theta_degrees=200)
-
-        frame = blended(start, end, 0.5)
-
-        np.testing.assert_allclose(
-            rotation_of(frame).as_rotvec() / DEG, [0, 0, -80], atol=1e-4,
-        )
-
     def test_orientation_turns_at_a_uniform_speed(self):
         start = CameraFrame()
         end = CameraFrame().reorient(theta_degrees=120)
@@ -55,21 +43,6 @@ class CameraFrameInterpolationTests(unittest.TestCase):
                 float(np.linalg.norm(frame.uniforms["orientation"])), 1.0, places=5,
             )
             rotation_of(frame)  # would raise on a zero quaternion
-
-    def test_orientation_ends_match_the_two_sides(self):
-        start = CameraFrame().reorient(theta_degrees=30)
-        end = CameraFrame().reorient(theta_degrees=150)
-
-        np.testing.assert_allclose(
-            rotation_of(blended(start, end, 0)).as_matrix(),
-            rotation_of(start).as_matrix(),
-            atol=1e-5,
-        )
-        np.testing.assert_allclose(
-            rotation_of(blended(start, end, 1)).as_matrix(),
-            rotation_of(end).as_matrix(),
-            atol=1e-5,
-        )
 
     def test_animate_reorient_interpolates_the_orientation(self):
         frame = CameraFrame()

@@ -1,25 +1,19 @@
 import gc
-import importlib.util
-import os
 import unittest
-from unittest.mock import patch
 
 import numpy as np
 
-from phanimlib import _engine, _phanim
+from phanimlib import _phanim
 from phanimlib.constants import BLUE, ORANGE, RED, RIGHT, UP
-from phanimlib.mobject.geometry import Circle, Square
+from phanimlib.mobject.geometry import Square
 from phanimlib.mobject.mobject import Mobject
 from phanimlib.mobject.types.vectorized_mobject import VGroup
 from phanimlib.mobject.types.vectorized_mobject import VMobject
 from phanimlib.mobject.value_tracker import ValueTracker
-from phanimlib.scene.scene import Scene, SceneState
+from phanimlib.scene.scene import Scene
 from phanimlib.utils.color import color_to_rgb, rgb_to_hex
 from phanimlib.utils.rate_functions import linear
-
-
-def _set_engine(name):
-    return patch.dict(os.environ, {"PHANIM_ENGINE": name}, clear=False)
+from tests.parity import shared_renderer
 
 
 class BusyTimelineScene(Scene):
@@ -83,18 +77,11 @@ def _build_scene(scene_class, **kwargs):
     return scene
 
 
-def _snapshot_points(scene):
-    result = []
-    for mob in scene.mobjects:
-        result.append([
-            node.get_points().copy()
-            for node in mob.get_family()
-            if hasattr(node, "data")
-        ])
-    return result
-
-
 class TimelineRustTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.enterClassContext(shared_renderer())
+
     def setUp(self):
         _phanim.snapshot_clear()
 
@@ -102,37 +89,8 @@ class TimelineRustTests(unittest.TestCase):
         gc.collect()
         _phanim.snapshot_clear()
 
-    def test_capability_and_default_engine(self):
-        self.assertTrue(_engine.capability_flags()["timeline"])
-        self.assertEqual(_engine.subsystem_engine("timeline"), "rust")
-
-    def test_busy_scene_differential_record_and_seek(self):
-        with _set_engine("rust"):
-            rust_scene = _build_scene(BusyTimelineScene)
-        with _set_engine("python"):
-            py_scene = _build_scene(BusyTimelineScene)
-        self.assertEqual(len(py_scene.timeline.frames), len(rust_scene.timeline.frames))
-        for frame_py, frame_rs in zip(py_scene.timeline.frames, rust_scene.timeline.frames):
-            self.assertAlmostEqual(frame_py.time, frame_rs.time, places=8)
-        for time in [0.0, 0.2, 0.6, 0.9, 1.3]:
-            py_scene.seek(time)
-            rust_scene.seek(time)
-            self.assertAlmostEqual(py_scene.time, rust_scene.time, places=8)
-            self.assertAlmostEqual(
-                float(py_scene.tracker.get_value()),
-                float(rust_scene.tracker.get_value()),
-                places=6,
-            )
-            for mob_py, mob_rs in zip(py_scene.mobjects, rust_scene.mobjects):
-                for node_py, node_rs in zip(mob_py.get_family(), mob_rs.get_family()):
-                    if hasattr(node_py, "data"):
-                        np.testing.assert_allclose(
-                            node_py.get_points(), node_rs.get_points(), atol=1e-6
-                        )
-
     def test_state_mapping_compatibility_and_dedup(self):
-        with _set_engine("rust"):
-            scene = _build_scene(BusyTimelineScene)
+        scene = _build_scene(BusyTimelineScene)
         states = [frame.state for frame in scene.timeline.frames]
         first, second = states[0], states[1]
         self.assertEqual(list(first.mobjects_to_copies), list(second.mobjects_to_copies))
@@ -151,8 +109,7 @@ class TimelineRustTests(unittest.TestCase):
         from phanimlib._engine.snapshot import clear_snapshot_store
 
         clear_snapshot_store()
-        with _set_engine("rust"):
-            scene = _build_scene(BusyTimelineScene)
+        scene = _build_scene(BusyTimelineScene)
         self.assertGreater(_phanim.snapshot_stats()["snapshots"], 0)
 
         states = [frame.state for frame in scene.timeline.frames]
@@ -166,8 +123,7 @@ class TimelineRustTests(unittest.TestCase):
         self.assertEqual(_phanim.snapshot_stats()["snapshots"], 0)
 
     def test_seek_restores_submobject_order(self):
-        with _set_engine("rust"):
-            scene = _build_scene(ReorderScene)
+        scene = _build_scene(ReorderScene)
         group = scene.group
         original = scene.original_order
         self.assertEqual(len(original), 3)
@@ -187,13 +143,11 @@ class TimelineRustTests(unittest.TestCase):
         self.assertEqual(colors(), expected[::-1])
 
     def test_branch_recording_after_seek(self):
-        with _set_engine("rust"):
-            scene = _build_scene(BusyTimelineScene)
+        scene = _build_scene(BusyTimelineScene)
         scene.timeline.seek(0.4)
         scene.timeline.pause()
         scene.time = 0.4
-        with _set_engine("rust"):
-            scene.timeline.record_frame(force=True)
+        scene.timeline.record_frame(force=True)
         frame_count = len(scene.timeline.frames)
         times = [frame.time for frame in scene.timeline.frames]
         self.assertEqual(times, sorted(times))
@@ -271,9 +225,8 @@ class TimelineRustTests(unittest.TestCase):
                 self.add(group, self.mover)
                 self.play(self.mover.animate.shift(RIGHT), run_time=0.5, rate_func=linear)
 
-        with _set_engine("rust"):
-            scene = _build_scene(StaticScene)
-            stats = dict(_phanim.snapshot_stats())
+        scene = _build_scene(StaticScene)
+        stats = dict(_phanim.snapshot_stats())
         self.assertGreater(stats["dedup_hits"], 0)
         self.assertGreater(stats["dedup_bytes_saved"], 0)
         # Every static square is repeated in the recorded frames, but the store

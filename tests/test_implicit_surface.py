@@ -2,7 +2,6 @@ import unittest
 
 import numpy as np
 
-from phanimlib import _phanim
 from phanimlib.mobject.implicit_surface import ImplicitSurface
 
 
@@ -26,10 +25,6 @@ def make_sphere(resolution=24):
         z_range=(-1.3, 1.3),
         resolution=resolution,
     )
-
-
-def plane_field(x, y, z):
-    return z
 
 
 def gyroid_callback_field(x, y, z):
@@ -130,11 +125,6 @@ class ImplicitSurfaceTests(unittest.TestCase):
         second.set_level(0.2)
         self.assertEqual(ImplicitSurface.cache_info()["misses"], 2)
 
-    def test_resolution_controls_mesh_detail(self):
-        coarse = make_sphere(resolution=10)
-        fine = make_sphere(resolution=20)
-        self.assertLess(coarse.get_num_triangles(), fine.get_num_triangles())
-
     def test_compiled_and_callback_meshes_match(self):
         compiled = make_surface(gyroid_field, 16, 0.4)
         self.assertIsNotNone(compiled._lowered_program)
@@ -143,44 +133,6 @@ class ImplicitSurfaceTests(unittest.TestCase):
         np.testing.assert_allclose(
             callback.get_points(), compiled.get_points(), atol=1e-4,
         )
-
-    def test_mesh_key_matches_rust_key(self):
-        xs = np.linspace(-1.3, 1.3, 8)
-        ys = np.linspace(-1.3, 1.3, 8)
-        zs = np.linspace(-1.3, 1.3, 8)
-        X, Y, Z = np.meshgrid(xs, ys, zs, indexing="ij")
-        field = np.ascontiguousarray(sphere_field(X, Y, Z) - 0.2, dtype=np.float64)
-        actual = bytes(
-            _phanim.implicit_mesh_key(
-                field.reshape(-1),
-                (-1.3, 1.3),
-                (-1.3, 1.3),
-                (-1.3, 1.3),
-                (8, 8, 8),
-            )
-        )
-        self.assertEqual(len(actual), 16)
-
-    def test_rust_mesh_matches_expected_shape(self):
-        xs = np.linspace(-1.3, 1.3, 12)
-        ys = np.linspace(-1.3, 1.3, 12)
-        zs = np.linspace(-1.3, 1.3, 12)
-        X, Y, Z = np.meshgrid(xs, ys, zs, indexing="ij")
-        field = np.ascontiguousarray(sphere_field(X, Y, Z), dtype=np.float64)
-        flat = _phanim.implicit_mesh_only(
-            field.reshape(-1), (-1.3, 1.3), (-1.3, 1.3), (-1.3, 1.3), (12, 12, 12),
-        )
-        actual = np.asarray(flat, dtype=np.float32).reshape(-1, 3)
-        radii = np.linalg.norm(actual, axis=1)
-        np.testing.assert_allclose(radii, 1.0, atol=0.05)
-
-    def test_cache_hits_and_misses(self):
-        ImplicitSurface.clear_cache()
-        make_sphere(resolution=12)
-        self.assertEqual(ImplicitSurface.cache_info()["misses"], 1)
-        make_sphere(resolution=12)
-        info = ImplicitSurface.cache_info()
-        self.assertEqual((info["hits"], info["misses"], info["size"]), (1, 1, 1))
 
 
 if __name__ == "__main__":

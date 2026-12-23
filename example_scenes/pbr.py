@@ -418,6 +418,17 @@ class RayTracingShowcase(ThreeDScene):
             roughness=0.3,
             base_color="#ffcf6b",
         )
+        emissive = _pbr_sphere(
+            0.6,
+            (32, 20),
+            [-3.9, 1.6, -1.0],
+            "#ffb347",
+            metallic=0.0,
+            roughness=0.4,
+            base_color="#2a0f06",
+            emission="#ffb347",
+            emission_strength=1.4,
+        )
 
         room = PBRGroup(
             floor,
@@ -427,6 +438,7 @@ class RayTracingShowcase(ThreeDScene):
             glass,
             red,
             gold,
+            emissive,
             helmet,
             prism,
             default_material=PBRMaterial(metallic=0.0, roughness=0.8),
