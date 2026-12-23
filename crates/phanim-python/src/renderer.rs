@@ -7,6 +7,7 @@ use phanim_render::material::{DrawingKind, MaterialDesc, ModuleSpec};
 use phanim_render::postprocess::{EffectDesc, GiKind};
 use phanim_render::renderer::{DrawInput, FrameInput, Renderer as InnerRenderer, TextureInput};
 use phanim_render::resources::TextureKind;
+use phanim_window::scaler::{FrameScaler, ScalerShaders, Upscaler};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyAnyMethods, PyBytes};
@@ -264,6 +265,47 @@ impl RustRenderer {
         };
         catch_string(|| host.present_texture(self.inner.output_view()))?;
         Ok(true)
+    }
+
+    /// Draw the last rendered frame as a window of the given size would show
+    /// it, without a window. Returns the RGBA bytes and, if the device can time
+    /// it, the GPU milliseconds. For tests and benchmarks.
+    fn preview_scaled<'py>(
+        &mut self,
+        py: Python<'py>,
+        shader_source: String,
+        upscale_source: String,
+        upscaler: &str,
+        upscale_sharpness: f64,
+        size: (u32, u32),
+    ) -> PyResult<(Bound<'py, PyBytes>, Option<f64>)> {
+        let shaders = ScalerShaders {
+            present: shader_source,
+            upscale: upscale_source,
+        };
+        let upscaler =
+            Upscaler::from_settings(upscaler, upscale_sharpness).map_err(PyValueError::new_err)?;
+        let (bytes, ms) = catch_string(|| {
+            let format = phanim_render::pipeline::COLOR_FORMAT;
+            let mut scaler = FrameScaler::new(self.inner.device(), format, &shaders, upscaler);
+            let frame = self.inner.output_view();
+            let bind_group = scaler.bind(self.inner.device(), &frame);
+            let frame_size = (frame.texture().width(), frame.texture().height());
+            self.inner.draw_offscreen(
+                size,
+                |device, encoder| {
+                    scaler.prepare(device, encoder, &bind_group, frame_size, size);
+                    scaler
+                },
+                |scaler, pass| scaler.draw(pass, &bind_group),
+            )
+        })?;
+        Ok((PyBytes::new(py, &bytes), ms))
+    }
+
+    /// Whether a frame of this size can be drawn and read back.
+    fn frame_fits(&self, width: u32, height: u32) -> bool {
+        self.inner.frame_fits(width, height)
     }
 
     fn new_generation(&mut self) {

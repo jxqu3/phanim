@@ -508,6 +508,7 @@ mod tests {
                 &[],
             ),
             ("present.wgsl", &empty_data, &plain_uniforms, &[], &[], &[]),
+            ("upscale.wgsl", &empty_data, &plain_uniforms, &[], &[], &[]),
         ];
         for (file, data, uniforms, textures, kinds, replacements) in shaders {
             let names: Vec<String> = textures.iter().map(|s| s.to_string()).collect();
@@ -516,8 +517,8 @@ mod tests {
                 .iter()
                 .map(|(a, b)| (a.to_string(), b.to_string()))
                 .collect();
-            if *file == "present.wgsl" {
-                // present.wgsl is a standalone texture shader, not a mobject shader.
+            if ["present.wgsl", "upscale.wgsl"].contains(file) {
+                // These are standalone texture shaders, not mobject shaders.
                 validate_wgsl(&read_shader_file(file, &dir).unwrap()).unwrap();
                 continue;
             }

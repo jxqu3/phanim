@@ -16,6 +16,7 @@ import numpy as np
 
 from phanimlib._engine.layout import describe_layout
 from phanimlib.renderer.drawing import SurfaceDrawing, VDrawing
+from phanimlib.renderer.shader_source import read_shader_file
 from phanimlib.renderer.texture import ImageFile, LayeredPixels
 from phanimlib.utils.directories import get_shader_dir
 
@@ -114,6 +115,28 @@ class RustEngineRenderer:
     def gpu_timings(self) -> dict[str, float]:
         """Wait for the last frame and return its GPU milliseconds by section."""
         return dict(self.native.gpu_timings())
+
+    def preview_scaled(
+        self,
+        size: tuple[int, int],
+        upscaler: str = "bilinear",
+        sharpness: float = 0.5,
+    ) -> tuple[np.ndarray, float | None]:
+        """The last frame as a window of ``size`` pixels would show it.
+
+        Needs no window. Also returns the GPU milliseconds it took, or None if
+        the device cannot time it. Meant for tests and benchmarks.
+        """
+        width, height = size
+        rgba, milliseconds = self.native.preview_scaled(
+            read_shader_file("present.wgsl"),
+            read_shader_file("upscale.wgsl"),
+            upscaler,
+            float(sharpness),
+            (int(width), int(height)),
+        )
+        image = np.frombuffer(rgba, dtype=np.uint8).reshape(height, width, 4)
+        return image, milliseconds
 
     @property
     def acceleration_info(self) -> dict | None:

@@ -230,8 +230,8 @@ class SceneFileWriter(object):
         filters = []
         if (self.saturation, self.gamma) != (1.0, 1.0):
             filters.append(f'eq=saturation={self.saturation}:gamma={self.gamma}')
-        # A reduced render scale draws smaller frames; scale them back up to
-        # the configured output resolution.
+        # A render scale draws smaller or larger frames; scale them back to the
+        # configured output resolution.
         output_width, output_height = self.scene.camera.get_output_pixel_shape()
         if (width, height) != (output_width, output_height):
             filters.append(

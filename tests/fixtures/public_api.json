@@ -6612,6 +6612,16 @@
             "default": "True",
             "kind": "POSITIONAL_OR_KEYWORD",
             "name": "wait_ready"
+          },
+          {
+            "default": "'bilinear'",
+            "kind": "POSITIONAL_OR_KEYWORD",
+            "name": "upscaler"
+          },
+          {
+            "default": "0.5",
+            "kind": "POSITIONAL_OR_KEYWORD",
+            "name": "upscale_sharpness"
           }
         ]
       },
@@ -9196,6 +9206,7 @@
         "POSITION_STEPS",
         "PRESENT_SHADER",
         "TYPE_CHECKING",
+        "UPSCALE_SHADER",
         "WHEEL_NOTCH",
         "Window",
         "annotations",
@@ -9660,6 +9671,7 @@
       "UL",
       "UNSELECT_KEY",
       "UP",
+      "UPSCALE_SHADER",
       "UR",
       "Uncreate",
       "Underline",

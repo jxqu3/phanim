@@ -216,6 +216,7 @@ with the Python-side bind groups.
 | `shaders/image.wgsl` | Image texture rendering. |
 | `shaders/true_dot.wgsl` | Point/dot rendering. |
 | `shaders/present.wgsl` | Presents the rendered texture to the window. |
+| `shaders/upscale.wgsl` | FSR 1 upscaling and sharpening of a preview frame smaller than the window; run by `crates/phanim-window/src/scaler.rs`. |
 | `shaders/skybox.wgsl` | Equirectangular skybox rendering. |
 | `shaders/newton_fractal.wgsl` | Newton fractal shader. |
 | `shaders/mandelbrot_fractal.wgsl` | Mandelbrot fractal shader. |

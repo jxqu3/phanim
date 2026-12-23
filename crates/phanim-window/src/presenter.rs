@@ -3,20 +3,16 @@
 use std::sync::Arc;
 
 use wgpu::{
-    BindGroup, BindGroupLayout, BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingType,
-    BlendState, ColorTargetState, ColorWrites, CurrentSurfaceTexture, Device, FilterMode,
-    FragmentState, LoadOp, MultisampleState, Operations, PipelineLayoutDescriptor, PrimitiveState,
-    PrimitiveTopology, RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline,
-    RenderPipelineDescriptor, SamplerBindingType, SamplerDescriptor, ShaderModuleDescriptor,
-    ShaderSource, ShaderStages, StoreOp, Surface, SurfaceColorSpace, SurfaceConfiguration,
-    TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType, TextureUsages,
-    TextureView, VertexState,
+    BindGroup, CurrentSurfaceTexture, Device, LoadOp, Operations, RenderPassColorAttachment,
+    RenderPassDescriptor, StoreOp, Surface, SurfaceColorSpace, SurfaceConfiguration,
+    TextureDescriptor, TextureDimension, TextureFormat, TextureUsages, TextureView,
 };
 use winit::event::WindowEvent;
 use winit::window::Window;
 
 use crate::math::select_surface_format;
 use crate::overlay::{InteractiveOverlay, OverlayAction, OverlayState};
+use crate::scaler::{FrameScaler, ScalerShaders, Upscaler};
 
 /// The explicit opt-in wgpu requires before a device may request an
 /// experimental feature such as `EXPERIMENTAL_RAY_QUERY`.
@@ -41,16 +37,18 @@ pub struct WgpuPresenter {
     config: SurfaceConfiguration,
     device: Device,
     queue: wgpu::Queue,
-    pipeline: RenderPipeline,
-    layout: BindGroupLayout,
-    sampler: wgpu::Sampler,
+    scaler: FrameScaler,
     frame_texture: Option<(u32, u32, wgpu::Texture, TextureView, BindGroup)>,
     window: Arc<Window>,
     overlay: InteractiveOverlay,
 }
 
 impl WgpuPresenter {
-    pub fn new(window: Arc<Window>, shader_source: &str) -> Result<Self, String> {
+    pub fn new(
+        window: Arc<Window>,
+        shaders: &ScalerShaders,
+        upscaler: Upscaler,
+    ) -> Result<Self, String> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(
             Box::new(window.clone()),
         ));
@@ -120,78 +118,14 @@ impl WgpuPresenter {
         };
         surface.configure(&device, &config);
 
-        let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-            label: Some("phanim present layout"),
-            entries: &[
-                BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: ShaderStages::FRAGMENT,
-                    ty: BindingType::Texture {
-                        sample_type: TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: ShaderStages::FRAGMENT,
-                    ty: BindingType::Sampler(SamplerBindingType::Filtering),
-                    count: None,
-                },
-            ],
-        });
-        let sampler = device.create_sampler(&SamplerDescriptor {
-            label: Some("phanim present sampler"),
-            mag_filter: FilterMode::Linear,
-            min_filter: FilterMode::Linear,
-            ..Default::default()
-        });
-        let shader = device.create_shader_module(ShaderModuleDescriptor {
-            label: Some("phanim present shader"),
-            source: ShaderSource::Wgsl(shader_source.into()),
-        });
-        let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some("phanim present pipeline"),
-            layout: Some(&device.create_pipeline_layout(&PipelineLayoutDescriptor {
-                label: Some("phanim present pipeline layout"),
-                bind_group_layouts: &[Some(&layout)],
-                immediate_size: 0,
-            })),
-            vertex: VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: PrimitiveState {
-                topology: PrimitiveTopology::TriangleList,
-                ..Default::default()
-            },
-            depth_stencil: None,
-            multisample: MultisampleState::default(),
-            fragment: Some(FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(ColorTargetState {
-                    format,
-                    blend: Some(BlendState::REPLACE),
-                    write_mask: ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        let scaler = FrameScaler::new(&device, format, shaders, upscaler);
         let overlay = InteractiveOverlay::new(&device, format, &window);
         Ok(Self {
             surface,
             config,
             device,
             queue,
-            pipeline,
-            layout,
-            sampler,
+            scaler,
             frame_texture: None,
             window,
             overlay,
@@ -231,20 +165,7 @@ impl WgpuPresenter {
             texture_binding_view_dimension: None,
         });
         let view = texture.create_view(&Default::default());
-        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("phanim present bind group"),
-            layout: &self.layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
-                },
-            ],
-        });
+        let bind_group = self.scaler.bind(&self.device, &view);
         self.frame_texture = Some((width, height, texture, view, bind_group));
     }
 }
@@ -293,25 +214,13 @@ impl Presenter for WgpuPresenter {
             },
         );
         let bind_group = self.frame_texture.as_ref().unwrap().4.clone();
-        self.present_bind_group(&bind_group)
+        self.present_bind_group(&bind_group, (width, height))
     }
 
     fn present_texture(&mut self, view: &TextureView) -> Result<(), String> {
-        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("phanim present texture bind group"),
-            layout: &self.layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
-                },
-            ],
-        });
-        self.present_bind_group(&bind_group)
+        let bind_group = self.scaler.bind(&self.device, view);
+        let size = (view.texture().width(), view.texture().height());
+        self.present_bind_group(&bind_group, size)
     }
 
     fn target_size(&self) -> (u32, u32) {
@@ -321,7 +230,11 @@ impl Presenter for WgpuPresenter {
 
 impl WgpuPresenter {
     /// Draw the prepared frame texture and the overlay onto the surface.
-    fn present_bind_group(&mut self, bind_group: &BindGroup) -> Result<(), String> {
+    fn present_bind_group(
+        &mut self,
+        bind_group: &BindGroup,
+        frame_size: (u32, u32),
+    ) -> Result<(), String> {
         self.overlay.note_present();
         let overlay_ready = self.overlay.prepare(
             &self.device,
@@ -354,6 +267,13 @@ impl WgpuPresenter {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("phanim present encoder"),
             });
+        self.scaler.prepare(
+            &self.device,
+            &mut encoder,
+            bind_group,
+            frame_size,
+            (frame.texture.width(), frame.texture.height()),
+        );
         {
             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                 label: Some("phanim present pass"),
@@ -371,9 +291,7 @@ impl WgpuPresenter {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, bind_group, &[]);
-            pass.draw(0..3, 0..1);
+            self.scaler.draw(&mut pass, bind_group);
             if overlay_ready {
                 self.overlay.render(&mut pass);
             }

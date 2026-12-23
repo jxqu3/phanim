@@ -47,6 +47,8 @@ MOD_NAMES: dict[str, int] = {
 WHEEL_NOTCH = 100.0
 # The shader which puts a finished frame on the surface, see RustPresenter
 PRESENT_SHADER = "present.wgsl"
+# What scales a frame up to a larger window, for upscaler="fsr"
+UPSCALE_SHADER = "upscale.wgsl"
 # Where the corner named by a position string sits along each edge of the monitor
 POSITION_STEPS = {"L": 0.0, "U": 0.0, "O": 0.5, "R": 1.0, "D": 1.0}
 
@@ -113,6 +115,11 @@ class Window(object):
         size: Optional[tuple[int, int]] = None,
         position: Optional[tuple[int, int]] = None,
         wait_ready: bool = True,
+        # How a frame drawn below the window's size is scaled up to it, which is where
+        # render_scale is under 1: "bilinear" or the sharper "fsr". Written frames are not
+        # affected.
+        upscaler: str = "bilinear",
+        upscale_sharpness: float = 0.5,
     ):
         try:
             from phanimlib import _phanim
@@ -132,12 +139,15 @@ class Window(object):
         self._native_renderer = None
         self._rust = _phanim.RustWindow(
             read_shader_file(PRESENT_SHADER),
+            read_shader_file(UPSCALE_SHADER),
             str(scene) if scene is not None else "Phanim",
             position_string=position_string,
             monitor_index=int(monitor_index),
             full_screen=bool(full_screen),
             size=None if size is None else (int(size[0]), int(size[1])),
             position=None if position is None else (int(position[0]), int(position[1])),
+            upscaler=str(upscaler),
+            upscale_sharpness=float(upscale_sharpness),
         )
         self.canvas = _RustCanvasShim(self)
         self.format = None

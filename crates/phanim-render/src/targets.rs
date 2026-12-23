@@ -38,7 +38,7 @@ pub struct RenderTargets {
     pub depth_sample_view: TextureView,
 }
 
-fn make_target_texture(
+pub(crate) fn make_target_texture(
     device: &Device,
     width: u32,
     height: u32,

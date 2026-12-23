@@ -305,6 +305,55 @@ class RustRendererTests(unittest.TestCase):
             inside = frame(camera, Square(fill_color=RED, fill_opacity=1))
             self.assertEqual(inside.shape, (50, 80, 3))
 
+    def test_render_scale_sizes_written_and_preview_frames(self):
+        class FakeWindow:
+            def get_size(self):
+                return (60, 40)
+
+        camera = Camera(resolution=(48, 32), render_scale=2.0)
+        self.assertEqual(camera.get_pixel_shape(), (96, 64))
+        self.assertEqual(camera.get_output_pixel_shape(), (48, 32))
+        # Supersampling is for written frames only.
+        camera.window = FakeWindow()
+        camera.draw_at_window_size = True
+        self.assertEqual(camera.get_target_shape(), (60, 40))
+        with camera.at_output_resolution():
+            self.assertEqual(camera.get_pixel_shape(), (96, 64))
+        camera.render_scale = 0.5
+        self.assertEqual(camera.get_target_shape(), (30, 20))
+        with self.assertRaisesRegex(ValueError, "cannot draw frames"):
+            Camera(resolution=(48, 32), render_scale=1e5)
+        for scale in (0.0, -1.0, float("nan")):
+            with self.assertRaises(ValueError):
+                Camera(render_scale=scale)
+
+    def test_fsr_preview_is_closer_to_full_resolution_than_bilinear(self):
+        size = (240, 160)
+
+        def scene(scale):
+            camera = Camera(resolution=size, render_scale=scale, samples=4)
+            camera.capture(
+                Circle(radius=2.5, stroke_color=WHITE, stroke_width=3).rotate(0.2),
+                Square(side_length=2, fill_color=RED, fill_opacity=1).rotate(0.4),
+            )
+            return camera
+
+        full = scene(1.0)
+        expected = np.asarray(full.get_image(), dtype=np.int16)[..., :3]
+        # A frame which already fits the window is passed through.
+        for upscaler in ("bilinear", "fsr"):
+            shown, _ = full.renderer.preview_scaled(size, upscaler)
+            np.testing.assert_array_equal(shown[..., :3], expected)
+
+        small = scene(0.6)
+        error = {}
+        for upscaler in ("bilinear", "fsr"):
+            shown, _ = small.renderer.preview_scaled(size, upscaler)
+            again, _ = small.renderer.preview_scaled(size, upscaler)
+            np.testing.assert_array_equal(shown, again)
+            error[upscaler] = float(np.square(shown[..., :3] - expected).mean())
+        self.assertLess(error["fsr"], 0.9 * error["bilinear"])
+
     def test_custom_mobject_dtype_and_shader(self):
         with tempfile.TemporaryDirectory() as temporary:
             shader_path = Path(temporary) / "custom_quad.wgsl"

@@ -61,3 +61,25 @@ uv run phanim example_scenes/basics.py OpeningManimExample -w --render_scale 75
 ```
 
 The value can be a number like `75` or a percentage like `75%`. The camera setting `render_scale` in the config file takes the same value as a fraction (`0.75` is 75%). The preview window also draws at the scaled size and stretches the frame to the window.
+
+### Sharper preview
+
+The stretched preview is soft by default. For sharper edges and text, choose the FSR upscaler in your `custom_config.yml`:
+
+```yaml
+window:
+  upscaler: "fsr"          # or "bilinear", the default
+  upscale_sharpness: 0.5   # 0 to 1; lower it if ray-tracing noise stands out
+```
+
+It takes a fraction of a millisecond per frame, does nothing while the preview is drawn at full size, and never changes written frames.
+
+### Supersampling
+
+Above 100, written frames are drawn larger and scaled down, which smooths edges and ray-tracing noise:
+
+```sh
+uv run phanim example_scenes/pbr.py RayTracingShowcase -w --render_scale 200
+```
+
+`200` draws 4 times the pixels, so expect about 4 times the render time. The preview window stays at 100. Effects measured in pixels, such as bloom, look smaller in a supersampled frame. A size that the GPU cannot draw is an error.

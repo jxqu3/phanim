@@ -144,12 +144,10 @@ class Camera(object):
     ):
         self.window = window
         scale = float(render_scale)
-        if not np.isfinite(scale) or scale <= 0 or scale > 1:
-            raise ValueError(
-                "Camera render_scale must be greater than 0 and at most 1"
-            )
+        if not np.isfinite(scale) or scale <= 0:
+            raise ValueError("Camera render_scale must be greater than 0")
         # Frames are drawn at render_scale times the output resolution and
-        # scaled back up when written, so the output keeps its full size.
+        # scaled back when written, so the output keeps its full size.
         self.render_scale = scale
         self.default_pixel_shape = resolution  # Rename?
         self.fps = fps
@@ -287,7 +285,10 @@ class Camera(object):
         if self.draw_at_window_size and self.window is not None:
             width, height = self.window.get_size()
             if width > 0 and height > 0:
-                return self._scale_pixel_shape((width, height))
+                # Supersampling is for written frames; a preview has to be fast.
+                return self._scale_pixel_shape(
+                    (width, height), min(self.render_scale, 1.0)
+                )
             # A minimized window can report a zero-sized drawable. Keep the last
             # valid target (or the configured resolution during initial setup).
             if all(size > 0 for size in self.pixel_shape):
@@ -298,19 +299,20 @@ class Camera(object):
         """The configured output resolution frames are scaled to when written."""
         return tuple(self.default_pixel_shape)
 
-    def _scale_pixel_shape(self, shape: tuple[int, int]) -> tuple[int, int]:
-        """Apply render_scale to a drawable size."""
+    @staticmethod
+    def _scale_pixel_shape(shape: tuple[int, int], scale: float) -> tuple[int, int]:
+        """Apply a render scale to a drawable size."""
         width, height = shape
-        if self.render_scale >= 1.0:
+        if scale == 1.0:
             return width, height
         return (
-            max(1, round(width * self.render_scale)),
-            max(1, round(height * self.render_scale)),
+            max(1, round(width * scale)),
+            max(1, round(height * scale)),
         )
 
     def get_render_pixel_shape(self) -> tuple[int, int]:
         """The size the renderer draws at: the output resolution times render_scale."""
-        return self._scale_pixel_shape(self.default_pixel_shape)
+        return self._scale_pixel_shape(self.default_pixel_shape, self.render_scale)
 
     def resize_target(self) -> None:
         """
@@ -343,7 +345,13 @@ class Camera(object):
 
     def init_target(self) -> None:
         """Record the target size and sample count for the Rust renderer."""
-        self.pixel_shape = self.get_target_shape()
+        shape = self.get_target_shape()
+        if not self.renderer.native.frame_fits(*shape):
+            raise ValueError(
+                f"This GPU cannot draw frames of {shape[0]}x{shape[1]} pixels; "
+                "lower the resolution or render_scale"
+            )
+        self.pixel_shape = shape
         self.gpu.samples = max(1, self.samples)
         # Retained as compatibility attributes; the Rust engine owns GPU targets.
         self.color_texture = None

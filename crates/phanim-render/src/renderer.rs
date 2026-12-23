@@ -25,7 +25,7 @@ use crate::pipeline::{
     DEPTH_STENCIL_FORMAT, FRAME_UNIFORM_SIZE, GI_MASK_BIT, PipelineState, SHADOW_DEPTH_FORMAT,
 };
 use crate::postprocess::{EffectDesc, PostProcessCache};
-use crate::readback::{ReadbackRing, ReadbackScratch, read_output_rgba};
+use crate::readback::{ReadbackRing, ReadbackScratch, padded_row, read_output_rgba};
 use crate::resources::{ResourceStore, RtAtlas, TextureKind, TextureUpload};
 use crate::shared_buffer::SharedBuffer;
 use crate::surface::{SurfaceOrder, order_surface};
@@ -2241,9 +2241,90 @@ impl Renderer {
         read_output_rgba(
             &self.device,
             &self.queue,
-            &self.targets,
+            &self.targets.output_texture,
             &mut self.readback_scratch,
         )
+    }
+
+    pub fn device(&self) -> &wgpu::Device {
+        &self.device
+    }
+
+    /// Whether the device can draw a frame of this size and read it back.
+    pub fn frame_fits(&self, width: u32, height: u32) -> bool {
+        let limits = self.device.limits();
+        width.max(height) <= limits.max_texture_dimension_2d
+            && u64::from(padded_row(width)) * u64::from(height) <= limits.max_buffer_size
+    }
+
+    /// Run one color pass onto a new texture and read it back. `before` records
+    /// what comes ahead of the pass. The second value is the GPU time of both
+    /// in milliseconds, if the device has timestamps.
+    pub fn draw_offscreen<T>(
+        &self,
+        (width, height): (u32, u32),
+        before: impl FnOnce(&wgpu::Device, &mut wgpu::CommandEncoder) -> T,
+        draw: impl FnOnce(&T, &mut wgpu::RenderPass<'_>),
+    ) -> Result<(Vec<u8>, Option<f64>), String> {
+        if width == 0 || height == 0 || !self.frame_fits(width, height) {
+            return Err(format!("cannot draw a frame of {width}x{height} pixels"));
+        }
+        let texture = crate::targets::make_target_texture(
+            &self.device,
+            width,
+            height,
+            1,
+            crate::pipeline::COLOR_FORMAT,
+        );
+        let view = texture.create_view(&Default::default());
+        let mut timer = self
+            .device
+            .features()
+            .contains(crate::timing::TIMING_FEATURES)
+            .then(|| GpuTimer::new(&self.device));
+        let mut encoder = self
+            .device
+            .create_command_encoder(&CommandEncoderDescriptor {
+                label: Some("phanim offscreen"),
+            });
+        if let Some(timer) = &mut timer {
+            timer.start(&mut encoder);
+        }
+        let state = before(&self.device, &mut encoder);
+        {
+            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                label: Some("phanim offscreen"),
+                color_attachments: &[Some(RenderPassColorAttachment {
+                    view: &view,
+                    resolve_target: None,
+                    ops: Operations {
+                        load: LoadOp::Clear(wgpu::Color::BLACK),
+                        store: StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            draw(&state, &mut pass);
+        }
+        if let Some(timer) = &mut timer {
+            timer.mark(&mut encoder, "offscreen");
+            timer.finish(&mut encoder);
+        }
+        self.queue.submit([encoder.finish()]);
+        let ms = match &timer {
+            Some(timer) => timer
+                .read(&self.device, self.queue.get_timestamp_period())?
+                .first()
+                .map(|(_, ms)| *ms),
+            None => None,
+        };
+        let mut scratch = ReadbackScratch::new();
+        let bytes = read_output_rgba(&self.device, &self.queue, &texture, &mut scratch)?;
+        Ok((bytes, ms))
     }
 
     pub fn create_readback_ring(&mut self, width: u32, height: u32, behind: usize) -> u64 {

@@ -9,8 +9,6 @@ use wgpu::{
     TexelCopyBufferLayout, TexelCopyTextureInfo, Texture,
 };
 
-use crate::targets::RenderTargets;
-
 pub fn padded_row(width: u32) -> u32 {
     let row = 4 * width;
     row + ((256 - (row % 256)) % 256)
@@ -52,15 +50,15 @@ impl Default for ReadbackScratch {
     }
 }
 
-/// Read the output texture into tightly packed RGBA rows.
+/// Read an RGBA8 texture into tightly packed rows.
 pub fn read_output_rgba(
     device: &Device,
     queue: &Queue,
-    targets: &RenderTargets,
+    texture: &Texture,
     scratch: &mut ReadbackScratch,
 ) -> Result<Vec<u8>, String> {
-    let width = targets.width;
-    let height = targets.height;
+    let width = texture.width();
+    let height = texture.height();
     let padded = padded_row(width);
     let buffer = scratch.buffer(device, width, height);
     let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor {
@@ -68,7 +66,7 @@ pub fn read_output_rgba(
     });
     encoder.copy_texture_to_buffer(
         TexelCopyTextureInfo {
-            texture: &targets.output_texture,
+            texture,
             mip_level: 0,
             origin: Origin3d::ZERO,
             aspect: wgpu::TextureAspect::All,

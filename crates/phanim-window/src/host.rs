@@ -21,6 +21,7 @@ use crate::math::{
 };
 use crate::overlay::OverlayState;
 use crate::presenter::{Presenter, WgpuPresenter};
+use crate::scaler::{ScalerShaders, Upscaler};
 
 const DEFAULT_ASPECT_RATIO: f64 = 16.0 / 9.0;
 
@@ -32,7 +33,8 @@ pub struct WindowOptions {
     pub full_screen: bool,
     pub size: Option<(u32, u32)>,
     pub position: Option<(i32, i32)>,
-    pub shader_source: String,
+    pub shaders: ScalerShaders,
+    pub upscaler: Upscaler,
 }
 
 impl Default for WindowOptions {
@@ -44,7 +46,8 @@ impl Default for WindowOptions {
             full_screen: false,
             size: None,
             position: None,
-            shader_source: String::new(),
+            shaders: ScalerShaders::default(),
+            upscaler: Upscaler::default(),
         }
     }
 }
@@ -341,7 +344,11 @@ impl App {
         }
         let logical = logical_size_from_physical(physical, target_scale);
         let shared_window = Arc::new(window);
-        let presenter = WgpuPresenter::new(shared_window.clone(), &self.options.shader_source)?;
+        let presenter = WgpuPresenter::new(
+            shared_window.clone(),
+            &self.options.shaders,
+            self.options.upscaler,
+        )?;
         self.window = Some(shared_window);
         self.presenter = Some(presenter);
         self.update_status(|model| {

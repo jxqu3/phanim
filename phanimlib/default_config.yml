@@ -45,6 +45,12 @@ window:
   monitor_index: 0
   # If not full screen, the default to give it half the screen width
   full_screen: False
+  # How the preview scales up frames drawn at a camera render_scale below 1. "bilinear" is
+  # soft; "fsr" (AMD FSR 1) keeps edges sharp for a little GPU time. Written frames always
+  # use Lanczos.
+  upscaler: "bilinear"
+  # How much "fsr" sharpens, from 0 to 1. Lower it if ray-tracing noise stands out.
+  upscale_sharpness: 0.5
   # Other optional specifications that override the above include:
   # position: (500, 500)  # Specific position, in pixel coordinates, for upper right corner
   # size: (1920, 1080)  # Specific size, in pixels
@@ -59,6 +65,8 @@ camera:
   resolution: (1920, 1080)
   # Fraction of the output resolution to render at. Below 1, frames are drawn
   # smaller and scaled back up to the resolution when written (0.75 is 75%).
+  # Above 1, written frames are drawn larger and scaled down, which smooths
+  # edges and noise (2 costs 4 times the pixels); the preview stays at 1.
   render_scale: 1.0
   background_color: "#000000"
   fps: 60

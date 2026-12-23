@@ -8,6 +8,7 @@ use phanim_window::math::{
 };
 use phanim_window::model::WindowModel;
 use phanim_window::overlay::OverlayState;
+use phanim_window::scaler::{ScalerShaders, Upscaler};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList};
@@ -95,12 +96,14 @@ pub struct RustWindow {
 impl RustWindow {
     #[new]
     #[pyo3(signature = (
-        shader_source, title="Phanim", position_string="OO", monitor_index=0,
-        full_screen=false, size=None, position=None, wait=true
+        shader_source, upscale_source, title="Phanim", position_string="OO", monitor_index=0,
+        full_screen=false, size=None, position=None, wait=true, upscaler="bilinear",
+        upscale_sharpness=1.0
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         shader_source: String,
+        upscale_source: String,
         title: &str,
         position_string: &str,
         monitor_index: usize,
@@ -108,6 +111,8 @@ impl RustWindow {
         size: Option<(u32, u32)>,
         position: Option<(i32, i32)>,
         wait: bool,
+        upscaler: &str,
+        upscale_sharpness: f64,
     ) -> PyResult<Self> {
         let options = WindowOptions {
             title: title.to_string(),
@@ -116,7 +121,12 @@ impl RustWindow {
             full_screen,
             size,
             position,
-            shader_source,
+            shaders: ScalerShaders {
+                present: shader_source,
+                upscale: upscale_source,
+            },
+            upscaler: Upscaler::from_settings(upscaler, upscale_sharpness)
+                .map_err(PyValueError::new_err)?,
         };
         let host = catch_string(|| {
             if wait {

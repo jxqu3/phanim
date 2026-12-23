@@ -183,7 +183,8 @@ def parse_cli():
             type=render_scale_argument,
             metavar="PERCENT",
             help="Render at this percentage of the output resolution, then " +
-                 "scale frames back up to the full resolution (e.g. 75 or 75%%)",
+                 "scale frames back to the full resolution (e.g. 75 or 75%%). " +
+                 "Above 100, written frames are supersampled",
         )
         parser.add_argument(
             "--fps",
@@ -261,10 +262,8 @@ def render_scale_argument(value: str) -> float:
         raise argparse.ArgumentTypeError(
             "render scale must be a percentage such as 75 or 75%"
         )
-    if not math.isfinite(percent) or percent <= 0 or percent > 100:
-        raise argparse.ArgumentTypeError(
-            "render scale must be more than 0% and at most 100%"
-        )
+    if not math.isfinite(percent) or percent <= 0:
+        raise argparse.ArgumentTypeError("render scale must be more than 0%")
     return percent / 100.0
 
 

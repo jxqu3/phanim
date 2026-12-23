@@ -6,6 +6,7 @@ pub mod math;
 pub mod model;
 pub mod overlay;
 pub mod presenter;
+pub mod scaler;
 
 pub use host::{HostStatus, WindowHost, WindowOptions};
 pub use input::{
@@ -20,3 +21,4 @@ pub use math::{
 pub use model::WindowModel;
 pub use overlay::{InteractiveOverlay, OverlayAction, OverlayState};
 pub use presenter::{Presenter, WgpuPresenter};
+pub use scaler::{FrameScaler, ScalerShaders, Upscaler};

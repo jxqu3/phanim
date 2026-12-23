@@ -1,6 +1,6 @@
 # Plan: RT performance — upscaling and denoising
 
-Status: **P0 and P1 done (2026-12-23); P2–P9 not started or approved.** This
+Status: **P0, P1 and P2 done (2026-12-23); P3–P9 not started or approved.** This
 document expands the analysis of the RT upscaling/denoising question into a
 working plan.
 Per `AGENTS.md`, each further phase waits for the user's confirmation. The P0
@@ -714,6 +714,30 @@ images are bit-identical before and after in every case:
   validation.
 - **Gate**: at 0.67 the preview is visibly sharper than bilinear for <0.5 ms,
   and no golden changes.
+
+#### P2 result
+
+`window.upscaler: "fsr"` (bilinear stays the default) and
+`window.upscale_sharpness` choose the preview filter. The port is
+`phanimlib/shaders/upscale.wgsl`, run by `crates/phanim-window/src/scaler.rs`.
+`renderer.preview_scaled(size, upscaler, sharpness)` draws and times the present
+pass without a window. 1920x1080 window, 4x MSAA, error against a frame drawn at
+full size (RMS out of 255):
+
+| Scene, render scale | Bilinear | FSR, sharpness 0.5 |
+| --- | --- | --- |
+| Text and thin strokes, 0.67 | 5.66 | 4.21 |
+| Text and thin strokes, 0.5 | 8.35 | 6.35 |
+| Heavy RT benchmark, 0.67 | 2.10 | 2.24 |
+| GPU time, 1080p / 4K window | 0.02 / 0.08 ms | 0.23 / 0.91 ms |
+
+- Text without MSAA (`samples=0`) gains as much; strokes anti-alias themselves.
+- In the RT scene the edges are sharper but so is the noise, hence the slightly
+  larger error. At sharpness 0.8 it already looks noisier than a full-size frame,
+  so the default is 0.5. Revisit it after P4.
+- A 4K window misses the 0.5 ms target, but saves far more in the scene pass.
+- `render_scale` above 1 supersamples written frames only; the preview stays at
+  1. Bloom shrinks with it, see B-79. No golden changed.
 
 ### P3 — Better sampling (M)
 
