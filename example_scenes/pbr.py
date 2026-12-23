@@ -364,8 +364,16 @@ class RayTracingShowcase(ThreeDScene):
         # Abbe number drives the per-band IOR, so the prism splits light.
         prism.set_pbr(abbe=28, spectral_samples=8, absorption=0.03)
 
-        floor = Square3D(side_length=14, resolution=(8, 8), color="#c9c2b8")
-        floor.set_shading(0.15, 0.05, 0.2).move_to([0, 0, -1.6001])
+        # A checkered floor of separate tiles, so the edges stay sharp and show
+        # up in the mirror and through the glass.
+        tiles = []
+        for i in range(10):
+            for j in range(10):
+                color = "#e4ded4" if (i + j) % 2 else "#4a4640"
+                tile = Square3D(side_length=1.4, resolution=(2, 2), color=color)
+                tile.set_shading(0.15, 0.05, 0.2)
+                tile.move_to([-6.3 + 1.4 * i, -6.3 + 1.4 * j, -1.6001])
+                tiles.append(tile)
 
         back_wall = Square3D(side_length=1, resolution=(8, 8), color="#6f8fb5")
         back_wall.set_width(14, stretch=True)
@@ -431,7 +439,7 @@ class RayTracingShowcase(ThreeDScene):
         )
 
         room = PBRGroup(
-            floor,
+            *tiles,
             back_wall,
             side_wall,
             mirror,

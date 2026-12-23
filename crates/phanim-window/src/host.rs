@@ -108,6 +108,9 @@ enum Command {
     Close,
 }
 
+/// The window size once it is ready to present, or why it could not start.
+type ReadyResult = Result<(u32, u32), String>;
+
 struct Shared {
     events: Mutex<VecDeque<HostEvent>>,
     status: Mutex<HostStatus>,
@@ -123,7 +126,7 @@ struct App {
     modifiers: ModifiersState,
     cursor: (f64, f64),
     buttons: Vec<u32>,
-    ready_tx: Option<Sender<Result<(u32, u32), String>>>,
+    ready_tx: Option<Sender<ReadyResult>>,
 }
 
 impl App {
@@ -601,7 +604,7 @@ pub struct WindowHost {
     thread: Option<JoinHandle<()>>,
     // A Receiver is Send but not Sync, and the Python host exposes this type
     // through `&self` methods, so it has to live behind a Mutex.
-    ready: Mutex<Option<Receiver<Result<(u32, u32), String>>>>,
+    ready: Mutex<Option<Receiver<ReadyResult>>>,
 }
 
 impl WindowHost {
