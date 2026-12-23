@@ -157,7 +157,10 @@ fn pbr_rt_trace(origin: vec3f, direction: vec3f, t_min: f32, t_max: f32) -> PbrR
     rayQueryInitialize(
         &query,
         tlas,
-        RayDesc(0u, PBR_RT_CULL_MASK, t_min, t_max, origin, unit_direction),
+        RayDesc(
+            RAY_FLAG_FORCE_OPAQUE, PBR_RT_CULL_MASK,
+            t_min, t_max, origin, unit_direction,
+        ),
     );
     while (rayQueryProceed(&query)) {
         let candidate = rayQueryGetCandidateIntersection(&query);
@@ -975,10 +978,43 @@ fn pbr_rt_spectral_transmitted(
     );
 }
 
-/* Transmittance of a shadow/AO ray: closest hit, attenuated by its opacity and
-transmission, then continued from just past the hit. Opaque hits stop the ray;
-MASK-clipped hits are skipped; the loop stops at the hit limit or t_max.
-*/ 
+// What a shadow or AO ray meets, see pbr_rt_occlusion.
+const PBR_RT_CLEAR: u32 = 0u;
+const PBR_RT_SEE_THROUGH: u32 = 1u;
+const PBR_RT_BLOCKED: u32 = 2u;
+
+/* Whether a ray is clear, blocked, or has to be walked. An opaque instance
+blocks it at any hit, so the traversal stops there and reads no geometry.
+See-through instances are not opaque to the ray query (acceleration.rs decides),
+so they come up as candidates; the first one ends this and leaves the ray to the
+walk, which keeps scenes full of them from paying for two traversals. */
+fn pbr_rt_occlusion(origin: vec3f, unit_direction: vec3f, t_max: f32) -> u32 {
+    var query: ray_query;
+    rayQueryInitialize(
+        &query,
+        tlas,
+        RayDesc(
+            RAY_FLAG_TERMINATE_ON_FIRST_HIT, PBR_RT_CULL_MASK,
+            PBR_RT_EPSILON, t_max, origin, unit_direction,
+        ),
+    );
+    if (rayQueryProceed(&query)) {
+        return PBR_RT_SEE_THROUGH;
+    }
+    if (
+        rayQueryGetCommittedIntersection(&query).kind
+        != RAY_QUERY_INTERSECTION_NONE
+    ) {
+        return PBR_RT_BLOCKED;
+    }
+    return PBR_RT_CLEAR;
+}
+
+/* Transmittance of a shadow/AO ray. Rays that meet something see-through are
+walked: closest hit, attenuated by its opacity and transmission, then continued
+from just past the hit. Opaque hits stop the ray; MASK-clipped hits are skipped;
+the loop stops at the hit limit or t_max.
+*/
 fn pbr_rt_shadow_transmittance(
     origin: vec3f,
     direction: vec3f,
@@ -989,6 +1025,10 @@ fn pbr_rt_shadow_transmittance(
         return transmittance;
     }
     let unit_direction = pbr_safe_normal(direction, vec3f(0.0, 0.0, 1.0));
+    let met = pbr_rt_occlusion(origin, unit_direction, t_max);
+    if (met != PBR_RT_SEE_THROUGH) {
+        return vec3f(select(1.0, 0.0, met == PBR_RT_BLOCKED));
+    }
     var current_origin = origin;
     var remaining = t_max;
     let max_hits = pbr_rt_max_attenuation_hits();

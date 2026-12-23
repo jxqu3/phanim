@@ -1,7 +1,8 @@
 # Plan: RT performance — upscaling and denoising
 
-Status: **P0 done (2026-12-23); P1–P9 not started or approved.** This document
-expands the analysis of the RT upscaling/denoising question into a working plan.
+Status: **P0 and P1 done (2026-12-23); P2–P9 not started or approved.** This
+document expands the analysis of the RT upscaling/denoising question into a
+working plan.
 Per `AGENTS.md`, each further phase waits for the user's confirmation. The P0
 baseline is in section 7.
 
@@ -122,7 +123,7 @@ is where better ones plug in.
 
 ### 2.5 Frame costs that are not noise or resolution
 
-Already recorded in `BUGS.md`; listed here because they bound what Tracks U and D
+Recorded in `BUGS.md` (P1 has since fixed all but P-26); listed here because they bound what Tracks U and D
 can gain:
 
 | Item | Cost | Why it matters here |
@@ -669,6 +670,40 @@ still scene, median of 8 frames, milliseconds:
 - P-29 (S), the material half of P-25 (S) and P-28 (M); then the per-mesh ranges
   of P-25 (M). P-26 (L) only if P0 still shows it.
 - **Gate**: existing goldens unchanged; the heavy benchmark records each win.
+
+#### P1 result
+
+P-25, P-28 and P-29 are done; P-26 was left alone, as P0 advised. The heavy benchmark has too few
+drawings and no material changes to show P-25 or P-29, so they were measured with 40
+ray-traced spheres (320x180, one roughness changing) and 300 raster spheres
+(HDR, so unbundled), median frame time:
+
+| Case | Before | After |
+| --- | --- | --- |
+| P-25, 40 spheres, one material changing | 13-17 ms | 1.1 ms |
+| P-25, 40 spheres, one moving | 14.4 ms | 1.6 ms |
+| P-25, 40 spheres, one `set_color` | 14.8 ms | 1.5-2.0 ms |
+| P-25, 40 spheres, all moving | 29 ms | 17-24 ms |
+| P-29, 300 spheres, CPU capture | 5.0 ms | 2.5-2.8 ms |
+
+P-28 is GPU time of the scene pass at 1080p, 4x MSAA, recorded / preview. The
+images are bit-identical before and after in every case:
+
+| Scene | Before | After |
+| --- | --- | --- |
+| Heavy benchmark (one glass sphere) | 47.7 / 17.3 ms | 42.7 / 15.1 ms |
+| The same with the glass made opaque | 44.8 / 16.2 ms | 34.4 / 12.1 ms |
+| Every surface at 60% opacity, recorded | 69 ms | 85 ms |
+
+- The fix proposed in `BUGS.md`, a separate opaque cull mask traced first, made
+  the heavy scene 7% slower: most rays hit nothing, so they paid for two
+  traversals. Instead one traversal stops at the first opaque hit, and hands the
+  ray to the old closest-hit walk at the first see-through one.
+- The cost is the last row: a scene where nearly everything is see-through pays
+  for the extra query. A base color texture counts as see-through only if it has
+  a pixel below full alpha.
+- `benchmarks/rt_baseline.json` now holds the numbers after P1; the P0 ones are
+  in the table above.
 
 ### P2 — Preview upscaler and supersampling (S/M)
 

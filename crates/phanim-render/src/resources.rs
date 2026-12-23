@@ -94,6 +94,8 @@ pub struct GpuTexture {
     pub kind: TextureKind,
     pub version: u64,
     pub pixels_len: usize,
+    /// Whether every pixel is known to have full alpha.
+    pub opaque: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -497,6 +499,7 @@ impl ResourceStore {
                 kind: upload.kind,
                 version: upload.version,
                 pixels_len: 0,
+                opaque: false,
             };
             self.textures.insert(upload.key.clone(), entry);
         }
@@ -542,6 +545,8 @@ impl ResourceStore {
                     },
                 );
                 entry.pixels_len = bytes.len();
+                // Only the ray-tracing atlas asks, and it takes this kind only.
+                entry.opaque = upload.kind == TextureKind::default() && alpha_is_full(bytes);
             }
         } else if entry.pixels_len == 0 {
             return Err(format!(
@@ -570,9 +575,26 @@ impl ResourceStore {
     }
 }
 
+/// Whether every RGBA8 pixel has full alpha. It has no early exit, so that the
+/// compiler can vectorize it.
+fn alpha_is_full(pixels: &[u8]) -> bool {
+    pixels
+        .chunks_exact(4)
+        .fold(u8::MAX, |alpha, pixel| alpha & pixel[3])
+        == u8::MAX
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_faded_pixel_makes_a_texture_not_opaque() {
+        let mut pixels = [0u8, 0, 0, 255].repeat(9);
+        assert!(alpha_is_full(&pixels));
+        pixels[4 * 5 + 3] = 254;
+        assert!(!alpha_is_full(&pixels));
+    }
 
     #[test]
     fn texture_kinds_are_unique_and_round_trip() {

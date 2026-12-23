@@ -67,7 +67,8 @@ pub struct RtTextureSlot {
 /// `optics` holds IOR, Abbe number and absorption, `emission` holds RGB and
 /// strength, `pbr_rt_samples` holds the sample counts and spectral fields,
 /// `pbr_optics` and `pbr_optics_extra` hold the grating and thin-film fields,
-/// `options` holds the RT switches, `flags.x` is the PBR model flag,
+/// `options` holds the RT switches, `flags` holds the PBR model flag, whether the
+/// mesh is closed and whether the base color texture has alpha,
 /// `gltf_options` holds (double_sided, alpha_cutoff, normal_scale,
 /// occlusion_strength) and `textures` holds the five atlas slots.
 #[repr(C)]
@@ -135,11 +136,13 @@ pub struct RtMesh {
     pub indices: Vec<u32>,
     /// Whether the source mesh was watertight, see `TriangleMesh::closed`.
     pub closed: bool,
+    /// Whether every vertex has full opacity.
+    pub opaque: bool,
 }
 
 impl RtMesh {
     pub fn from_triangle_mesh(mesh: &TriangleMesh) -> Self {
-        let vertices = mesh
+        let vertices: Vec<RtVertex> = mesh
             .vertices
             .iter()
             .enumerate()
@@ -171,6 +174,7 @@ impl RtMesh {
             mesh.indices.clone()
         };
         Self {
+            opaque: vertices.iter().all(|vertex| vertex.color[3] >= 1.0),
             vertices,
             indices,
             closed: mesh.closed,
@@ -186,6 +190,82 @@ pub struct RtScene {
     pub indices: Vec<u32>,
     pub instances: Vec<RtInstanceMaterial>,
     pub ranges: Vec<RtInstanceRange>,
+}
+
+/// The record uploaded for one instance. flags.y tells the shader whether it
+/// bounds a volume: a closed surface drives medium entry and exit by face
+/// side, an open one is a thin interface.
+fn instance_record(mesh: &RtMesh, mut material: RtInstanceMaterial) -> RtInstanceMaterial {
+    material.flags[1] = if mesh.closed { 1.0 } else { 0.0 };
+    material
+}
+
+/// Whether every point of an instance blocks light, so that a shadow or AO ray
+/// can stop at any hit without shading it.
+fn blocks_light(mesh: &RtMesh, material: &RtInstanceMaterial) -> bool {
+    let transmission = material.params[3];
+    let cutoff = material.gltf_options[1];
+    mesh.opaque
+        && material.base_color[3] >= 1.0
+        && transmission <= 0.0
+        && cutoff < 1.0
+        && material.flags[2] <= 0.0
+}
+
+/// The stretch of the shared vertex and index buffers one mesh keeps while it
+/// fits, so that other meshes do not move when it changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RtSlot {
+    vertex_offset: u32,
+    vertex_capacity: u32,
+    index_offset: u32,
+    index_capacity: u32,
+}
+
+impl RtSlot {
+    fn fits(&self, mesh: &RtMesh) -> bool {
+        mesh.vertices.len() <= self.vertex_capacity as usize
+            && mesh.indices.len() <= self.index_capacity as usize
+    }
+
+    fn range(&self, mesh: &RtMesh) -> RtInstanceRange {
+        RtInstanceRange {
+            index_offset: self.index_offset,
+            index_count: mesh.indices.len() as u32,
+            vertex_offset: self.vertex_offset,
+            vertex_count: mesh.vertices.len() as u32,
+        }
+    }
+}
+
+/// Hands out slots at the end of the shared buffers. Slots of removed or
+/// outgrown meshes are only reclaimed when everything is packed again.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct RtSlots {
+    vertices_used: u64,
+    vertex_capacity: u64,
+    indices_used: u64,
+    index_capacity: u64,
+}
+
+impl RtSlots {
+    /// A new slot for `mesh`, or `None` when the buffers are full.
+    fn claim(&mut self, mesh: &RtMesh) -> Option<RtSlot> {
+        let vertices = self.vertices_used + mesh.vertices.len() as u64;
+        let indices = self.indices_used + mesh.indices.len() as u64;
+        if vertices > self.vertex_capacity || indices > self.index_capacity {
+            return None;
+        }
+        let slot = RtSlot {
+            vertex_offset: self.vertices_used as u32,
+            vertex_capacity: mesh.vertices.len() as u32,
+            index_offset: self.indices_used as u32,
+            index_capacity: mesh.indices.len() as u32,
+        };
+        self.vertices_used = vertices;
+        self.indices_used = indices;
+        Some(slot)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -210,12 +290,7 @@ impl RtScene {
                 vertex_offset,
                 vertex_count: mesh.vertices.len() as u32,
             });
-            // flags.y tells the shader whether this instance bounds a volume:
-            // a closed surface drives medium entry and exit by face side, an
-            // open one is a thin interface.
-            let mut material = material;
-            material.flags[1] = if mesh.closed { 1.0 } else { 0.0 };
-            scene.instances.push(material);
+            scene.instances.push(instance_record(mesh, material));
             scene.vertices.extend_from_slice(&mesh.vertices);
             scene
                 .indices
@@ -976,6 +1051,12 @@ struct BlasEntry {
     rebuild: bool,
     rt_mesh: RtMesh,
     rt_material: RtInstanceMaterial,
+    /// See `blocks_light`; decides the instance flags in the TLAS.
+    blocks_light: bool,
+    /// Where `rt_mesh` lives in the shared buffers, once it was placed.
+    rt_slot: Option<RtSlot>,
+    rt_vertices_dirty: bool,
+    rt_indices_dirty: bool,
 }
 
 /// Per-frame acceleration structure cache and TLAS.
@@ -998,7 +1079,7 @@ pub struct AccelerationStructures {
     rt_instance_capacity: u64,
     rt_range_buffer: Option<Buffer>,
     rt_range_capacity: u64,
-    rt_scene_dirty: bool,
+    rt_slots: RtSlots,
 }
 
 impl Default for AccelerationStructures {
@@ -1028,7 +1109,7 @@ impl AccelerationStructures {
             rt_instance_capacity: 0,
             rt_range_buffer: None,
             rt_range_capacity: 0,
-            rt_scene_dirty: true,
+            rt_slots: RtSlots::default(),
         }
     }
 
@@ -1084,7 +1165,7 @@ impl AccelerationStructures {
         self.triangles = 0;
         self.skipped = 0;
         self.budget_warned = false;
-        self.rt_scene_dirty = true;
+        self.rt_slots = RtSlots::default();
     }
 
     /// Refresh the cached BLASes for this frame's sources.
@@ -1097,6 +1178,8 @@ impl AccelerationStructures {
         let mut bytes_used = 0u64;
         let mut skipped = 0u32;
         let mut any_rebuild = false;
+        // Positions in `order` whose mesh or material changed.
+        let mut changed = Vec::new();
         for source in sources {
             let mesh_key = MeshKey {
                 layout: source.layout,
@@ -1186,39 +1269,33 @@ impl AccelerationStructures {
                     &mesh,
                     source.material,
                 );
+                changed.push(order.len());
             } else if let Some(material) = material_update
                 && let Some(entry) = self.entries.get_mut(&source.draw_id)
             {
                 entry.rt_material = material;
-                self.rt_scene_dirty = true;
+                let blocks_light = blocks_light(&entry.rt_mesh, &material);
+                if entry.blocks_light != blocks_light {
+                    // The TLAS holds the instance flags.
+                    entry.blocks_light = blocks_light;
+                    self.tlas_pending = true;
+                }
+                changed.push(order.len());
             }
             order.push(source.draw_id);
         }
         let included: HashSet<u64> = order.iter().copied().collect();
         self.entries.retain(|id, _| included.contains(id));
-        if order != self.order {
+        let reordered = order != self.order;
+        if reordered {
             self.order = order;
-            self.tlas_pending = true;
-            self.rt_scene_dirty = true;
         }
-        if any_rebuild {
+        if reordered || any_rebuild {
             // A TLAS stores references to its BLASes, so it has to be built
             // again after any of them changes.
             self.tlas_pending = true;
-            self.rt_scene_dirty = true;
         }
-        if self.rt_scene_dirty {
-            let scene = {
-                let parts = self.order.iter().filter_map(|id| {
-                    self.entries
-                        .get(id)
-                        .map(|entry| (&entry.rt_mesh, entry.rt_material))
-                });
-                RtScene::build(parts)
-            };
-            self.upload_rt_scene(device, queue, &scene);
-            self.rt_scene_dirty = false;
-        }
+        self.update_rt_scene(device, queue, &changed, reordered);
         self.triangles = triangles_used;
         self.skipped = skipped;
         if skipped > 0 {
@@ -1232,6 +1309,130 @@ impl AccelerationStructures {
         } else {
             self.budget_warned = false;
         }
+    }
+
+    /// Bring the shader-readable scene up to date. `changed` holds positions in
+    /// the instance order. Only the meshes and records that changed are
+    /// written, unless the buffers have to be packed again.
+    fn update_rt_scene(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        changed: &[usize],
+        reordered: bool,
+    ) {
+        if self.rt_buffers().is_none() || !self.place_meshes(changed) {
+            self.pack_rt_scene(device, queue);
+            return;
+        }
+        let (Some(vertex_buffer), Some(index_buffer)) =
+            (&self.rt_vertex_buffer, &self.rt_index_buffer)
+        else {
+            return;
+        };
+        for &at in changed {
+            let Some(entry) = self.entries.get_mut(&self.order[at]) else {
+                continue;
+            };
+            let Some(slot) = entry.rt_slot else { continue };
+            if entry.rt_vertices_dirty {
+                queue.write_buffer(
+                    vertex_buffer,
+                    slot.vertex_offset as u64 * size_of::<RtVertex>() as u64,
+                    cast_slice(&entry.rt_mesh.vertices),
+                );
+                entry.rt_vertices_dirty = false;
+            }
+            if entry.rt_indices_dirty {
+                let indices: Vec<u32> = entry
+                    .rt_mesh
+                    .indices
+                    .iter()
+                    .map(|index| slot.vertex_offset + index)
+                    .collect();
+                queue.write_buffer(
+                    index_buffer,
+                    slot.index_offset as u64 * size_of::<u32>() as u64,
+                    cast_slice(&indices),
+                );
+                entry.rt_indices_dirty = false;
+            }
+        }
+        let record = |id: &u64| {
+            let entry = self.entries.get(id)?;
+            let range = entry.rt_slot?.range(&entry.rt_mesh);
+            Some((instance_record(&entry.rt_mesh, entry.rt_material), range))
+        };
+        if reordered {
+            let (instances, ranges): (Vec<_>, Vec<_>) =
+                self.order.iter().filter_map(record).unzip();
+            self.upload_rt_records(device, queue, &instances, &ranges);
+        } else if let (Some(instance_buffer), Some(range_buffer)) =
+            (&self.rt_instance_buffer, &self.rt_range_buffer)
+        {
+            for &at in changed {
+                let Some((instance, range)) = record(&self.order[at]) else {
+                    continue;
+                };
+                queue.write_buffer(
+                    instance_buffer,
+                    (at * size_of::<RtInstanceMaterial>()) as u64,
+                    cast_slice(std::slice::from_ref(&instance)),
+                );
+                queue.write_buffer(
+                    range_buffer,
+                    (at * size_of::<RtInstanceRange>()) as u64,
+                    cast_slice(std::slice::from_ref(&range)),
+                );
+            }
+        }
+    }
+
+    /// Give every changed mesh a slot it fits in. Returns false when the shared
+    /// buffers have no room left for one.
+    fn place_meshes(&mut self, changed: &[usize]) -> bool {
+        for &at in changed {
+            let Some(entry) = self.entries.get_mut(&self.order[at]) else {
+                continue;
+            };
+            if entry.rt_slot.is_some_and(|slot| slot.fits(&entry.rt_mesh)) {
+                continue;
+            }
+            let Some(slot) = self.rt_slots.claim(&entry.rt_mesh) else {
+                return false;
+            };
+            entry.rt_slot = Some(slot);
+            entry.rt_indices_dirty = true;
+        }
+        true
+    }
+
+    /// Lay every mesh out from the start of the shared buffers and upload all.
+    fn pack_rt_scene(&mut self, device: &Device, queue: &Queue) {
+        let scene = RtScene::build(self.order.iter().filter_map(|id| {
+            self.entries
+                .get(id)
+                .map(|entry| (&entry.rt_mesh, entry.rt_material))
+        }));
+        for (id, range) in self.order.iter().zip(&scene.ranges) {
+            if let Some(entry) = self.entries.get_mut(id) {
+                entry.rt_slot = Some(RtSlot {
+                    vertex_offset: range.vertex_offset,
+                    vertex_capacity: range.vertex_count,
+                    index_offset: range.index_offset,
+                    index_capacity: range.index_count,
+                });
+                entry.rt_vertices_dirty = false;
+                entry.rt_indices_dirty = false;
+            }
+        }
+        self.upload_rt_scene(device, queue, &scene);
+        self.rt_slots = RtSlots {
+            vertices_used: scene.vertices.len() as u64,
+            vertex_capacity: self.rt_vertex_capacity / size_of::<RtVertex>() as u64,
+            indices_used: scene.indices.len() as u64,
+            index_capacity: self.rt_index_capacity / size_of::<u32>() as u64,
+        };
     }
 
     /// Upload one surface's triangles, reusing buffers and the BLAS object when
@@ -1253,6 +1454,7 @@ impl AccelerationStructures {
         let vertex_bytes = mesh.vertex_bytes().max(4);
         let index_bytes = mesh.index_bytes();
         let rt_mesh = RtMesh::from_triangle_mesh(mesh);
+        let blocks_light = blocks_light(&rt_mesh, &material);
         let entry = match self.entries.entry(id) {
             std::collections::hash_map::Entry::Vacant(slot) => {
                 let vertex_buffer = create_buffer(device, "phanim blas vertices", vertex_bytes);
@@ -1280,6 +1482,10 @@ impl AccelerationStructures {
                     rebuild: true,
                     rt_mesh,
                     rt_material: material,
+                    blocks_light,
+                    rt_slot: None,
+                    rt_vertices_dirty: true,
+                    rt_indices_dirty: true,
                 });
                 return true;
             }
@@ -1323,12 +1529,21 @@ impl AccelerationStructures {
         entry.indexed = indexed;
         entry.triangle_count = mesh.triangle_count();
         entry.rebuild = true;
+        entry.rt_vertices_dirty = true;
+        entry.rt_indices_dirty |= entry.rt_mesh.indices != rt_mesh.indices;
         entry.rt_mesh = rt_mesh;
         entry.rt_material = material;
+        entry.blocks_light = blocks_light;
         true
     }
 
     fn upload_rt_scene(&mut self, device: &Device, queue: &Queue, scene: &RtScene) {
+        // The first scene gets exact buffers. One that outgrows them is likely
+        // to grow again, so it gets room for that.
+        let limits = device.limits();
+        let largest = limits
+            .max_storage_buffer_binding_size
+            .min(limits.max_buffer_size);
         upload_storage_buffer(
             device,
             queue,
@@ -1337,6 +1552,7 @@ impl AccelerationStructures {
             "phanim rt vertices",
             cast_slice(&scene.vertices),
             size_of::<RtVertex>() as u64,
+            largest,
         );
         upload_storage_buffer(
             device,
@@ -1346,15 +1562,27 @@ impl AccelerationStructures {
             "phanim rt indices",
             cast_slice(&scene.indices),
             size_of::<u32>() as u64,
+            largest,
         );
+        self.upload_rt_records(device, queue, &scene.instances, &scene.ranges);
+    }
+
+    fn upload_rt_records(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        instances: &[RtInstanceMaterial],
+        ranges: &[RtInstanceRange],
+    ) {
         upload_storage_buffer(
             device,
             queue,
             &mut self.rt_instance_buffer,
             &mut self.rt_instance_capacity,
             "phanim rt instances",
-            cast_slice(&scene.instances),
+            cast_slice(instances),
             size_of::<RtInstanceMaterial>() as u64,
+            0,
         );
         upload_storage_buffer(
             device,
@@ -1362,8 +1590,9 @@ impl AccelerationStructures {
             &mut self.rt_range_buffer,
             &mut self.rt_range_capacity,
             "phanim rt ranges",
-            cast_slice(&scene.ranges),
+            cast_slice(ranges),
             size_of::<RtInstanceRange>() as u64,
+            0,
         );
     }
 
@@ -1458,6 +1687,13 @@ impl AccelerationStructures {
             }
             for (index, id) in order.iter().enumerate() {
                 let entry = &self.entries[id];
+                // See-through instances come up as candidates in a shadow ray,
+                // which opaque ones end. Other rays override this.
+                let flags = if entry.blocks_light {
+                    AccelerationStructureInstanceFlags::empty()
+                } else {
+                    AccelerationStructureInstanceFlags::FORCE_NO_OPAQUE
+                };
                 // The custom index identifies the instance to a hit shader;
                 // the parallel order list maps it back to the drawing.
                 tlas[index] = Some(TlasInstance::new(
@@ -1466,7 +1702,7 @@ impl AccelerationStructures {
                     index as u32,
                     0xFF,
                     0,
-                    AccelerationStructureInstanceFlags::empty(),
+                    flags,
                 ));
             }
         }
@@ -1474,6 +1710,10 @@ impl AccelerationStructures {
     }
 }
 
+/// Write `bytes` at the start of a storage buffer, replacing it when it is too
+/// small. A replacement gets half its size as spare room, and is made once less
+/// than a quarter would be left. `largest` caps the spare room; 0 means none.
+#[allow(clippy::too_many_arguments)]
 fn upload_storage_buffer(
     device: &Device,
     queue: &Queue,
@@ -1482,16 +1722,26 @@ fn upload_storage_buffer(
     label: &str,
     bytes: &[u8],
     minimum: u64,
+    largest: u64,
 ) {
     let needed = (bytes.len() as u64).max(minimum);
-    if buffer.is_none() || *capacity < needed {
+    // A full buffer that is written again is about to run out again.
+    let spare = (needed + needed / 4).min(largest).max(needed);
+    if buffer.is_none() || *capacity < spare {
+        let size = if buffer.is_some() {
+            // Whole records, because the shader reads the array's length.
+            let roomy = (needed + needed / 2).min(largest) / minimum * minimum;
+            roomy.max(needed)
+        } else {
+            needed
+        };
         *buffer = Some(device.create_buffer(&BufferDescriptor {
             label: Some(label),
-            size: needed,
+            size,
             usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         }));
-        *capacity = needed;
+        *capacity = size;
     }
     let target = buffer.as_ref().unwrap();
     if bytes.is_empty() {
@@ -1763,6 +2013,7 @@ mod tests {
             }],
             indices: vec![0, 0, 0],
             closed: true,
+            opaque: false,
         };
         let scene = RtScene::build([(&rt_mesh_one, material_one), (&rt_mesh_two, material_two)]);
         assert_eq!(scene.instances[1].flags[1], 1.0);
@@ -1784,6 +2035,50 @@ mod tests {
         assert_eq!(first.color, [0.8, 0.2, 0.1, 1.0]);
         assert_eq!(scene.sample_hit(0, 2, [0.5, 0.5]), None);
         assert_eq!(scene.sample_hit(3, 0, [0.0, 0.0]), None);
+    }
+
+    fn opaque_mesh(vertices: usize, indices: usize) -> RtMesh {
+        RtMesh {
+            vertices: vec![RtVertex::default(); vertices],
+            indices: vec![0; indices],
+            closed: true,
+            opaque: true,
+        }
+    }
+
+    #[test]
+    fn slots_are_kept_while_a_mesh_fits_and_run_out() {
+        let mut slots = RtSlots {
+            vertex_capacity: 10,
+            index_capacity: 30,
+            ..RtSlots::default()
+        };
+        let first = slots.claim(&opaque_mesh(4, 12)).unwrap();
+        let second = slots.claim(&opaque_mesh(6, 12)).unwrap();
+        assert_eq!((second.vertex_offset, second.index_offset), (4, 12));
+        assert!(first.fits(&opaque_mesh(3, 6)));
+        assert_eq!(first.range(&opaque_mesh(3, 6)).index_count, 6);
+        assert!(!first.fits(&opaque_mesh(5, 12)));
+        assert!(!first.fits(&opaque_mesh(4, 15)));
+        let before = slots;
+        assert_eq!(slots.claim(&opaque_mesh(1, 3)), None);
+        assert_eq!(slots, before);
+    }
+
+    #[test]
+    fn only_surfaces_that_never_pass_light_block_it() {
+        let mesh = opaque_mesh(3, 3);
+        let solid = RtInstanceMaterial::default();
+        assert!(blocks_light(&mesh, &solid));
+        let mut faded = mesh.clone();
+        faded.opaque = false;
+        assert!(!blocks_light(&faded, &solid));
+        let mut glass = solid;
+        glass.params[3] = 0.01;
+        assert!(!blocks_light(&mesh, &glass));
+        let mut textured = solid;
+        textured.flags[2] = 1.0;
+        assert!(!blocks_light(&mesh, &textured));
     }
 
     #[test]

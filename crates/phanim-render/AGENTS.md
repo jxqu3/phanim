@@ -61,6 +61,10 @@ together" tripwire is in the repository root `AGENTS.md`.
   nested media with interface and bounce caps. Dispersion, gratings and thin
   films apply to the primary hit only; hits see ordinary materials. Live
   preview (`frame.light_radii.w`) lowers sample, band, order and bounce caps.
+- Shadow/AO rays use one query for both cases: see-through instances carry
+  `FORCE_NO_OPAQUE` (`blocks_light` in `acceleration.rs`), and other rays pass
+  `RAY_FLAG_FORCE_OPAQUE`. Tracing opaque and see-through instances as two
+  masked queries was measured slower, since most rays hit nothing.
 - Spectral refraction weights bands photopically times a white-balanced tint.
   Do not integrate RGB bands through XYZ (neon, pink results).
 - `RtDenoise` is inserted automatically first in the effect list on RT frames

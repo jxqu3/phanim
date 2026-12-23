@@ -66,7 +66,7 @@ None open.
 ## Suggested order
 
 1. B-76 with S-27, then B-77, B-78 and B-80.
-2. P-25, then P-29, P-30 and the first step of P-27. Measure before starting P-26.
+2. P-30 and the first step of P-27, then P-26.
 3. S-26.
 4. P-02 last: it is real, it is larger, and it changes behaviour a user can see
    (snapshot granularity).
@@ -298,25 +298,15 @@ a shape or a group, has no effect, so faded parts of an SVG import fully opaque.
 
 ### 8.2 Performance bottlenecks
 
-#### P-25 — One changed object rebuilds the whole ray-tracing hit scene
-**File:** `crates/phanim-render/src/acceleration.rs`, `prepare` (~1187), `upload_rt_scene`
-**Problem:** one `rt_scene_dirty` flag covers vertices, indices, materials and ranges. A
-moved mesh, or only a roughness or color change, concatenates and uploads every mesh again.
-**Check:** Measured, per frame: 40 spheres take 2.3 ms static, 14.0 ms with one moving and
-14.7 ms with one changing roughness. With 8 spheres: 1.0, 3.3 and 2.7 ms. The same 40
-spheres in raster: 0.9 and 1.1 ms.
-**Fix:** track materials separately and write only the changed record (S, fixes the
-material case); then give each mesh a stable range and upload only changed ranges (M).
-**Complexity:** M. | **Severity:** 7/10.
-
 #### P-26 — Moving a rigid object rebuilds its mesh and BLAS
 **File:** `crates/phanim-render/src/acceleration.rs`; `phanimlib/mobject/mobject.py` (transforms are baked into points)
 **Problem:** TLAS instances always use an identity transform, so a pure shift or rotation
 expands the mesh again, recomputes normals, tangents and the closed test, and rebuilds the
 BLAS. Moving a TLAS instance would be nearly free.
-**Check:** Read only; its cost is part of the "moving" figures in P-25.
+**Check:** Measured, per frame, with 40 ray-traced 101x51 spheres: 0.8-1.0 ms static, 1.6 ms
+with one moving and 17-24 ms with all moving.
 **Fix:** record rigid transforms next to the points and pass them as instance transforms,
-or detect a rigid change between data versions. Do P-25 first and measure again.
+or detect a rigid change between data versions.
 **Complexity:** L. | **Severity:** 6/10.
 
 #### P-27 — Every mobject is inspected in Python on every frame, even a static one
@@ -330,28 +320,6 @@ The PBR group walk goes through the parent proxies even if the scene has no `PBR
 skip the walk when no `PBRGroup` exists (S). Then send only changed draws and let Rust keep
 the rest (M).
 **Complexity:** M. | **Severity:** 5/10.
-
-#### P-28 — Opaque shadow and AO rays pay for full closest-hit shading data
-**File:** `phanimlib/shaders/inserts/pbr_rt.wgsl`, `pbr_rt_shadow_transmittance`
-**Problem:** each ray finds the closest hit, fetches three 80-byte vertices and
-interpolates normal, UV, tangent and color, only to learn that the surface is opaque. This
-is the most common ray. Any hit is enough when nothing can transmit light.
-**Check:** Read only.
-**Fix:** flag scenes, or instances through the cull mask, that have no transmission, alpha
-or cutout, and use `RAY_FLAG_TERMINATE_ON_FIRST_HIT` for them. In mixed scenes trace the
-opaque mask first. Read only UV and color in the slow path.
-**Complexity:** M. | **Severity:** 5/10.
-
-#### P-29 — Pipeline lookup copies and hashes the full shader source per draw
-**File:** `crates/phanim-render/src/material.rs`, `ShaderCaches::pipeline`
-**Problem:** `PipelineKey` owns the WGSL string, so every pass of every batch clones, hashes
-and compares it. Bundled LDR frames skip this; HDR and ray-traced frames never bundle, so
-they always pay.
-**Check:** Measured by padding the source with a comment. An unbundled frame of 300 spheres
-goes from 5.8 ms to 14.1 ms (+100 KB) and 31.8 ms (+300 KB), about 0.27 µs per KB per draw.
-**Fix:** give each source a small id when the material is built and use it in the key, or
-keep the resolved pipelines on `Material`.
-**Complexity:** S. | **Severity:** 4/10.
 
 #### P-30 — Two small changes upload everything between them
 **File:** `crates/phanim-render/src/shared_buffer.rs`

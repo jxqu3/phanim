@@ -1525,6 +1525,15 @@ impl Renderer {
                     if texture_input.kind != TextureKind::default() {
                         continue;
                     }
+                    if slot == 0
+                        && self
+                            .resources
+                            .textures
+                            .get(key)
+                            .is_some_and(|texture| !texture.opaque)
+                    {
+                        rt_material.flags[2] = 1.0;
+                    }
                     if let Some(rect) = self.rt_atlas.rect_uv(key) {
                         let layer = self.rt_atlas.layer(key).unwrap_or(0) as f32;
                         rt_material.textures[slot] = RtTextureSlot {

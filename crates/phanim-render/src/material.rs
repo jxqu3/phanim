@@ -1,6 +1,6 @@
 //! Material descriptors, shader modules and pipeline caches.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use wgpu::{
@@ -83,6 +83,8 @@ pub struct Material {
     pub pipeline_layout: PipelineLayout,
     /// Module name -> full WGSL source.
     pub module_sources: HashMap<String, String>,
+    /// Module name -> the cache's id for that source with these texture kinds.
+    program_ids: HashMap<String, u32>,
     /// Vertices one stroke curve is drawn with, read from the stroke shader.
     pub stroke_verts_per_curve: Option<u32>,
     /// Byte offsets of the fill alpha values in the uniform block.
@@ -210,8 +212,10 @@ impl Material {
         };
 
         // Compile eagerly like the Python Material did.
-        for source in module_sources.values() {
+        let mut program_ids = HashMap::new();
+        for (name, source) in &module_sources {
             let _ = caches.module(device, source)?;
+            program_ids.insert(name.clone(), caches.program_id(&texture_kinds, source));
         }
 
         let shadow_pipeline = if desc.kind == DrawingKind::Surface {
@@ -268,6 +272,7 @@ impl Material {
             resource_layout,
             pipeline_layout,
             module_sources,
+            program_ids,
             stroke_verts_per_curve,
             fill_alpha_offsets,
             point_offset,
@@ -378,6 +383,15 @@ mod tests {
             ray_tracing: false,
             hdr: false,
         }
+    }
+
+    #[test]
+    fn program_ids_follow_source_and_texture_kinds() {
+        let mut caches = ShaderCaches::new();
+        let first = caches.program_id(&[], "a");
+        assert_eq!(caches.program_id(&[], "a"), first);
+        assert_ne!(caches.program_id(&[], "b"), first);
+        assert_ne!(caches.program_id(&[TextureKind::default()], "a"), first);
     }
 
     #[test]
@@ -493,8 +507,9 @@ pub fn make_layouts(
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct PipelineKey {
-    pub texture_kinds: String,
-    pub source: String,
+    /// Stands for the shader source and texture kinds, which are too long to
+    /// hash on every draw. See [`ShaderCaches::program_id`].
+    pub program: u32,
     pub state: PipelineState,
     pub samples: u32,
     pub format: wgpu::TextureFormat,
@@ -505,6 +520,8 @@ pub struct ShaderCaches {
     pub previous_modules: HashMap<String, ShaderModule>,
     pub pipelines: HashMap<PipelineKey, RenderPipeline>,
     pub previous_pipelines: HashMap<PipelineKey, RenderPipeline>,
+    programs: HashMap<(String, String), u32>,
+    next_program: u32,
 }
 
 impl Default for ShaderCaches {
@@ -520,7 +537,22 @@ impl ShaderCaches {
             previous_modules: HashMap::new(),
             pipelines: HashMap::new(),
             previous_pipelines: HashMap::new(),
+            programs: HashMap::new(),
+            next_program: 0,
         }
+    }
+
+    /// An id which equal shader sources and texture kinds share, also across
+    /// reloads, so that a kept pipeline is found again.
+    pub fn program_id(&mut self, texture_kinds: &[TextureKind], source: &str) -> u32 {
+        let next = &mut self.next_program;
+        *self
+            .programs
+            .entry((texture_kinds_key(texture_kinds), source.to_string()))
+            .or_insert_with(|| {
+                *next += 1;
+                *next
+            })
     }
 
     pub fn new_generation(&mut self) {
@@ -532,6 +564,13 @@ impl ShaderCaches {
         }
         if !self.pipelines.is_empty() {
             self.previous_pipelines = std::mem::take(&mut self.pipelines);
+            // Forget the sources no kept pipeline was built from.
+            let kept: HashSet<u32> = self
+                .previous_pipelines
+                .keys()
+                .map(|key| key.program)
+                .collect();
+            self.programs.retain(|_, id| kept.contains(id));
         }
     }
 
@@ -563,8 +602,7 @@ impl ShaderCaches {
     ) -> Result<RenderPipeline, String> {
         let source = material.module_source(module_name)?;
         let key = PipelineKey {
-            texture_kinds: texture_kinds_key(&material.texture_kinds),
-            source: source.to_string(),
+            program: material.program_ids[module_name],
             state,
             samples,
             format,

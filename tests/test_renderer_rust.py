@@ -1502,6 +1502,49 @@ class RayTracingShadingTests(unittest.TestCase):
         difference = np.abs(red - blue).max(axis=2)
         self.assertGreater(int((difference > 8).sum()), 30)
 
+    def test_partial_hit_scene_updates_match_a_full_upload(self):
+        last, camera, group = self._render_secondary(
+            rt_reflections=True, resolution=(96, 96)
+        )
+        target = group.submobjects[-1]
+        extra = Sphere(radius=0.5, resolution=(30, 20), color="#40c0ff")
+        extra.move_to([1.0, -1.4, 0.6])
+        coarse = Sphere(radius=0.8, resolution=(9, 7)).move_to([1.3, 0.3, 1.0])
+        fine = Sphere(radius=0.8, resolution=(40, 30)).move_to([1.3, 0.3, 1.0])
+
+        def frame():
+            camera.capture(group)
+            return np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
+
+        def remesh(source):
+            target.uniforms["resolution"] = source.uniforms["resolution"]
+            target.set_data(source.data.copy())
+
+        steps = {
+            "material": lambda: target.set_pbr(
+                emission="#30ff60", emission_strength=1.0
+            ),
+            "see-through material": lambda: target.set_pbr(transmission=0.9),
+            "opaque material": lambda: target.set_pbr(transmission=0.0),
+            "move": lambda: target.shift([0.0, -0.5, 0.2]),
+            "fade": lambda: target.set_opacity(0.4),
+            "smaller mesh": lambda: remesh(coarse),
+            "larger mesh": lambda: remesh(fine),
+            "add": lambda: group.add(extra),
+            "remove": lambda: group.remove(target),
+            "add back": lambda: group.add(target),
+        }
+        for name, change in steps.items():
+            with self.subTest(name):
+                change()
+                partial = frame()
+                self.assertGreater(
+                    int((np.abs(partial - last).max(axis=2) > 8).sum()), 20
+                )
+                camera.renderer.new_generation()
+                np.testing.assert_array_equal(partial, frame())
+                last = partial
+
     def test_rt_reflection_fits_large_textures_in_the_atlas(self):
         with tempfile.TemporaryDirectory() as temporary:
             big_path = str(Path(temporary) / "big.png")
