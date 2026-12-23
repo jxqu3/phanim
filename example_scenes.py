@@ -1743,10 +1743,12 @@ class RayTracingShowcase(ThreeDScene):
         self.frame.set_height(7.0)
         self.camera_face(
             np.array([0.0, 0.0, 0.0]),
-            direction=np.array([2.5, -11.0, 3.4]),
+            direction=np.array([15.5, -40.0, 6.4]),
             animate=False,
         )
 
+        helmet = GLTFModel("tests/assets/DamagedHelmet.glb").shift(UP*3+LEFT+OUT)
+        
         def _make_prism(self) -> TriangularPrism:
                 """A dispersive glass prism, standing on the floor behind the spheres."""
                 prism = TriangularPrism(
@@ -1755,7 +1757,7 @@ class RayTracingShowcase(ThreeDScene):
                     depth=1.5,
                     color="#e8f4ff",
                 )
-                prism.move_to([0.4, 2.4, -0.9])
+                prism.move_to([1.4, -2.4, -0.9])
                 prism.set_pbr_material(PBRMaterial(
                     metallic=0.0,
                     roughness=0.03,
@@ -1793,7 +1795,7 @@ class RayTracingShowcase(ThreeDScene):
         ))
 
         glass = Sphere(radius=1.1, resolution=(48, 28), color="#eaf6ff")
-        glass.move_to([0.35, 0.0, -0.35])
+        glass.move_to([0.35, 0.0, 0.7])
         glass.set_pbr_material(PBRMaterial(
             metallic=0.0,
             roughness=0.03,
@@ -1817,7 +1819,7 @@ class RayTracingShowcase(ThreeDScene):
         gold.move_to([1.3, 1.7, -0.9])
         gold.set_pbr_material(PBRMaterial(
             metallic=1.0,
-            roughness=0.12,
+            roughness=0.3,
             specular=0.5,
             base_color="#ffcf6b",
         ))
@@ -1830,6 +1832,7 @@ class RayTracingShowcase(ThreeDScene):
             glass,
             red,
             gold,
+            helmet,
             _make_prism(self),
             default_material=PBRMaterial(metallic=0.0, roughness=0.8),
             ray_tracing="on",
@@ -1837,9 +1840,5 @@ class RayTracingShowcase(ThreeDScene):
         room.set_pbr(rt_shadows=True, rt_ao=True, rt_reflections=True)
         self.add(room)
 
-        title = Text("Ray-traced mirror and glass", font_size=34, color=WHITE)
-        title.fix_in_frame()
-        title.to_edge(UP)
-        self.add(title)
-        self.frame.add_ambient_rotation(0.35 * DEG)
+        self.frame.add_ambient_rotation(14 * DEG)
         self.wait(5)
