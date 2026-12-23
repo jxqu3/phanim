@@ -175,10 +175,12 @@ impl Material {
                 // Keep PBR radiance linear and unclamped by the tone map; the
                 // final display pass tone maps only the PBR pixels. The value
                 // is still bounded by the half-float HDR range (see
-                // pbr_hdr_finish).
+                // pbr_hdr_finish). Pass `color_in`: pbr_finish has already
+                // added emission to its local `color`, and pbr_hdr_finish owns
+                // the emission term so it is added once.
                 replacements.push((
                     "///// INSERT PBR FINISH OVERRIDE /////".to_string(),
-                    "return pbr_hdr_finish(color, emission, alpha);".to_string(),
+                    "return pbr_hdr_finish(color_in, emission, alpha);".to_string(),
                 ));
             }
             let source = build_shader_source_with_directives(

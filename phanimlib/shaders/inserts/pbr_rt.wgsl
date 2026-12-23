@@ -730,17 +730,37 @@ fn pbr_rt_lighting_ex(
         }
     }
 
-    var color = pbr_direct_light(
+    let n_dot_v = max(dot(normal, view_dir), 0.0);
+    let fresnel = pbr_fresnel_schlick(n_dot_v, f0);
+    // A thin film tints the reflected light by its interference color and, on
+    // transmissive dielectrics, replaces the plain Fresnel reflectance with
+    // its Airy average. Direct highlights take the same coating.
+    var film_reflectance = -1.0;
+    var film_color = vec3f(1.0);
+    let film_thickness = max(mob.pbr_optics.w, 0.0);
+    if (film_thickness > 0.0) {
+        let film = pbr_rt_thin_film_color(
+            n_dot_v, film_thickness, max(mob.pbr_optics_extra.x, 1.0), ior,
+        );
+        film_color = film.rgb;
+        film_reflectance = clamp(film.a, 0.0, 1.0);
+    }
+    let coated_reflectance = transmission > PBR_RT_EPSILON;
+
+    var color = pbr_direct_light_coated(
         albedo, metallic, roughness, f0, point, normal, view_dir,
         frame.light_position, frame.key_color.rgb, frame.key_color.a,
+        film_color, film_reflectance, coated_reflectance,
     ) * key_visibility;
-    color += pbr_direct_light(
+    color += pbr_direct_light_coated(
         albedo, metallic, roughness, f0, point, normal, view_dir,
         frame.fill_position, frame.fill_color.rgb, frame.fill_intensity,
+        film_color, film_reflectance, coated_reflectance,
     ) * fill_visibility;
-    color += pbr_direct_light(
+    color += pbr_direct_light_coated(
         albedo, metallic, roughness, f0, point, normal, view_dir,
         frame.rim_position, frame.rim_color.rgb, frame.rim_intensity,
+        film_color, film_reflectance, coated_reflectance,
     ) * rim_visibility;
 
     var ambient_visibility = 1.0;
@@ -786,19 +806,8 @@ fn pbr_rt_lighting_ex(
         }
         reflected = accumulated / f32(sample_count);
     }
-    let n_dot_v = max(dot(normal, view_dir), 0.0);
-    let fresnel = pbr_fresnel_schlick(n_dot_v, f0);
-    // A thin film tints the reflected light by its interference color and, on
-    // transmissive dielectrics, replaces the plain Fresnel reflectance with
-    // its Airy average (see the transmission block).
-    var film_reflectance = -1.0;
-    let film_thickness = max(mob.pbr_optics.w, 0.0);
-    if (film_thickness > 0.0) {
-        let film = pbr_rt_thin_film_color(
-            n_dot_v, film_thickness, max(mob.pbr_optics_extra.x, 1.0), ior,
-        );
-        reflected *= film.rgb;
-        film_reflectance = clamp(film.a, 0.0, 1.0);
+    if (film_reflectance >= 0.0) {
+        reflected *= film_color;
     }
     color += (diffuse_ambient + fresnel * reflected)
         * ambient_scale * ambient_visibility;
@@ -847,20 +856,9 @@ fn pbr_rt_lighting_ex(
             transmitted = spectral.rgb;
             glass_fresnel = clamp(spectral.a, 0.0, 1.0);
         } else {
-            let incident = -view_dir;
-            let refracted = refract(incident, face_normal, 1.0 / ior);
-            if (dot(refracted, refracted) > 0.5) {
-                let refracted_dir = normalize(refracted);
-                let origin = point - face_normal * PBR_SHADOW_NORMAL_OFFSET;
-                let hit = pbr_rt_trace_scene(
-                    origin, refracted_dir, PBR_RT_MAX_DISTANCE, true,
-                );
-                if (hit.hit > 0.5) {
-                    transmitted = pbr_rt_shade_hit(hit, -refracted_dir);
-                } else {
-                    transmitted = pbr_environment(refracted_dir, roughness);
-                }
-            }
+            transmitted = pbr_rt_trace_transmitted(
+                point, face_normal, view_dir, ior, roughness, absorption,
+            );
         }
         if (film_reflectance >= 0.0) {
             glass_fresnel = film_reflectance;

@@ -72,7 +72,7 @@ impl EffectDesc {
     pub fn default_rt_denoise() -> Self {
         Self::RtDenoise {
             strength: 1.0,
-            passes: 2,
+            passes: 1,
             radius: 2,
             color_sigma: 0.15,
             spatial_sigma: 1.3,

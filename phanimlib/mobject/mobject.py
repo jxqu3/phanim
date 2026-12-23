@@ -414,16 +414,17 @@ class ThinFilmMaterial(PBRMaterial):
 class GratingMaterial(PBRMaterial):
     """A diffraction grating.
 
-    ``spacing`` is the groove spacing in nanometres, ``orders`` the highest
-    diffraction order per side (0..3) and ``efficiency`` how much light leaves
-    the zero order for the diffracted ones (0..1). Each propagating order
+    ``spacing`` is the groove spacing in nanometres (default 1000, the visible
+    scale), ``orders`` the highest diffraction order per side (0..3) and
+    ``efficiency`` how much light leaves the zero order for the diffracted
+    ones (0..1). Each propagating order
     follows ``m * lambda = d * (sin(theta_i) - sin(theta_m))``; this is an
     approximation, not a wave simulation.
     """
 
     def __init__(
         self,
-        spacing: float = 1.0,
+        spacing: float = 1000.0,
         orders: int = 1,
         efficiency: float = 0.5,
         **kwargs,
@@ -865,8 +866,8 @@ class Mobject(object):
         # ignore this.
         self.uniforms["pbr_transmission"] = np.array([0.0, 1.5, 16.0, 0.0])
         # (shadow samples, AO samples, spectral bands, absorption). Raster
-        # shaders ignore this.
-        self.uniforms["pbr_rt_samples"] = np.array([8.0, 8.0, 0.0, 0.0])
+        # shaders ignore this. Shadow and AO default to 16 samples.
+        self.uniforms["pbr_rt_samples"] = np.array([16.0, 16.0, 0.0, 0.0])
         # (grating spacing, grating orders, grating efficiency, film thickness).
         # Zero spacing disables the grating and zero thickness the film.
         self.uniforms["pbr_optics"] = np.zeros(4)
@@ -2552,7 +2553,7 @@ class Mobject(object):
         ``pbr_options`` for ray-traced materials. ``rt_reflection_samples``
         (clamped to 1..32, default 16) sets how many reflection rays a rough
         surface averages; smooth surfaces use one ray. ``rt_shadow_samples``
-        and ``rt_ao_samples`` (clamped to 1..32, default 8) set the soft
+        and ``rt_ao_samples`` (clamped to 1..32, default 16) set the soft
         shadow and ambient occlusion ray counts. These options do not change
         the PBR model on their own; ray-traced shadows are on by default and
         AO and reflections are opt-in. ``sample_seed`` seeds the deterministic

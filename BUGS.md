@@ -101,55 +101,6 @@ the code it cites. IDs continue the historical numbering (B-19+, P-17+, S-15+).
 
 ### 7.1 Correctness bugs
 
-#### B-33 — HDR PBR finish adds emission twice
-
-**File:** `phanimlib/shaders/inserts/pbr.wgsl` (`pbr_finish`/`pbr_hdr_finish`, lines 283–299); `crates/phanim-render/src/material.rs` (lines 172–182)
-**Problem:** `pbr_finish` adds `emission.rgb * max(emission.a, 0.0)` to `color` before the `///// INSERT PBR FINISH OVERRIDE /////` marker (line 284), and the uncommitted HDR override replaces that marker with `return pbr_hdr_finish(color, emission, alpha);` (material.rs line 181). `pbr_hdr_finish` adds the same emission term a second time (line 295), so every HDR PBR material emits twice its authored emission. This affects every PBR shader because they all finish through `pbr_finish`: `surface.wgsl`/`textured_surface.wgsl` via `pbr_shade`, `gltf_surface.wgsl` (line 155), and `planet.wgsl`/`star.wgsl` (lines 247/233, where procedural emission is folded into the emission argument and is doubled too). `HDRGolden` uses a lamp with `emission_strength=5.0`, so its updated golden encodes the doubled emission and will not catch the regression.
-**Fix:** Have `pbr_hdr_finish` receive the pre-emission `color_in` (replace with `return pbr_hdr_finish(color_in, emission, alpha);`), or move the marker above the emission addition and let both finishes own emission. Regenerate `HDRGolden.png` after the fix.
-**Size:** S. | **Severity:** 7/10.
-
-#### B-34 — `RayTracingSettings` default shadow/AO samples changed to 16, contradicting the 8-sample uniform default
-
-**File:** `phanimlib/mobject/mobject.py` (`RayTracingSettings.__init__`, lines 476–477; `Mobject.init_uniforms`, line 869; `PBRGroup.set_ray_tracing_settings`, line 3684); `tests/test_pbr.py`
-**Problem:** The uncommitted change raises the `shadow_samples` and `ao_samples` defaults from 8 to 16. `Mobject.init_uniforms` still initializes `pbr_rt_samples` to `(8, 8, 0, 0)`, `set_pbr`'s docstring (lines 2554–2556) says default 8, AGENTS.md documents defaults `(8, 8, 0, 0)`, and `tests/test_pbr.py::RayTracingSettingsTests::test_defaults_match_the_uniform_defaults` fails with `'shadow_samples': 16` vs 8 and `'ao_samples': 16` vs 8. Groups using default settings, or updating only some fields through `PBRGroup.set_ray_tracing_settings(**kwargs)` (which builds its base from `RayTracingSettings()`), now trace 16 shadow and 16 AO rays per fragment instead of 8, roughly doubling the soft-shadow/AO cost while disagreeing with the same material's non-group default.
-**Fix:** Restore `shadow_samples: int = 8` and `ao_samples: int = 8` in `RayTracingSettings.__init__`; keep the uniform defaults, AGENTS.md and the test as the source of truth. If 16 is intended, change the uniform defaults, AGENTS.md, docstring and test together, and measure the preview cost.
-**Size:** S. | **Severity:** 4/10.
-
-#### B-35 — `RTDenoise()` default passes changed to 1, contradicting the Rust/default 2-pass denoiser
-
-**File:** `phanimlib/renderer/postprocess.py` (`RTDenoise.__init__`, lines 313 and 323); `crates/phanim-render/src/postprocess.rs` (`EffectDesc::default_rt_denoise`); `tests/test_ssgi.py`
-**Problem:** The uncommitted change sets both the `passes` parameter default and the hardcoded `self.passes` initial value to 1. The Rust automatic denoiser default is `passes: 2`, AGENTS.md documents `(1.0, 2, 2, 0.15, 1.3, 0.0)`, and `tests/test_ssgi.py::ScreenSpaceGIStateTests::test_rt_denoise_defaults_setters_tuple_and_timeline` fails with `AssertionError: 1 != 2`. Adding `RTDenoise()` to tune or enable the denoiser therefore silently gets one bilateral pass instead of the two-pass default, leaving more residual noise than an RT frame with no explicit `RTDenoise`, and Python timeline state records the wrong default.
-**Fix:** Restore `passes: int = 2` and `self.passes = 2`; the following `set_params(passes=passes, ...)` still applies the value.
-**Size:** S. | **Severity:** 3/10.
-
-#### B-36 — Non-spectral RT transmission ignores absorption and uses the shadow offset
-
-**File:** `phanimlib/shaders/inserts/pbr_rt.wgsl` (non-spectral branch lines 849–864; `pbr_rt_trace_outgoing` lines 414–426; `PBR_SHADOW_NORMAL_OFFSET` in `inserts/pbr.wgsl`)
-**Problem:** The plain refraction branch (used whenever `abbe == 0` or the spectral band count is 1, with no grating) calls `pbr_rt_trace_scene` directly instead of `pbr_rt_trace_outgoing`. It therefore never applies the `mob.pbr_rt_samples.w` absorption attenuation (`exp(-absorption * hit.distance)`) that the spectral and grating paths apply through the shared helper, even though `set_pbr(absorption=...)` and AGENTS.md document absorption as attenuating transmitted light with distance. It also starts the ray at `point - face_normal * PBR_SHADOW_NORMAL_OFFSET` (0.02) while `pbr_rt_trace_outgoing` uses `PBR_RT_TRACE_OFFSET` (0.004), so the same glass changes its refraction origin offset fivefold depending on whether Abbe is non-zero.
-**Fix:** In the `else` branch, after validating `refracted`, use `pbr_rt_trace_outgoing(point, face_normal, normalize(refracted), roughness, absorption)` so all transmitted paths share the origin offset and absorption.
-**Size:** S. | **Severity:** 5/10.
-
-#### B-37 — `GratingMaterial()` default spacing of 1 nm suppresses every non-zero diffraction order
-
-**File:** `phanimlib/mobject/mobject.py` (`GratingMaterial.__init__`, line 426); `phanimlib/shaders/inserts/pbr_rt.wgsl` (`pbr_rt_grating_transmitted`, lines 484–505)
-**Problem:** `GratingMaterial` documents `spacing` in nanometres (and AGENTS.md pins grating spacing/thickness to nanometres), but defaults to `spacing=1.0`. The shader computes `sin_m = sin_zero + order * lambda_nm / max(spacing_nm, 1e-3)` and drops every order with `abs(sin_m) >= 0.999`. With spacing 1.0 nm and visible wavelengths 380–780 nm, `|lambda/spacing|` is 380–780 for every `order != 0`, so all non-zero orders are evanescent for every band. Only order 0 survives, and the `color_total / weight_total` normalization cancels the `(1 - efficiency)` weight, so `GratingMaterial()` renders as plain glass with no dispersion. The example (`spacing=900`) and tests (`900`, `1200`) never exercise the default.
-**Fix:** Give `GratingMaterial` a visible-scale default (e.g. 900–1200 nm, such as `spacing: float = 1000.0`) or make `spacing` required; add a test that the default propagates non-zero orders.
-**Size:** S. | **Severity:** 4/10.
-
-#### B-38 — Thin-film coating does not tint or weight direct-light specular
-
-**File:** `phanimlib/shaders/inserts/pbr_rt.wgsl` (direct light lines 733–744, film application lines 791–804 and 865–868)
-**Problem:** The thin-film block computes `pbr_rt_thin_film_color(...)`, multiplies only `reflected` (the environment/reflection term) by `film.rgb`, and uses the Airy average `film_reflectance` only for the glass `glass_fresnel` mix. The direct-light sum added to `color` at lines 733–744 still uses uncoated `pbr_f0`/Schlick Fresnel and is never multiplied by the film color. On an opaque coated surface, specular highlights from the three scene lights stay white/untinted while only ambient reflection is tinted; on a transmissive surface, direct highlights also remain uncoated. AGENTS.md describes the film as tinting the reflected light by the normalized Airy color and replacing the Fresnel weight (on opaque surfaces it only tints), so the direct highlight path is missing the coating.
-**Fix:** Separate the specular part of `pbr_direct_light` (or pass a film color/reflectance into a coated variant) and tint/weight direct specular with the Airy film color while leaving diffuse light untinted; for transmissive surfaces use the film reflectance for the specular lobe.
-**Size:** M. | **Severity:** 3/10.
-
-#### B-39 — glTF importer ignores `COLOR_0` vertex colors and non-zero UV sets
-
-**File:** `crates/phanim-import/src/gltf.rs` (`read_primitive`, lines 240–280; `GltfPrimitive`, lines 36–42); `phanimlib/mobject/types/three_d_model.py`
-**Problem:** `read_primitive` reads only positions, normals, `TEXCOORD_0` (`reader.read_tex_coords(0)`) and indices. It never reads `COLOR_0`, so glTF primitives whose material relies on vertex colors render with only the material's base-color factor/texture (the vertex color contribution is silently dropped). It also ignores each texture's `texCoord` index, so materials using `TEXCOORD_1` or higher for any slot sample `TEXCOORD_0` instead. Neither limitation is listed in section 7.4.
-**Fix:** Read `COLOR_0` (linear per glTF rules) and multiply it into the draw's `rgba`/base color in the Python mesh builder; read per-slot `texCoord` indices and either supply the selected UV set or warn/fall back when a material uses a non-zero set. At minimum document both in 7.4.
-**Size:** M. | **Severity:** 3/10.
-
 (B-32 was resolved during the Phase 8 pre-revision: the back-face normal flip in
 `surface.wgsl` and `textured_surface.wgsl` is kept for legacy and PBR surfaces
 alike, because an opaque face seen from behind must not be lit or shadowed from
@@ -191,6 +142,9 @@ the far side; AGENTS.md documents it.)
 - `alphaMode: BLEND` is drawn opaque with a warning; sorted transparency for
   glTF surfaces is deferred. **Fix:** route BLEND materials through the sorted
   transparent path once it exists.
+- Each primitive samples one UV set shared by all texture slots. The importer
+  reads the `texCoord` set the material's slots use; a material mixing distinct
+  `texCoord` sets logs a warning and uses the first set.
 - Normal mapping always derives its tangent frame from screen-space
   derivatives; glTF `TANGENT` accessors are ignored. **Fix:** read tangents and
   store them when mirror or degenerate UVs need the authored frame.
@@ -213,7 +167,7 @@ the far side; AGENTS.md documents it.)
   refraction steps through at most two transmissive hits before treating the
   next as opaque.
 - RT denoise is spatial only: a deterministic multi-pass edge-aware bilateral
-  filter over PBR pixels (default two passes, radius 2, color-sigma 0.15),
+  filter over PBR pixels (default one pass, radius 2, color-sigma 0.15),
   with no temporal history. Very low RT sample counts can still look noisy,
   and increasing denoise passes/radius/color sigma can soften texture detail;
   raise `rt_shadow_samples`, `rt_ao_samples` or `rt_reflection_samples`, or

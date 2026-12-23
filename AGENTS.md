@@ -723,9 +723,13 @@ When new behaviour that is important to keep in mind for future changes is intro
   those two to linear; metallic-roughness, normal and occlusion stay linear.
   Base color alpha only decides a MASK discard: `TriangleMeshSurface` imports
   OPAQUE materials with alpha 1, and the drawn alpha is the mobject's opacity,
-  because BLEND is not sorted yet.
-  Rust keeps glTF UVs as stored and Python uses them unchanged (glTF UVs tile
-  outside 0..1 and must be sampled with the material's wrap mode).
+  because BLEND is not sorted yet. `COLOR_0` vertex colors are read as linear
+  RGBA and multiplied per vertex into the base color in `TriangleMeshSurface`.
+  A primitive carries one UV set: Rust reads the `texCoord` set its material's
+  texture slots use (TEXCOORD_0 when there are no textures); slots with mixed
+  sets log a warning and use the first set. Rust keeps glTF UVs as stored and
+  Python uses them unchanged (glTF UVs tile outside 0..1 and must be sampled
+  with the material's wrap mode).
   `TriangleMeshSurface._texture_wrap` encodes the used textures' sampler wrap
   as `"u,v"` (`clamp`, `repeat` or `mirror`), is sent with `texture_filter` in
   each draw packet, and selects a per-draw sampler cached by `filter|wrap` in
@@ -801,7 +805,7 @@ When new behaviour that is important to keep in mind for future changes is intro
   reserved, reserved)` is a common uniform appended after `pbr_transmission`
   (so it shifted every shader-specific uniform field by 16 bytes; update
   `shader.rs` hardcoded offsets if you add another common field), with
-  defaults `(8, 8, 0, 0)`. `pbr_options` defaults to `(1, 0, 0, 0)` so RT groups
+  defaults `(16, 16, 0, 0)`. `pbr_options` defaults to `(1, 0, 0, 0)` so RT groups
   shadow by default; non-RT shaders never read it. `Mobject.set_pbr` accepts
   `rt_shadows`, `rt_ao`, `rt_reflections`, `rt_shadow_samples`,
   `rt_ao_samples`, `rt_reflection_samples` and `sample_seed` (finite checks,
@@ -865,7 +869,7 @@ When new behaviour that is important to keep in mind for future changes is intro
   raw ray-traced output shows); without one the defaults are used; non-RT
   frames ignore and strip any explicit effect and otherwise keep the exact
   effect list and output. The variant fields are `strength`, `passes`, `radius`,
-  `color_sigma`, `spatial_sigma` and `color_floor`, with defaults `(1.0, 2, 2,
+  `color_sigma`, `spatial_sigma` and `color_floor`, with defaults `(1.0, 1, 2,
   0.15, 1.3, 0.0)`. The pass is `postprocess/rt_denoise.wgsl` (with
   `gi_common.wgsl` helpers and the existing `gi_layout`/`gi_frame_buffer`): one
   deterministic edge-aware bilateral iteration at runtime `radius` (clamped
@@ -961,12 +965,15 @@ When new behaviour that is important to keep in mind for future changes is intro
   `PBRMaterial` subclasses that only set fields, and `PBRMaterial.copy`
   clones through `__dict__` so a subclass copy keeps its type.
   `GratingMaterial` defaults `transmission` to 1 because only transmitted
-  orders are simulated. In `pbr_rt_lighting_ex` the grating takes priority
+  orders are simulated, and `spacing` to 1000 nm so non-zero orders propagate
+  for visible light. In `pbr_rt_lighting_ex` the grating takes priority
   over Abbe dispersion and spawns `(2*orders+1) * bands` rays: order 0 keeps
   the plain refracted direction weighted by `1 - efficiency`, the others share
   `efficiency` evenly, and evanescent orders are dropped. The thin film tints
-  the reflected light by the normalized Airy color and replaces the Fresnel
-  weight of the glass mix; on opaque surfaces it only tints. Both effects run
+  the reflected light and direct specular by the normalized Airy color and
+  replaces the Fresnel weight of the glass mix; on transmissive surfaces its
+  average reflectance also weights the direct specular lobe, while diffuse
+  light stays untinted and opaque surfaces only get the tint. Both effects run
   on the primary surface only: a grating or film seen at a hit instance still
   shades as an ordinary surface. `pbr_rt_trace_outgoing` is the shared
   trace-and-attenuate helper for refracted and diffracted rays. These are

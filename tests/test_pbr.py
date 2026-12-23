@@ -31,7 +31,7 @@ class PBRUniformTests(unittest.TestCase):
             mob.uniforms["pbr_transmission"], [0.0, 1.5, 16.0, 0.0]
         )
         np.testing.assert_allclose(
-            mob.uniforms["pbr_rt_samples"], [8.0, 8.0, 0.0, 0.0]
+            mob.uniforms["pbr_rt_samples"], [16.0, 16.0, 0.0, 0.0]
         )
         np.testing.assert_allclose(mob.uniforms["pbr_optics"], np.zeros(4))
         np.testing.assert_allclose(
@@ -222,6 +222,22 @@ class PBRUniformTests(unittest.TestCase):
             mob.uniforms["pbr_optics"][:3], [900.0, 2.0, 0.4]
         )
 
+    def test_grating_material_default_spacing_propagates_orders(self):
+        material = GratingMaterial()
+        spacing = material.grating_spacing
+        wavelengths = [
+            380.0 + (780.0 - 380.0) * (index + 0.5) / 8
+            for index in range(8)
+        ]
+        # Straight-on incidence: a non-zero order propagates when
+        # |order * lambda / spacing| < 0.999.
+        propagates = any(
+            abs(order * wavelength / spacing) < 0.999
+            for wavelength in wavelengths
+            for order in range(1, material.grating_orders + 1)
+        )
+        self.assertTrue(propagates)
+
     def test_optical_materials_validate_copy_and_compare(self):
         material = DispersionMaterial(ior=1.6, abbe=20, absorption=0.1)
         duplicate = material.copy()
@@ -296,8 +312,8 @@ class RayTracingSettingsTests(unittest.TestCase):
                 "ao": False,
                 "reflections": False,
                 "sample_seed": 0.0,
-                "shadow_samples": 8,
-                "ao_samples": 8,
+                "shadow_samples": 16,
+                "ao_samples": 16,
                 "reflection_samples": 16,
             },
         )
@@ -409,7 +425,7 @@ class PBRGroupTests(unittest.TestCase):
             sphere.uniforms["pbr_options"], [1.0, 1.0, 0.0, 2.0]
         )
         np.testing.assert_allclose(
-            sphere.uniforms["pbr_rt_samples"], [8.0, 8.0, 0.0, 0.0]
+            sphere.uniforms["pbr_rt_samples"], [16.0, 16.0, 0.0, 0.0]
         )
 
     def test_per_object_material_wins(self):
@@ -458,12 +474,12 @@ class PBRGroupTests(unittest.TestCase):
             sphere.uniforms["pbr_options"], [1.0, 1.0, 0.0, 0.0]
         )
         np.testing.assert_allclose(
-            sphere.uniforms["pbr_rt_samples"], [16.0, 8.0, 0.0, 0.0]
+            sphere.uniforms["pbr_rt_samples"], [16.0, 16.0, 0.0, 0.0]
         )
         later = small_sphere()
         group.add(later)
         np.testing.assert_allclose(
-            later.uniforms["pbr_rt_samples"], [16.0, 8.0, 0.0, 0.0]
+            later.uniforms["pbr_rt_samples"], [16.0, 16.0, 0.0, 0.0]
         )
         group.set_ray_tracing_settings(reflections=True, reflection_samples=24)
         np.testing.assert_allclose(
@@ -471,7 +487,7 @@ class PBRGroupTests(unittest.TestCase):
         )
         self.assertEqual(sphere.uniforms["pbr_transmission"][2], 24.0)
         np.testing.assert_allclose(
-            later.uniforms["pbr_rt_samples"], [16.0, 8.0, 0.0, 0.0]
+            later.uniforms["pbr_rt_samples"], [16.0, 16.0, 0.0, 0.0]
         )
 
     def test_group_set_pbr_rt_options_are_defaults_not_member_overrides(self):
@@ -484,7 +500,7 @@ class PBRGroupTests(unittest.TestCase):
             sphere.uniforms["pbr_options"], [1.0, 1.0, 0.0, 0.0]
         )
         np.testing.assert_allclose(
-            sphere.uniforms["pbr_rt_samples"], [16.0, 8.0, 0.0, 0.0]
+            sphere.uniforms["pbr_rt_samples"], [16.0, 16.0, 0.0, 0.0]
         )
         # A member field still wins over a later group change.
         sphere.set_pbr(rt_ao_samples=3)
@@ -796,14 +812,14 @@ class PBRSnapshotTests(unittest.TestCase):
         scene.timeline.finish_recording()
         scene.seek(0.25)
         self.assertAlmostEqual(scene.sphere.get_pbr()[0], 0.2, places=5)
-        self.assertEqual(scene.sphere.uniforms["pbr_rt_samples"][1], 8.0)
+        self.assertEqual(scene.sphere.uniforms["pbr_rt_samples"][1], 16.0)
         scene.seek(0.75)
         self.assertAlmostEqual(scene.sphere.get_pbr()[0], 0.9, places=5)
         self.assertEqual(scene.sphere.uniforms["pbr_rt_samples"][1], 24.0)
         self.assertEqual(scene.group.ray_tracing_settings.ao_samples, 24)
         scene.seek(0.25)
         self.assertAlmostEqual(scene.sphere.get_pbr()[0], 0.2, places=5)
-        self.assertEqual(scene.sphere.uniforms["pbr_rt_samples"][1], 8.0)
+        self.assertEqual(scene.sphere.uniforms["pbr_rt_samples"][1], 16.0)
 
 
 if __name__ == "__main__":

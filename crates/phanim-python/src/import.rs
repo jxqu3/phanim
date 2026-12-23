@@ -141,6 +141,12 @@ fn primitive_to_py<'py>(py: Python<'py>, primitive: GltfPrimitive) -> PyResult<B
             .map(|values| PyArray1::from_vec(py, values).unbind()),
     )?;
     dict.set_item(
+        "colors",
+        primitive
+            .colors
+            .map(|values| PyArray1::from_vec(py, values).unbind()),
+    )?;
+    dict.set_item(
         "indices",
         PyArray1::from_vec(py, primitive.indices).unbind(),
     )?;

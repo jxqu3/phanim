@@ -4,6 +4,7 @@ import argparse
 import colour
 import importlib
 import inspect
+import math
 import os
 import sys
 import yaml
@@ -177,6 +178,14 @@ def parse_cli():
             help="Resolution, passed as \"WxH\", e.g. \"1920x1080\"",
         )
         parser.add_argument(
+            "--render_scale",
+            dest="render_scale",
+            type=render_scale_argument,
+            metavar="PERCENT",
+            help="Render at this percentage of the output resolution, then " +
+                 "scale frames back up to the full resolution (e.g. 75 or 75%%)",
+        )
+        parser.add_argument(
             "--fps",
             help="Frame rate, as an integer",
             type=int,
@@ -237,6 +246,22 @@ def parse_cli():
         sys.exit(2)
 
 
+def render_scale_argument(value: str) -> float:
+    """Parse a render scale percentage such as ``75`` or ``75%`` into a fraction."""
+    text = str(value).strip().removesuffix("%").strip()
+    try:
+        percent = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            "render scale must be a percentage such as 75 or 75%"
+        )
+    if not math.isfinite(percent) or percent <= 0 or percent > 100:
+        raise argparse.ArgumentTypeError(
+            "render scale must be more than 0% and at most 100%"
+        )
+    return percent / 100.0
+
+
 def update_directory_config(config: Dict):
     dir_config = config.directories
     base = dir_config.base
@@ -257,6 +282,8 @@ def update_camera_config(config: Dict, args: Namespace):
     camera_config = config.camera
     arg_resolution = get_resolution_from_args(args, config.resolution_options)
     camera_config.resolution = arg_resolution or literal_eval(camera_config.resolution)
+    if args.render_scale is not None:
+        camera_config.render_scale = args.render_scale
     if args.fps:
         camera_config.fps = args.fps
     if args.color:

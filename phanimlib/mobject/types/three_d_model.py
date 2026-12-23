@@ -152,12 +152,18 @@ class TriangleMeshSurface(Surface):
         occlusion_strength: float = 1.0,
         textures: dict[str, ImageFile] | None = None,
         name: str | None = None,
+        vertex_colors: np.ndarray | None = None,
         **kwargs,
     ):
         self._mesh_points = np.asarray(points, dtype=np.float32).reshape((-1, 3))
         self._mesh_normals = np.asarray(normals, dtype=np.float32).reshape((-1, 3))
         self._mesh_uvs = np.asarray(uvs, dtype=np.float32).reshape((-1, 2))
         self._base_color = np.asarray(base_color, dtype=np.float32).reshape(4)
+        self._mesh_colors = (
+            None
+            if vertex_colors is None
+            else np.asarray(vertex_colors, dtype=np.float32).reshape((-1, 4))
+        )
         self._mesh_opacity = float(opacity)
         self._metallic = float(metallic)
         self._roughness = float(roughness)
@@ -207,7 +213,12 @@ class TriangleMeshSurface(Surface):
 
     def init_colors(self):
         super().init_colors()
-        self.data["rgba"][:] = self._base_color
+        colors = np.broadcast_to(
+            self._base_color, (len(self.data), 4)
+        ).copy()
+        if self._mesh_colors is not None:
+            colors *= self._mesh_colors
+        self.data["rgba"][:] = colors
 
 
 def _world_matrices(nodes: list[dict]) -> list[np.ndarray]:
@@ -329,6 +340,12 @@ def _build_primitive(
         uvs = uvs[indices] if len(uvs) >= len(positions) else np.zeros((len(indices), 2))
     else:
         uvs = np.zeros((len(indices), 2), dtype=np.float64)
+    colors_field = primitive.get("colors")
+    vertex_colors = None
+    if colors_field is not None:
+        colors = np.asarray(colors_field, dtype=np.float64).reshape((-1, 4))
+        if len(colors) >= len(positions):
+            vertex_colors = colors[indices]
 
     # glTF node transform, then Y-up to Z-up.
     linear = world[:3, :3]
@@ -378,6 +395,7 @@ def _build_primitive(
         occlusion_strength=float(material.get("occlusion_strength", 1.0)),
         textures=_material_textures(scene, material, image_paths),
         name=name,
+        vertex_colors=vertex_colors,
     )
     if has_normals:
         surface.shader_code_replacements = {

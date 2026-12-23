@@ -79,6 +79,89 @@ def _write_triangle_gltf(path: Path, material: dict, image_png: bytes | None = N
     path.write_text(json.dumps(document), encoding="utf-8")
 
 
+def _one_pixel_png() -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", (1, 1), (255, 255, 255)).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def _write_vertex_color_uv_gltf(path: Path, tex_coord: int) -> None:
+    """One triangle with TEXCOORD_0, TEXCOORD_1 and linear COLOR_0."""
+    positions = np.array(
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float32
+    )
+    indices = np.array([0, 1, 2], dtype=np.uint16)
+    uv0 = np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]], dtype=np.float32)
+    uv1 = np.array([[0.25, 0.5], [0.75, 0.5], [0.25, 0.9]], dtype=np.float32)
+    colors = np.array(
+        [
+            [1.0, 0.5, 0.25, 1.0],
+            [0.5, 1.0, 0.5, 0.5],
+            [0.25, 0.5, 1.0, 0.25],
+        ],
+        dtype=np.float32,
+    )
+    chunks = [positions, indices, uv0, uv1, colors]
+    blob = b""
+    views = []
+    for chunk in chunks:
+        while len(blob) % 4 != 0:
+            blob += b"\0"
+        views.append({
+            "buffer": 0, "byteOffset": len(blob), "byteLength": chunk.nbytes,
+        })
+        blob += chunk.tobytes()
+    while len(blob) % 4 != 0:
+        blob += b"\0"
+    document = {
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"mesh": 0}],
+        "meshes": [{
+            "primitives": [{
+                "mode": 4,
+                "attributes": {
+                    "POSITION": 0,
+                    "TEXCOORD_0": 2,
+                    "TEXCOORD_1": 3,
+                    "COLOR_0": 4,
+                },
+                "indices": 1,
+                "material": 0,
+            }],
+        }],
+        "materials": [{
+            "alphaMode": "MASK",
+            "pbrMetallicRoughness": {
+                "baseColorFactor": [0.8, 0.5, 1.0, 0.8],
+                "baseColorTexture": {"index": 0, "texCoord": tex_coord},
+            },
+        }],
+        "textures": [{"source": 0}],
+        "images": [{
+            "uri": "data:image/png;base64,"
+            + base64.b64encode(_one_pixel_png()).decode("ascii"),
+        }],
+        "bufferViews": views,
+        "accessors": [
+            {
+                "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+                "min": [0.0, 0.0, 0.0], "max": [1.0, 1.0, 0.0],
+            },
+            {"bufferView": 1, "componentType": 5123, "count": 3, "type": "SCALAR"},
+            {"bufferView": 2, "componentType": 5126, "count": 3, "type": "VEC2"},
+            {"bufferView": 3, "componentType": 5126, "count": 3, "type": "VEC2"},
+            {"bufferView": 4, "componentType": 5126, "count": 3, "type": "VEC4"},
+        ],
+        "buffers": [{
+            "byteLength": len(blob),
+            "uri": "data:application/octet-stream;base64,"
+            + base64.b64encode(blob).decode("ascii"),
+        }],
+    }
+    path.write_text(json.dumps(document), encoding="utf-8")
+
 
 class GLTFParserTests(unittest.TestCase):
     def setUp(self):
@@ -253,6 +336,34 @@ class GLTFModelTests(unittest.TestCase):
         normal_path = surface.textures["NormalTexture"].path
         self.assertTrue(Path(normal_path).exists())
         self.assertEqual(Path(normal_path).name, "neutral_NormalTexture.png")
+
+    def test_vertex_colors_and_non_zero_uv_set(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "colored.gltf"
+            _write_vertex_color_uv_gltf(path, tex_coord=1)
+            scene = _phanim.import_gltf(str(path))
+            primitive = scene["meshes"][0]["primitives"][0]
+            np.testing.assert_allclose(
+                np.asarray(primitive["uvs"]).reshape(-1, 2),
+                [[0.25, 0.5], [0.75, 0.5], [0.25, 0.9]],
+            )
+            np.testing.assert_allclose(
+                np.asarray(primitive["colors"]).reshape(-1, 4),
+                [[1.0, 0.5, 0.25, 1.0], [0.5, 1.0, 0.5, 0.5],
+                 [0.25, 0.5, 1.0, 0.25]],
+            )
+            surface = GLTFModel(str(path), height=2).submobjects[0]
+            np.testing.assert_allclose(
+                surface.data["im_coords"],
+                [[0.25, 0.5], [0.75, 0.5], [0.25, 0.9]],
+                atol=1e-6,
+            )
+            expected = np.array([
+                [0.8 * 1.0, 0.5 * 0.5, 1.0 * 0.25, 0.8 * 1.0],
+                [0.8 * 0.5, 0.5 * 1.0, 1.0 * 0.5, 0.8 * 0.5],
+                [0.8 * 0.25, 0.5 * 0.5, 1.0 * 1.0, 0.8 * 0.25],
+            ])
+            np.testing.assert_allclose(surface.data["rgba"], expected, atol=1e-6)
 
     def test_opaque_material_ignores_base_color_alpha(self):
         with tempfile.TemporaryDirectory() as temporary:

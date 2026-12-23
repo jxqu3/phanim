@@ -104,7 +104,7 @@ class ScreenSpaceGIStateTests(unittest.TestCase):
 
         effect = RTDenoise()
         self.assertTrue(effect.enabled)
-        self.assertEqual(effect.passes, 2)
+        self.assertEqual(effect.passes, 1)
         self.assertEqual(effect.radius, 2)
         self.assertEqual(effect.strength, 1.0)
         self.assertEqual(effect.color_sigma, 0.15)

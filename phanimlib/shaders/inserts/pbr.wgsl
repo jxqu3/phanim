@@ -68,6 +68,44 @@ fn pbr_fresnel_schlick(cos_theta: f32, f0: vec3f) -> vec3f {
     return f0 + (vec3f(1.0) - f0) * f;
 }
 
+/* Shared direct-light BRDF terms for one light whose direction reaches the
+surface. Specular is split so a coating can reweight it without changing the
+diffuse term. */
+struct PbrDirectTerms {
+    diffuse: vec3f,
+    ndf_geometry: f32,
+    fresnel: vec3f,
+    denominator: f32,
+};
+
+fn pbr_direct_light_terms(
+    albedo: vec3f,
+    metallic: f32,
+    roughness: f32,
+    f0: vec3f,
+    normal: vec3f,
+    view_dir: vec3f,
+    light_dir: vec3f,
+    n_dot_l: f32,
+) -> PbrDirectTerms {
+    let half_sum = light_dir + view_dir;
+    let half_dir = pbr_safe_normal(half_sum, normal);
+    let n_dot_v = max(dot(normal, view_dir), 1e-4);
+    let n_dot_h = max(dot(normal, half_dir), 0.0);
+    let v_dot_h = max(dot(view_dir, half_dir), 0.0);
+
+    let ndf = pbr_distribution_ggx(n_dot_h, roughness);
+    let geometry = pbr_geometry_smith(n_dot_v, n_dot_l, roughness);
+    let fresnel = pbr_fresnel_schlick(v_dot_h, f0);
+    var terms: PbrDirectTerms;
+    terms.diffuse = (vec3f(1.0) - fresnel)
+        * (1.0 - clamp(metallic, 0.0, 1.0)) * albedo / PBR_PI;
+    terms.ndf_geometry = ndf * geometry;
+    terms.fresnel = fresnel;
+    terms.denominator = max(4.0 * n_dot_v * n_dot_l, 1e-4);
+    return terms;
+}
+
 fn pbr_direct_light(
     albedo: vec3f,
     metallic: f32,
@@ -89,20 +127,52 @@ fn pbr_direct_light(
     if (n_dot_l <= 0.0) {
         return vec3f(0.0);
     }
-    let half_sum = light_dir + view_dir;
-    let half_dir = pbr_safe_normal(half_sum, normal);
-    let n_dot_v = max(dot(normal, view_dir), 1e-4);
-    let n_dot_h = max(dot(normal, half_dir), 0.0);
-    let v_dot_h = max(dot(view_dir, half_dir), 0.0);
+    let terms = pbr_direct_light_terms(
+        albedo, metallic, roughness, f0, normal, view_dir, light_dir, n_dot_l,
+    );
+    let specular = (terms.ndf_geometry * terms.fresnel) / terms.denominator;
+    return (terms.diffuse + specular) * light_color * light_intensity * n_dot_l;
+}
 
-    let ndf = pbr_distribution_ggx(n_dot_h, roughness);
-    let geometry = pbr_geometry_smith(n_dot_v, n_dot_l, roughness);
-    let fresnel = pbr_fresnel_schlick(v_dot_h, f0);
-    let specular = (ndf * geometry * fresnel) / max(4.0 * n_dot_v * n_dot_l, 1e-4);
-    let diffuse = (vec3f(1.0) - fresnel)
-        * (1.0 - clamp(metallic, 0.0, 1.0)) * albedo / PBR_PI;
-
-    return (diffuse + specular) * light_color * light_intensity * n_dot_l;
+/* A direct light on a thin-film coated surface. The film tints the specular
+term by its normalized Airy color and leaves diffuse light untinted. When
+use_film_reflectance is true (a transmissive surface), its average
+reflectance also replaces the Schlick Fresnel weight of the specular lobe. */
+fn pbr_direct_light_coated(
+    albedo: vec3f,
+    metallic: f32,
+    roughness: f32,
+    f0: vec3f,
+    point: vec3f,
+    normal: vec3f,
+    view_dir: vec3f,
+    light_position: vec3f,
+    light_color: vec3f,
+    light_intensity: f32,
+    film_color: vec3f,
+    film_reflectance: f32,
+    use_film_reflectance: bool,
+) -> vec3f {
+    if (light_intensity <= 0.0) {
+        return vec3f(0.0);
+    }
+    let to_light = light_position - point;
+    let light_dir = pbr_safe_normal(to_light, normal);
+    let n_dot_l = max(dot(normal, light_dir), 0.0);
+    if (n_dot_l <= 0.0) {
+        return vec3f(0.0);
+    }
+    let terms = pbr_direct_light_terms(
+        albedo, metallic, roughness, f0, normal, view_dir, light_dir, n_dot_l,
+    );
+    let weight = select(
+        terms.fresnel,
+        vec3f(clamp(film_reflectance, 0.0, 1.0)),
+        use_film_reflectance,
+    );
+    let specular = (terms.ndf_geometry * (weight * film_color))
+        / terms.denominator;
+    return (terms.diffuse + specular) * light_color * light_intensity * n_dot_l;
 }
 
 fn pbr_directional_light(

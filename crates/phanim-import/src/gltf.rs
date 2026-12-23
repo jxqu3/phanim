@@ -33,12 +33,14 @@ pub struct GltfMesh {
 }
 
 /// One triangle-list primitive. Geometry is flat, row-major: positions are
-/// `3 * vertex_count` floats and uvs are `2 * vertex_count`.
+/// `3 * vertex_count` floats, uvs are `2 * vertex_count` and linear vertex
+/// colors are `4 * vertex_count` RGBA floats.
 #[derive(Clone, Debug)]
 pub struct GltfPrimitive {
     pub positions: Vec<f32>,
     pub normals: Option<Vec<f32>>,
     pub uvs: Option<Vec<f32>>,
+    pub colors: Option<Vec<f32>>,
     pub indices: Vec<u32>,
     pub material: Option<usize>,
     pub mode: u32,
@@ -262,9 +264,46 @@ fn read_primitive(
     let normals = reader
         .read_normals()
         .map(|iter| iter.flat_map(|n| n.into_iter()).collect());
+    // A primitive carries one UV set: use the texCoord set its material's
+    // texture slots ask for. Distinct sets across slots cannot all be bound
+    // to one surface, so use the first and warn.
+    let material = primitive.material();
+    let pbr = material.pbr_metallic_roughness();
+    let mut uv_sets: Vec<u32> = Vec::new();
+    for set in [
+        pbr.base_color_texture().map(|info| info.tex_coord()),
+        pbr.metallic_roughness_texture()
+            .map(|info| info.tex_coord()),
+        material.normal_texture().map(|info| info.tex_coord()),
+        material.emissive_texture().map(|info| info.tex_coord()),
+        material.occlusion_texture().map(|info| info.tex_coord()),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if !uv_sets.contains(&set) {
+            uv_sets.push(set);
+        }
+    }
+    let uv_set = if uv_sets.is_empty() {
+        0
+    } else {
+        if uv_sets.len() > 1 {
+            log::warn!(
+                "glTF material {:?} uses multiple texCoord sets {uv_sets:?}; \
+                 only one UV set is supported, using set {}",
+                material.name(),
+                uv_sets[0],
+            );
+        }
+        uv_sets[0]
+    };
     let uvs = reader
-        .read_tex_coords(0)
+        .read_tex_coords(uv_set)
         .map(|iter| iter.into_f32().flat_map(|uv| uv.into_iter()).collect());
+    let colors = reader
+        .read_colors(0)
+        .map(|iter| iter.into_rgba_f32().flat_map(|c| c.into_iter()).collect());
     let indices = reader
         .read_indices()
         .map(|iter| iter.into_u32().collect())
@@ -273,6 +312,7 @@ fn read_primitive(
         positions,
         normals,
         uvs,
+        colors,
         indices,
         material: primitive.material().index(),
         mode,

@@ -140,8 +140,17 @@ class Camera(object):
         # without multisampling, for 3d scenes one might want
         # to set samples to be greater than 0.
         samples: int = 0,
+        render_scale: float = 1.0,
     ):
         self.window = window
+        scale = float(render_scale)
+        if not np.isfinite(scale) or scale <= 0 or scale > 1:
+            raise ValueError(
+                "Camera render_scale must be greater than 0 and at most 1"
+            )
+        # Frames are drawn at render_scale times the output resolution and
+        # scaled back up when written, so the output keeps its full size.
+        self.render_scale = scale
         self.default_pixel_shape = resolution  # Rename?
         self.fps = fps
         self.light_source_position = light_source_position
@@ -277,12 +286,30 @@ class Camera(object):
         if self.draw_at_window_size and self.window is not None:
             width, height = self.window.get_size()
             if width > 0 and height > 0:
-                return width, height
+                return self._scale_pixel_shape((width, height))
             # A minimized window can report a zero-sized drawable. Keep the last
             # valid target (or the configured resolution during initial setup).
             if all(size > 0 for size in self.pixel_shape):
                 return self.pixel_shape
-        return self.default_pixel_shape
+        return self.get_render_pixel_shape()
+
+    def get_output_pixel_shape(self) -> tuple[int, int]:
+        """The configured output resolution frames are scaled to when written."""
+        return tuple(self.default_pixel_shape)
+
+    def _scale_pixel_shape(self, shape: tuple[int, int]) -> tuple[int, int]:
+        """Apply render_scale to a drawable size."""
+        width, height = shape
+        if self.render_scale >= 1.0:
+            return width, height
+        return (
+            max(1, round(width * self.render_scale)),
+            max(1, round(height * self.render_scale)),
+        )
+
+    def get_render_pixel_shape(self) -> tuple[int, int]:
+        """The size the renderer draws at: the output resolution times render_scale."""
+        return self._scale_pixel_shape(self.default_pixel_shape)
 
     def resize_target(self) -> None:
         """

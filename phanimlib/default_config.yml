@@ -57,6 +57,9 @@ camera:
   # Turning this off draws each on its own, which says the same thing more slowly.
   draw_together: True
   resolution: (1920, 1080)
+  # Fraction of the output resolution to render at. Below 1, frames are drawn
+  # smaller and scaled back up to the resolution when written (0.75 is 75%).
+  render_scale: 1.0
   background_color: "#000000"
   fps: 60
   background_opacity: 1.0

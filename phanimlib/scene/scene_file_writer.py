@@ -227,10 +227,18 @@ class SceneFileWriter(object):
         # Asked for neither more saturation nor a different gamma there is nothing to filter,
         # and saying so anyway is not free: eq works in yuv, so even an identity one sends
         # every pixel out of rgb and back, moving most of them by one or two out of 255.
+        filters = []
         if (self.saturation, self.gamma) != (1.0, 1.0):
-            command += [
-                '-vf', f'eq=saturation={self.saturation}:gamma={self.gamma}',
-            ]
+            filters.append(f'eq=saturation={self.saturation}:gamma={self.gamma}')
+        # A reduced render scale draws smaller frames; scale them back up to
+        # the configured output resolution.
+        output_width, output_height = self.scene.camera.get_output_pixel_shape()
+        if (width, height) != (output_width, output_height):
+            filters.append(
+                f'scale={output_width}:{output_height}:flags=lanczos'
+            )
+        if filters:
+            command += ['-vf', ','.join(filters)]
         if self.video_codec:
             command += ['-vcodec', self.video_codec]
         if self.pixel_format:
@@ -348,6 +356,12 @@ class SceneFileWriter(object):
 
     def save_final_image(self, image: Image) -> None:
         file_path = self.get_image_file_path()
+        output_size = self.scene.camera.get_output_pixel_shape()
+        if image.size != output_size:
+            from PIL import Image as PILImage
+
+            resample = getattr(PILImage, "Resampling", PILImage).LANCZOS
+            image = image.resize(output_size, resample)
         image.save(file_path)
         self.print_file_ready_message(file_path)
 

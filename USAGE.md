@@ -50,6 +50,14 @@ The preview window uses the Rust winit host, which presents finished RGBA frames
 
 You can replace `example_scenes.py OpeningManimExample` with the path to your scene file and the scene class name. To see all command-line options, add `--help`.
 
+To render faster at the same output size, pass `--render_scale` with a percentage. Frames are drawn at that percentage of the output resolution, then scaled back up to the full resolution before they are written:
+
+```sh
+uv run phanim example_scenes.py OpeningManimExample -w --render_scale 75
+```
+
+The value can be a number like `75` or a percentage like `75%`. The camera setting `render_scale` in the config file takes the same value as a fraction (`0.75` is 75%). The preview window also draws at the scaled size and stretches the frame to the window.
+
 ## Typst text and math
 
 Use `Typst` for regular Typst markup and `MathTypst` for math. Typst compilation is built into the Rust extension. Both compile to vector shapes and can be animated like
@@ -323,10 +331,10 @@ ray-traced shadows from the key, fill and rim lights, replacing the raster
 shadow map for those surfaces, and can optionally trace ambient occlusion with
 `set_pbr(rt_ao=True)` (or `group.set_pbr(rt_ao=True)` for every eligible member).
 AO uses `rt_ao_samples` cosine-weighted hemisphere rays (clamped to 1..32,
-default 8) and scales only the ambient term; its fixed per-fragment hash is
+default 16) and scales only the ambient term; its fixed per-fragment hash is
 seeded by `sample_seed` (`pbr_options.w`), so renders are reproducible.
 Ray-traced shadows use `rt_shadow_samples` fixed disk samples over the light's
-radius (clamped to 1..32, default 8) and are on by default for RT materials;
+radius (clamped to 1..32, default 16) and are on by default for RT materials;
 `set_pbr(rt_shadows=False)` keeps the RT material but falls back to the raster
 key-light shadow. `set_pbr(rt_reflections=True)` enables traced reflections for
 metallic and low-roughness surfaces. Rough surfaces average
@@ -410,10 +418,11 @@ bubble.set_pbr_material(ThinFilmMaterial(thickness=450, ior=1.33))
 
 `DispersionMaterial` is transmissive glass with an Abbe number.
 `ThinFilmMaterial` adds an interference coating: `thickness` is in nanometres
-and `ior` is the film's index; it tints the reflected light and replaces the
-Fresnel weight of transmissive surfaces with the film's average reflectance.
+and `ior` is the film's index; it tints the reflected and direct specular
+light and replaces the Fresnel weight of transmissive surfaces (including
+their direct specular lobe) with the film's average reflectance.
 `GratingMaterial` turns transmitted light into diffraction orders: `spacing`
-is the groove spacing in nanometres, `orders` the highest order per side
+is the groove spacing in nanometres (default 1000), `orders` the highest order per side
 (0..3) and `efficiency` the share of light moved out of the zero order (0..1).
 Order `m` follows `m * lambda = d * (sin(theta_i) - sin(theta_m))`; orders
 which cannot propagate are dropped. The grating takes priority over Abbe
@@ -425,8 +434,8 @@ thin_film_ior=...)`. These are approximations for illustration, not
 wave-optics simulations.
 
 Ray-traced frames also run an automatic edge-preserving denoise before
-post-processing: a deterministic multi-pass bilateral filter (default two
-passes, 5x5 taps per pass) weighted by depth, surface normal and color. It
+post-processing: a deterministic multi-pass bilateral filter (default one
+pass, 5x5 taps per pass) weighted by depth, surface normal and color. It
 keeps silhouettes and texture/shadow edges sharp and skips non-PBR pixels, and
 RT-off output is unchanged. The filter is adjustable in Python: add one
 `RTDenoise` effect to the camera to tune it or set `enabled=False` to turn it
@@ -436,7 +445,7 @@ off:
 from phanimlib import RTDenoise
 
 self.add_post_processing_effect(RTDenoise(
-    passes=3,           # 1-4 bilateral passes (default 2)
+    passes=3,           # 1-4 bilateral passes (default 1)
     radius=2,           # 1-4 pixels per pass (default 2)
     color_sigma=0.15,   # color edge tolerance (default 0.15)
     spatial_sigma=1.3,  # spatial falloff (default 1.3)
@@ -499,7 +508,10 @@ into Phanim's Z-up frame, then `height` and centering are applied like
 to `pbr_params`/`pbr_emission` and the per-vertex `rgba` base color factor;
 `double_sided` controls back-face drawing, `MASK` alpha cutoffs discard, and
 base color, metallic-roughness, normal, emissive and occlusion textures are
-supported. Missing textures use cached neutral one-pixel images. Embedded
+supported. `COLOR_0` vertex colors multiply the base color, and a primitive's
+UVs come from the `texCoord` set its material uses (a material mixing distinct
+sets logs a warning and uses the first set). Missing textures use cached
+neutral one-pixel images. Embedded
 images are written to `<cache>/gltf_images/` and validated with PIL; external
 URIs resolve relative to the model file. `material_override=PBRMaterial(...)`
 forces one material over every primitive.
