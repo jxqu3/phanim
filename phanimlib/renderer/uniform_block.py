@@ -32,14 +32,14 @@ COMMON_UNIFORMS = (
     ("pbr_emission", 4),
     # Ray-traced options: shadows, AO, reflections and a deterministic seed.
     ("pbr_options", 4),
-    # Transmission strength (`x`), index of refraction (`y`), and the
-    # ray-traced reflection sample count (`z`) for glass/rough reflections.
-    # The last component is reserved.
+    # Transmission strength (`x`), index of refraction (`y`), ray-traced
+    # reflection sample count (`z`) and Abbe number (`w`, 0 disables
+    # spectral dispersion).
     ("pbr_transmission", 4),
-    # Ray-traced sample counts: soft shadow samples (`x`) and ambient
-    # occlusion samples (`y`). The last two components are reserved.
+    # Ray-traced sample counts: soft shadow samples (`x`), ambient occlusion
+    # samples (`y`), spectral band count (`z`) and absorption (`w`).
     ("pbr_rt_samples", 4),
-    # Optical material fields: grating spacing (`x`, scene units), highest
+    # Optical material fields: grating spacing (`x`, nanometres), highest
     # grating order (`y`), grating efficiency (`z`) and thin-film thickness
     # (`w`, nanometres).
     ("pbr_optics", 4),

@@ -417,6 +417,11 @@ bubble.set_pbr_material(ThinFilmMaterial(thickness=450, ior=1.33))
 ```
 
 `DispersionMaterial` is transmissive glass with an Abbe number.
+In the live preview window, spectral and grating transmission are capped (at
+most 8 wavelength bands and the first two diffraction orders) so the fan-out
+of secondary rays per pixel stays fast; recorded frames and saved images use
+the full settings.
+
 `ThinFilmMaterial` adds an interference coating: `thickness` is in nanometres
 and `ior` is the film's index; it tints the reflected and direct specular
 light and replaces the Fresnel weight of transmissive surfaces (including

@@ -108,13 +108,6 @@ the far side; AGENTS.md documents it.)
 
 ### 7.2 Performance bottlenecks
 
-#### P-18 — Grating/spectral transmission fans out full secondary traces per pixel with no preview cap
-
-**File:** `phanimlib/shaders/inserts/pbr_rt.wgsl` (`pbr_rt_grating_transmitted` lines 453–512; `pbr_rt_spectral_transmitted` lines 520–580; `pbr_rt_trace_scene` lines 196–241)
-**Problem:** For one primary fragment on a transmissive grating, the shader loops over every wavelength band and every diffraction order and calls `pbr_rt_trace_outgoing` for each propagating order. With `GratingMaterial(orders=1)` and the default 8 bands, up to 3 orders x 8 bands = 24 full secondary traces per fragment can propagate; `orders=3` gives up to 56; `spectral_samples=16` with `orders=3` gives up to 112. Each `pbr_rt_trace_outgoing` call runs `pbr_rt_trace_scene(..., true)`, which can issue up to three ray-query traces (two glass interface passes) and shades each hit with three GGX direct lights (`pbr_rt_shade_hit`). Spectral (non-grating) transmission likewise runs 8–16 full scene traces per fragment. There is no interactive/preview band reduction, so a full-screen grating or dispersion object at 1080p can issue tens to hundreds of millions of traces per frame and stall preview playback. The clamps (16 bands, orders 0..3) bound the cost but at levels far above the single-ray RT paths.
-**Fix:** Derive effective band/order counts from render quality (for example cap at 4 bands and the first diffraction order during interactive preview while keeping full quality for recorded frames), and measure the cost with a full-screen grating benchmark.
-**Size:** M. | **Severity:** 4/10.
-
 ### 7.3 Structure and design debt
 
 #### S-16 — Direct-light BRDF and the three-light sum are duplicated across raster, RT and procedural shaders
@@ -123,13 +116,6 @@ the far side; AGENTS.md documents it.)
 **Problem:** `pbr_direct_light` and `pbr_directional_light` duplicate the entire GGX/Smith/Schlick/diffuse evaluation, `pbr_rt_lighting_ex` re-implements the three-light accumulation from `pbr_lighting_ex` because the RT variant early-returns at the lighting marker, and `pbr_rt_shade_hit` repeats another three-light sum. Any BRDF change or coating/film adjustment (such as B-38) has to be made in three or four copies, and the copies are already divergent (RT shadow visibility and film handling exist only in `pbr_rt_lighting_ex`).
 **Fix:** Factor the BRDF core into one helper returning diffuse and specular contributions, have `pbr_direct_light`/`pbr_directional_light` wrap it, and extract the three-light loop into a shared helper that takes per-light visibility so raster and RT differences stay in the caller. `planet.wgsl` can keep its own directional call for the sun.
 **Size:** M. | **Severity:** 2/10.
-
-#### S-17 — Common PBR uniform comments still describe the old reserved slots and units
-
-**File:** `phanimlib/renderer/uniform_block.py` lines 33–44; `phanimlib/mobject/mobject.py` (`init_uniforms` lines 864–873)
-**Problem:** Several comments documenting the common uniforms no longer match the shader contract: `pbr_transmission.w` is documented as reserved but is the Abbe number; `pbr_rt_samples.z/.w` are documented as reserved but are the spectral band count and absorption; `pbr_optics.x` is documented as grating spacing in scene units but is nanometres (the shader divides `lambda_nm` by it); `Mobject.init_uniforms` also still says the last component of `pbr_transmission` is reserved. Phase 8B/8C added these fields without updating the comments, and AGENTS.md warns that common fields are offset-sensitive and must stay in step with the Rust layout.
-**Fix:** Update both files to match: `pbr_transmission` = (transmission, ior, reflection_samples, abbe), `pbr_rt_samples` = (shadow_samples, ao_samples, spectral_bands, absorption), `pbr_optics` = (grating spacing nm, orders, efficiency, thin-film thickness nm), `pbr_optics_extra` = (film ior, reserved...).
-**Size:** S. | **Severity:** 2/10.
 
 ### 7.4 glTF limitations (phase 4)
 

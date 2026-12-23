@@ -634,6 +634,10 @@ class Camera(object):
         if old_effect is not effect:
             self.init_target()
 
+    def _is_interactive_preview(self) -> bool:
+        """True while drawing live preview frames (not recorded output)."""
+        return self.window is not None and self.draw_at_window_size
+
     def refresh_uniforms(self) -> None:
         """
         What every shader reads about where the frame, the camera and the light are,
@@ -688,7 +692,7 @@ class Camera(object):
                 self.key_light.radius,
                 self.fill_light.radius,
                 self.rim_light.radius,
-                0.0,
+                1.0 if self._is_interactive_preview() else 0.0,
             ),
         )
 

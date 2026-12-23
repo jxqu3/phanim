@@ -52,6 +52,10 @@ const PBR_RT_LAMBDA_D: f32 = 587.56;
 const PBR_RT_LAMBDA_F: f32 = 486.13;
 const PBR_RT_LAMBDA_C: f32 = 656.27;
 const PBR_RT_MAX_SPECTRAL_SAMPLES: i32 = 16;
+// Interactive preview frames cap spectral and grating trace fan-out; recorded
+// frames keep the full settings.
+const PBR_RT_PREVIEW_MAX_BANDS: i32 = 8;
+const PBR_RT_PREVIEW_MAX_ORDERS: i32 = 2;
 // Rec. 709 luminance weights, used to read a band's scalar spectral power
 // from its RGB radiance.
 const PBR_RT_LUMINANCE: vec3f = vec3f(0.2126, 0.7152, 0.0722);
@@ -688,6 +692,9 @@ fn pbr_rt_lighting_ex(
     let view_dir = pbr_safe_normal(frame.camera_position - point, normal);
     let use_rt_shadows = mob.pbr_options.x > 0.5;
     let use_rt_reflections = mob.pbr_options.z > 0.5;
+    // The frame uniform's otherwise unused light_radii.w flags a live preview
+    // frame, where the per-pixel spectral/grating trace fan-out is capped.
+    let preview_quality = frame.light_radii.w > 0.5;
     let transmission = clamp(mob.pbr_transmission.x, 0.0, 1.0);
     let ior = clamp(mob.pbr_transmission.y, 1.0, 3.0);
     let rotation = pbr_rt_hash(point, mob.pbr_options.w) * PBR_RT_TAU;
@@ -822,9 +829,12 @@ fn pbr_rt_lighting_ex(
         let band_setting = select(
             8.0, mob.pbr_rt_samples.z, mob.pbr_rt_samples.z >= 1.0,
         );
-        let band_count = i32(clamp(
-            band_setting, 1.0, f32(PBR_RT_MAX_SPECTRAL_SAMPLES),
-        ));
+        let band_limit = select(
+            f32(PBR_RT_MAX_SPECTRAL_SAMPLES),
+            f32(PBR_RT_PREVIEW_MAX_BANDS),
+            preview_quality,
+        );
+        let band_count = i32(clamp(band_setting, 1.0, band_limit));
         let absorption = max(mob.pbr_rt_samples.w, 0.0);
         let grating_spacing = max(mob.pbr_optics.x, 0.0);
         var transmitted = reflected;
@@ -839,10 +849,13 @@ fn pbr_rt_lighting_ex(
         if (grating_spacing > PBR_RT_EPSILON) {
             // A grating replaces the single refracted ray with one per
             // (band, order); it takes priority over Abbe dispersion.
+            let max_orders = select(
+                3.0, f32(PBR_RT_PREVIEW_MAX_ORDERS), preview_quality,
+            );
             transmitted = pbr_rt_grating_transmitted(
                 point, face_normal, view_dir, ior, roughness, absorption,
                 grating_spacing,
-                i32(clamp(mob.pbr_optics.y, 0.0, 3.0)),
+                i32(clamp(mob.pbr_optics.y, 0.0, max_orders)),
                 clamp(mob.pbr_optics.z, 0.0, 1.0),
                 band_count,
             );

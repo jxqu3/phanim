@@ -862,7 +862,7 @@ class Mobject(object):
         # (rt_shadows, rt_ao, rt_reflections, sample_seed). RT groups trace
         # shadows by default; AO and reflections stay opt-in.
         self.uniforms["pbr_options"] = np.array([1.0, 0.0, 0.0, 0.0])
-        # (transmission, ior, reflection samples, reserved). Raster shaders
+        # (transmission, ior, reflection samples, abbe). Raster shaders
         # ignore this.
         self.uniforms["pbr_transmission"] = np.array([0.0, 1.5, 16.0, 0.0])
         # (shadow samples, AO samples, spectral bands, absorption). Raster

@@ -123,6 +123,24 @@ class CameraShadowTests(unittest.TestCase):
             [0.25, 0.5, 0.75, 0.0],
         )
 
+    def test_preview_frames_set_the_light_radii_quality_flag(self):
+        class Presenter:
+            def get_size(self):
+                return (64, 48)
+
+            def show(self, frame_view):
+                pass
+
+        headless = Camera(resolution=(32, 32))
+        headless.refresh_uniforms()
+        self.assertEqual(headless.gpu.frame_uniforms["light_radii"][3], 0.0)
+        preview = Camera(window=Presenter(), resolution=(32, 32))
+        preview.refresh_uniforms()
+        self.assertEqual(preview.gpu.frame_uniforms["light_radii"][3], 1.0)
+        with preview.at_output_resolution():
+            preview.refresh_uniforms()
+            self.assertEqual(preview.gpu.frame_uniforms["light_radii"][3], 0.0)
+
     def test_close_light_does_not_clip_a_near_surface(self):
         matrix = shadow_view_projection(
             [0.0, 0.0, 0.0], [0.0, 0.0, -1.0], 60.0, 100.0,

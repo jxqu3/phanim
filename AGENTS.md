@@ -663,8 +663,9 @@ When new behaviour that is important to keep in mind for future changes is intro
   `shadows_enabled and key_light.shadow`). `lighting.shadow_view_projection`
   builds the column-vector matrix; `Camera.refresh_uniforms` uploads it as
   `shadow_view_proj` with `shadow_enabled`, `shadow_bias`, `shadow_softness`;
-  `light_radii` (x/y/z = key/fill/rim `Light.radius` in scene units, w = 0)
-  is the last frame uniform; `FRAME_UNIFORM_SIZE` (320) must match
+  `light_radii` (x/y/z = key/fill/rim `Light.radius` in scene units, w = 1
+  while drawing live preview frames and 0 for recorded/output frames) is the
+  last frame uniform; `FRAME_UNIFORM_SIZE` (320) must match
   `FRAME_DTYPE.itemsize`, checked by `_phanim.frame_uniform_size()`. `SurfaceDrawing.module_specs` adds a `shadow`
   module (`shadow_surface.wgsl`); `Material::build` compiles a depth-only
   `shadow_pipeline` using `shadow_frame_layout`, which has only group 0
@@ -802,7 +803,7 @@ When new behaviour that is important to keep in mind for future changes is intro
   `pbr_options.y` is AO strength (0 skips AO rays, 1 full), tracing
   `pbr_rt_samples.y` cosine-weighted hemisphere rays within 1.5 units and
   scaling ambient only. `pbr_rt_samples` `(shadow_samples, ao_samples,
-  reserved, reserved)` is a common uniform appended after `pbr_transmission`
+  spectral_bands, absorption)` is a common uniform appended after `pbr_transmission`
   (so it shifted every shader-specific uniform field by 16 bytes; update
   `shader.rs` hardcoded offsets if you add another common field), with
   defaults `(16, 16, 0, 0)`. `pbr_options` defaults to `(1, 0, 0, 0)` so RT groups
@@ -849,8 +850,8 @@ When new behaviour that is important to keep in mind for future changes is intro
   to 1..32 (default 16) and is stored in `pbr_transmission.z`; it is set by
   `set_pbr(rt_reflection_samples=...)` and does not enable PBR or reflections
   alone. `COMMON_UNIFORMS` has `pbr_transmission`
-  `(transmission, ior, reflection_sample_count, 0)` followed by
-  `pbr_rt_samples` `(shadow_sample_count, ao_sample_count, 0, 0)`; each
+  `(transmission, ior, reflection_sample_count, abbe)` followed by
+  `pbr_rt_samples` `(shadow_sample_count, ao_sample_count, spectral_bands, absorption)`; each
   appended common field shifts every shader-specific uniform field by 16
   bytes, so update `shader.rs` hardcoded offsets if you add another common
   field. `set_pbr`
@@ -971,9 +972,12 @@ When new behaviour that is important to keep in mind for future changes is intro
   the plain refracted direction weighted by `1 - efficiency`, the others share
   `efficiency` evenly, and evanescent orders are dropped. The thin film tints
   the reflected light and direct specular by the normalized Airy color and
-  replaces the Fresnel weight of the glass mix; on transmissive surfaces its
+  replaces the Fresnel   weight of the glass mix; on transmissive surfaces its
   average reflectance also weights the direct specular lobe, while diffuse
-  light stays untinted and opaque surfaces only get the tint. Both effects run
+  light stays untinted and opaque surfaces only get the tint.
+  `pbr_rt_lighting_ex` caps spectral bands at 8 and grating orders at 2 when
+  `frame.light_radii.w` marks a live preview frame; recorded frames and saved
+  images use the full settings. Both effects run
   on the primary surface only: a grating or film seen at a hit instance still
   shades as an ordinary surface. `pbr_rt_trace_outgoing` is the shared
   trace-and-attenuate helper for refracted and diffracted rays. These are
