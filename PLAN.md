@@ -1,6 +1,6 @@
 # Plan: PBR materials, optional ray tracing, glTF import and spectral optics
 
-Status: **approved. Phases 0-7 complete; 8A-8B complete (2026-12-22).**
+Status: **approved. Phases 0-7 complete; 8A-8C complete (2026-12-22). Phases 8C.1-8C.4 proposed 2026-12-23, waiting for confirmation.**
 The previous contents of `PLAN.md` were removed on request; this document
 replaces them.
 
@@ -1122,6 +1122,153 @@ optics. Grating spacing is in nanometres like film thickness, so the grating
 equation stays unit-free. `OpticsShowcase` in `example_scenes.py` is the
 manual check. Tests cover construction/clamping, uniform capture and restore,
 and GPU determinism of the film tint and the grating split.
+
+**Phases 8C.1-8C.4 — Full RT hit shading (proposed 2026-12-23, waiting for confirmation):**
+
+**Goal.** Remove the remaining RT hit-shading limitations listed in `BUGS.md`
+section 7.5: secondary hits read only the first record and a small material
+subset, textures and normal maps are ignored, transmissive surfaces cast opaque
+shadows and AO, and refraction handles at most two interfaces with a single
+inside/outside flag. Each phase is a gate and leaves the raster path unchanged.
+
+**8C.1 — Per-vertex hit data and full material records (M)**
+
+1. Keep the BLAS input buffer position-only (stride 12). Add a separate hit
+   vertex storage buffer with a fixed 16-byte-aligned layout: position (vec4),
+   normal (vec4), color (vec4, alpha is opacity), UV (vec4, two floats used).
+   Fill it from the surface records in `expand_mesh_with_normals` using the
+   material's data offsets; grid and triangle-list surfaces both keep one
+   entry per record. `RtMesh` carries the extra fields, and
+   `RtScene::sample_hit` returns them for CPU tests.
+2. Extend `PbrRtHit` with barycentrics and the three vertex indices (primitive
+   and instance are already available). Interpolate color, opacity and UV in
+   `pbr_rt_shade_hit`. For generic surfaces the record `rgba` is the per-vertex
+   albedo; for glTF it is the base-color factor and `COLOR_0` is the vertex
+   tint, so the CPU writes the correct split into the vertex color and the
+   instance base color.
+3. Extend `RtInstanceMaterial` (or add a fixed `RtHitMaterial` record) with
+   every common material field the shaders need: base color, metallic,
+   roughness, specular, transmission, IOR, emission (rgb + strength), Abbe
+   number, absorption, `pbr_optics`, `pbr_optics_extra`, thin-film fields and
+   the PBR model flag. Copy them in `Material::rt_material` from the uniform
+   bytes using the material's uniform layout. Keep the existing
+   `entry.rt_material != source.material` check so uniform edits refresh the
+   instance buffer.
+4. `pbr_rt_shade_hit` uses the full material: emission added, per-vertex color
+   and opacity, film tint and optics fields where they apply to a hit. Direct
+   lighting still uses the shared `pbr_brdf_terms` and `pbr_light_sum` helpers.
+   Secondary hit emission and per-vertex gradients now match the raster path
+   except for textures, which come in 8C.2.
+5. Update the memory budget estimate for the added hit buffer, the Rust storage
+   layout tests in `shader.rs`, and `acceleration.rs` unit tests.
+6. Gate: `tests/test_renderer_rust.py` RT tests and existing RT goldens (no
+   unintended change), Rust shader validation and layout tests, full CPU suite.
+
+**8C.2 — Textures and normal maps on RT hits (L)**
+
+1. Renderer-side RT texture store: collect the textures of RT-eligible surface
+   draws from the resource store and copy them into one shared RT texture
+   (`RGBA8Unorm`, linear values with sRGB decoded in the shader like
+   `gltf_surface.wgsl`). Use a single atlas or one texture array; the atlas is
+   the portable default. Rebuild it when the set of texture identities changes,
+   on unique-texture eviction, and on hot reload. Cap the atlas size or layer
+   count at the device limit and log one warning when a texture does not fit.
+2. Add the RT texture binding to `make_ray_tracing_layout` and the RT bind
+   group in `renderer.rs`: a filtering sampler and the atlas/array texture.
+   Bind a 1x1 dummy when no RT texture exists so every RT shader keeps one
+   layout.
+3. Per-instance texture slots: store slot indices or atlas rectangles and the
+   wrap mode (u, v: clamp/repeat/mirror), alpha mode (MASK cutoff, OPAQUE),
+   normal scale, occlusion strength and double-sided flag in the instance
+   record or a parallel storage buffer. A texture content change increments a
+   generation id in the material so the instance buffer is refreshed.
+4. Shader: wrap UVs in the shader before the atlas lookup (with a half-texel
+   inset to avoid bleeding); sample with `textureSampleLevel` and an explicit
+   LOD because implicit derivatives are undefined inside a ray-query branch.
+   Decode base color and emissive from sRGB, multiply vertex color, use the
+   metallic-roughness G/B channels, scale ambient by occlusion, and apply
+   MASK alpha (in 8C.2 a clipped hit is treated as opaque unless 8C.3 has
+   already added hit skipping).
+5. Tangents for normal maps: add a per-vertex tangent (vec4 with bitangent sign)
+   to the hit vertex buffer. Grid surfaces derive it from the UV/position grid
+   finite differences; triangle lists compute per-triangle tangents from
+   positions and UVs. A degenerate tangent falls back to an orthonormal frame
+   built from the hit normal. Decode the normal map, build the TBN matrix,
+   normalize and respect the back-face flip.
+6. Tests: a textured mirror shows the texture on the hit, a normal map changes
+   hit shading, both wrap modes are exercised, eviction and reload keep working,
+   and shader validation covers the new bindings. Gate with the full suite.
+
+**8C.3 — Transparent shadows and ambient occlusion (M)**
+
+1. Replace `trace_occlusion` with an attenuation loop: trace the closest hit,
+   read that instance's material, multiply a running transmittance by the
+   surface's opacity and transmission (sampling the base-color alpha with an
+   explicit LOD when 8C.2 is present), then continue the ray from just past
+   the hit. Stop at an opaque hit, at `t_max`, or after a fixed hit limit
+   (8 recorded, 4 in preview). A `MASK` clipped hit is skipped.
+2. Define the shadow model in one helper and document it: a surface with alpha
+   `a` and transmission `t` passes `a * t` and blocks `a * (1 - t)`; passing
+   glass tints by the base color or absorption approximation. Thickness-based
+   Beer-Lambert absorption needs the exit distance and is deferred to 8C.4.
+3. `pbr_rt_shadow_visibility` returns a transmittance color (vec3) instead of
+   a scalar so colored glass can tint shadows; `pbr_rt_ambient_visibility`
+   uses the same traversal. Update the RT lighting sum to multiply each light
+   by its transmittance color; the raster path is unchanged.
+4. Include alpha-transparent surfaces in the TLAS where needed for shadow
+   attenuation, while reflections still pass through them by transmittance;
+   document BLEND draw-order limits that remain.
+5. Tests: glass casts a faint tinted shadow, opaque surfaces still block fully,
+   AO sees through glass, and preview frame caps lower the hit limit. Gate with
+   the full suite and goldens.
+
+**8C.4 — Multi-interface refraction, Fresnel and bounce depth (L)**
+
+1. Replace the two-pass `pbr_rt_trace_scene` loop with a bounded traversal that
+   keeps a medium stack (IOR and absorption per entered medium). Push on entry
+   and pop on exit; compute `eta` from the current medium and the hit surface
+   IOR; handle total internal reflection; apply absorption per distance inside
+   each medium. Cap at 8 interfaces (4 in preview).
+2. Handle Fresnel at every interface: reflect vs refract with the dielectric
+   Fresnel term, and with the thin-film reflectance when the hit material has a
+   film. Because WGSL has no recursion, turn `pbr_rt_shade_hit` into an
+   iterative path loop carrying throughput, depth, medium stack and remaining
+   t range: on an opaque hit add direct lighting multiplied by throughput; on a
+   transmissive interface choose the next direction and update throughput; on
+   a miss add the environment. Choose the branch stochastically per sample with
+   the existing hash rotation, or split deterministically for the primary ray.
+3. Bounce depth: secondary reflection/refraction rays recurse up to 3 bounces
+   in recorded frames and 1 in preview, using the `frame.light_radii.w` flag.
+   Shadow and AO rays use the 8C.3 transmittance helper. Cap the total path
+   segments so a pixel has a fixed worst-case cost.
+4. Decide and document whether spectral dispersion, gratings and thin films on
+   secondary hits stay primary-surface approximations. The default is to keep
+   them primary-only so the path cost stays bounded.
+5. Tests and goldens: stacked glass panes show the scene behind both, total
+   internal reflection inside a prism, nested glass, a mirror reflecting glass,
+   and a shadow through the same stack. Record a benchmark before and after; the
+   preview caps must keep interactive frame cost bounded. Gate with the full
+   suite, golden renders, clippy and fmt.
+
+**Docs for the 8C.1-8C.4 gate:** update `USAGE.md` for RT hit behaviour and any
+new limits, `AGENTS.md` for the new buffers, bindings and path caps,
+`STRUCTURE.md` for new files or modules, remove the fixed items from `BUGS.md`
+section 7.5, and update the status line at the top of this file after each
+phase gate.
+
+**Open decisions to confirm:**
+1. RT textures: one linear RGBA8 atlas (recommended) vs a texture array or
+   bindless binding arrays.
+2. Texture sampling: single mip level with explicit LOD 0 first (recommended)
+   vs generating a mip chain for roughness-based LOD.
+3. Shadow transmittance in 8C.3: opacity/transmission tint only (recommended)
+   vs full Beer-Lambert thickness tracking in the same phase.
+4. Secondary Fresnel in 8C.4: stochastic single branch per sample
+   (recommended, cheaper) vs deterministic reflection+refraction split.
+5. Secondary optical effects: keep spectral/grating/thin-film primary-only
+   (recommended) vs extend them to secondary hits.
+6. Path limits: 8 interfaces, 3 recorded bounces, 1 preview bounce
+   (recommended) vs other caps.
 
 **8D steps (separate layer, not RT):**
 

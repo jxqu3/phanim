@@ -110,13 +110,6 @@ the far side; AGENTS.md documents it.)
 
 ### 7.3 Structure and design debt
 
-#### S-16 — Direct-light BRDF and the three-light sum are duplicated across raster, RT and procedural shaders
-
-**File:** `phanimlib/shaders/inserts/pbr.wgsl` (`pbr_direct_light` lines 71–106, `pbr_directional_light` lines 108–135, `pbr_lighting_ex` lines 237–249); `phanimlib/shaders/inserts/pbr_rt.wgsl` (`pbr_rt_shade_hit` lines 246–272, `pbr_rt_lighting_ex` lines 733–744); `phanimlib/shaders/planet.wgsl`
-**Problem:** `pbr_direct_light` and `pbr_directional_light` duplicate the entire GGX/Smith/Schlick/diffuse evaluation, `pbr_rt_lighting_ex` re-implements the three-light accumulation from `pbr_lighting_ex` because the RT variant early-returns at the lighting marker, and `pbr_rt_shade_hit` repeats another three-light sum. Any BRDF change or coating/film adjustment (such as B-38) has to be made in three or four copies, and the copies are already divergent (RT shadow visibility and film handling exist only in `pbr_rt_lighting_ex`).
-**Fix:** Factor the BRDF core into one helper returning diffuse and specular contributions, have `pbr_direct_light`/`pbr_directional_light` wrap it, and extract the three-light loop into a shared helper that takes per-light visibility so raster and RT differences stay in the caller. `planet.wgsl` can keep its own directional call for the sun.
-**Size:** M. | **Severity:** 2/10.
-
 ### 7.4 glTF limitations (phase 4)
 
 - Each draw has one sampler shared by all its textures, so a glTF material

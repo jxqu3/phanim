@@ -68,17 +68,18 @@ fn pbr_fresnel_schlick(cos_theta: f32, f0: vec3f) -> vec3f {
     return f0 + (vec3f(1.0) - f0) * f;
 }
 
-/* Shared direct-light BRDF terms for one light whose direction reaches the
-surface. Specular is split so a coating can reweight it without changing the
-diffuse term. */
-struct PbrDirectTerms {
+/* The shared direct-light BRDF for one light whose direction reaches the
+surface. Diffuse and specular are separate so a coating can reweight the
+specular term without changing the diffuse term. */
+struct PbrBrdfTerms {
     diffuse: vec3f,
+    specular: vec3f,
     ndf_geometry: f32,
     fresnel: vec3f,
     denominator: f32,
 };
 
-fn pbr_direct_light_terms(
+fn pbr_brdf_terms(
     albedo: vec3f,
     metallic: f32,
     roughness: f32,
@@ -87,9 +88,8 @@ fn pbr_direct_light_terms(
     view_dir: vec3f,
     light_dir: vec3f,
     n_dot_l: f32,
-) -> PbrDirectTerms {
-    let half_sum = light_dir + view_dir;
-    let half_dir = pbr_safe_normal(half_sum, normal);
+) -> PbrBrdfTerms {
+    let half_dir = pbr_safe_normal(light_dir + view_dir, normal);
     let n_dot_v = max(dot(normal, view_dir), 1e-4);
     let n_dot_h = max(dot(normal, half_dir), 0.0);
     let v_dot_h = max(dot(view_dir, half_dir), 0.0);
@@ -97,12 +97,13 @@ fn pbr_direct_light_terms(
     let ndf = pbr_distribution_ggx(n_dot_h, roughness);
     let geometry = pbr_geometry_smith(n_dot_v, n_dot_l, roughness);
     let fresnel = pbr_fresnel_schlick(v_dot_h, f0);
-    var terms: PbrDirectTerms;
+    var terms: PbrBrdfTerms;
     terms.diffuse = (vec3f(1.0) - fresnel)
         * (1.0 - clamp(metallic, 0.0, 1.0)) * albedo / PBR_PI;
     terms.ndf_geometry = ndf * geometry;
     terms.fresnel = fresnel;
     terms.denominator = max(4.0 * n_dot_v * n_dot_l, 1e-4);
+    terms.specular = (terms.ndf_geometry * terms.fresnel) / terms.denominator;
     return terms;
 }
 
@@ -127,11 +128,11 @@ fn pbr_direct_light(
     if (n_dot_l <= 0.0) {
         return vec3f(0.0);
     }
-    let terms = pbr_direct_light_terms(
+    let terms = pbr_brdf_terms(
         albedo, metallic, roughness, f0, normal, view_dir, light_dir, n_dot_l,
     );
-    let specular = (terms.ndf_geometry * terms.fresnel) / terms.denominator;
-    return (terms.diffuse + specular) * light_color * light_intensity * n_dot_l;
+    return (terms.diffuse + terms.specular)
+        * light_color * light_intensity * n_dot_l;
 }
 
 /* A direct light on a thin-film coated surface. The film tints the specular
@@ -162,7 +163,7 @@ fn pbr_direct_light_coated(
     if (n_dot_l <= 0.0) {
         return vec3f(0.0);
     }
-    let terms = pbr_direct_light_terms(
+    let terms = pbr_brdf_terms(
         albedo, metallic, roughness, f0, normal, view_dir, light_dir, n_dot_l,
     );
     let weight = select(
@@ -173,6 +174,42 @@ fn pbr_direct_light_coated(
     let specular = (terms.ndf_geometry * (weight * film_color))
         / terms.denominator;
     return (terms.diffuse + specular) * light_color * light_intensity * n_dot_l;
+}
+
+/* The sum of the three scene lights with one visibility per light. The film
+arguments let the coated ray-traced path use this same sum; an uncoated
+surface passes a white film color, reflectance 0 and false. */
+fn pbr_light_sum(
+    albedo: vec3f,
+    metallic: f32,
+    roughness: f32,
+    f0: vec3f,
+    point: vec3f,
+    normal: vec3f,
+    view_dir: vec3f,
+    key_visibility: f32,
+    fill_visibility: f32,
+    rim_visibility: f32,
+    film_color: vec3f,
+    film_reflectance: f32,
+    use_film_reflectance: bool,
+) -> vec3f {
+    var color = pbr_direct_light_coated(
+        albedo, metallic, roughness, f0, point, normal, view_dir,
+        frame.light_position, frame.key_color.rgb, frame.key_color.a,
+        film_color, film_reflectance, use_film_reflectance,
+    ) * key_visibility;
+    color += pbr_direct_light_coated(
+        albedo, metallic, roughness, f0, point, normal, view_dir,
+        frame.fill_position, frame.fill_color.rgb, frame.fill_intensity,
+        film_color, film_reflectance, use_film_reflectance,
+    ) * fill_visibility;
+    color += pbr_direct_light_coated(
+        albedo, metallic, roughness, f0, point, normal, view_dir,
+        frame.rim_position, frame.rim_color.rgb, frame.rim_intensity,
+        film_color, film_reflectance, use_film_reflectance,
+    ) * rim_visibility;
+    return color;
 }
 
 fn pbr_directional_light(
@@ -190,19 +227,10 @@ fn pbr_directional_light(
     if (n_dot_l <= 0.0) {
         return vec3f(0.0);
     }
-    let half_dir = pbr_safe_normal(light_dir + view_dir, normal);
-    let n_dot_v = max(dot(normal, view_dir), 1e-4);
-    let n_dot_h = max(dot(normal, half_dir), 0.0);
-    let v_dot_h = max(dot(view_dir, half_dir), 0.0);
-
-    let ndf = pbr_distribution_ggx(n_dot_h, roughness);
-    let geometry = pbr_geometry_smith(n_dot_v, n_dot_l, roughness);
-    let fresnel = pbr_fresnel_schlick(v_dot_h, f0);
-    let specular = (ndf * geometry * fresnel) / max(4.0 * n_dot_v * n_dot_l, 1e-4);
-    let diffuse = (vec3f(1.0) - fresnel)
-        * (1.0 - clamp(metallic, 0.0, 1.0)) * albedo / PBR_PI;
-
-    return (diffuse + specular) * light_color * n_dot_l;
+    let terms = pbr_brdf_terms(
+        albedo, metallic, roughness, f0, normal, view_dir, light_dir, n_dot_l,
+    );
+    return (terms.diffuse + terms.specular) * light_color * n_dot_l;
 }
 
 /* A studio gradient standing in for an environment map until image-based
@@ -304,19 +332,10 @@ fn pbr_lighting_ex(
     if (frame.key_color.a > 0.0 && key_n_dot_l > 0.0) {
         key_visibility = pbr_shadow(point, normal, key_n_dot_l);
     }
-    var color = pbr_direct_light(
+    let color = pbr_light_sum(
         albedo, metallic, roughness, f0, point, normal, view_dir,
-        frame.light_position, frame.key_color.rgb, frame.key_color.a,
-    ) * key_visibility;
-    color += pbr_direct_light(
-        albedo, metallic, roughness, f0, point, normal, view_dir,
-        frame.fill_position, frame.fill_color.rgb, frame.fill_intensity,
-    );
-    color += pbr_direct_light(
-        albedo, metallic, roughness, f0, point, normal, view_dir,
-        frame.rim_position, frame.rim_color.rgb, frame.rim_intensity,
-    );
-    color += pbr_ambient(albedo, metallic, roughness, f0, normal, view_dir) * ambient_scale;
+        key_visibility, 1.0, 1.0, vec3f(1.0), 0.0, false,
+    ) + pbr_ambient(albedo, metallic, roughness, f0, normal, view_dir) * ambient_scale;
     return color;
 }
 

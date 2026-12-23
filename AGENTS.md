@@ -611,6 +611,12 @@ When new behaviour that is important to keep in mind for future changes is intro
   `fill.wgsl`/`stroke.wgsl` never set the PBR model and keep their exact old
   path. The Rust shader-layout test in `phanim-render/src/shader.rs` hardcodes
   uniform offsets, so adding a common uniform means updating it.
+  `pbr_brdf_terms` is the one direct-light BRDF (diffuse and specular), wrapped
+  by `pbr_direct_light`, `pbr_direct_light_coated` and
+  `pbr_directional_light`; `pbr_light_sum` is the one three-light sum, with
+  per-light visibility and coating arguments, shared by `pbr_lighting_ex`,
+  `pbr_rt_shade_hit` and `pbr_rt_lighting_ex`. Change the BRDF there, not in
+  the callers.
   `PBRGroup` stores the group fallback as `default_material` (the old `material`
   name was removed) and applies it to eligible family members and keeps a
   per-member binding stack (`_pbr_stack`, with the pre-PBR uniforms and the

@@ -256,17 +256,9 @@ fn pbr_rt_shade_hit(hit: PbrRtHit, view_dir_in: vec3f) -> vec3f {
     let f0 = pbr_f0(albedo, metallic, specular);
     let normal = pbr_safe_normal(hit.normal, vec3f(0.0, 0.0, 1.0));
     let view_dir = pbr_safe_normal(view_dir_in, normal);
-    var color = pbr_direct_light(
+    var color = pbr_light_sum(
         albedo, metallic, roughness, f0, hit.point, normal, view_dir,
-        frame.light_position, frame.key_color.rgb, frame.key_color.a,
-    );
-    color += pbr_direct_light(
-        albedo, metallic, roughness, f0, hit.point, normal, view_dir,
-        frame.fill_position, frame.fill_color.rgb, frame.fill_intensity,
-    );
-    color += pbr_direct_light(
-        albedo, metallic, roughness, f0, hit.point, normal, view_dir,
-        frame.rim_position, frame.rim_color.rgb, frame.rim_intensity,
+        1.0, 1.0, 1.0, vec3f(1.0), 0.0, false,
     );
     color += pbr_ambient(albedo, metallic, roughness, f0, normal, view_dir);
     return color;
@@ -754,21 +746,11 @@ fn pbr_rt_lighting_ex(
     }
     let coated_reflectance = transmission > PBR_RT_EPSILON;
 
-    var color = pbr_direct_light_coated(
+    var color = pbr_light_sum(
         albedo, metallic, roughness, f0, point, normal, view_dir,
-        frame.light_position, frame.key_color.rgb, frame.key_color.a,
+        key_visibility, fill_visibility, rim_visibility,
         film_color, film_reflectance, coated_reflectance,
-    ) * key_visibility;
-    color += pbr_direct_light_coated(
-        albedo, metallic, roughness, f0, point, normal, view_dir,
-        frame.fill_position, frame.fill_color.rgb, frame.fill_intensity,
-        film_color, film_reflectance, coated_reflectance,
-    ) * fill_visibility;
-    color += pbr_direct_light_coated(
-        albedo, metallic, roughness, f0, point, normal, view_dir,
-        frame.rim_position, frame.rim_color.rgb, frame.rim_intensity,
-        film_color, film_reflectance, coated_reflectance,
-    ) * rim_visibility;
+    );
 
     var ambient_visibility = 1.0;
     if (ambient_scale > 0.0 && frame.ambient_intensity > 0.0) {
