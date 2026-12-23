@@ -809,13 +809,10 @@ scene. "Half" is a recorded frame with 8 samples instead of 16:
   axis-aligned edges, so texture is not mistaken for noise.
 - **Prefiltered guides were dropped**: smoothing the normals cost 0.7 ms and
   raised the error slightly.
-- **Firefly clamp**: limits a pixel to 4 deviations above its neighbors. It
-  trades error for specks. With small, very bright lights in HDR it cuts visible
-  specks to a quarter at 2 samples and to three quarters at 16, but it darkens
-  noise: the error there rises by up to 30% at low samples. In LDR it removes few
-  specks and costs 1-2% in the benchmark scene, 11% at worst. It is on by
-  default because specks are what the eye catches; `firefly_clamp=False` turns
-  it off.
+- **Firefly clamp**: limits a pixel to 4 deviations above its neighbors. With
+  small bright lights in HDR it cuts visible specks to a sixth at 2 samples and
+  about half at 16. Elsewhere it changes little, and can cost a few percent of
+  error by darkening noise.
 - The regular pattern P3 left under the mirror sphere is gone. Shadow edges
   still show a little noise.
 
