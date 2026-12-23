@@ -248,7 +248,7 @@ class TexAndNumbersExample(Scene):
 
 
 class TypstStress(Scene):
-    """Stress test for Typst rendering"""
+    """Speed stress test for Typst rendering."""
 
     def construct(self):
         typ = always_redraw(lambda: Typst(f"arrow({self.time})s", font_size=48))

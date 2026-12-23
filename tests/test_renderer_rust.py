@@ -1045,6 +1045,172 @@ class RayTracingShadingTests(unittest.TestCase):
         image = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16).copy()
         return image, camera, group
 
+    @staticmethod
+    def _render_transparent_shadow(
+        *,
+        transmission=0.0,
+        color="#e04040",
+        opacity=1.0,
+        rt_shadows=True,
+        rt_ao=False,
+        lights=True,
+    ):
+        camera = Camera(resolution=(96, 96))
+        if lights:
+            camera.set_lighting(
+                ambient_intensity=0.1,
+                key=Light([-3, -2, 8], color=WHITE, intensity=1.8, radius=0.0),
+                fill=Light([3, -1, 5], color=WHITE, intensity=0.0, radius=0.0),
+                rim=Light([0, 4, 6], color=WHITE, intensity=0.0, radius=0.0),
+            )
+        else:
+            camera.set_lighting(
+                ambient_intensity=0.5,
+                key=Light([0, 0, 5], intensity=0.0),
+                fill=Light([0, 0, 5], intensity=0.0),
+                rim=Light([0, 0, 5], intensity=0.0),
+            )
+        floor = Square3D(side_length=8, resolution=(4, 4), color="#999999")
+        sphere = Sphere(radius=1.0, resolution=(24, 16), color=color)
+        sphere.move_to([0, 0, 1.2])
+        sphere.set_pbr_material(
+            PBRMaterial(
+                metallic=0.0,
+                roughness=0.7,
+                transmission=transmission,
+                ior=1.5,
+                base_color=color,
+            )
+        )
+        if opacity < 1.0:
+            sphere.set_opacity(opacity)
+        group = PBRGroup(
+            floor,
+            sphere,
+            default_material=PBRMaterial(metallic=0.0, roughness=0.7),
+            ray_tracing="on",
+        )
+        group.set_pbr(
+            rt_shadows=rt_shadows,
+            rt_ao=rt_ao,
+            rt_reflections=False,
+            sample_seed=0.0,
+            rt_shadow_samples=1,
+            rt_ao_samples=16,
+        )
+        camera.capture(group)
+        image = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16).copy()
+        return image, camera, group
+
+    @staticmethod
+    def _render_transparent_layers(*, layers=5, preview=False):
+        camera = Camera(resolution=(64, 64))
+        if preview:
+            camera._is_interactive_preview = lambda: True
+        camera.set_lighting(
+            ambient_intensity=0.05,
+            key=Light([0, 0, 20], color=WHITE, intensity=1.5, radius=0.0),
+            fill=Light([0, 0, 5], intensity=0.0),
+            rim=Light([0, 0, 5], intensity=0.0),
+        )
+        floor = Square3D(side_length=8, resolution=(4, 4), color="#999999")
+        panes = []
+        for index in range(layers):
+            pane = Square3D(side_length=20, resolution=(2, 2), color="#c08040")
+            pane.move_to([0, 0, 10.0 + index * 0.5])
+            pane.set_opacity(0.5)
+            panes.append(pane)
+        group = PBRGroup(
+            floor,
+            *panes,
+            default_material=PBRMaterial(metallic=0.0, roughness=0.8),
+            ray_tracing="on",
+        )
+        group.set_pbr(
+            rt_shadows=True,
+            rt_ao=False,
+            rt_reflections=False,
+            sample_seed=0.0,
+            rt_shadow_samples=1,
+            rt_ao_samples=1,
+        )
+        camera.capture(group)
+        image = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16).copy()
+        return image, camera, group
+
+    def test_glass_casts_a_faint_tinted_shadow_and_opaque_blocks_fully(self):
+        opaque_plain, _, _ = self._render_transparent_shadow(
+            transmission=0.0, rt_shadows=False
+        )
+        opaque_shadow, _, _ = self._render_transparent_shadow(
+            transmission=0.0, rt_shadows=True
+        )
+        glass_plain, _, _ = self._render_transparent_shadow(
+            transmission=1.0, rt_shadows=False
+        )
+        glass_shadow, _, _ = self._render_transparent_shadow(
+            transmission=1.0, rt_shadows=True
+        )
+        opaque_delta = opaque_plain - opaque_shadow
+        neutral = (
+            opaque_plain.max(axis=2) - opaque_plain.min(axis=2)
+        ) < 15
+        mask = (np.abs(opaque_delta).max(axis=2) > 10) & neutral
+        self.assertGreater(int(mask.sum()), 30)
+        # An opaque sphere blocks the key light almost completely.
+        opaque_drop = float(opaque_plain[mask].mean() - opaque_shadow[mask].mean())
+        self.assertGreater(opaque_drop, 25.0)
+        # Glass passes a faint tinted shadow: the red channel drops less.
+        glass_delta = glass_plain - glass_shadow
+        glass_mask = (np.abs(glass_delta).max(axis=2) > 3) & neutral
+        self.assertGreater(int(glass_mask.sum()), 20)
+        glass_drop = float(glass_plain[mask].mean() - glass_shadow[mask].mean())
+        self.assertLess(glass_drop, opaque_drop)
+        red_drop = float(
+            glass_plain[..., 0][mask].mean() - glass_shadow[..., 0][mask].mean()
+        )
+        blue_drop = float(
+            glass_plain[..., 2][mask].mean() - glass_shadow[..., 2][mask].mean()
+        )
+        self.assertLess(red_drop, blue_drop)
+
+    def test_rt_ao_sees_through_glass(self):
+        opaque_plain, _, _ = self._render_transparent_shadow(
+            transmission=0.0, rt_ao=False, rt_shadows=False, lights=False
+        )
+        opaque_ao, _, _ = self._render_transparent_shadow(
+            transmission=0.0, rt_ao=True, rt_shadows=False, lights=False
+        )
+        glass_plain, _, _ = self._render_transparent_shadow(
+            transmission=1.0, rt_ao=False, rt_shadows=False, lights=False
+        )
+        glass_ao, _, _ = self._render_transparent_shadow(
+            transmission=1.0, rt_ao=True, rt_shadows=False, lights=False
+        )
+        neutral = (
+            opaque_plain.max(axis=2) - opaque_plain.min(axis=2)
+        ) < 15
+        mask = ((opaque_plain - opaque_ao).max(axis=2) > 3) & neutral
+        self.assertGreater(int(mask.sum()), 20)
+        opaque_drop = float(opaque_plain[mask].mean() - opaque_ao[mask].mean())
+        glass_drop = float(glass_plain[mask].mean() - glass_ao[mask].mean())
+        self.assertGreater(opaque_drop, 3.0)
+        self.assertLess(glass_drop, opaque_drop * 0.75)
+        self.assertGreater(float(glass_ao[mask].mean()), float(opaque_ao[mask].mean()))
+
+    def test_preview_frame_caps_the_transparent_hit_limit(self):
+        recorded_four, _, _ = self._render_transparent_layers(
+            layers=4, preview=False
+        )
+        recorded_five, _, _ = self._render_transparent_layers(
+            layers=5, preview=False
+        )
+        preview_five, _, _ = self._render_transparent_layers(
+            layers=5, preview=True
+        )
+        self.assertLess(float(recorded_five.mean()), float(recorded_four.mean()))
+        np.testing.assert_array_equal(preview_five, recorded_four)
+
     def test_rt_reflections_change_mirror_and_are_deterministic(self):
         plain, _, _ = self._render_secondary(rt_reflections=False)
         traced, camera, group = self._render_secondary(rt_reflections=True)
@@ -1081,6 +1247,28 @@ class RayTracingShadingTests(unittest.TestCase):
             camera.capture(group)
             again = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
             np.testing.assert_array_equal(blue, again)
+
+    def test_rt_reflection_fits_large_textures_in_the_atlas(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            big_path = str(Path(temporary) / "big.png")
+            small_path = str(Path(temporary) / "small.png")
+            color = np.array([40, 60, 230], dtype=np.uint8)
+            Image.fromarray(
+                np.full((2048, 2048, 3), color, dtype=np.uint8)
+            ).save(big_path)
+            Image.fromarray(np.full((2, 2, 3), color, dtype=np.uint8)).save(
+                small_path
+            )
+            big, _, _ = self._render_secondary(
+                rt_reflections=True, target_texture=big_path
+            )
+            small, _, _ = self._render_secondary(
+                rt_reflections=True, target_texture=small_path
+            )
+            ok, report = parity.frames_close(
+                big, small, mean_tolerance=2 / 255.0, max_tolerance=8 / 255.0
+            )
+            self.assertTrue(ok, f"large atlas texture differs: {report}")
 
     def test_rt_reflection_samples_hit_normal_map(self):
         with tempfile.TemporaryDirectory() as temporary:

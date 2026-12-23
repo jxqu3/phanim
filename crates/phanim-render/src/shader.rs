@@ -577,7 +577,10 @@ mod tests {
         )
         .unwrap();
         assert!(code.trim_start().starts_with("enable wgpu_ray_query;"));
-        assert!(code.contains("fn trace_occlusion("));
+        assert!(code.contains("fn pbr_rt_shadow_transmittance("));
+        assert!(code.contains("fn pbr_rt_surface_transmittance("));
+        assert!(code.contains("const PBR_RT_MAX_ATTENUATION_HITS: i32 = 8;"));
+        assert!(code.contains("const PBR_RT_PREVIEW_MAX_ATTENUATION_HITS: i32 = 4;"));
         assert!(code.contains("return pbr_rt_lighting_ex("));
         validate_wgsl(&code).unwrap();
         let plain = build_shader_source(

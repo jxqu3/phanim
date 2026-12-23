@@ -111,12 +111,12 @@ pub struct ResourceStore {
     pub samplers: HashMap<String, Sampler>,
 }
 
-/// Fixed size of the RT hit texture atlas. Source textures larger than this
-/// are left out of hit shading rather than rescaled.
+/// Minimum side of the RT hit texture array layers. Larger source textures
+/// raise the layer size up to the device limit rather than being dropped.
 pub const RT_ATLAS_SIZE: u32 = 2048;
 const RT_ATLAS_PADDING: u32 = 2;
 
-/// One packed rectangle inside the RT atlas, in pixel coordinates.
+/// One packed rectangle inside one RT atlas layer, in pixel coordinates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RtAtlasRect {
     pub x: u32,
@@ -125,16 +125,104 @@ pub struct RtAtlasRect {
     pub height: u32,
 }
 
-/// Shared atlas of every texture used by RT hit shading. One linear RGBA8
-/// texture holds copies of the source textures; the hit shader applies wrap
-/// modes itself and samples the atlas with an explicit level.
+/// Result of packing RT textures into layered atlas pages.
+#[derive(Debug, Default)]
+struct RtAtlasPlan {
+    size: u32,
+    layers: u32,
+    layout: HashMap<String, RtAtlasRect>,
+    slot_layers: HashMap<String, u32>,
+    copies: Vec<(String, RtAtlasRect, u32)>,
+    skipped: usize,
+}
+
+fn plan_rt_atlas(
+    sorted: &[(String, u32, u32, u64)],
+    max_dimension: u32,
+    max_layers: u32,
+) -> RtAtlasPlan {
+    let max_dimension = max_dimension.max(1);
+    let max_layers = max_layers.max(1);
+    let required = sorted
+        .iter()
+        .filter(|(_, width, height, _)| {
+            *width > 0 && *height > 0 && *width <= max_dimension && *height <= max_dimension
+        })
+        .map(|(_, width, height, _)| (*width).max(*height))
+        .max()
+        .unwrap_or(0);
+    let size = RT_ATLAS_SIZE.max(required).min(max_dimension);
+    let mut plan = RtAtlasPlan {
+        size,
+        ..RtAtlasPlan::default()
+    };
+    let mut layer = 0u32;
+    let mut x = 0u32;
+    let mut y = 0u32;
+    let mut row_height = 0u32;
+    let mut used_layer = false;
+    for (key, width, height, _version) in sorted {
+        let (width, height) = (*width, *height);
+        if width == 0 || height == 0 {
+            continue;
+        }
+        if width > size || height > size {
+            plan.skipped += 1;
+            continue;
+        }
+        if used_layer {
+            if x + width > size {
+                x = 0;
+                y += row_height;
+                row_height = 0;
+            }
+            if y + height > size {
+                layer += 1;
+                x = 0;
+                y = 0;
+                row_height = 0;
+            }
+        }
+        if layer >= max_layers {
+            plan.skipped += 1;
+            continue;
+        }
+        let rect = RtAtlasRect {
+            x,
+            y,
+            width,
+            height,
+        };
+        plan.layout.insert(key.clone(), rect);
+        plan.slot_layers.insert(key.clone(), layer);
+        plan.copies.push((key.clone(), rect, layer));
+        used_layer = true;
+        x += width + RT_ATLAS_PADDING;
+        row_height = row_height.max(height + RT_ATLAS_PADDING);
+    }
+    plan.layers = plan
+        .slot_layers
+        .values()
+        .copied()
+        .max()
+        .map_or(0, |last| last + 1);
+    plan
+}
+
+/// Shared atlas of every texture used by RT hit shading. A linear RGBA8
+/// texture array holds copies of the source textures, one page per layer; the
+/// hit shader applies wrap modes itself and samples the atlas with an explicit
+/// level. Layers grow with the number of textures, and the layer side grows
+/// when a source texture is larger than the 2048 default.
 pub struct RtAtlas {
     pub texture: Option<Texture>,
     pub view: Option<TextureView>,
     pub size: u32,
+    pub layers: u32,
     signature: String,
     layout: HashMap<String, RtAtlasRect>,
-    pending_copies: Vec<(String, RtAtlasRect)>,
+    slot_layers: HashMap<String, u32>,
+    pending_copies: Vec<(String, RtAtlasRect, u32)>,
     warned: bool,
 }
 
@@ -150,8 +238,10 @@ impl RtAtlas {
             texture: None,
             view: None,
             size: RT_ATLAS_SIZE,
+            layers: 0,
             signature: String::new(),
             layout: HashMap::new(),
+            slot_layers: HashMap::new(),
             pending_copies: Vec::new(),
             warned: false,
         }
@@ -165,7 +255,6 @@ impl RtAtlas {
         entries: &[(String, u32, u32, u64)],
         max_dimension: u32,
     ) -> bool {
-        self.size = RT_ATLAS_SIZE.min(max_dimension.max(1));
         let mut sorted: Vec<(String, u32, u32, u64)> = entries.to_vec();
         sorted.sort_by(|a, b| {
             b.2.cmp(&a.2)
@@ -181,13 +270,21 @@ impl RtAtlas {
         if signature == self.signature && (self.texture.is_some() || sorted.is_empty()) {
             return false;
         }
+        let plan = plan_rt_atlas(
+            &sorted,
+            max_dimension,
+            device.limits().max_texture_array_layers,
+        );
+        self.size = plan.size;
+        self.layers = plan.layers.max(1);
         let size = self.size;
+        let layers = self.layers;
         let texture = device.create_texture(&TextureDescriptor {
             label: Some("phanim rt atlas"),
             size: Extent3d {
                 width: size,
                 height: size,
-                depth_or_array_layers: 1,
+                depth_or_array_layers: layers,
             },
             mip_level_count: 1,
             sample_count: 1,
@@ -195,57 +292,29 @@ impl RtAtlas {
             format: TextureFormat::Rgba8Unorm,
             usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
             view_formats: &[],
-            texture_binding_view_dimension: None,
+            texture_binding_view_dimension: Some(TextureViewDimension::D2Array),
         });
-        let view = texture.create_view(&TextureViewDescriptor::default());
-        let mut layout = HashMap::new();
-        let mut copies = Vec::new();
-        let mut x = 0u32;
-        let mut y = 0u32;
-        let mut row_height = 0u32;
-        let mut skipped = 0usize;
-        for (key, width, height, _version) in sorted {
-            if width == 0 || height == 0 {
-                continue;
-            }
-            if width + RT_ATLAS_PADDING > size || height + RT_ATLAS_PADDING > size {
-                skipped += 1;
-                continue;
-            }
-            if x + width > size {
-                x = 0;
-                y += row_height;
-                row_height = 0;
-            }
-            if y + height > size {
-                skipped += 1;
-                continue;
-            }
-            let rect = RtAtlasRect {
-                x,
-                y,
-                width,
-                height,
-            };
-            layout.insert(key.clone(), rect);
-            copies.push((key, rect));
-            x += width + RT_ATLAS_PADDING;
-            row_height = row_height.max(height + RT_ATLAS_PADDING);
-        }
-        if skipped > 0 && !self.warned {
+        let view = texture.create_view(&TextureViewDescriptor {
+            label: Some("phanim rt atlas view"),
+            dimension: Some(TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+        if plan.skipped > 0 && !self.warned {
             self.warned = true;
             eprintln!(
-                "[phanim] RT texture atlas ({size}x{size}) is full: {skipped} texture(s) \
-                 left out of ray-traced hit shading"
+                "[phanim] RT texture atlas ({size}x{size}, {layers} layer(s)) is full: \
+                 {} texture(s) left out of ray-traced hit shading",
+                plan.skipped
             );
-        } else if skipped == 0 {
+        } else if plan.skipped == 0 {
             self.warned = false;
         }
         self.texture = Some(texture);
         self.view = Some(view);
         self.signature = signature;
-        self.layout = layout;
-        self.pending_copies = copies;
+        self.layout = plan.layout;
+        self.slot_layers = plan.slot_layers;
+        self.pending_copies = plan.copies;
         true
     }
 
@@ -255,7 +324,7 @@ impl RtAtlas {
         let Some(target) = self.texture.as_ref() else {
             return;
         };
-        for (key, rect) in self.pending_copies.drain(..) {
+        for (key, rect, layer) in self.pending_copies.drain(..) {
             let Some(source) = resources.textures.get(&key) else {
                 continue;
             };
@@ -272,7 +341,7 @@ impl RtAtlas {
                     origin: Origin3d {
                         x: rect.x,
                         y: rect.y,
-                        z: 0,
+                        z: layer,
                     },
                     aspect: wgpu::TextureAspect::All,
                 },
@@ -295,6 +364,11 @@ impl RtAtlas {
             rect.width as f32 / size,
             rect.height as f32 / size,
         ])
+    }
+
+    /// Array layer of a packed texture.
+    pub fn layer(&self, key: &str) -> Option<u32> {
+        self.slot_layers.get(key).copied()
     }
 }
 
@@ -535,7 +609,53 @@ mod tests {
                 height: 128,
             },
         );
+        atlas.slot_layers.insert("a".to_string(), 2);
         assert_eq!(atlas.rect_uv("a"), Some([0.25, 0.5, 0.125, 0.0625]));
         assert_eq!(atlas.rect_uv("missing"), None);
+        assert_eq!(atlas.layer("a"), Some(2));
+        assert_eq!(atlas.layer("missing"), None);
+    }
+
+    #[test]
+    fn rt_atlas_layers_fit_large_textures() {
+        let entries: Vec<(String, u32, u32, u64)> = (0..5)
+            .map(|index| (format!("t{index}"), 2048, 2048, 1))
+            .collect();
+        let plan = plan_rt_atlas(&entries, 8192, 256);
+        assert_eq!(plan.size, 2048);
+        assert_eq!(plan.layers, 5);
+        assert_eq!(plan.skipped, 0);
+        for index in 0..5 {
+            let key = format!("t{index}");
+            assert_eq!(plan.layout[&key].width, 2048);
+            assert_eq!(plan.slot_layers[&key], index);
+        }
+    }
+
+    #[test]
+    fn rt_atlas_layer_size_grows_and_respects_limits() {
+        let entries = vec![
+            ("big".to_string(), 3000, 1500, 1),
+            ("small".to_string(), 64, 64, 1),
+        ];
+        let plan = plan_rt_atlas(&entries, 4096, 4);
+        assert_eq!(plan.size, 3000);
+        assert_eq!(plan.layers, 1);
+        assert_eq!(plan.skipped, 0);
+        assert_eq!(plan.layout["big"].width, 3000);
+        assert_eq!(plan.slot_layers["big"], 0);
+        assert_eq!(plan.slot_layers["small"], 0);
+
+        let too_wide = vec![("wide".to_string(), 5000, 100, 1)];
+        let wide_plan = plan_rt_atlas(&too_wide, 4096, 4);
+        assert_eq!(wide_plan.skipped, 1);
+        assert!(wide_plan.layout.is_empty());
+
+        let many: Vec<(String, u32, u32, u64)> = (0..3)
+            .map(|index| (format!("p{index}"), 2048, 2048, 1))
+            .collect();
+        let capped = plan_rt_atlas(&many, 4096, 2);
+        assert_eq!(capped.layers, 2);
+        assert_eq!(capped.skipped, 1);
     }
 }

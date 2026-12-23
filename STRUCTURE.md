@@ -50,7 +50,7 @@ surfaces inside `construct()` can briefly delay preview generation.
 | `README.md` | Upstream project overview and introductory notes. |
 | `USAGE.md` | This fork's installation with `uv`, preview, render, audio, and Typst instructions. |
 | `STRUCTURE.md` | This architecture and file reference. |
-| `example_scenes/` | Example scenes for the fork's Manim objects and added features, grouped by category (`basics.py`, `math.py`, `text.py`, `animation.py`, `surfaces.py`, `camera.py`, `styles.py`, `physics.py`, `pbr.py`). Use it as a working API reference. `example_scenes.py` is a compatibility shim that re-exports every scene. |
+| `example_scenes/` | Example scenes for the fork's Manim objects and added features, grouped by category (`basics.py`, `math.py`, `text.py`, `animation.py`, `surfaces.py`, `camera.py`, `styles.py`, `physics.py`, `pbr.py`). Use it as a working API reference; `CONTENTS.md` indexes every scene by file. `example_scenes.py` is a compatibility shim that re-exports every scene. |
 | `test.py` | Live preview showcase scenes for style modifiers, including `StyleShowcase` and `ColoredPencilShowcase`. |
 | `pyproject.toml` | Project metadata, Python version floor, dependencies (with the optional Typst extra), console entry points, maturin build settings, and file includes. |
 | `uv.lock` | Exact versions of every dependency, for all platforms and Python versions in the supported range. Made by `uv lock`. Commit it. |
@@ -331,6 +331,7 @@ examples; `docs/source/_static/icon.png` is a documentation image.
 | Goal | Start in | Also check |
 | --- | --- | --- |
 | Add a scene or example | `example_scenes/` (pick the category file) or your own scene file | `USAGE.md` for the CLI command |
+| Change RT shadow/AO transparency | `phanimlib/shaders/inserts/pbr_rt.wgsl`, `crates/phanim-render/src/renderer.rs` TLAS eligibility | `tests/test_renderer_rust.py` (`RayTracingShadingTests`) |
 | Add a shape/mobject | The relevant file under `phanimlib/mobject/` | Export from `phanimlib/__init__.py` if users should import it directly |
 | Add an animation | `phanimlib/animation/` | `scene/scene.py` animation lifecycle and timeline state capture |
 | Change camera behavior | `phanimlib/camera/` | `scene/scene.py`, `renderer/`, preview controls in `window.py` |

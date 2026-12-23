@@ -860,24 +860,31 @@ When new behaviour that is important to keep in mind for future changes is intro
   includes `SurfaceRecordLayout`. Secondary hit shading uses interpolated
   color, texture slots, normal map with the stored tangent frame, material
   direct terms including film coating, occlusion-scaled ambient with
-  film-tinted environment and emission. Alpha-cutout hits are still treated
-  as opaque until 8C.3; only the five glTF texture names map to slots, with
-  single-level linear atlas sampling (nearest filter and mip chains are not
-  used on hits).
+  film-tinted environment and emission. Alpha-cutout hits are skipped and
+  alpha-transparent surfaces pass through by transmittance (8C.3); only the
+  five glTF texture names map to slots, with single-level linear atlas
+  sampling (nearest filter and mip chains are not used on hits).
   Bind group 3 binds the TLAS, four read-only storage buffers at bindings 1-4,
-  the RT atlas sampler at binding 5 and the atlas texture at binding 6; the
-  shader guards every array lookup with `arrayLength`. `RtAtlas` in
-  `resources.rs` packs the textures used by RT-eligible surface draws into one
-  linear `Rgba8Unorm` texture (`RT_ATLAS_SIZE` 2048, 2-pixel gaps; textures
-  that do not fit are skipped with one warning), rebuilds it when the keys,
-  versions or sizes change, and queues GPU-to-GPU copies on that frame; resource
-  textures have `COPY_SRC` for that, and `drop_images` resets the atlas. The
-  shader wraps UVs itself, insets by half a texel inside the atlas rect and
-  uses `textureSampleLevel(..., 0.0)` because implicit derivatives are invalid
-  inside a ray-query branch. Base color and emissive textures decode sRGB;
-  metallic-roughness uses G/B; occlusion scales ambient; normal maps use the
-  vertex tangent and bitangent sign. `pbr_rt.wgsl` traces closest hits with a
-  candidate/confirm ray-query loop and shades hits with direct light plus
+  the RT atlas sampler at binding 5 and the layered atlas texture at binding 6
+  (`D2Array`); the shader guards every array lookup with `arrayLength`.
+  `RtAtlas` in `resources.rs` packs the textures used by RT-eligible surface
+  draws into a linear `Rgba8Unorm` texture array (`RT_ATLAS_SIZE` 2048 minimum
+  layer side, 2-pixel gaps inside a layer). It starts a new layer when the
+  current layer is full, grows the layer side to the largest source texture up
+  to the device limit, and skips a texture only when it exceeds the device
+  dimension or the layer limit (one warning). `RtTextureSlot.flags` is
+  `(present, wrap_u, wrap_v, layer)`; a texture supplied by a draw but not
+  packed gets `present = 0, layer = -1`, and hit shading treats that missing
+  emissive texture as black instead of using the raw emissive factor. The
+  atlas rebuilds when the keys, versions or sizes change and queues
+  GPU-to-GPU copies into the target layers on that frame; resource textures
+  have `COPY_SRC` for that, and `drop_images` resets the atlas. The shader
+  wraps UVs itself, insets by half a texel inside the atlas rect and uses
+  `textureSampleLevel(..., layer, 0.0)` because implicit derivatives are
+  invalid inside a ray-query branch. Base color and emissive textures decode
+  sRGB; metallic-roughness uses G/B; occlusion scales ambient; normal maps use
+  the vertex tangent and bitangent sign. `pbr_rt.wgsl` traces closest hits with
+  a candidate/confirm ray-query loop and shades hits with direct light plus
   ambient and emission, without shadow rays.
   `pbr_options.z` traces reflection rays for metallic, low-roughness or
   transmissive surfaces. Smooth surfaces use one ray; rough surfaces average
@@ -900,6 +907,26 @@ When new behaviour that is important to keep in mind for future changes is intro
   `RayTracingShadingTests` checks reflection, hit-instance color, refraction,
   determinism and the non-RT transparent fallback. `RayTracingShowcase` in
   `example_scenes/pbr.py` is the manual mirror/glass showcase.
+- Transparent RT shadows and AO (phase 8C.3): `pbr_rt.wgsl` has no 
+  `trace_occlusion`; `pbr_rt_shadow_transmittance` traces closest hits in a
+  loop, multiplies a running transmittance color, skips MASK-clipped hits and
+  stops at an opaque hit, at `t_max` or at the hit limit (8 recorded, 4 when
+  `frame.light_radii.w` marks a live preview frame). The shadow model lives in
+  `pbr_rt_surface_transmittance`: a surface with opacity `a` and transmission
+  `t` passes `(1 - a) + a * t * tint` and blocks `a * (1 - t)`; passing glass
+  tints by the linear base color (vertex color times material base color and
+  base-color texture). `pbr_rt_shadow_visibility` and
+  `pbr_rt_ambient_visibility` return `vec3f` transmittance colors, and
+  `pbr_light_sum` takes `vec3f` visibilities so each light is tinted; the
+  raster path passes `vec3f(scalar)`. `pbr_rt_trace_alpha` also skips
+  MASK-clipped hits and passes through alpha-transparent surfaces by
+  transmittance for reflection and refraction rays, returning a
+  `PbrRtTraceResult` while alpha-1 surfaces (including glass) stay hit points.
+  Renderer TLAS eligibility no longer rejects non-opaque surfaces, so
+  alpha-transparent surfaces are included for shadow/AO attenuation and
+  reflections/refraction pass through them by transmittance. Thickness-based
+  Beer-Lambert absorption and BLEND draw-order sorting remain deferred to
+  8C.4/9.
 - RT denoise (phase 7): `Renderer::render_frame` inserts an internal
   `EffectDesc::RtDenoise` at the front of the effect list whenever any active
   material has `ray_tracing`. An explicit `RtDenoise` from Python configures it

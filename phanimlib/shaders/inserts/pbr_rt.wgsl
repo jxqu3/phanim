@@ -50,7 +50,7 @@ struct RtInstanceRange {
 @group(3) @binding(3) var<storage, read> rt_instances: array<RtInstanceMaterial>;
 @group(3) @binding(4) var<storage, read> rt_ranges: array<RtInstanceRange>;
 @group(3) @binding(5) var rt_atlas_sampler: sampler;
-@group(3) @binding(6) var rt_atlas: texture_2d<f32>;
+@group(3) @binding(6) var rt_atlas: texture_2d_array<f32>;
 
 const PBR_RT_EPSILON: f32 = 0.001;
 const PBR_RT_TRACE_OFFSET: f32 = 0.004;
@@ -74,6 +74,10 @@ const PBR_RT_MAX_SPECTRAL_SAMPLES: i32 = 16;
 // frames keep the full settings.
 const PBR_RT_PREVIEW_MAX_BANDS: i32 = 8;
 const PBR_RT_PREVIEW_MAX_ORDERS: i32 = 2;
+// Shadow/AO and alpha-transparent traversal hit limit; preview frames use the
+// lower cap so a pixel's worst-case cost stays bounded.
+const PBR_RT_MAX_ATTENUATION_HITS: i32 = 8;
+const PBR_RT_PREVIEW_MAX_ATTENUATION_HITS: i32 = 4;
 // Rec. 709 luminance weights, used to read a band's scalar spectral power
 // from its RGB radiance.
 const PBR_RT_LUMINANCE: vec3f = vec3f(0.2126, 0.7152, 0.0722);
@@ -91,29 +95,9 @@ struct PbrRtHit {
     tangent: vec4f,
 }
 
-/* Any opaque hit between origin and t_max blocks the ray. Naga names the
-first-hit flag RAY_FLAG_TERMINATE_ON_FIRST_HIT; it is the ray-query
-ACCEPT_FIRST_HIT_AND_END_SEARCH behaviour. */
-fn trace_occlusion(origin: vec3f, direction: vec3f, t_max: f32) -> bool {
-    if (t_max <= PBR_RT_EPSILON) {
-        return false;
-    }
-    var query: ray_query;
-    rayQueryInitialize(
-        &query,
-        tlas,
-        RayDesc(
-            RAY_FLAG_TERMINATE_ON_FIRST_HIT,
-            PBR_RT_CULL_MASK,
-            PBR_RT_EPSILON,
-            t_max,
-            origin,
-            direction,
-        ),
-    );
-    while (rayQueryProceed(&query)) {}
-    let intersection = rayQueryGetCommittedIntersection(&query);
-    return intersection.kind != RAY_QUERY_INTERSECTION_NONE;
+struct PbrRtTraceResult {
+    hit: PbrRtHit,
+    transmittance: vec3f,
 }
 
 fn pbr_rt_hash(point: vec3f, seed: f32) -> f32 {
@@ -220,8 +204,110 @@ fn pbr_rt_trace(origin: vec3f, direction: vec3f, t_min: f32, t_max: f32) -> PbrR
     return result;
 }
 
-/* Trace one secondary ray. Glass is approximated as a thin single interface:
-a refracted ray ignores up to two transmissive surfaces it meets, so it can
+fn pbr_rt_max_attenuation_hits() -> i32 {
+    return select(
+        PBR_RT_MAX_ATTENUATION_HITS,
+        PBR_RT_PREVIEW_MAX_ATTENUATION_HITS,
+        frame.light_radii.w > 0.5,
+    );
+}
+
+/* Interpolated vertex color times the base-color factor, with the base-color
+slot sampled at explicit LOD 0. For generic surfaces the color carries the
+per-vertex albedo and alpha is opacity; for glTF it carries the base-color
+factor and vertex tint, and the texture alpha multiplies the opacity. */
+fn pbr_rt_hit_base_color(hit: PbrRtHit, material: RtInstanceMaterial) -> vec4f {
+    var base = hit.color * material.base_color;
+    let slot = material.textures[0];
+    if (slot.flags.x > 0.5) {
+        let texel = pbr_rt_sample_slot(slot, hit.uv);
+        base = vec4f(
+            base.rgb * pbr_rt_srgb_to_linear(texel.rgb),
+            base.a * texel.a,
+        );
+    }
+    return base;
+}
+
+fn pbr_rt_hit_clipped(material: RtInstanceMaterial, alpha: f32) -> bool {
+    let cutoff = material.gltf_options.y;
+    return cutoff > 0.0 && alpha < cutoff;
+}
+
+/* Shadow model for one hit: a surface with opacity a and transmission t
+passes (1 - a) + a * t * tint, and blocks a * (1 - t). Opaque surfaces
+(a = 1, t = 0) block fully; transmissive glass tints the light it passes by
+its base color. Thickness-based Beer-Lambert absorption needs the exit
+distance and is deferred to 8C.4. */
+fn pbr_rt_surface_transmittance(base: vec4f, transmission: f32) -> vec3f {
+    let alpha = clamp(base.a, 0.0, 1.0);
+    let t = clamp(transmission, 0.0, 1.0);
+    let tint = select(vec3f(1.0), base.rgb, t > PBR_RT_EPSILON);
+    return vec3f(1.0 - alpha) + vec3f(alpha * t) * tint;
+}
+
+fn pbr_rt_surface_is_opaque(base: vec4f, transmission: f32) -> bool {
+    return clamp(base.a, 0.0, 1.0) >= 1.0 - PBR_RT_EPSILON
+        && clamp(transmission, 0.0, 1.0) <= PBR_RT_EPSILON;
+}
+
+/* Closest hit, skipping alpha-cutout (MASK) fragments and passing through
+alpha-transparent surfaces while accumulating their transmittance. Alpha-1
+surfaces (including transmissive glass) are returned so the caller can shade
+or refract them. */
+fn pbr_rt_trace_alpha(
+    origin: vec3f,
+    direction: vec3f,
+    t_min: f32,
+    t_max: f32,
+) -> PbrRtTraceResult {
+    var empty = PbrRtHit(
+        0.0, 0u, vec3f(0.0), vec3f(0.0, 0.0, 1.0), 0.0,
+        vec4f(1.0), vec2f(0.0), vec4f(1.0, 0.0, 0.0, 1.0),
+    );
+    var transmittance = vec3f(1.0);
+    if (t_max <= t_min) {
+        return PbrRtTraceResult(empty, transmittance);
+    }
+    let unit_direction = pbr_safe_normal(direction, vec3f(0.0, 0.0, 1.0));
+    var current_origin = origin;
+    var remaining = t_max;
+    let max_hits = pbr_rt_max_attenuation_hits();
+    for (var index: i32 = 0; index < max_hits; index = index + 1) {
+        let hit = pbr_rt_trace(current_origin, unit_direction, t_min, remaining);
+        if (hit.hit < 0.5) {
+            return PbrRtTraceResult(hit, transmittance);
+        }
+        let material = rt_instances[hit.instance];
+        let base = pbr_rt_hit_base_color(hit, material);
+        if (pbr_rt_hit_clipped(material, base.a)) {
+            current_origin = hit.point + unit_direction * PBR_RT_TRACE_OFFSET;
+            remaining -= hit.distance + PBR_RT_TRACE_OFFSET;
+            if (remaining <= t_min) {
+                return PbrRtTraceResult(empty, transmittance);
+            }
+            continue;
+        }
+        if (clamp(base.a, 0.0, 1.0) >= 1.0 - PBR_RT_EPSILON) {
+            return PbrRtTraceResult(hit, transmittance);
+        }
+        // Alpha-transparent surface: pass through by its transmittance.
+        transmittance *= pbr_rt_surface_transmittance(base, material.params.w);
+        if (max(transmittance.r, max(transmittance.g, transmittance.b)) <= 1e-4) {
+            return PbrRtTraceResult(empty, vec3f(0.0));
+        }
+        current_origin = hit.point + unit_direction * PBR_RT_TRACE_OFFSET;
+        remaining -= hit.distance + PBR_RT_TRACE_OFFSET;
+        if (remaining <= t_min) {
+            return PbrRtTraceResult(empty, transmittance);
+        }
+    }
+    return PbrRtTraceResult(empty, transmittance);
+}
+
+/* Trace one secondary ray. Alpha-transparent surfaces are passed through by
+their transmittance. Glass is approximated as a thin single interface: a
+refracted ray ignores up to two transmissive surfaces it meets, so it can
 enter a glass sphere and continue to the scene behind it. Nested media and
 multiple internal bounces are not simulated. */
 fn pbr_rt_trace_scene(
@@ -229,22 +315,23 @@ fn pbr_rt_trace_scene(
     direction_in: vec3f,
     t_max: f32,
     pass_through_glass: bool,
-) -> PbrRtHit {
+) -> PbrRtTraceResult {
     var direction = direction_in;
-    var hit = pbr_rt_trace(origin, direction, PBR_RT_EPSILON, t_max);
+    var traced = pbr_rt_trace_alpha(origin, direction, PBR_RT_EPSILON, t_max);
     if (!pass_through_glass) {
-        return hit;
+        return traced;
     }
+    var transmittance = traced.transmittance;
     // The primary transmission ray was refracted into the glass, so it starts
     // inside a medium.
     var inside_glass = true;
     for (var pass_index: i32 = 0; pass_index < 2; pass_index = pass_index + 1) {
-        if (hit.hit < 0.5) {
-            return hit;
+        if (traced.hit.hit < 0.5) {
+            return PbrRtTraceResult(traced.hit, transmittance);
         }
-        let material = rt_instances[hit.instance];
+        let material = rt_instances[traced.hit.instance];
         if (material.params.w <= PBR_RT_EPSILON) {
-            return hit;
+            return PbrRtTraceResult(traced.hit, transmittance);
         }
         // Refract at the interface instead of stepping straight through. A
         // grazing hit - glass resting on another surface, so the ray runs
@@ -254,22 +341,23 @@ fn pbr_rt_trace_scene(
         let interface_ior = clamp(material.optics.x, 1.0, 3.0);
         let eta = select(1.0 / interface_ior, interface_ior, inside_glass);
         let incident = direction;
-        let refracted = refract(incident, hit.normal, eta);
+        let refracted = refract(incident, traced.hit.normal, eta);
         if (dot(refracted, refracted) > 0.5) {
             direction = normalize(refracted);
             inside_glass = false;
         } else {
-            direction = reflect(incident, hit.normal);
+            direction = reflect(incident, traced.hit.normal);
             inside_glass = true;
         }
-        hit = pbr_rt_trace(
-            hit.point + direction * PBR_RT_TRACE_OFFSET,
+        traced = pbr_rt_trace_alpha(
+            traced.hit.point + direction * PBR_RT_TRACE_OFFSET,
             direction,
             PBR_RT_EPSILON,
             t_max,
         );
+        transmittance *= traced.transmittance;
     }
-    return hit;
+    return PbrRtTraceResult(traced.hit, transmittance);
 }
 
 fn pbr_rt_reflection_direction(
@@ -449,7 +537,11 @@ fn pbr_rt_atlas_uv(slot: RtTextureSlot, uv: vec2f) -> vec2f {
 
 fn pbr_rt_sample_slot(slot: RtTextureSlot, uv: vec2f) -> vec4f {
     return textureSampleLevel(
-        rt_atlas, rt_atlas_sampler, pbr_rt_atlas_uv(slot, uv), 0.0,
+        rt_atlas,
+        rt_atlas_sampler,
+        pbr_rt_atlas_uv(slot, uv),
+        i32(round(slot.flags.w)),
+        0.0,
     );
 }
 
@@ -459,7 +551,7 @@ coating), the studio ambient fallback and emission, with no extra shadow rays
 yet. */
 fn pbr_rt_shade_hit(hit: PbrRtHit, view_dir_in: vec3f) -> vec3f {
     let material = rt_instances[hit.instance];
-    var albedo = hit.color.rgb * material.base_color.rgb;
+    var albedo = pbr_rt_hit_base_color(hit, material).rgb;
     var metallic = material.params.x;
     var roughness = material.params.y;
     let specular = clamp(material.params.z, 0.0, 1.0);
@@ -467,12 +559,6 @@ fn pbr_rt_shade_hit(hit: PbrRtHit, view_dir_in: vec3f) -> vec3f {
     let ior = clamp(material.optics.x, 1.0, 3.0);
     let occlusion_strength = clamp(material.gltf_options.w, 0.0, 1.0);
     let normal_scale = material.gltf_options.z;
-
-    let albedo_slot = material.textures[0];
-    if (albedo_slot.flags.x > 0.5) {
-        let texel = pbr_rt_sample_slot(albedo_slot, hit.uv);
-        albedo *= pbr_rt_srgb_to_linear(texel.rgb);
-    }
     let metal_rough_slot = material.textures[1];
     if (metal_rough_slot.flags.x > 0.5) {
         let texel = pbr_rt_sample_slot(metal_rough_slot, hit.uv);
@@ -521,7 +607,8 @@ fn pbr_rt_shade_hit(hit: PbrRtHit, view_dir_in: vec3f) -> vec3f {
     let coated_reflectance = transmission > PBR_RT_EPSILON;
     var color = pbr_light_sum(
         albedo, metallic, roughness, f0, hit.point, normal, view_dir,
-        1.0, 1.0, 1.0, film_color, film_reflectance, coated_reflectance,
+        vec3f(1.0), vec3f(1.0), vec3f(1.0),
+        film_color, film_reflectance, coated_reflectance,
     );
     var occlusion = 1.0;
     let occlusion_slot = material.textures[4];
@@ -543,6 +630,10 @@ fn pbr_rt_shade_hit(hit: PbrRtHit, view_dir_in: vec3f) -> vec3f {
     if (emissive_slot.flags.x > 0.5) {
         let texel = pbr_rt_sample_slot(emissive_slot, hit.uv);
         emission_rgb *= pbr_rt_srgb_to_linear(texel.rgb);
+    } else if (emissive_slot.flags.w < -0.5) {
+        // The material supplied an emissive texture which did not fit the RT
+        // atlas. Do not use the raw factor as full white emission.
+        emission_rgb = vec3f(0.0);
     }
     color += emission_rgb * max(material.emission.a, 0.0);
     return color;
@@ -556,12 +647,15 @@ fn pbr_rt_trace_outgoing(
     absorption: f32,
 ) -> vec3f {
     let origin = point - face_normal * PBR_RT_TRACE_OFFSET;
-    let hit = pbr_rt_trace_scene(origin, direction, PBR_RT_MAX_DISTANCE, true);
-    if (hit.hit > 0.5) {
-        let attenuation = exp(-max(absorption, 0.0) * max(hit.distance, 0.0));
-        return pbr_rt_shade_hit(hit, -direction) * attenuation;
+    let traced = pbr_rt_trace_scene(origin, direction, PBR_RT_MAX_DISTANCE, true);
+    if (traced.hit.hit > 0.5) {
+        let attenuation = exp(
+            -max(absorption, 0.0) * max(traced.hit.distance, 0.0),
+        );
+        return pbr_rt_shade_hit(traced.hit, -direction)
+            * traced.transmittance * attenuation;
     }
-    return pbr_environment(direction, roughness);
+    return pbr_environment(direction, roughness) * traced.transmittance;
 }
 
 fn pbr_rt_trace_transmitted(
@@ -719,8 +813,60 @@ fn pbr_rt_spectral_transmitted(
     );
 }
 
-/* Fraction of a disk-shaped light visible from point. A zero radius casts one
-hard ray; otherwise fixed stratified disk samples give the penumbra. */
+/* Transmittance of a shadow/AO ray: closest hit, attenuated by its opacity and
+transmission, then continued from just past the hit. Opaque hits stop the ray;
+MASK-clipped hits are skipped; the loop stops at the hit limit or t_max.
+*/ 
+fn pbr_rt_shadow_transmittance(
+    origin: vec3f,
+    direction: vec3f,
+    t_max: f32,
+) -> vec3f {
+    var transmittance = vec3f(1.0);
+    if (t_max <= PBR_RT_EPSILON) {
+        return transmittance;
+    }
+    let unit_direction = pbr_safe_normal(direction, vec3f(0.0, 0.0, 1.0));
+    var current_origin = origin;
+    var remaining = t_max;
+    let max_hits = pbr_rt_max_attenuation_hits();
+    for (var index: i32 = 0; index < max_hits; index = index + 1) {
+        let hit = pbr_rt_trace(
+            current_origin, unit_direction, PBR_RT_EPSILON, remaining,
+        );
+        if (hit.hit < 0.5) {
+            break;
+        }
+        let material = rt_instances[hit.instance];
+        let base = pbr_rt_hit_base_color(hit, material);
+        if (pbr_rt_hit_clipped(material, base.a)) {
+            current_origin = hit.point + unit_direction * PBR_RT_TRACE_OFFSET;
+            remaining -= hit.distance + PBR_RT_TRACE_OFFSET;
+            if (remaining <= PBR_RT_EPSILON) {
+                break;
+            }
+            continue;
+        }
+        let transmission = clamp(material.params.w, 0.0, 1.0);
+        if (pbr_rt_surface_is_opaque(base, transmission)) {
+            return vec3f(0.0);
+        }
+        transmittance *= pbr_rt_surface_transmittance(base, transmission);
+        if (max(transmittance.r, max(transmittance.g, transmittance.b)) <= 1e-4) {
+            return vec3f(0.0);
+        }
+        current_origin = hit.point + unit_direction * PBR_RT_TRACE_OFFSET;
+        remaining -= hit.distance + PBR_RT_TRACE_OFFSET;
+        if (remaining <= PBR_RT_EPSILON) {
+            break;
+        }
+    }
+    return transmittance;
+}
+
+/* Fraction of a disk-shaped light visible from point, as a transmittance
+color. A zero radius casts one hard ray; otherwise fixed stratified disk
+samples give the penumbra. */
 fn pbr_rt_shadow_visibility(
     point: vec3f,
     normal: vec3f,
@@ -728,21 +874,20 @@ fn pbr_rt_shadow_visibility(
     light_radius: f32,
     rotation: f32,
     n_dot_l: f32,
-) -> f32 {
+) -> vec3f {
     let to_light = light_position - point;
     let distance = length(to_light);
     if (distance <= PBR_RT_EPSILON) {
-        return 1.0;
+        return vec3f(1.0);
     }
     let light_dir = to_light / distance;
     let slope = clamp(1.0 - n_dot_l, 0.0, 1.0);
     let origin = point
         + normal * PBR_SHADOW_NORMAL_OFFSET * (1.0 + 2.0 * slope);
     if (light_radius <= PBR_RT_EPSILON) {
-        if (trace_occlusion(origin, light_dir, distance - PBR_RT_EPSILON)) {
-            return 0.0;
-        }
-        return 1.0;
+        return pbr_rt_shadow_transmittance(
+            origin, light_dir, distance - PBR_RT_EPSILON,
+        );
     }
     let basis = pbr_rt_basis(light_dir);
     let tangent = basis[0];
@@ -750,7 +895,7 @@ fn pbr_rt_shadow_visibility(
     let sample_count = i32(clamp(
         mob.pbr_rt_samples.x, 1.0, f32(PBR_RT_MAX_SAMPLES),
     ));
-    var visible = 0.0;
+    var visible = vec3f(0.0);
     for (var i: i32 = 0; i < sample_count; i = i + 1) {
         let radial = sqrt((f32(i) + 0.5) / f32(sample_count)) * light_radius;
         let angle = f32(i) * PBR_RT_GOLDEN_ANGLE + rotation;
@@ -759,24 +904,25 @@ fn pbr_rt_shadow_visibility(
         let to_sample = sample_position - origin;
         let sample_distance = length(to_sample);
         if (sample_distance <= PBR_RT_EPSILON) {
-            visible += 1.0;
+            visible += vec3f(1.0);
             continue;
         }
         let direction = to_sample / sample_distance;
-        if (!trace_occlusion(origin, direction, sample_distance - PBR_RT_EPSILON)) {
-            visible += 1.0;
-        }
+        visible += pbr_rt_shadow_transmittance(
+            origin, direction, sample_distance - PBR_RT_EPSILON,
+        );
     }
     return visible / f32(sample_count);
 }
 
-/* Cosine-weighted hemisphere visibility around the normal. pbr_options.y is
-the strength: 0 skips the rays, 1 applies full occlusion. The hash uses the
-fragment's world position and pbr_options.w, so renders are reproducible. */
-fn pbr_rt_ambient_visibility(point: vec3f, normal: vec3f) -> f32 {
+/* Cosine-weighted hemisphere visibility around the normal, as a transmittance
+color through the same traversal as shadows. pbr_options.y is the strength:
+0 skips the rays, 1 applies full occlusion. The hash uses the fragment's
+world position and pbr_options.w, so renders are reproducible. */
+fn pbr_rt_ambient_visibility(point: vec3f, normal: vec3f) -> vec3f {
     let strength = clamp(mob.pbr_options.y, 0.0, 1.0);
     if (strength <= 0.0) {
-        return 1.0;
+        return vec3f(1.0);
     }
     let rotation = pbr_rt_hash(point, mob.pbr_options.w + 19.19) * PBR_RT_TAU;
     let basis = pbr_rt_basis(normal);
@@ -784,7 +930,7 @@ fn pbr_rt_ambient_visibility(point: vec3f, normal: vec3f) -> f32 {
     let sample_count = i32(clamp(
         mob.pbr_rt_samples.y, 1.0, f32(PBR_RT_MAX_SAMPLES),
     ));
-    var visible = 0.0;
+    var visible = vec3f(0.0);
     for (var i: i32 = 0; i < sample_count; i = i + 1) {
         let radial = sqrt((f32(i) + 0.5) / f32(sample_count));
         let angle = f32(i) * PBR_RT_GOLDEN_ANGLE + rotation;
@@ -794,11 +940,11 @@ fn pbr_rt_ambient_visibility(point: vec3f, normal: vec3f) -> f32 {
             sqrt(max(1.0 - radial * radial, 0.0)),
         );
         let direction = normalize(basis * local);
-        if (!trace_occlusion(origin, direction, PBR_RT_AO_RADIUS)) {
-            visible += 1.0;
-        }
+        visible += pbr_rt_shadow_transmittance(
+            origin, direction, PBR_RT_AO_RADIUS,
+        );
     }
-    return mix(1.0, visible / f32(sample_count), strength);
+    return mix(vec3f(1.0), visible / f32(sample_count), strength);
 }
 
 /* The ray-traced replacement for the raster lighting sum. With
@@ -832,7 +978,7 @@ fn pbr_rt_lighting_ex(
     let ior = clamp(mob.pbr_transmission.y, 1.0, 3.0);
     let rotation = pbr_rt_hash(point, mob.pbr_options.w) * PBR_RT_TAU;
 
-    var key_visibility = 1.0;
+    var key_visibility = vec3f(1.0);
     if (frame.key_color.a > 0.0) {
         let key_dir = pbr_safe_normal(frame.light_position - point, normal);
         let key_n_dot_l = max(dot(normal, key_dir), 0.0);
@@ -843,11 +989,13 @@ fn pbr_rt_lighting_ex(
                     rotation, key_n_dot_l,
                 );
             } else {
-                key_visibility = pbr_shadow(point, normal, key_n_dot_l);
+                key_visibility = vec3f(
+                    pbr_shadow(point, normal, key_n_dot_l),
+                );
             }
         }
     }
-    var fill_visibility = 1.0;
+    var fill_visibility = vec3f(1.0);
     if (use_rt_shadows && frame.fill_intensity > 0.0) {
         let fill_dir = pbr_safe_normal(frame.fill_position - point, normal);
         let fill_n_dot_l = max(dot(normal, fill_dir), 0.0);
@@ -858,7 +1006,7 @@ fn pbr_rt_lighting_ex(
             );
         }
     }
-    var rim_visibility = 1.0;
+    var rim_visibility = vec3f(1.0);
     if (use_rt_shadows && frame.rim_intensity > 0.0) {
         let rim_dir = pbr_safe_normal(frame.rim_position - point, normal);
         let rim_n_dot_l = max(dot(normal, rim_dir), 0.0);
@@ -893,7 +1041,7 @@ fn pbr_rt_lighting_ex(
         film_color, film_reflectance, coated_reflectance,
     );
 
-    var ambient_visibility = 1.0;
+    var ambient_visibility = vec3f(1.0);
     if (ambient_scale > 0.0 && frame.ambient_intensity > 0.0) {
         ambient_visibility = pbr_rt_ambient_visibility(point, normal);
     }
@@ -925,13 +1073,15 @@ fn pbr_rt_lighting_ex(
                 reflection_dir, normal, roughness, reflection_rotation,
                 sample_index, sample_count,
             );
-            let hit = pbr_rt_trace_scene(
+            let traced = pbr_rt_trace_scene(
                 origin, jittered, PBR_RT_MAX_DISTANCE, false,
             );
-            if (hit.hit > 0.5) {
-                accumulated += pbr_rt_shade_hit(hit, -jittered);
+            if (traced.hit.hit > 0.5) {
+                accumulated += pbr_rt_shade_hit(traced.hit, -jittered)
+                    * traced.transmittance;
             } else {
-                accumulated += pbr_environment(jittered, roughness);
+                accumulated += pbr_environment(jittered, roughness)
+                    * traced.transmittance;
             }
         }
         reflected = accumulated / f32(sample_count);

@@ -582,7 +582,11 @@ impl Renderer {
                 depth_or_array_layers: 1,
             },
         );
-        let rt_dummy_view = rt_dummy_texture.create_view(&TextureViewDescriptor::default());
+        let rt_dummy_view = rt_dummy_texture.create_view(&TextureViewDescriptor {
+            label: Some("phanim rt dummy view"),
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
         let targets = RenderTargets::new(&device, 1, 1, 1, 0, crate::pipeline::COLOR_FORMAT);
         let post = PostProcessCache::new(&device, &shader_dir)?;
         Ok(Self {
@@ -1342,8 +1346,10 @@ impl Renderer {
             self.shadow_batches = shadow_batches;
         }
 
-        // Hardware ray tracing only sees opaque, depth-tested, non-fixed 3D
-        // surfaces which asked for it through a ray-tracing group. The
+        // Hardware ray tracing only sees depth-tested, non-fixed 3D surfaces
+        // which asked for it through a ray-tracing group. Alpha-transparent
+        // surfaces stay in the TLAS so shadow and AO rays can attenuate through
+        // them; the hit shaders pass through them by transmittance. The
         // acceleration structures are refreshed from the display list before
         // the frame is encoded.
         if self.acceleration.is_some() {
@@ -1364,9 +1370,6 @@ impl Renderer {
                 };
                 let record_size = material.desc.record_size as usize;
                 if record_size == 0 || state.data.is_empty() {
-                    continue;
-                }
-                if !material.is_opaque(&state.data, record_size) {
                     continue;
                 }
                 if let Some(field) = material.uniform_layout.field("is_fixed_in_frame") {
@@ -1485,9 +1488,19 @@ impl Renderer {
                         continue;
                     }
                     if let Some(rect) = self.rt_atlas.rect_uv(key) {
+                        let layer = self.rt_atlas.layer(key).unwrap_or(0) as f32;
                         rt_material.textures[slot] = RtTextureSlot {
                             rect,
-                            flags: [1.0, wrap_u, wrap_v, 0.0],
+                            flags: [1.0, wrap_u, wrap_v, layer],
+                        };
+                    } else if self.resources.textures.contains_key(key) {
+                        // The draw supplies a texture for this slot, but the
+                        // atlas could not pack it. Mark it missing so shaders
+                        // do not fall back to the material's raw factors (for
+                        // example a white emissive factor).
+                        rt_material.textures[slot] = RtTextureSlot {
+                            rect: [0.0; 4],
+                            flags: [0.0, wrap_u, wrap_v, -1.0],
                         };
                     }
                 }

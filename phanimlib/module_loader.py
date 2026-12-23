@@ -37,7 +37,7 @@ class ModuleLoader:
         if file_name is None:
             return None
 
-        module_name = file_name.replace(os.sep, ".").replace(".py", "")
+        module_name = os.path.splitext(os.path.normpath(file_name))[0].replace(os.sep, ".")
         spec = importlib.util.spec_from_file_location(module_name, file_name)
         module = importlib.util.module_from_spec(spec)
 

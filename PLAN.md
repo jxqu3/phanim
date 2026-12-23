@@ -1,6 +1,6 @@
 # Plan: PBR materials, optional ray tracing, glTF import and spectral optics
 
-Status: **approved. Phases 0-7 complete; 8A-8C complete (2026-12-22); 8C.1-8C.2 complete (2026-12-23). Phases 8C.3-8C.4 proposed, waiting for confirmation.**
+Status: **approved. Phases 0-7 complete; 8A-8C complete (2026-12-22); 8C.1-8C.3 complete (2026-12-23). Phase 8C.4 proposed, waiting for confirmation.**
 The previous contents of `PLAN.md` were removed on request; this document
 replaces them.
 
@@ -1212,11 +1212,17 @@ shader validation and the full CPU suite pass.
    and shader validation covers the new bindings. Gate with the full suite.
 
 **Status (2026-12-23): 8C.2 complete.** `RtAtlas` in `resources.rs` packs the
-five glTF texture slots used by RT-eligible draws into one linear `Rgba8Unorm`
-atlas (2048, 2-pixel gaps, half-texel inset in the shader, overflow skipped with
-one warning), rebuilt when keys, versions or sizes change and copied on the
-rebuild frame; `ResourceStore` textures now have `COPY_SRC`. Bind group 3 adds
-the atlas sampler (binding 5) and atlas texture (binding 6). `RtInstanceMaterial`
+five glTF texture slots used by RT-eligible draws into a linear `Rgba8Unorm`
+texture array: 2048 minimum layer side, 2-pixel gaps inside a layer, half-texel
+inset in the shader, extra layers as needed, and a larger layer side for source
+textures above 2048 up to the device limit; overflow past the device dimension
+or layer limit is skipped with one warning. A slot supplied by a draw but not
+packed carries `present = 0, layer = -1`, and hit shading treats its emissive
+texture as black instead of raw white emission. The atlas is rebuilt when keys,
+versions or sizes change and copied into target layers on the rebuild frame;
+`ResourceStore` textures now have `COPY_SRC`. Bind group 3 adds the atlas
+sampler (binding 5) and layered atlas texture (binding 6, `D2Array`).
+`RtInstanceMaterial`
 adds `gltf_options` and five texture slots with rect and wrap flags; tangents
 are computed from triangle positions and UVs and stored in `RtVertex`. Hit
 shading samples base color, metallic-roughness, normal, emissive and occlusion
@@ -1248,6 +1254,20 @@ rectangles.
 5. Tests: glass casts a faint tinted shadow, opaque surfaces still block fully,
    AO sees through glass, and preview frame caps lower the hit limit. Gate with
    the full suite and goldens.
+
+**Status (2026-12-23): 8C.3 complete.** `trace_occlusion` is replaced by
+`pbr_rt_shadow_transmittance`, an attenuation loop that multiplies
+transmittance by `pbr_rt_surface_transmittance` (opacity `a` and transmission
+`t` pass `(1 - a) + a * t * tint`, block `a * (1 - t)`, and tint passing glass
+by its base color), skips MASK-clipped hits and stops at opaque hits, `t_max`
+or the 8-hit / 4-hit preview limit. `pbr_rt_shadow_visibility` and
+`pbr_rt_ambient_visibility` return transmittance colors and the shared
+`pbr_light_sum` multiplies each light by its visibility color (the raster path
+passes scalar visibilities as `vec3f`). Alpha-transparent surfaces stay in the
+TLAS; reflection and refraction rays pass through them by transmittance in
+`pbr_rt_trace_alpha`. GPU tests cover tinted glass shadows, opaque blocking,
+AO through glass and the preview hit cap; Rust shader validation and the CPU
+suite pass.
 
 **8C.4 — Multi-interface refraction, Fresnel and bounce depth (L)**
 

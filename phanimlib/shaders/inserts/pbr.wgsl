@@ -187,9 +187,9 @@ fn pbr_light_sum(
     point: vec3f,
     normal: vec3f,
     view_dir: vec3f,
-    key_visibility: f32,
-    fill_visibility: f32,
-    rim_visibility: f32,
+    key_visibility: vec3f,
+    fill_visibility: vec3f,
+    rim_visibility: vec3f,
     film_color: vec3f,
     film_reflectance: f32,
     use_film_reflectance: bool,
@@ -334,7 +334,7 @@ fn pbr_lighting_ex(
     }
     let color = pbr_light_sum(
         albedo, metallic, roughness, f0, point, normal, view_dir,
-        key_visibility, 1.0, 1.0, vec3f(1.0), 0.0, false,
+        vec3f(key_visibility), vec3f(1.0), vec3f(1.0), vec3f(1.0), 0.0, false,
     ) + pbr_ambient(albedo, metallic, roughness, f0, normal, view_dir) * ambient_scale;
     return color;
 }

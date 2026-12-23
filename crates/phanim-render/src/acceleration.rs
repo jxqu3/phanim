@@ -3,8 +3,9 @@
 //! The renderer expands surface records into triangles on the CPU (there is no
 //! compute pass in this phase), caches one BLAS per surface drawing keyed by its
 //! data version, and gathers the BLASes into a TLAS with identity instance
-//! transforms. Only opaque, depth-tested, non-fixed surfaces which asked for ray
-//! tracing are included, and a triangle/memory budget bounds the total.
+//! transforms. Depth-tested, non-fixed surfaces which asked for ray tracing
+//! are included (alpha-transparent surfaces too, for shadow attenuation), and a
+//! triangle/memory budget bounds the total.
 
 use std::collections::{HashMap, HashSet};
 use std::mem::size_of;
@@ -49,8 +50,10 @@ pub struct RtVertex {
 }
 
 /// One texture slot of an RT instance: its normalized atlas rectangle
-/// (`x`, `y`, width, height) and flags (present, wrap_u, wrap_v, reserved).
-/// Wrap modes are 0 = clamp, 1 = repeat and 2 = mirror.
+/// (`x`, `y`, width, height) and flags (present, wrap_u, wrap_v, layer).
+/// Wrap modes are 0 = clamp, 1 = repeat and 2 = mirror. A missing texture
+/// slot (supplied by the draw but not packed in the atlas) has present = 0
+/// and layer = -1.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct RtTextureSlot {

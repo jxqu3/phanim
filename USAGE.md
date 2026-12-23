@@ -379,13 +379,20 @@ glass uses `set_pbr(transmission=1.0, ior=1.5)` or the same fields on
 reflection by Fresnel, and ignores up to two transmissive hits so a glass
 sphere shows the room behind it. Objects seen in reflections and through glass
 use each surface's own vertex color, opacity, emission, thin-film coating,
-textures and normal maps from its full material record. Those hits sample the
-five glTF texture slots from a shared atlas at one mip level with a linear
-filter and the material's wrap modes; alpha-cutout hits are still drawn opaque,
-and raster-only texture options are not applied on hits. Nested glass and
-multiple internal bounces
-are approximations; without hardware ray tracing or outside an RT group,
-transmission and IOR are ignored and the surface stays opaque.
+textures and normal maps from their full material record. Those hits sample
+the five glTF texture slots from a shared layered atlas at one mip level with a
+linear filter and the material's wrap modes; large textures (including 2048
+and above) fit in their own atlas layers, and a texture that still cannot fit
+is omitted instead of adding white emission on that hit. MASK-clipped hits are
+skipped, and
+raster-only texture options are not applied on hits. Ray-traced shadows and
+ambient occlusion pass through alpha-transparent and transmissive surfaces
+with a tinted transmittance (glass tints by its base color): an opaque hit
+blocks the ray, and the traversal stops after 8 hits (4 in live preview).
+Nested glass and multiple internal bounces are approximations; without
+hardware ray tracing or outside an RT group, transmission and IOR are ignored
+and the surface stays opaque. BLEND draw-order sorting is still not applied to
+glTF surfaces.
 
 Ray-traced glass can also disperse light. Give an Abbe number with
 `set_pbr(abbe=...)`; a lower Abbe number means more dispersion, and 0 disables
