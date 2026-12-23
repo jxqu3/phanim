@@ -106,6 +106,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
             total += weight;
         }
     }
-    let filtered = clamp(sum / max(total, 1e-5), vec3f(0.0), vec3f(1.0));
+    // Bound only for safety: in LDR the values are already in [0, 1], but in
+    // HDR they are linear radiance and clamping to 1 would crush every
+    // highlight, so use a ceiling far above any display value instead.
+    let filtered = clamp(sum / max(total, 1e-5), vec3f(0.0), vec3f(60000.0));
     return vec4f(mix(center_color.rgb, filtered, strength), center_color.a);
 }

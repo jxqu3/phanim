@@ -101,18 +101,84 @@ the code it cites. IDs continue the historical numbering (B-19+, P-17+, S-15+).
 
 ### 7.1 Correctness bugs
 
-None open. (B-32 was resolved during the Phase 8 pre-revision: the back-face
-normal flip in `surface.wgsl` and `textured_surface.wgsl` is kept for legacy and
-PBR surfaces alike, because an opaque face seen from behind must not be lit or
-shadowed from the far side; AGENTS.md documents it.)
+#### B-33 — HDR PBR finish adds emission twice
+
+**File:** `phanimlib/shaders/inserts/pbr.wgsl` (`pbr_finish`/`pbr_hdr_finish`, lines 283–299); `crates/phanim-render/src/material.rs` (lines 172–182)
+**Problem:** `pbr_finish` adds `emission.rgb * max(emission.a, 0.0)` to `color` before the `///// INSERT PBR FINISH OVERRIDE /////` marker (line 284), and the uncommitted HDR override replaces that marker with `return pbr_hdr_finish(color, emission, alpha);` (material.rs line 181). `pbr_hdr_finish` adds the same emission term a second time (line 295), so every HDR PBR material emits twice its authored emission. This affects every PBR shader because they all finish through `pbr_finish`: `surface.wgsl`/`textured_surface.wgsl` via `pbr_shade`, `gltf_surface.wgsl` (line 155), and `planet.wgsl`/`star.wgsl` (lines 247/233, where procedural emission is folded into the emission argument and is doubled too). `HDRGolden` uses a lamp with `emission_strength=5.0`, so its updated golden encodes the doubled emission and will not catch the regression.
+**Fix:** Have `pbr_hdr_finish` receive the pre-emission `color_in` (replace with `return pbr_hdr_finish(color_in, emission, alpha);`), or move the marker above the emission addition and let both finishes own emission. Regenerate `HDRGolden.png` after the fix.
+**Size:** S. | **Severity:** 7/10.
+
+#### B-34 — `RayTracingSettings` default shadow/AO samples changed to 16, contradicting the 8-sample uniform default
+
+**File:** `phanimlib/mobject/mobject.py` (`RayTracingSettings.__init__`, lines 476–477; `Mobject.init_uniforms`, line 869; `PBRGroup.set_ray_tracing_settings`, line 3684); `tests/test_pbr.py`
+**Problem:** The uncommitted change raises the `shadow_samples` and `ao_samples` defaults from 8 to 16. `Mobject.init_uniforms` still initializes `pbr_rt_samples` to `(8, 8, 0, 0)`, `set_pbr`'s docstring (lines 2554–2556) says default 8, AGENTS.md documents defaults `(8, 8, 0, 0)`, and `tests/test_pbr.py::RayTracingSettingsTests::test_defaults_match_the_uniform_defaults` fails with `'shadow_samples': 16` vs 8 and `'ao_samples': 16` vs 8. Groups using default settings, or updating only some fields through `PBRGroup.set_ray_tracing_settings(**kwargs)` (which builds its base from `RayTracingSettings()`), now trace 16 shadow and 16 AO rays per fragment instead of 8, roughly doubling the soft-shadow/AO cost while disagreeing with the same material's non-group default.
+**Fix:** Restore `shadow_samples: int = 8` and `ao_samples: int = 8` in `RayTracingSettings.__init__`; keep the uniform defaults, AGENTS.md and the test as the source of truth. If 16 is intended, change the uniform defaults, AGENTS.md, docstring and test together, and measure the preview cost.
+**Size:** S. | **Severity:** 4/10.
+
+#### B-35 — `RTDenoise()` default passes changed to 1, contradicting the Rust/default 2-pass denoiser
+
+**File:** `phanimlib/renderer/postprocess.py` (`RTDenoise.__init__`, lines 313 and 323); `crates/phanim-render/src/postprocess.rs` (`EffectDesc::default_rt_denoise`); `tests/test_ssgi.py`
+**Problem:** The uncommitted change sets both the `passes` parameter default and the hardcoded `self.passes` initial value to 1. The Rust automatic denoiser default is `passes: 2`, AGENTS.md documents `(1.0, 2, 2, 0.15, 1.3, 0.0)`, and `tests/test_ssgi.py::ScreenSpaceGIStateTests::test_rt_denoise_defaults_setters_tuple_and_timeline` fails with `AssertionError: 1 != 2`. Adding `RTDenoise()` to tune or enable the denoiser therefore silently gets one bilateral pass instead of the two-pass default, leaving more residual noise than an RT frame with no explicit `RTDenoise`, and Python timeline state records the wrong default.
+**Fix:** Restore `passes: int = 2` and `self.passes = 2`; the following `set_params(passes=passes, ...)` still applies the value.
+**Size:** S. | **Severity:** 3/10.
+
+#### B-36 — Non-spectral RT transmission ignores absorption and uses the shadow offset
+
+**File:** `phanimlib/shaders/inserts/pbr_rt.wgsl` (non-spectral branch lines 849–864; `pbr_rt_trace_outgoing` lines 414–426; `PBR_SHADOW_NORMAL_OFFSET` in `inserts/pbr.wgsl`)
+**Problem:** The plain refraction branch (used whenever `abbe == 0` or the spectral band count is 1, with no grating) calls `pbr_rt_trace_scene` directly instead of `pbr_rt_trace_outgoing`. It therefore never applies the `mob.pbr_rt_samples.w` absorption attenuation (`exp(-absorption * hit.distance)`) that the spectral and grating paths apply through the shared helper, even though `set_pbr(absorption=...)` and AGENTS.md document absorption as attenuating transmitted light with distance. It also starts the ray at `point - face_normal * PBR_SHADOW_NORMAL_OFFSET` (0.02) while `pbr_rt_trace_outgoing` uses `PBR_RT_TRACE_OFFSET` (0.004), so the same glass changes its refraction origin offset fivefold depending on whether Abbe is non-zero.
+**Fix:** In the `else` branch, after validating `refracted`, use `pbr_rt_trace_outgoing(point, face_normal, normalize(refracted), roughness, absorption)` so all transmitted paths share the origin offset and absorption.
+**Size:** S. | **Severity:** 5/10.
+
+#### B-37 — `GratingMaterial()` default spacing of 1 nm suppresses every non-zero diffraction order
+
+**File:** `phanimlib/mobject/mobject.py` (`GratingMaterial.__init__`, line 426); `phanimlib/shaders/inserts/pbr_rt.wgsl` (`pbr_rt_grating_transmitted`, lines 484–505)
+**Problem:** `GratingMaterial` documents `spacing` in nanometres (and AGENTS.md pins grating spacing/thickness to nanometres), but defaults to `spacing=1.0`. The shader computes `sin_m = sin_zero + order * lambda_nm / max(spacing_nm, 1e-3)` and drops every order with `abs(sin_m) >= 0.999`. With spacing 1.0 nm and visible wavelengths 380–780 nm, `|lambda/spacing|` is 380–780 for every `order != 0`, so all non-zero orders are evanescent for every band. Only order 0 survives, and the `color_total / weight_total` normalization cancels the `(1 - efficiency)` weight, so `GratingMaterial()` renders as plain glass with no dispersion. The example (`spacing=900`) and tests (`900`, `1200`) never exercise the default.
+**Fix:** Give `GratingMaterial` a visible-scale default (e.g. 900–1200 nm, such as `spacing: float = 1000.0`) or make `spacing` required; add a test that the default propagates non-zero orders.
+**Size:** S. | **Severity:** 4/10.
+
+#### B-38 — Thin-film coating does not tint or weight direct-light specular
+
+**File:** `phanimlib/shaders/inserts/pbr_rt.wgsl` (direct light lines 733–744, film application lines 791–804 and 865–868)
+**Problem:** The thin-film block computes `pbr_rt_thin_film_color(...)`, multiplies only `reflected` (the environment/reflection term) by `film.rgb`, and uses the Airy average `film_reflectance` only for the glass `glass_fresnel` mix. The direct-light sum added to `color` at lines 733–744 still uses uncoated `pbr_f0`/Schlick Fresnel and is never multiplied by the film color. On an opaque coated surface, specular highlights from the three scene lights stay white/untinted while only ambient reflection is tinted; on a transmissive surface, direct highlights also remain uncoated. AGENTS.md describes the film as tinting the reflected light by the normalized Airy color and replacing the Fresnel weight (on opaque surfaces it only tints), so the direct highlight path is missing the coating.
+**Fix:** Separate the specular part of `pbr_direct_light` (or pass a film color/reflectance into a coated variant) and tint/weight direct specular with the Airy film color while leaving diffuse light untinted; for transmissive surfaces use the film reflectance for the specular lobe.
+**Size:** M. | **Severity:** 3/10.
+
+#### B-39 — glTF importer ignores `COLOR_0` vertex colors and non-zero UV sets
+
+**File:** `crates/phanim-import/src/gltf.rs` (`read_primitive`, lines 240–280; `GltfPrimitive`, lines 36–42); `phanimlib/mobject/types/three_d_model.py`
+**Problem:** `read_primitive` reads only positions, normals, `TEXCOORD_0` (`reader.read_tex_coords(0)`) and indices. It never reads `COLOR_0`, so glTF primitives whose material relies on vertex colors render with only the material's base-color factor/texture (the vertex color contribution is silently dropped). It also ignores each texture's `texCoord` index, so materials using `TEXCOORD_1` or higher for any slot sample `TEXCOORD_0` instead. Neither limitation is listed in section 7.4.
+**Fix:** Read `COLOR_0` (linear per glTF rules) and multiply it into the draw's `rgba`/base color in the Python mesh builder; read per-slot `texCoord` indices and either supply the selected UV set or warn/fall back when a material uses a non-zero set. At minimum document both in 7.4.
+**Size:** M. | **Severity:** 3/10.
+
+(B-32 was resolved during the Phase 8 pre-revision: the back-face normal flip in
+`surface.wgsl` and `textured_surface.wgsl` is kept for legacy and PBR surfaces
+alike, because an opaque face seen from behind must not be lit or shadowed from
+the far side; AGENTS.md documents it.)
 
 ### 7.2 Performance bottlenecks
 
-None open.
+#### P-18 — Grating/spectral transmission fans out full secondary traces per pixel with no preview cap
+
+**File:** `phanimlib/shaders/inserts/pbr_rt.wgsl` (`pbr_rt_grating_transmitted` lines 453–512; `pbr_rt_spectral_transmitted` lines 520–580; `pbr_rt_trace_scene` lines 196–241)
+**Problem:** For one primary fragment on a transmissive grating, the shader loops over every wavelength band and every diffraction order and calls `pbr_rt_trace_outgoing` for each propagating order. With `GratingMaterial(orders=1)` and the default 8 bands, up to 3 orders x 8 bands = 24 full secondary traces per fragment can propagate; `orders=3` gives up to 56; `spectral_samples=16` with `orders=3` gives up to 112. Each `pbr_rt_trace_outgoing` call runs `pbr_rt_trace_scene(..., true)`, which can issue up to three ray-query traces (two glass interface passes) and shades each hit with three GGX direct lights (`pbr_rt_shade_hit`). Spectral (non-grating) transmission likewise runs 8–16 full scene traces per fragment. There is no interactive/preview band reduction, so a full-screen grating or dispersion object at 1080p can issue tens to hundreds of millions of traces per frame and stall preview playback. The clamps (16 bands, orders 0..3) bound the cost but at levels far above the single-ray RT paths.
+**Fix:** Derive effective band/order counts from render quality (for example cap at 4 bands and the first diffraction order during interactive preview while keeping full quality for recorded frames), and measure the cost with a full-screen grating benchmark.
+**Size:** M. | **Severity:** 4/10.
 
 ### 7.3 Structure and design debt
 
-None open.
+#### S-16 — Direct-light BRDF and the three-light sum are duplicated across raster, RT and procedural shaders
+
+**File:** `phanimlib/shaders/inserts/pbr.wgsl` (`pbr_direct_light` lines 71–106, `pbr_directional_light` lines 108–135, `pbr_lighting_ex` lines 237–249); `phanimlib/shaders/inserts/pbr_rt.wgsl` (`pbr_rt_shade_hit` lines 246–272, `pbr_rt_lighting_ex` lines 733–744); `phanimlib/shaders/planet.wgsl`
+**Problem:** `pbr_direct_light` and `pbr_directional_light` duplicate the entire GGX/Smith/Schlick/diffuse evaluation, `pbr_rt_lighting_ex` re-implements the three-light accumulation from `pbr_lighting_ex` because the RT variant early-returns at the lighting marker, and `pbr_rt_shade_hit` repeats another three-light sum. Any BRDF change or coating/film adjustment (such as B-38) has to be made in three or four copies, and the copies are already divergent (RT shadow visibility and film handling exist only in `pbr_rt_lighting_ex`).
+**Fix:** Factor the BRDF core into one helper returning diffuse and specular contributions, have `pbr_direct_light`/`pbr_directional_light` wrap it, and extract the three-light loop into a shared helper that takes per-light visibility so raster and RT differences stay in the caller. `planet.wgsl` can keep its own directional call for the sun.
+**Size:** M. | **Severity:** 2/10.
+
+#### S-17 — Common PBR uniform comments still describe the old reserved slots and units
+
+**File:** `phanimlib/renderer/uniform_block.py` lines 33–44; `phanimlib/mobject/mobject.py` (`init_uniforms` lines 864–873)
+**Problem:** Several comments documenting the common uniforms no longer match the shader contract: `pbr_transmission.w` is documented as reserved but is the Abbe number; `pbr_rt_samples.z/.w` are documented as reserved but are the spectral band count and absorption; `pbr_optics.x` is documented as grating spacing in scene units but is nanometres (the shader divides `lambda_nm` by it); `Mobject.init_uniforms` also still says the last component of `pbr_transmission` is reserved. Phase 8B/8C added these fields without updating the comments, and AGENTS.md warns that common fields are offset-sensitive and must stay in step with the Rust layout.
+**Fix:** Update both files to match: `pbr_transmission` = (transmission, ior, reflection_samples, abbe), `pbr_rt_samples` = (shadow_samples, ao_samples, spectral_bands, absorption), `pbr_optics` = (grating spacing nm, orders, efficiency, thin-film thickness nm), `pbr_optics_extra` = (film ior, reserved...).
+**Size:** S. | **Severity:** 2/10.
 
 ### 7.4 glTF limitations (phase 4)
 

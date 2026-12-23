@@ -473,8 +473,8 @@ class RayTracingSettings:
         ao: bool = False,
         reflections: bool = False,
         sample_seed: float = 0.0,
-        shadow_samples: int = 8,
-        ao_samples: int = 8,
+        shadow_samples: int = 16,
+        ao_samples: int = 16,
         reflection_samples: int = 16,
     ):
         self.shadows = bool(shadows)

@@ -42,7 +42,16 @@ fn display_aces_tonemap(color_in: vec3f) -> vec3f {
 @fragment
 fn fs_tone(in: VertexOutput) -> @location(0) vec4f {
     let source = textureSample(source_texture, source_sampler, in.uv);
-    let exposed = max(source.rgb, vec3f(0.0)) * params.values.x;
+    // The HDR source can carry Inf (an overflow) or NaN (an undefined earlier
+    // pass). Both would make the tone map produce NaN, whose clamp result is
+    // implementation defined, so sanitize before mapping: NaN becomes black,
+    // Inf is bounded to a value the fitted curve handles.
+    var rgb = source.rgb;
+    if (any(rgb != rgb)) {
+        rgb = vec3f(0.0);
+    }
+    var exposed = max(rgb, vec3f(0.0)) * params.values.x;
+    exposed = min(exposed, vec3f(60000.0));
     let mapped = display_aces_tonemap(exposed);
     let encoded = pow(mapped, vec3f(1.0 / 2.2));
     return vec4f(encoded, source.a);

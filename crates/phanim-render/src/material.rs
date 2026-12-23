@@ -172,11 +172,13 @@ impl Material {
                 directives = rt_directives.clone();
             }
             if desc.hdr {
-                // Keep PBR radiance linear and unclamped; the final display
-                // pass tone maps only the PBR pixels.
+                // Keep PBR radiance linear and unclamped by the tone map; the
+                // final display pass tone maps only the PBR pixels. The value
+                // is still bounded by the half-float HDR range (see
+                // pbr_hdr_finish).
                 replacements.push((
                     "///// INSERT PBR FINISH OVERRIDE /////".to_string(),
-                    "return vec4f(color, alpha);".to_string(),
+                    "return pbr_hdr_finish(color, emission, alpha);".to_string(),
                 ));
             }
             let source = build_shader_source_with_directives(

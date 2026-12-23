@@ -310,7 +310,7 @@ class RTDenoise(PostProcessingEffect):
 
     def __init__(
         self,
-        passes: int = 2,
+        passes: int = 1,
         radius: int = 2,
         color_sigma: float = 0.15,
         spatial_sigma: float = 1.3,
@@ -320,7 +320,7 @@ class RTDenoise(PostProcessingEffect):
     ):
         self.enabled = bool(enabled)
         self.strength = 1.0
-        self.passes = 2
+        self.passes = 1
         self.radius = 2
         self.color_sigma = 0.15
         self.spatial_sigma = 1.3

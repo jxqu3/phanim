@@ -195,14 +195,18 @@ enter a glass sphere and continue to the scene behind it. Nested media and
 multiple internal bounces are not simulated. */
 fn pbr_rt_trace_scene(
     origin: vec3f,
-    direction: vec3f,
+    direction_in: vec3f,
     t_max: f32,
     pass_through_glass: bool,
 ) -> PbrRtHit {
+    var direction = direction_in;
     var hit = pbr_rt_trace(origin, direction, PBR_RT_EPSILON, t_max);
     if (!pass_through_glass) {
         return hit;
     }
+    // The primary transmission ray was refracted into the glass, so it starts
+    // inside a medium.
+    var inside_glass = true;
     for (var pass_index: i32 = 0; pass_index < 2; pass_index = pass_index + 1) {
         if (hit.hit < 0.5) {
             return hit;
@@ -211,8 +215,28 @@ fn pbr_rt_trace_scene(
         if (material.params.w <= PBR_RT_EPSILON) {
             return hit;
         }
-        let next_origin = hit.point + direction * PBR_RT_TRACE_OFFSET;
-        hit = pbr_rt_trace(next_origin, direction, PBR_RT_EPSILON, t_max);
+        // Refract at the interface instead of stepping straight through. A
+        // grazing hit - glass resting on another surface, so the ray runs
+        // almost tangent to it - is then total internal reflection and stays
+        // inside the glass, instead of sending a nearly tangent ray skimming
+        // the surface it touches (where hit selection flips per pixel).
+        let interface_ior = clamp(material.optics.x, 1.0, 3.0);
+        let eta = select(1.0 / interface_ior, interface_ior, inside_glass);
+        let incident = direction;
+        let refracted = refract(incident, hit.normal, eta);
+        if (dot(refracted, refracted) > 0.5) {
+            direction = normalize(refracted);
+            inside_glass = false;
+        } else {
+            direction = reflect(incident, hit.normal);
+            inside_glass = true;
+        }
+        hit = pbr_rt_trace(
+            hit.point + direction * PBR_RT_TRACE_OFFSET,
+            direction,
+            PBR_RT_EPSILON,
+            t_max,
+        );
     }
     return hit;
 }

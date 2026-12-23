@@ -16,6 +16,11 @@ const PBR_PI: f32 = 3.14159265359;
 // Below this, the GGX denominator gets too small to trust and a mirror would
 // turn into a firefly.
 const PBR_MIN_ROUGHNESS: f32 = 0.035;
+// HDR radiance is stored in an Rgba16Float target, whose largest finite value
+// is 65504. Very bright specular peaks can exceed that, become Inf, and then
+// turn into NaN in the display pass tone map. Clamp just below the format limit
+// in linear space, where the value is still meaningful.
+const PBR_HDR_MAX: f32 = 60000.0;
 // World-space offset along the normal before the shadow lookup, which keeps a
 // surface from shadowing itself on grazing faces.
 const PBR_SHADOW_NORMAL_OFFSET: f32 = 0.02;
@@ -281,6 +286,17 @@ fn pbr_finish(color_in: vec3f, emission: vec4f, alpha: f32) -> vec4f {
     color = pbr_aces_tonemap(color);
     color = pow(max(color, vec3f(0.0)), vec3f(1.0 / 2.2));
     return vec4f(clamp(color, vec3f(0.0), vec3f(1.0)), alpha);
+}
+
+/* The HDR variant of pbr_finish: keep linear radiance for the display pass,
+but bound it first. NaN (which never compares equal to itself) is mapped to
+black because a later tone map would turn it into an undefined value. */
+fn pbr_hdr_finish(color_in: vec3f, emission: vec4f, alpha: f32) -> vec4f {
+    var color = color_in + emission.rgb * max(emission.a, 0.0);
+    if (any(color != color)) {
+        color = vec3f(0.0);
+    }
+    return vec4f(clamp(color, vec3f(0.0), vec3f(PBR_HDR_MAX)), alpha);
 }
 
 fn pbr_shade(

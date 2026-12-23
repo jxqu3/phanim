@@ -914,7 +914,22 @@ When new behaviour that is important to keep in mind for future changes is intro
   bloom or GI for that frame. Multisampled HDR frames use
   `RenderTargets.display_msaa` (RGBA8) and resolve into the output. Do not tone
   map inside the HDR PBR variant, and keep the LDR effect order and formats
-  unchanged.
+  unchanged. HDR values are linear radiance and may exceed 1, so anything that
+  assumes display-referred color must clamp: the bloom composite's headroom
+  factor is `max(1 - base, 0)` (a plain `1 - base` goes negative above white and
+  subtracted light from the brightest highlights, which showed as black dots
+  with blue rims), `pbr_hdr_finish` bounds the written radiance below the
+  Rgba16Float limit (60000) and maps NaN to black, `display.wgsl` sanitizes
+  NaN/Inf before ACES, and `rt_denoise.wgsl` clamps to 60000 instead of 1 so it
+  does not crush HDR highlights.
+- Glass pass-through (`pbr_rt_trace_scene`, `pass_through_glass`) refracts at
+  each transmissive interface instead of stepping straight through: it tracks
+  whether the ray is inside a medium, uses the hit material's IOR as eta,
+  reflects on total internal reflection, and keeps the two-interface budget.
+  A grazing hit - glass resting on another surface - is then TIR and stays in
+  the glass, instead of skimming the surface it touches, where hit selection
+  flips per pixel. Residual speckle at a glass/floor contact is aliasing of the
+  folded image at one sample per band and is what the RT denoiser is for.
 - Spectral RT (phase 8B): `pbr_transmission.w` is the Abbe number (0
   disables), `pbr_rt_samples.z` the band count (1..16, default 8 when Abbe is
   set) and `.w` the absorption. `pbr_rt.wgsl` derives each band's Cauchy IOR

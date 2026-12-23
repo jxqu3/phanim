@@ -41,6 +41,10 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     }
     glow /= total;
     let base = textureSample(scene_texture, source_sampler, in.uv);
-    let bloom = glow * params.values.x * (vec3f(1.0) - base.rgb);
+    // Bloom only fills in headroom below white. In HDR mode base is linear
+    // radiance and can exceed 1, where (1 - base) would go negative and pull
+    // light out of the brightest highlights (showing as black/blue dots).
+    let headroom = max(vec3f(1.0) - base.rgb, vec3f(0.0));
+    let bloom = glow * params.values.x * headroom;
     return vec4f(base.rgb + bloom, base.a);
 }

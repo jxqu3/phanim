@@ -7,7 +7,7 @@ from phanimlib.renderer import texture
 # To watch one of these scenes, run the following:
 # phanim example_scenes.py OpeningManimExample
 # Use -s to skip to the end and just save the final frame
-# Use -w to write the animation to a file
+# Use -w to writde the animation to a file
 # Use -o to write it to a file and open it once done
 # Use -n <number> to skip ahead to the n'th animation of a scene.
 
@@ -748,9 +748,9 @@ class PhanimLogo(Scene):
         self.add_bloom()
         cartoon = CartoonStyle(width=8, color=RED)
         pencil = ColoredPencilStyle()
-        P = Tex("P").shift(LEFT * 1.25).scale(5)
-        h = Tex("h").shift(RIGHT * 1.25).scale(5)
-        anim = Tex("an \\vec{i}m").shift(RIGHT * 5).shift(UP*0.32).scale(5)
+        P = Tex("P").shift(LEFT * 1.10).scale(5)
+        h = Tex("h").shift(RIGHT * 1.15).scale(5)
+        anim = Tex("an \\vec{i}m").shift(RIGHT * 4.6).shift(UP*0.32).scale(5)
         cartoon.apply(P)
         pencil.apply(h)
         self.frame.shift(RIGHT*2.6)
@@ -1514,6 +1514,11 @@ class PBRGallery(ThreeDScene):
                 shadows=True,
             ),
             default_material=PBRMaterial(metallic=0.0, roughness=0.88, specular=0.35),
+        )
+        self.add_post_processing_effect(
+            RTDenoise(
+                enabled=False,
+            )
         )
         self.add(gallery)
         # The options are inert on the raster path and give RT groups ambient
