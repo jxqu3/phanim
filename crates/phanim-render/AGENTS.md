@@ -73,10 +73,9 @@ together" tripwire is in the repository root `AGENTS.md`.
   has no early stop: it saved 7% there and missed nearby occluders.
 - Spectral refraction weights bands photopically times a white-balanced tint.
   Do not integrate RGB bands through XYZ (neon, pink results).
-- `RtDenoise` is inserted automatically first in the effect list on RT frames
-  and stripped otherwise; an explicit one only configures or disables it.
-  `RtAtrous` is the same effect with `method="atrous"`: treat both alike
-  (`is_rt_denoise`).
+- `RtAtrous` (Python `RTDenoise`) is inserted automatically first in the effect
+  list on RT frames and stripped otherwise; an explicit one only configures or
+  disables it.
 - Judge an `rt_atrous.wgsl` change by its error against a many-seed reference,
   on a textured floor too: more smoothing looks cleaner but scores worse
   (`benchmarks/bench_rt_heavy.py --quality`).

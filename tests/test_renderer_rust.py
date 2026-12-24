@@ -1860,13 +1860,7 @@ class RayTracingShadingTests(unittest.TestCase):
         )
         tuned_image, camera, group = self._render_secondary(
             **common,
-            post_effects=[RTDenoise(
-                passes=3,
-                radius=3,
-                color_sigma=0.2,
-                spatial_sigma=1.6,
-                color_floor=0.1,
-            )],
+            post_effects=[RTDenoise(levels=4, noise_sigma=6.0)],
         )
         self.assertLess(noise(default_image), noise(disabled_image))
         self.assertFalse(np.array_equal(default_image, tuned_image))
@@ -1876,11 +1870,7 @@ class RayTracingShadingTests(unittest.TestCase):
 
         plain, _, _ = self._render_secondary(mode="off", resolution=(64, 64))
         ignored, _, _ = self._render_secondary(
-            mode="off", resolution=(64, 64), post_effects=[RTDenoise(passes=3)]
-        )
-        np.testing.assert_array_equal(plain, ignored)
-        ignored, _, _ = self._render_secondary(
-            mode="off", resolution=(64, 64), post_effects=[RTDenoise(method="atrous")]
+            mode="off", resolution=(64, 64), post_effects=[RTDenoise(levels=4)]
         )
         np.testing.assert_array_equal(plain, ignored)
 
@@ -1895,7 +1885,7 @@ class RayTracingShadingTests(unittest.TestCase):
             samples=4,
             resolution=(96, 96),
             post_effects=[
-                RTDenoise(passes=3, radius=3, color_sigma=0.2),
+                RTDenoise(levels=3),
                 SSGI(radius=0.75, intensity=1.0, sample_count=4, denoise_steps=1),
             ],
         )
@@ -1932,11 +1922,12 @@ class RayTracingShadingTests(unittest.TestCase):
                     return float(np.sqrt(((image - converged) ** 2).mean()))
 
                 noisy = dict(setup, reflection_samples=4)
-                bilateral, _, _ = self._render_secondary(**noisy)
-                atrous, camera, group = self._render_secondary(
-                    **noisy, post_effects=[RTDenoise(method="atrous")]
+                raw, _, _ = self._render_secondary(
+                    **noisy, post_effects=[RTDenoise(enabled=False)]
                 )
-                self.assertLess(error(atrous), 0.95 * error(bilateral))
+                atrous, camera, group = self._render_secondary(**noisy)
+                # Measured: 0.71 to 0.74 of the unfiltered error
+                self.assertLess(error(atrous), 0.85 * error(raw))
                 np.testing.assert_array_equal(atrous, capture())
 
     @staticmethod
@@ -1955,7 +1946,7 @@ class RayTracingShadingTests(unittest.TestCase):
         )
         group.set_pbr(**{"rt_shadows": False, **rt})
         # Filters nothing, but has the noise measured
-        camera.add_post_processing_effect(RTDenoise(method="atrous", strength=1e-6))
+        camera.add_post_processing_effect(RTDenoise(strength=1e-6))
         return camera, group
 
     def test_atrous_is_given_the_noise_of_the_samples(self):

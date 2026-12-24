@@ -12,7 +12,7 @@ after the GPU has finished, which the live preview does not pay.
 ``--reference`` also writes PNGs to ``benchmarks/reference/``: the frame at
 default settings and a converged one averaged over many sample seeds.
 ``--write`` saves the timings to ``benchmarks/rt_baseline.json``.
-``--quality`` skips the timings and compares the denoisers with a converged frame
+``--quality`` skips the timings and compares denoiser settings with a converged frame
 instead, also on a detailed glTF model and on fine texture under a soft shadow.
 """
 
@@ -239,10 +239,9 @@ QUALITY_SCENES = {
 }
 QUALITY_FILTERS = {
     "none": {"enabled": False},
-    "bilateral": {},
-    "atrous": {"method": "atrous"},
-    "atrous, noise_sigma 2": {"method": "atrous", "noise_sigma": 2.0},
-    "atrous, noise_sigma 1": {"method": "atrous", "noise_sigma": 1.0},
+    "atrous": {},
+    "atrous, noise_sigma 2": {"noise_sigma": 2.0},
+    "atrous, noise_sigma 1": {"noise_sigma": 1.0},
 }
 AVERAGED_FRAMES = 30
 
@@ -314,7 +313,7 @@ def run_quality() -> dict:
         for mode in ("recorded", "preview", "averaged"):
             entries = results[name][mode] = {}
             for label, settings in QUALITY_FILTERS.items():
-                # An averaged preview has no other filter than the à-trous one
+                # An averaged preview needs the filter on
                 if mode == "averaged" and not label.startswith("atrous"):
                     continue
                 camera, group, _ = make()

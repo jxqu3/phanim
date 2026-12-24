@@ -434,9 +434,7 @@ class RustEngineRenderer:
 
     # -- effects and frames ---------------------------------------------
 
-    def _effects(
-        self, denoise_only: bool = False, average_frames: bool = False
-    ) -> list[tuple]:
+    def _effects(self, denoise_only: bool = False) -> list[tuple]:
         from phanimlib.renderer.postprocess import (
             Bloom,
             RTDenoise,
@@ -449,9 +447,6 @@ class RustEngineRenderer:
         if denoise_only:
             # The denoiser is part of ray tracing, which has its own toggle.
             ordered = [effect for effect in ordered if isinstance(effect, RTDenoise)]
-        # Only the à-trous filter averages frames, so it stands in for the other one.
-        if average_frames and not any(isinstance(e, RTDenoise) for e in ordered):
-            ordered.append(RTDenoise())
         # Screen-space GI always composites before bloom so bounced light can bloom.
         for effect in [e for e in ordered if isinstance(e, (SSGI, SSAO))]:
             index = ordered.index(effect)
@@ -464,25 +459,13 @@ class RustEngineRenderer:
                 ordered.insert(first_bloom, effect)
         effects: list[tuple] = []
         for effect in ordered:
-            if isinstance(effect, RTDenoise) and (
-                effect.method == "atrous" or average_frames
-            ):
+            if isinstance(effect, RTDenoise):
                 effects.append((
                     "rt_atrous",
                     float(effect.strength) if effect.enabled else 0.0,
                     int(effect.levels),
                     float(effect.noise_sigma),
                     bool(effect.firefly_clamp),
-                ))
-            elif isinstance(effect, RTDenoise):
-                effects.append((
-                    "rt_denoise",
-                    float(effect.strength) if effect.enabled else 0.0,
-                    int(effect.passes),
-                    int(effect.radius),
-                    float(effect.color_sigma),
-                    float(effect.spatial_sigma),
-                    float(effect.color_floor),
                 ))
             elif isinstance(effect, (SSGI, SSAO)):
                 effects.append((
@@ -666,7 +649,6 @@ class RustEngineRenderer:
             frame_uniforms,
             self._effects(
                 denoise_only=not camera._preview_allows("effects_enabled"),
-                average_frames=camera._temporal_active(),
             ),
             draws,
             bool(camera.bundle_draws),

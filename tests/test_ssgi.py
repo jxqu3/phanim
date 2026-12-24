@@ -104,62 +104,31 @@ class ScreenSpaceGIStateTests(unittest.TestCase):
 
         effect = RTDenoise()
         self.assertTrue(effect.enabled)
-        self.assertEqual(effect.passes, 1)
-        self.assertEqual(effect.radius, 2)
         self.assertEqual(effect.strength, 1.0)
-        self.assertEqual(effect.color_sigma, 0.15)
-        self.assertEqual(effect.spatial_sigma, 1.3)
-        self.assertEqual(effect.color_floor, 0.0)
-        self.assertIs(effect.set_passes(9), effect)
-        effect.set_radius(0).set_color_sigma(0.0).set_spatial_sigma(100.0)
-        effect.set_color_floor(2.0).set_strength(-1.0).set_enabled(False)
-        self.assertEqual(effect.passes, 4)
-        self.assertEqual(effect.radius, 1)
-        self.assertEqual(effect.color_sigma, 0.005)
-        self.assertEqual(effect.spatial_sigma, 8.0)
-        self.assertEqual(effect.color_floor, 1.0)
+        self.assertEqual(effect.levels, 2)
+        self.assertEqual(effect.noise_sigma, 3.0)
+        self.assertTrue(effect.firefly_clamp)
+        self.assertIs(effect.set_levels(0), effect)
+        effect.set_noise_sigma(100.0).set_strength(-1.0).set_enabled(False)
+        self.assertEqual(effect.levels, 1)
+        self.assertEqual(effect.noise_sigma, 16.0)
         self.assertEqual(effect.strength, 0.0)
         self.assertFalse(effect.enabled)
         with self.assertRaises(ValueError):
-            effect.set_passes(float("nan"))
+            effect.set_levels(float("nan"))
         with self.assertRaises(ValueError):
-            effect.set_color_sigma(float("inf"))
+            effect.set_noise_sigma(float("inf"))
 
         tuned = RTDenoise(
-            passes=3,
-            radius=2,
-            color_sigma=0.2,
-            spatial_sigma=1.5,
-            color_floor=0.1,
-            strength=0.8,
+            strength=0.8, levels=9, noise_sigma=1.5, firefly_clamp=False
         )
         renderer = object.__new__(RustEngineRenderer)
         renderer.camera = SimpleNamespace(
             post_processing_effects=[Bloom(intensity=1.0), tuned]
         )
-        effects = renderer._effects()
-        denoise = next(effect for effect in effects if effect[0] == "rt_denoise")
-        self.assertEqual(denoise[1:], (0.8, 3, 2, 0.2, 1.5, 0.1))
-        tuned.set_params(
-            method="atrous", levels=9, noise_sigma=1.5, firefly_clamp=False
-        )
         self.assertIn(("rt_atrous", 0.8, 5, 1.5, False), renderer._effects())
-        # Only that filter averages frames, so a preview that does always uses it
-        averaging = renderer._effects(average_frames=True)
-        self.assertIn(("rt_atrous", 0.8, 5, 1.5, False), averaging)
-        tuned.set_method("bilateral")
-        self.assertEqual(renderer._effects(average_frames=True), averaging)
-        renderer.camera.post_processing_effects = []
-        self.assertEqual(
-            [effect[0] for effect in renderer._effects(average_frames=True)], ["rt_atrous"],
-        )
-        with self.assertRaises(ValueError):
-            tuned.set_method("median")
         state = tuned._timeline_state()
-        tuned.set_params(passes=1, radius=4, enabled=False)
-        tuned.set_params(
-            method="bilateral", levels=1, noise_sigma=3.0, firefly_clamp=True
-        )
+        tuned.set_params(levels=1, noise_sigma=3.0, firefly_clamp=True, enabled=False)
         tuned._restore_timeline_state(state)
         self.assertEqual(tuned.get_params(), state)
 

@@ -170,22 +170,6 @@ fn parse_effects(list: &Bound<'_, PyAny>) -> PyResult<Vec<EffectDesc>> {
                     denoise_steps,
                 });
             }
-            "rt_denoise" => {
-                let strength: f32 = item.get_item(1)?.extract()?;
-                let passes: u32 = item.get_item(2)?.extract()?;
-                let radius: u32 = item.get_item(3)?.extract()?;
-                let color_sigma: f32 = item.get_item(4)?.extract()?;
-                let spatial_sigma: f32 = item.get_item(5)?.extract()?;
-                let color_floor: f32 = item.get_item(6)?.extract()?;
-                effects.push(EffectDesc::RtDenoise {
-                    strength,
-                    passes,
-                    radius,
-                    color_sigma,
-                    spatial_sigma,
-                    color_floor,
-                });
-            }
             "rt_atrous" => {
                 effects.push(EffectDesc::RtAtrous {
                     strength: item.get_item(1)?.extract()?,

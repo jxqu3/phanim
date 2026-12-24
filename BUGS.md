@@ -144,10 +144,9 @@ the far side; AGENTS.md documents it.)
   geometry and `SurfaceOrder` sorting read the raw record positions, so a
   displaced surface casts an undisplaced shadow and takes part in ray tracing
   and depth sorting with its undisplaced shape.
-- RT denoise is spatial only: a deterministic multi-pass edge-aware bilateral
-  filter over PBR pixels (default one pass, radius 2, color-sigma 0.15),
-  with no temporal history except in live previews (`Camera.temporal_history`). Very low RT sample counts can still look noisy,
-  and increasing denoise passes/radius/color sigma can soften texture detail;
+- RT denoise is spatial only: a deterministic variance-guided à-trous filter over
+  PBR pixels, with no temporal history except in live previews
+  (`Camera.temporal_history`). Very low RT sample counts can still look noisy;
   raise `rt_shadow_samples`, `rt_ao_samples` or `rt_reflection_samples`, or
   tune `RTDenoise` in Python. In a frame mixing RT and raster PBR groups the
   pass also filters the raster PBR pixels (non-PBR pixels are left untouched

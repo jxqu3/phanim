@@ -287,7 +287,7 @@ class TemporalHistoryTests(unittest.TestCase):
         """The last of some preview frames of the à-trous denoiser."""
         camera = self.camera
         self.camera = self.make_camera(history=history)
-        self.camera.add_post_processing_effect(RTDenoise(method="atrous"))
+        self.camera.add_post_processing_effect(RTDenoise())
         for index in range(frames):
             move(index)
             self.capture()

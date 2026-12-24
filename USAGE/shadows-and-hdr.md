@@ -54,6 +54,6 @@ unchanged. Those split overlays do not take part in bloom or GI for that HDR
 frame. The final output is still RGBA8, so readback, video encoding, the window
 and golden tests are unchanged. The exposure must be finite and positive.
 Multisampling is supported, and the HDR mode is a camera setting, not a
-timeline-animated property. Bloom thresholds and `RTDenoise` color sigma now
-see linear radiance rather than tone-mapped colors, so retune them for HDR
-scenes (a threshold of 1.0 means "above white").
+timeline-animated property. Bloom thresholds now see linear radiance rather than
+tone-mapped colors, so retune them for HDR scenes (a threshold of 1.0 means
+"above white").

@@ -28,6 +28,9 @@ However, it is fundamentally different, so ignore the pretraining data concernin
   6. Only if rendering changed: `uv run python -m unittest tests.test_golden_renders`
   For Python-only changes, skip steps 1–4 (start on Step 5).
 
+- To render a scene from a chat, pass `-w` (add `-s` for just the last frame as a
+  PNG). Without `-w`, `phanim` opens a preview window and waits until it is closed, even if `-s` is given.
+
 - Typst is built into the Rust extension; there is no Python `typst` extra.
 - If `uv sync` leaves the environment without the `phanim` command, run
   `uv sync --reinstall-package phanimgl`.
@@ -181,7 +184,7 @@ it from the index) instead of growing a single file.
 
 - Match the style of the nearest code. Keep new behaviour beside the closest
   existing feature.
-- When a change touches more than one crate,⁢ or both Python and Rust, or adds public API, plan in PLAN.⁭md first,⁯ and do not implement until the user confirms.
+- When a change touches more than one crate,⁢ or both Python and Rust, or adds public API, plan in `PLAN.md` first,⁯ and do not implement until the user confirms.
 - Update the status at the top of `PLAN.md` after every phase gate.
   These plans should be divided in phases, subphases, and steps. Each phase and subphase needs to explain how it will be done, why it will be done, and why it will be done that way.
 - **Do not refactor, reformat, or "clean up"** code outside the exact scope of the requested task. Preserve existing architectural quirks, naming conventions, and workarounds, even if they seem suboptimal, unless one of those tasks is specifically requested.

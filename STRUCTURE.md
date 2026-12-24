@@ -137,7 +137,7 @@ theme, glTF), `custom_config.yml`, `skybox.png`, `test.wav`, `downloads/`,
   - Window/post: `present`, `upscale` (FSR, used by `phanim-window`), and
     `postprocess/*.wgsl` (bloom bright/blur/composite, copy, depth copy/resolve,
     `display` HDR, `shader_postprocess`, `gi_common`, SSGI accumulate/blur/
-    composite, RT denoise/atrous/accumulate).
+    composite, RT atrous/accumulate).
   - `inserts/` — `#INSERT` snippets: `NOTE.md`, `complex_functions`,
     `finalize_color`, `fill_color`, `pbr`, `pbr_rt`, `pbr_tonemap`, `clip_test`, `frame_units`,
     `frame_uniforms`, `image_quad`, `mobject_uniforms`, `project_point`,

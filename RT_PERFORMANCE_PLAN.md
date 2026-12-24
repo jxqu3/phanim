@@ -783,6 +783,8 @@ the default denoiser on. GPU time is the scene pass at 1080p:
 
 #### P4 result
 
+Later removed: the bilateral filter and `method`, see section 11 of `PLAN.md`.
+
 `RTDenoise(method="atrous")` selects the new filter; `"bilateral"` stays the
 default, and its code is untouched. The filter is
 `postprocess/rt_atrous.wgsl`, run by `crates/phanim-render/src/rt_atrous.rs`.

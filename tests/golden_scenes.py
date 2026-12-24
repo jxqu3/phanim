@@ -431,7 +431,7 @@ class RTAtrousGolden(ThreeDScene):
         )
         self.add(group)
         self.frame.reorient(15, 65)
-        self.camera.add_post_processing_effect(RTDenoise(method="atrous"))
+        self.camera.add_post_processing_effect(RTDenoise())
 
 
 class TimelineSeekGolden(Scene):

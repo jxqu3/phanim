@@ -159,59 +159,35 @@ wave-optics simulations.
 
 ## RT denoising
 
-Ray-traced frames also run an automatic edge-preserving denoise before
-post-processing: a deterministic multi-pass bilateral filter (default one
-pass, 5x5 taps per pass) weighted by depth, surface normal and color. It
-keeps silhouettes and texture/shadow edges sharp and skips non-PBR pixels, and
-RT-off output is unchanged. The filter is adjustable in Python: add one
-`RTDenoise` effect to the camera to tune it or set `enabled=False` to turn it
-off:
+Ray-traced frames also run an automatic denoise before post-processing: a
+variance-guided à-trous filter. It knows how much the ray samples of each pixel
+disagree and smooths only that much, and it smooths light apart from texture, so
+fine texture stays sharp even in soft shadows. It skips non-PBR pixels, and
+RT-off output is unchanged. In dark contact shadows with 4 samples or fewer some
+grain can remain; raise `noise_sigma` or the samples. Add one `RTDenoise` effect
+to the camera to tune it or set `enabled=False` to turn it off:
 
 ```python
 from phanimlib import RTDenoise
 
 self.add_post_processing_effect(RTDenoise(
-    passes=3,           # 1-4 bilateral passes (default 1)
-    radius=2,           # 1-4 pixels per pass (default 2)
-    color_sigma=0.15,   # color edge tolerance (default 0.15)
-    spatial_sigma=1.3,  # spatial falloff (default 1.3)
-    color_floor=0.0,    # minimum color weight; 0 keeps edges sharp
-    strength=1.0,       # blend with the raw frame, 0-1
-))
-```
-
-For noisy frames, try the variance-guided à-trous filter. It knows how much the ray
-samples of each pixel disagree and smooths only that much, and it smooths light apart
-from texture. So it cleans noise the bilateral filter leaves behind, and fine texture
-stays sharp even in soft shadows. In dark contact shadows with 4 samples or fewer some
-grain can remain; raise `noise_sigma` or the samples. It costs about four times as much
-GPU time as the default single pass, which fewer samples can win back:
-
-```python
-self.add_post_processing_effect(RTDenoise(
-    method="atrous",      # default "bilateral"
     levels=2,             # 1-5; each level doubles the reach
     noise_sigma=3.0,      # higher is smoother, lower keeps more detail
     firefly_clamp=True,   # remove bright specks; may dim noisy highlights
+    strength=1.0,         # blend with the raw frame, 0-1
 ))
 ```
 
-`strength` and `enabled` apply to both methods; the other bilateral settings are
-ignored by `"atrous"`. Use `set_method`, `set_levels`, `set_noise_sigma` and
-`set_firefly_clamp` to change them later.
-
-`RTDenoise` has `set_passes`, `set_radius`, `set_color_sigma`,
-`set_spatial_sigma`, `set_color_floor`, `set_strength`, `set_enabled` and
-`set_params(...)`; `get_params()` returns all settings as a dictionary. More
-passes, or a wider radius or color sigma, smooth more noise at a higher cost
-and can soften texture detail; the defaults aim for sharp textures and clean
-rough reflections. `RTDenoise` always runs before other post-processing
-(including SSGI and bloom), is deterministic (except in the live preview,
-see below), and is
-ignored on frames without ray tracing. Its settings serialize for timeline
-seeking. Very low sample counts can still look noisy; raise
-`rt_reflection_samples`, `rt_shadow_samples` or `rt_ao_samples` to trade speed
-for quality.
+`RTDenoise` has `set_levels`, `set_noise_sigma`, `set_firefly_clamp`,
+`set_strength`, `set_enabled` and `set_params(...)`; `get_params()` returns all
+settings as a dictionary. The earlier bilateral filter and its arguments
+(`method`, `passes`, `radius`, `color_sigma`, `spatial_sigma`, `color_floor`)
+were removed; delete them from older scenes. `RTDenoise` always runs before other
+post-processing (including SSGI and bloom), is deterministic (except in the live
+preview, see below), and is ignored on frames without ray tracing. Its settings
+serialize for timeline seeking. Very low sample counts can still look noisy;
+raise `rt_reflection_samples`, `rt_shadow_samples` or `rt_ao_samples` to trade
+speed for quality.
 
 ### Averaging preview frames
 
@@ -225,8 +201,8 @@ as before, because what they show moves differently from their surface.
 self.camera.temporal_history = False   # default True
 ```
 
-turns this off. A preview that averages always uses the `"atrous"` filter, with the settings of your
-`RTDenoise` if you added one. `RTDenoise(enabled=False)` also turns the averaging
+turns this off. Averaging uses the settings of your `RTDenoise` if you added one.
+`RTDenoise(enabled=False)` also turns the averaging
 off and shows the raw noise. Written frames and saved images never use it.
 
 `Light(radius=...)` sets the light radius in scene units for soft shadows; 0

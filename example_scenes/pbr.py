@@ -324,9 +324,8 @@ class RayTracingShowcase(ThreeDScene):
 
     def construct(self):
         self.add(SpaceSkybox(star_density=0.8, nebula_strength=0.8, twinkle=0.2))
-        self.add_post_processing_effect(RTDenoise(
-            method="atrous",
-            ))
+
+        self.add_post_processing_effect(RTDenoise())
         self.camera.temporal_history = True
         self.camera.set_lighting(
             ambient_intensity=0.16,

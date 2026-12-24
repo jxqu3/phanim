@@ -1,6 +1,7 @@
 # Plan: PBR materials, optional ray tracing, glTF import and spectral optics
 
 Status: **approved. Phases 0-7 complete; 8A-8C complete (2026-12-22); 8C.1-8C.4 complete (2026-12-23). Remaining: 8D and phase 9.**
+Section 11 (remove the bilateral RT denoiser): **complete, both gates passed.**
 The previous contents of `PLAN.md` were removed on request; this document
 replaces them.
 
@@ -474,37 +475,3 @@ Budgets are recorded rather than promised until measured.
 | Scope creep | Phases are gates; no phase starts until the previous gate passes unless the user asks |
 
 ---
-
-## 9. Decisions to confirm with the user
-
-1. **Naming**: `PBRGroup` + `PBRMaterial` (recommended) vs `PBRCollection`.
-2. **Material scope**: group default plus per-object override (recommended) vs
-   one material forced on the whole group.
-3. **glTF parser**: Rust `gltf` crate in `phanim-import` (recommended) vs
-   extending the Python `trimesh` path.
-4. **glTF entry point**: make `ThreeDModel` dispatch by suffix (recommended) vs
-   a separate public `GLTFModel`.
-5. **RT default**: `"auto"` in preview and final renders (recommended), or off
-   unless explicitly enabled.
-6. **Planet lights**: keep `sun_direction` as an extra light (recommended) or
-   make planets use the scene key light only.
-7. **Spectral bands**: 8 (recommended) vs 3 for speed.
-8. **Phase order**: glTF before RT (recommended) or RT before glTF.
-9. **Raster shadow light**: one spot-style key shadow map (recommended) vs
-   cube-map shadows for point lights from the start.
-10. **SSGI v1 inputs**: depth + lit-color albedo proxy (recommended, no
-    G-buffer) vs building a G-buffer first for better quality.
-11. **SSGI default**: off until profiled (recommended) or on by default in the
-    gallery.
-
----
-
-## 10. Execution rules
-
-- Start only after the user approves this plan; implement one phase at a time
-  and do not start the next until its gate passes.
-- Update the status line at the top of this file after every phase gate.
-- Keep every change opt-in until its golden tests prove no default change.
-- Do not commit, tag, push or publish unless the user asks.
-- When a phase reveals a needed breaking change, stop and ask, with a migration
-  note.
