@@ -28,6 +28,10 @@ The preview timeline supports:
 
 The transport bar at the bottom of the window is clickable and scrubbable; `tab` shows or hides it, `F11` toggles the FPS counter, and `F12` opens the debug panel. The debug panel shows whether the current scene frame uses ray tracing (`ray tracing  on/off`), which confirms when `PBRGroup(ray_tracing="auto")` is active. Audio added with `self.add_sound(...)` follows timeline playback and seeking.
 
+### Comparing tone curves
+
+The `tone curve` list in the `F12` panel shows the preview through another [tone curve](shadows-and-hdr.md) straight away. The choice stays across hot reloads until you close the window, and never changes written frames. The first entry, `Scene (...)`, goes back to the scene's own curve. To keep a curve you like, set it in the scene with `self.set_tone_mapping("agx")`.
+
 ### Render toggles
 
 The icon buttons in the top right corner switch costly features off while you work. An icon is blue while its feature is on and white while it is off; hover over it for its name. They keep their setting across hot reloads, and never change written frames.

@@ -648,6 +648,11 @@ class Camera(object):
         scale = getattr(self.window, "preview_render_scale", None)
         return min(self.render_scale if scale is None else scale, 1.0)
 
+    def _shown_tone_mapping(self) -> str:
+        """The curve of this frame: a preview uses the one chosen in the window, if any."""
+        chosen = getattr(self.window, "preview_tone_mapping", None)
+        return chosen if chosen and self._is_interactive_preview() else self.tone_mapping
+
     def _preview_allows(self, toggle: str) -> bool:
         """
         Whether a render toggle of the window's HUD, "ray_tracing_enabled" or

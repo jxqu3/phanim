@@ -47,6 +47,9 @@ pub struct OverlayState {
     pub effects_toggle: Toggle,
     /// The size of preview frames relative to the window, up to 1.
     pub render_scale: f64,
+    /// The tone curves to choose from, and which of them is in use. Python names them.
+    pub tone_mappings: Vec<String>,
+    pub tone_mapping: usize,
 }
 
 /// A render feature the HUD can switch.
@@ -77,6 +80,8 @@ pub enum OverlayAction {
     SetFsr(bool),
     SetRenderScale(f64),
     SetSharpness(f64),
+    /// An index into [`OverlayState::tone_mappings`].
+    SetToneMapping(usize),
 }
 
 impl OverlayAction {
@@ -92,6 +97,7 @@ impl OverlayAction {
             Self::SetFsr(_) => "set_fsr",
             Self::SetRenderScale(_) => "set_render_scale",
             Self::SetSharpness(_) => "set_sharpness",
+            Self::SetToneMapping(_) => "set_tone_mapping",
         }
     }
 
@@ -99,6 +105,7 @@ impl OverlayAction {
     pub fn value(self) -> f64 {
         match self {
             Self::Seek(fraction) => fraction,
+            Self::SetToneMapping(index) => index as f64,
             Self::SetRenderScale(value) | Self::SetSharpness(value) => value,
             Self::SetRayTracing(on) | Self::SetEffects(on) | Self::SetFsr(on) => {
                 f64::from(u8::from(on))
@@ -395,6 +402,8 @@ mod tests {
         assert_eq!(OverlayAction::SetSharpness(0.5).name(), "set_sharpness");
         assert_eq!(OverlayAction::SetSharpness(0.5).value(), 0.5);
         assert_eq!(OverlayAction::SetFsr(false).value(), 0.0);
+        assert_eq!(OverlayAction::SetToneMapping(3).name(), "set_tone_mapping");
+        assert_eq!(OverlayAction::SetToneMapping(3).value(), 3.0);
     }
 
     #[test]

@@ -40,7 +40,14 @@ pub(super) fn draw(
         fps_counter(ctx, fps);
     }
     if debug_visible {
-        debug_panel(ctx, state, fps, frame_time_ms, target_size);
+        panel_rects.extend(debug_panel(
+            ctx,
+            state,
+            fps,
+            frame_time_ms,
+            target_size,
+            actions,
+        ));
     }
     panel_rects
 }
@@ -505,7 +512,8 @@ fn debug_panel(
     fps: f32,
     frame_time_ms: f32,
     target_size: (u32, u32),
-) {
+    actions: &mut Vec<OverlayAction>,
+) -> Vec<Rect> {
     // Below the render toggles, or in their place while they are hidden.
     let top = if state.toggles_visible { 52.0 } else { 10.0 };
     let pointer = ctx
@@ -538,10 +546,11 @@ fn debug_panel(
         ("pointer", pointer),
         ("scene", state.scene_title.clone()),
     ];
-    egui::Area::new(egui::Id::unique("phanim_debug"))
+    let mut list = None;
+    let panel = egui::Area::new(egui::Id::unique("phanim_debug"))
         .order(egui::Order::Foreground)
         .anchor(Align2::RIGHT_TOP, vec2(-10.0, top))
-        .interactable(false)
+        .interactable(true)
         .show(ctx, |ui| {
             egui::Frame::new()
                 .fill(panel_fill())
@@ -549,6 +558,7 @@ fn debug_panel(
                 .corner_radius(5)
                 .inner_margin(8)
                 .show(ui, |ui| {
+                    ui.style_mut().interaction.selectable_labels = false;
                     ui.label(
                         RichText::new("phanim debug")
                             .font(FontId::monospace(13.0))
@@ -562,13 +572,57 @@ fn debug_panel(
                                 .color(Color32::from_gray(210)),
                         );
                     }
+                    if !state.tone_mappings.is_empty() {
+                        list = tone_mapping_box(ui, state, actions);
+                    }
                     ui.label(
                         RichText::new("F11 fps · F12 debug · Tab bar")
                             .font(FontId::monospace(11.0))
                             .color(Color32::from_gray(150)),
                     );
                 });
-        });
+        })
+        .response
+        .rect;
+    let mut rects = vec![panel];
+    rects.extend(list);
+    rects
+}
+
+/// Chooses the tone curve of the preview. Returns where its list is, if open.
+fn tone_mapping_box(
+    ui: &mut egui::Ui,
+    state: &OverlayState,
+    actions: &mut Vec<OverlayAction>,
+) -> Option<Rect> {
+    let text = |name: &str| {
+        RichText::new(name)
+            .font(FontId::monospace(12.0))
+            .color(Color32::from_gray(210))
+    };
+    let current = state.tone_mappings.get(state.tone_mapping);
+    ui.horizontal(|ui| {
+        ui.label(text(&format!("{:<10}", "tone curve")));
+        let shown = egui::ComboBox::from_id_salt("phanim_tone_mapping")
+            .width(150.0)
+            .selected_text(text(current.map_or("", String::as_str)))
+            .show_ui(ui, |ui| {
+                for (index, name) in state.tone_mappings.iter().enumerate() {
+                    let entry = ui.selectable_label(index == state.tone_mapping, text(name));
+                    if entry.clicked() && index != state.tone_mapping {
+                        actions.push(OverlayAction::SetToneMapping(index));
+                    }
+                    entry.surrender_focus();
+                }
+                // With the frame around the entries
+                let margin = ui.style().spacing.menu_margin;
+                ui.min_rect() + margin
+            });
+        // Space and the arrow keys belong to the timeline.
+        shown.response.surrender_focus();
+        shown.inner
+    })
+    .inner
 }
 
 #[cfg(test)]
@@ -641,6 +695,16 @@ mod tests {
         fsr: FsrStatus,
         events: Vec<egui::Event>,
     ) -> (Vec<Rect>, Vec<OverlayAction>, egui::FullOutput) {
+        run_overlay(ctx, state, fsr, false, events)
+    }
+
+    fn run_overlay(
+        ctx: &egui::Context,
+        state: &OverlayState,
+        fsr: FsrStatus,
+        debug_visible: bool,
+        events: Vec<egui::Event>,
+    ) -> (Vec<Rect>, Vec<OverlayAction>, egui::FullOutput) {
         let input = RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 720.0))),
             events,
@@ -657,7 +721,7 @@ mod tests {
                 state,
                 60.0,
                 false,
-                false,
+                debug_visible,
                 16.0,
                 size,
                 fsr,
@@ -865,5 +929,133 @@ mod tests {
             }
             assert_eq!(found, expected);
         }
+    }
+
+    /// The debug panel of a preview that follows the choice, as Python does.
+    struct Panel {
+        ctx: egui::Context,
+        state: OverlayState,
+        chosen: Vec<usize>,
+    }
+
+    impl Panel {
+        fn new() -> Self {
+            let ctx = egui::Context::default();
+            super::super::configure(&ctx);
+            let names = ["Scene (khronos)", "standard", "khronos", "agx", "aces"];
+            let state = OverlayState {
+                tone_mappings: names.map(String::from).to_vec(),
+                ..Default::default()
+            };
+            let mut panel = Self {
+                ctx,
+                state,
+                chosen: Vec::new(),
+            };
+            panel.run(vec![]);
+            panel.run(vec![]);
+            panel
+        }
+
+        /// Where the panel is, and its list if that is open.
+        fn run(&mut self, events: Vec<egui::Event>) -> Vec<Rect> {
+            let (rects, actions, _) =
+                run_overlay(&self.ctx, &self.state, FsrStatus::default(), true, events);
+            for action in actions {
+                if let OverlayAction::SetToneMapping(index) = action {
+                    self.chosen.push(index);
+                    self.state.tone_mapping = index;
+                }
+            }
+            rects
+        }
+
+        fn click(&mut self, pos: Pos2) -> Vec<Rect> {
+            self.run(vec![egui::Event::PointerMoved(pos)]);
+            self.run(vec![mouse_button(pos, true)]);
+            self.run(vec![mouse_button(pos, false)]);
+            self.run(vec![]);
+            self.run(vec![])
+        }
+
+        /// Click down the right part of the panel until the list opens.
+        fn open(&mut self) -> Rect {
+            let panel = self.run(vec![])[0];
+            let mut y = panel.bottom() - 4.0;
+            while y > panel.top() {
+                if let [_, list] = self.click(pos2(panel.right() - 40.0, y))[..] {
+                    return list;
+                }
+                y -= 6.0;
+            }
+            panic!("no click opened the list");
+        }
+
+        fn key(&mut self, key: egui::Key) -> Vec<Rect> {
+            for pressed in [true, false] {
+                self.run(vec![egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: Default::default(),
+                }]);
+            }
+            self.run(vec![])
+        }
+    }
+
+    #[test]
+    fn every_tone_curve_can_be_chosen_from_the_list() {
+        let mut panel = Panel::new();
+        let count = panel.state.tone_mappings.len();
+        for index in [2, 1, 4, 3, 0] {
+            let list = panel.open();
+            // The entries share the height of the list evenly
+            let y = list.top() + list.height() * (index as f32 + 0.5) / count as f32;
+            let rects = panel.click(pos2(list.center().x, y));
+            assert_eq!(rects.len(), 1, "the list stayed open");
+        }
+        assert_eq!(panel.chosen, [2, 1, 4, 3, 0]);
+    }
+
+    #[test]
+    fn the_debug_panel_claims_clicks_on_itself_and_on_the_open_list() {
+        let mut panel = Panel::new();
+        let rects = panel.run(vec![]);
+        assert_eq!(rects.len(), 1);
+        let list = panel.open();
+        assert!(!rects[0].contains_rect(list), "the list adds nothing");
+        // A click elsewhere closes it and chooses nothing
+        assert_eq!(panel.click(pos2(100.0, 600.0)), rects);
+        assert!(panel.chosen.is_empty());
+        // Without curves, as before the first frame, there is no box
+        panel.state.tone_mappings.clear();
+        assert_eq!(panel.run(vec![]).len(), 1);
+    }
+
+    #[test]
+    fn the_tone_curve_box_leaves_the_keyboard_to_the_scene() {
+        let mut panel = Panel::new();
+        let list = panel.open();
+        panel.click(pos2(list.center().x, list.center().y));
+        let chosen = panel.chosen.clone();
+        assert_eq!(chosen.len(), 1);
+        for key in [
+            egui::Key::Space,
+            egui::Key::ArrowDown,
+            egui::Key::Tab,
+            egui::Key::Space,
+            egui::Key::Enter,
+        ] {
+            assert_eq!(panel.key(key).len(), 1, "{key:?} opened the list");
+            assert_eq!(panel.ctx.memory(|memory| memory.focused()), None);
+        }
+        // Also while the list is open
+        panel.open();
+        for key in [egui::Key::ArrowDown, egui::Key::Tab, egui::Key::Space] {
+            panel.key(key);
+        }
+        assert_eq!(panel.chosen, chosen);
     }
 }

@@ -846,6 +846,25 @@ class RayTracingAccelerationTests(unittest.TestCase):
         np.testing.assert_array_equal(written(), expected_written)
         camera.remove_post_processing_effect(invert)
 
+        camera.set_exposure(4.0)
+
+        def preview():
+            # Without the frames before it, which ray tracing accumulates
+            camera.reset_history()
+            return frame(camera, group)
+
+        standard, expected_written = preview(), written()
+        window.preview_tone_mapping = "khronos"
+        chosen = preview()
+        self.assertFalse(np.array_equal(chosen, standard))
+        np.testing.assert_array_equal(written(), expected_written)
+        self.assertEqual(camera.tone_mapping, "standard")
+        window.preview_tone_mapping = None
+        np.testing.assert_array_equal(preview(), standard)
+        camera.set_tone_mapping("khronos")
+        np.testing.assert_array_equal(preview(), chosen)
+        camera.set_tone_mapping("standard").set_exposure(1.0)
+
         window.ray_tracing_enabled = False
         frame(camera, group)
         self.assertFalse(renderer.ray_tracing_active)

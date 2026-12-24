@@ -123,6 +123,32 @@ class WindowRustTests(unittest.TestCase):
         self.assertEqual(states[0]["ray_tracing_toggle"], (False, True))
         self.assertEqual(states[0]["effects_toggle"], (True, False))
 
+    def test_a_chosen_tone_curve_stays_with_the_window_until_the_scene_is_chosen(self):
+        from types import SimpleNamespace
+
+        from phanimlib.renderer.shader_source import TONE_MAPPINGS
+        from phanimlib.window import Window
+
+        states = []
+        events = []
+        window = object.__new__(Window)
+        window._rust = SimpleNamespace(
+            poll_events=lambda: events,
+            set_overlay_state=lambda **kwargs: states.append(kwargs),
+        )
+        window.scene = None
+        window.set_overlay_state({"tone_mapping": "khronos"})
+        names = states[-1]["tone_mappings"]
+        self.assertEqual(names, ["Scene (khronos)", *TONE_MAPPINGS])
+        self.assertEqual(states[-1]["tone_mapping"], 0)
+        for index, name in enumerate(names):
+            events[:] = [("overlay_action", {"action": "set_tone_mapping", "value": float(index)})]
+            window.poll_events()
+            self.assertEqual(window.preview_tone_mapping, name if index else None)
+            # As after a reload, when another scene has another curve
+            window.set_overlay_state({"tone_mapping": "standard"})
+            self.assertEqual(states[-1]["tone_mapping"], index)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -285,7 +285,8 @@ uv run python -m unittest tests.test_golden_renders
 
 # Plan: one linear HDR pipeline with selectable tone mapping
 
-Status: **phases T-1 to T-7 done (2026-12-24). Phases T-8 and T-9 not started.** This replaces the
+Status: **phases T-1 to T-7 done (2026-12-24). T-8 is built and waits for you to try it in a
+preview window. T-9 not started.** This replaces the
 earlier plan, in which only PBR surfaces changed and the denoiser had to undo the curve.
 
 ## T1. Summary
@@ -809,6 +810,19 @@ in one place. The curve is a number in the display pass, so switching compiles n
 
 **Gate T-8:** Rust tests for selection, focus and clicks; a Python test that written frames
 ignore it; you try it in a preview window.
+
+**Result (2026-12-24):** built; the automatic part of the gate passes. You still have to try it in
+a preview window.
+
+- The `tone curve` list is in the F12 panel. Its first entry, `Scene (...)`, follows the scene
+  again, which the plan did not mention: without it a choice could only be undone by reopening
+  the window.
+- The choice is kept in `Window`, so it survives a hot reload. The names come from the shader
+  through `TONE_MAPPINGS`.
+- Rust tests choose every entry, check that the panel and the open list claim their clicks, and
+  that Space, Tab, Enter and the arrow keys never reach the list. A Python test checks that written
+  frames ignore the choice.
+- The whole debug panel now takes clicks, so the scene behind it no longer gets them there.
 
 ### Phase T-9 — Docs and scenes
 

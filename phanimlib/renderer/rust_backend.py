@@ -661,7 +661,7 @@ class RustEngineRenderer:
             shadows_active,
             int(camera.shadow_resolution),
             shadow_key,
-            tone_mapping_index(camera.tone_mapping),
+            tone_mapping_index(camera._shown_tone_mapping()),
             float(camera.exposure),
             camera.history_epoch
             if pending_ray_tracing_active and camera._temporal_active()

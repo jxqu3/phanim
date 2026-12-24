@@ -7,6 +7,7 @@ from phanimlib.constants import FRAME_HEIGHT
 from phanimlib.event_keys import Keys
 from phanimlib.event_keys import Mods
 from phanimlib._presenter import FrameView as _FrameView
+from phanimlib.renderer.shader_source import TONE_MAPPINGS as _TONE_MAPPINGS
 from phanimlib.renderer.shader_source import read_shader_file
 
 from typing import TYPE_CHECKING
@@ -112,6 +113,8 @@ class Window(object):
     effects_enabled: bool = True
     # Replaces the camera's render_scale once the slider has been moved
     preview_render_scale: float | None = None
+    # Replaces the camera's tone_mapping once one is chosen in the debug panel
+    preview_tone_mapping: str | None = None
 
     def __init__(
         self,
@@ -239,6 +242,8 @@ class Window(object):
         if self._rust is None:
             return
         state = state or {}
+        scene_curve = state.get("tone_mapping")
+        curves = list(_TONE_MAPPINGS)
         self._rust.set_overlay_state(
             visible=bool(state.get("visible", False)),
             playing=bool(state.get("playing", False)),
@@ -259,6 +264,11 @@ class Window(object):
                 self.effects_enabled, bool(state.get("effects_available", False)),
             ),
             render_scale=float(state.get("render_scale", 1.0)),
+            tone_mappings=[f"Scene ({scene_curve})", *curves] if scene_curve else [],
+            tone_mapping=(
+                0 if self.preview_tone_mapping is None
+                else curves.index(self.preview_tone_mapping) + 1
+            ),
         )
 
     def draw(self) -> None:
@@ -294,6 +304,10 @@ class Window(object):
                     self.effects_enabled = bool(event["value"])
                 elif event["action"] == "set_render_scale":
                     self.preview_render_scale = float(event["value"])
+                elif event["action"] == "set_tone_mapping":
+                    # The first entry follows the scene
+                    index = int(event["value"])
+                    self.preview_tone_mapping = list(_TONE_MAPPINGS)[index - 1] if index else None
                 elif event["action"] in ("set_fsr", "set_sharpness"):
                     pass  # The Rust presenter has already applied it
                 elif self.scene is not None:

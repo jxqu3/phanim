@@ -7,9 +7,9 @@ or `phanimlib/window.py`.
   resizes the swapchain. Wheel: positive `dy` scrolls down.
 - The preview HUD is egui in `phanim-window` (custom mesh renderer; do not add
   `egui-wgpu` unless its wgpu version matches). Widgets send `OverlayAction`s;
-  playback stays in `SceneTimeline`, the ray tracing, effects and render scale
-  settings in `Window` (it outlives reloads), and the FSR toggle and sharpness
-  in the presenter. HUD buttons and sliders must not keep focus: egui would
+  playback stays in `SceneTimeline`, the ray tracing, effects, render scale
+  and tone curve settings in `Window` (it outlives reloads), and the FSR toggle and sharpness
+  in the presenter. HUD buttons, sliders and lists must not keep focus: egui would
   react to Space and the arrow keys, which belong to the scene. A new
   egui `Area` appears one present late. Icons are drawn in `ui.rs`; do not add
   an icon font or image without checking its license.
