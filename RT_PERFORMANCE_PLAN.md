@@ -1,6 +1,7 @@
 # Plan: RT performance — upscaling and denoising
 
-Status: **P0 to P6 done (2026-12-24); P7–P9 not started or approved.** This
+Status: **P0 to P6 done (2026-12-24); P6b (texture loss in the
+denoiser): steps 1 and 2 done, step 3 not approved; P7 to P9 not started.** This
 document expands the analysis of the RT upscaling/denoising question into a
 working plan.
 Per `AGENTS.md`, each further phase waits for the user's confirmation. The P0
@@ -806,7 +807,8 @@ scene. "Half" is a recorded frame with 8 samples instead of 16:
 - **Levels**: 2 is the default. More levels blur more than they clean at these
   sample counts.
 - **Variance**: from a second-difference kernel, which ignores gradients and
-  axis-aligned edges, so texture is not mistaken for noise.
+  axis-aligned edges. It was meant to keep texture apart from noise, but texture
+  about a pixel wide is still mistaken for it, see P6b.
 - **Prefiltered guides were dropped**: smoothing the normals cost 0.7 ms and
   raised the error slightly.
 - **Firefly clamp**: limits a pixel to 4 deviations above its neighbors. With
@@ -860,7 +862,8 @@ samples only makes the preview's noise flicker. The buffers are filled by
   these pixels as new.
 - **Limits**: a pixel cut away by a texture's alpha counts as solid, and vector
   fills are not in the buffers. P6 should compare depth or use the PBR mask.
-- **Albedo was not added**: P4's textured floor showed no texture loss.
+- **Albedo was not added**: P4's textured floor showed no texture loss. A detailed
+  glTF model does, see P6b.
 
 ### P6 — SVGF-style temporal denoise, preview only (L)
 
@@ -912,6 +915,168 @@ frame); all three columns use the à-trous filter:
 - **Limits**: a see-through surface moves what is behind it with itself, which only
   the clipping holds back. A new surface starts at half samples, so it is noisier
   for a few frames. Only the first frame after a reset gets full samples.
+
+### P6b — Keep fine texture in the denoiser (M/L)
+
+**Problem.** The à-trous filter guesses each pixel's noise from how much its
+neighbors differ (`fs_detail`), so texture about a pixel wide counts as noise, and
+`noise_sigma = 3` then averages it away. P4 and P5 missed this because it
+did not show on their textured floor.
+
+Measured with `bench_rt_heavy.py --quality`: 1280x720, 4x MSAA, against 32 seeds of
+32 samples. Error is RMS out of 255. "Detail" is how much of the reference's
+high-pass luminance the frame keeps. The helmet is `tests/assets/DamagedHelmet.glb`;
+the textured shadow is pixel-wide grain and thin lines under wide shadows. Each cell
+is recorded / preview, without averaged frames:
+
+| Filter | Heavy: error | Helmet: error | Helmet: detail | Textured shadow: error | Its detail |
+| --- | --- | --- | --- | --- | --- |
+| none | 1.79 / 3.27 | 1.55 / 2.44 | 100 / 100% | 0.86 / 2.07 | 100 / 100% |
+| bilateral | 0.75 / 1.52 | 3.33 / 3.44 | 88 / 88% | 5.89 / 5.90 | 54 / 54% |
+| à-trous, `noise_sigma` 3 (default) | 0.62 / 0.79 | 5.54 / 5.66 | 67 / 66% | 6.73 / 6.85 | 51 / 50% |
+| à-trous, `noise_sigma` 2 | 0.65 / 0.96 | 4.20 / 4.35 | 78 / 78% | 5.54 / 5.61 | 62 / 61% |
+| à-trous, `noise_sigma` 1 | 1.05 / 2.08 | 2.50 / 2.88 | 93 / 92% | 2.66 / 2.93 | 83 / 83% |
+
+- Filtering the helmet is worse than leaving it noisy, and no `noise_sigma` suits
+  both scenes. The noise has to be measured, not guessed.
+- Averaging frames does not help here: the helmet's material counts as reflective,
+  so it is never averaged (error 5.66 after 30 frames). Such previews still always
+  use this filter.
+
+**Step 1: a repeatable test, and a check of the idea (S).**
+
+- Add the helmet to `benchmarks/bench_rt_heavy.py`, with the error and detail
+  measures above, and a floor with pixel-wide texture under a soft shadow. The
+  second is the hard case: real noise and real texture in the same pixels.
+- Before changing any pipeline, measure each pixel's true variance over many seeds,
+  and run the filter's math on it offline. This is the best step 2 can do. **Stop and
+  rethink if it does not clearly beat today's filter on the helmet.**
+
+**Step 2: noise measured by the ray tracing shader (M).** This is D1a's attachment.
+
+- `pbr_rt.wgsl` already loops over the shadow, AO and reflection samples. Keep the
+  sum of squares too, and turn each spread into the variance of the final color:
+  scale it by the light it affects, add the parts, and carry the sum through the
+  tone map with its slope. HDR frames skip the tone map.
+- Write it to a second color target, `R16Float`, at the scene's sample count and
+  resolved with it. That is about 21 MB at 1080p with 4x MSAA. A separate pass, as
+  in P5, would have to trace every ray again.
+- Every pipeline in a render pass must declare the same targets. In these frames
+  all other drawings need a pipeline variant with the second target, too. Opaque
+  ones, and text over a surface, must lower the variance under them rather than
+  leave it. Add the target to the pipeline cache key.
+- Use the target only when the à-trous filter runs. Raster, bilateral and
+  filter-off frames keep today's pipelines and stay byte-identical.
+- In `rt_atrous.wgsl`, take the **smaller** of the shader's variance and today's
+  estimate. Both tend to be too high: the first since the samples are stratified
+  (5.3, D1a), the second because of texture. Divide the shader's by the number of
+  averaged frames where there is a history.
+- Watch for:
+  - 2 to 4 preview samples can agree by chance and report no noise. Keep averaging
+    the variance over neighbors, as `fs_variance` does.
+  - One-ray mirrors and glass report none. That is right for a mirror. Check that
+    dispersion and gratings, which jitter their bands, do not become noisier.
+- Then retune `noise_sigma` and `levels` on all the scenes together.
+
+**Step 3: separate texture from light (M, needed according to step 1).** Step 2
+leaves clean texture alone, but where texture and noise meet the filter must still
+choose between them.
+
+- Write a third target: the color each pixel would have with nothing blocking its
+  lights, which has no sampling noise. Before averaging a neighbor, scale its color
+  by the ratio of the two pixels' values, in linear light. The filter then
+  smooths the shadow, and not the texture under it.
+- Prefer this to plain albedo (D1c). Metals have no diffuse light, so albedo alone
+  would do little for the helmet, and this also covers normal maps and highlights.
+- Emission and reflections do not scale this way. Leave emission out of the ratio,
+  bound the ratio in dark pixels, and lean on step 2 where reflections dominate. A
+  full diffuse/specular split (D1d) stays out of this phase.
+
+**Tests.**
+
+- A golden of the helmet with `method="atrous"`, and a test that it keeps its detail.
+- The variance target against the spread over many seeds, for shadows, AO and rough
+  reflections, in LDR and HDR, with and without MSAA.
+- Text over a ray-traced surface; bilateral, filter-off and raster frames unchanged.
+- The existing à-trous golden changes on purpose: inspect, then re-record.
+
+**Gate.**
+
+- Helmet: at least 95% of the detail, and no more error than the unfiltered frame,
+  recorded and preview.
+- Heavy benchmark and P4's textured floor: within 0.05 of today's error, with and
+  without frame averaging. The new textured shadow: better than today.
+- At most 1 ms more GPU time at 1080p in the heavy benchmark after step 2. Measure
+  step 3 separately and keep it only if its gain is visible.
+- If it passes, decide whether à-trous should replace bilateral as the default for
+  recorded frames.
+
+#### P6b step 1 result
+
+**The idea holds, so step 2 can go ahead.** The filter was ported to NumPy and given
+each pixel's variance over 24 seeds in place of today's guess. "Two seeds" takes it
+from only two frames, to see whether a rough estimate is enough. All use
+`noise_sigma` 3 and 2 levels; cells are recorded / preview:
+
+| Noise from | Heavy: error | Helmet: error | Helmet: detail | Textured shadow: error | Its detail |
+| --- | --- | --- | --- | --- | --- |
+| today's guess (port) | 0.60 / 0.81 | 5.04 / 5.19 | 70 / 70% | 6.72 / 6.84 | 51 / 50% |
+| 24 seeds | 0.52 / 0.73 | 1.47 / 2.03 | 99 / 97% | 0.89 / 2.13 | 98 / 93% |
+| smaller of 24 seeds and the guess | 0.55 / 0.80 | 1.47 / 2.05 | 99 / 98% | 0.89 / 2.13 | 98 / 93% |
+| smaller of two seeds and the guess | 0.58 / 0.85 | 1.48 / 2.08 | 99 / 98% | 0.93 / 2.16 | 98 / 94% |
+| 24 seeds, with step 3's ratio | 0.58 / 0.83 | 1.34 / 1.81 | 99 / 98% | 0.51 / 0.61 | 98 / 97% |
+| two seeds, with step 3's ratio | 0.60 / 0.88 | 1.37 / 1.88 | 99 / 98% | 0.52 / 0.62 | 98 / 97% |
+
+- **Step 2** meets the helmet's gate, and the heavy scene gets slightly better too.
+  A rough estimate costs little.
+- **Taking the smaller value** does not help if the measured noise is right. Use the
+  shader's alone, and keep this only if its estimate turns out much too high.
+- **Step 3 is needed.** Step 2 alone still erases the grain in soft shadows, and is
+  no better there than no filter. The ratio cuts the preview's error from 2.13 to
+  0.61. In the heavy preview it ends 0.02 to 0.07 above today, around its gate, so bound
+  it with care.
+- `noise_sigma` 3 and 2 levels can stay. A third level changes nothing much, and 2
+  deviations help texture but leave more noise in the heavy scene.
+- **Not tested**: how well the spread *within* one frame's samples predicts this
+  variance. That is step 2's main risk, since those samples are stratified. Averaged
+  previews were not simulated. The port has no firefly clamp and blurs the helmet a
+  little less than the GPU does (5.04 against 5.54).
+
+#### P6b step 2 result
+
+**The gate passes, with the default settings unchanged.** Same scenes and measures as
+above; cells are recorded / preview, "averaged" is after 30 preview frames:
+
+| Scene | Error before | Error now | Averaged: before, now | Detail before | Detail now |
+| --- | --- | --- | --- | --- | --- |
+| heavy | 0.62 / 0.79 | 0.59 / 0.81 | 0.77, 0.75 | 89 / 85% | 97 / 93% |
+| heavy, checkered floor | 0.67 / 0.86 | 0.62 / 0.89 | 0.81, 0.82 | 92 / 89% | 99 / 97% |
+| heavy, HDR | 0.63 / 0.74 | 0.58 / 0.74 | 0.69, 0.64 | 87 / 83% | 97 / 92% |
+| helmet | 5.54 / 5.66 | 1.54 / 2.06 | 5.66, 2.06 | 67 / 66% | 98 / 97% |
+| textured shadow | 6.73 / 6.85 | 0.91 / 2.05 | 6.71, 1.10 | 51 / 49% | 98 / 94% |
+
+- **GPU time** in the heavy benchmark at 1080p, old and new build in turns: 18.7 to
+  19.1 ms in a preview, 15.6 to 16.2 ms with averaged frames.
+- **Dispersion and gratings** gained too, since their clean bands counted as noise:
+  error 2.50 to 0.08 and 1.55 to 0.09, against 0.03 without a filter.
+- **Calibration.** The spread within a frame overstates the noise of stratified
+  samples. Shadows and AO also improve by the square root of their count, and
+  reflections do not. Scaled that way (`pbr_rt_mean_variance`), shadows and AO are
+  within about a third of the true variance from 4 to 16 samples, and reflections
+  within a factor of two.
+- **The image estimate stays as a limit** (the smaller of both). It makes little
+  difference at normal sample counts, and one sample measures no spread at all.
+- **The firefly clamp** also cut highlights in the texture. It now removes no more
+  than the pixel's own noise explains.
+- **Worse than before**: with 4 samples or fewer, noise in smooth scenes. The heavy
+  scene's error goes from 1.26 to 1.37 with 4 samples, and from 2.66 to 3.24 with 2.
+  `RTAtrousGolden` (4 samples) halves its error, 1.98 to 0.97, but shows more grain in
+  the dark contact shadows (3.9 to 4.4 there).
+- **Still open**: in the textured shadow the filter is no better than none (0.86 /
+  2.07). That is what step 3 is for.
+- Bilateral, filter-off and raster goldens are byte-identical to the build before.
+  There is no golden of the helmet: its file is not in the repository and its license
+  is non-commercial. A test on a generated texture holds the line instead.
 
 ### P7 — Temporal upscale, preview only (L)
 
@@ -1003,7 +1168,7 @@ a full temporal stack.
 | Text/vector overlays shimmer | Draw fixed-in-frame content at native resolution after upscale |
 | OIDN dependency bloat | Optional extra, skip gracefully, ship models only when enabled |
 | Vendor-locked path creeps in | Keep DLSS/OptiX out of the core; no NGX/CUDA in the main pipeline |
-| Denoiser over-blur | Variance-guided weights, albedo demodulation, specular split |
+| Denoiser over-blur (seen on the helmet, P6b) | Noise measured by the ray tracing shader, then texture kept apart from light |
 | HDR/MSAA regressions | Test both variants in every phase gate |
 | Cost without measured benefit | P0 baselines; each phase must show a measured win |
 
@@ -1029,3 +1194,5 @@ a full temporal stack.
    matter most.
 9. **RT output changes**: accept re-recorded RT goldens for P3 (recommended) vs
    keeping today's sampling pattern.
+10. **P6b before P7** (recommended, since a sharper upscale of blurred texture
+   gains little) vs P7 first.

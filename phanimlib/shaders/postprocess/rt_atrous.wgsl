@@ -1,7 +1,8 @@
 struct VertexOutput {
     @builtin(position) position: vec4f,
     @location(0) uv: vec2f,
-    // The à-trous level, passed as the instance index of the draw.
+    // The à-trous level, passed as the instance index of the draw. For
+    // fs_variance, 1 if source_texture is an average of frames.
     @location(1) @interpolate(flat) level: u32,
 }
 
@@ -48,6 +49,8 @@ struct FramePrefix {
 @group(0) @binding(3) var depth_texture: texture_depth_2d;
 @group(0) @binding(4) var<uniform> params: AtrousParams;
 @group(0) @binding(5) var<uniform> frame: FramePrefix;
+// The variance of this frame's colors as the ray tracing shader measured it.
+@group(0) @binding(6) var noise_texture: texture_2d<f32>;
 
 ///// INSERT GI COMMON /////
 
@@ -57,8 +60,9 @@ Variance-guided à-trous denoiser for ray-traced PBR pixels. The steps are
     fs_mask      1 where the stencil marks a PBR pixel
     fs_guide     view-space normals and the mask
     fs_firefly   limit bright outliers to the range of their neighbors
-    fs_detail    squared high-frequency response, a raw noise estimate
-    fs_variance  that estimate averaged over the surface
+    fs_detail    squared high-frequency response, a raw estimate of the noise
+    fs_variance  that estimate averaged over the surface, and the measured noise
+                 if it is smaller
     fs_atrous    one 5x5 level, repeated with steps of 1, 2, 4, ... pixels
     fs_composite blend into the source by mask and strength
 
@@ -181,7 +185,12 @@ fn fs_firefly(in: VertexOutput) -> @location(0) vec4f {
     }
     let mean = sum / count;
     let deviation = sqrt(max(squares / count - mean * mean, 0.0));
-    let limit = max(second, mean + FIREFLY_DEVIATIONS * deviation) + COLOR_EPSILON;
+    // What the pixel's own noise cannot explain is a highlight or texture
+    let noise = sqrt(textureLoad(noise_texture, center, 0).r);
+    let limit = max(
+        max(second, mean + FIREFLY_DEVIATIONS * deviation) + COLOR_EPSILON,
+        luminance - FIREFLY_DEVIATIONS * noise,
+    );
     return vec4f(color * min(1.0, limit / max(luminance, 1e-6)), 0.0);
 }
 
@@ -218,8 +227,12 @@ fn fs_variance(in: VertexOutput) -> @location(0) vec4f {
     if (!surface.valid) {
         return vec4f(color, 0.0);
     }
+    // The estimate takes fine texture for noise, so it only serves as a limit where
+    // too few samples were traced to measure any.
     var sum = 0.0;
     var total = 0.0;
+    var measured = 0.0;
+    var weights = 0.0;
     for (var y = -2; y <= 2; y += 2) {
         for (var x = -2; x <= 2; x += 2) {
             let pixel = center + vec2i(x, y);
@@ -232,9 +245,16 @@ fn fs_variance(in: VertexOutput) -> @location(0) vec4f {
                 sum += weight * variance;
                 total += weight;
             }
+            var frames = 1.0;
+            if (in.level == 1u) {
+                frames = max(textureLoad(source_texture, pixel, 0).a, 1.0);
+            }
+            measured += weight * textureLoad(noise_texture, pixel, 0).r / frames;
+            weights += weight;
         }
     }
-    return vec4f(color, sum / max(total, 1e-4));
+    let noise = measured / max(weights, 1e-4);
+    return vec4f(color, select(noise, min(noise, sum / max(total, 1e-4)), total > 0.0));
 }
 
 @fragment

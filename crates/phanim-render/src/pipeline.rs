@@ -24,6 +24,21 @@ pub const TEMPORAL_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 /// Stencil bit written by PBR surfaces and tested by the SSGI/SSAO composite.
 pub const GI_MASK_BIT: u32 = 0x80;
 
+/// The variance of ray-traced colors, summed over the channels.
+pub const NOISE_FORMAT: TextureFormat = TextureFormat::R16Float;
+
+/// What a scene pipeline does with the noise target. Every pipeline of a pass
+/// has to declare the same targets, so those without noise need a variant too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum NoiseTarget {
+    /// The pass has none.
+    Absent,
+    /// Leave it: what is drawn clears the PBR mask, so its noise is never read.
+    Kept,
+    /// The shader writes it, see `shader::noise_variant`.
+    Written,
+}
+
 /// The scene/post target format for a frame.
 pub fn scene_format(hdr: bool) -> TextureFormat {
     if hdr { HDR_COLOR_FORMAT } else { COLOR_FORMAT }
@@ -356,8 +371,39 @@ pub fn build_pipeline(
     state: PipelineState,
     samples: u32,
     format: TextureFormat,
+    noise: NoiseTarget,
 ) -> RenderPipeline {
     let depth_stencil = depth_stencil_state(state);
+    let mut targets = vec![Some(ColorTargetState {
+        format,
+        blend: Some(blend_state()),
+        write_mask: if state.color_write {
+            ColorWrites::ALL
+        } else {
+            ColorWrites::empty()
+        },
+    })];
+    if noise != NoiseTarget::Absent {
+        // The shader has scaled its noise by its alpha already.
+        let over = BlendComponent {
+            src_factor: BlendFactor::One,
+            dst_factor: BlendFactor::OneMinusSrcAlpha,
+            operation: BlendOperation::Add,
+        };
+        let written = noise == NoiseTarget::Written && state.color_write;
+        targets.push(Some(ColorTargetState {
+            format: NOISE_FORMAT,
+            blend: written.then_some(BlendState {
+                color: over,
+                alpha: over,
+            }),
+            write_mask: if written {
+                ColorWrites::ALL
+            } else {
+                ColorWrites::empty()
+            },
+        }));
+    }
     device.create_render_pipeline(&RenderPipelineDescriptor {
         label: Some("phanim pipeline"),
         layout: Some(layout),
@@ -381,15 +427,7 @@ pub fn build_pipeline(
             module,
             entry_point: Some("fs_main"),
             compilation_options: Default::default(),
-            targets: &[Some(ColorTargetState {
-                format,
-                blend: Some(blend_state()),
-                write_mask: if state.color_write {
-                    ColorWrites::ALL
-                } else {
-                    ColorWrites::empty()
-                },
-            })],
+            targets: &targets,
         }),
         multiview_mask: None,
         cache: None,

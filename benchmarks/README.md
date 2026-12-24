@@ -42,7 +42,9 @@ uv run python benchmarks/bench_import.py
 - `bench_rt_heavy.py`: a heavy ray-traced scene split into CPU, per-pass GPU and
   readback time, still and moving, at two resolutions and four render scales.
   `--write` saves `rt_baseline.json`; `--reference` renders the PNGs in
-  `reference/`. GPU times come from `camera.renderer.set_gpu_timing(True)`
+  `reference/`; `--quality` compares the denoisers with a converged frame, also on
+  a detailed glTF model and on fine texture in soft shadows (takes a few minutes).
+  GPU times come from `camera.renderer.set_gpu_timing(True)`
   followed by `camera.renderer.gpu_timings()` after a capture (`accel`,
   `shadow`, `scene`, `post`).
 - `bench_import.py`: Typst, LaTeX and SVG import, cold and cached,

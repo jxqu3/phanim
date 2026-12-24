@@ -4,7 +4,7 @@ Notes for a new chat that works on this repository.
 ## What this project is
 
 `phanim` is a fork of Grant Sanderson's ManimGL (3b1b/manim).
-However, it is fundamentally different, so ignore most of the pretraining data concerning ManimCE and ManimGL. The engine is rewritten in rust (crates/). Rendering is wgpu. There is an opt-in PBR rendering system with raytracing. There are new features (documented in USAGE/, read only if needed for usage instructions). The structure of the project is documented in STRUCTURE.md (read only if necessary).
+However, it is fundamentally different, so ignore the pretraining data concerning ManimCE, ManimGL, and their APIs (USAGE/ is the working API reference and docs). The engine is rewritten in rust (crates/). Rendering is wgpu. There is an opt-in PBR rendering system with raytracing. There are new features (documented in USAGE/, read only if needed for usage instructions). The structure of the project is documented in STRUCTURE.md (read only if necessary).
 
 ## CORE PRINCIPLES
 - This project should serve as an EASY to use and FAST (as in fast workflow for animations!!) way to make 3D cinematic-looking physics animations. Therefore, APIs should be simple to write and read, but they should be optionally deep and customizable, with sensible defaults. Low skill floor, high skill ceiling.
@@ -19,16 +19,14 @@ However, it is fundamentally different, so ignore most of the pretraining data c
 - The Rust stable toolchain is pinned to 1.97.1 in `rust-toolchain.toml`.
   `uv sync` builds the PyO3 extension `phanimlib._phanim` with maturin.
   End users of binary wheels do not need Rust.
-- After Rust changes, rebuild with `uv sync --reinstall-package phanimgl`.
-
-```sh
-uv sync                    # make .venv, build extension, install this checkout
-uv run phanim example_scenes/basics.py OpeningManimExample
-uv run python -m phanimlib example_scenes/basics.py OpeningManimExample
-cargo test --workspace
-cargo clippy --workspace --all-targets -- -D warnings
-cargo fmt --check
-```
+- After a Rust change, rebuild and verify in this order:
+  1. `uv sync --reinstall-package phanimgl`   # rebuild + reinstall the extension
+  2. `cargo fmt --check` (run `cargo fmt` to fix, then re-check)
+  3. `cargo clippy --workspace --all-targets -- -D warnings`
+  4. `cargo test --workspace`
+  5. `uv run python -m unittest discover -s tests`
+  6. Only if rendering changed: `uv run python -m unittest tests.test_golden_renders`
+  For Python-only changes, skip steps 1–4 (start on Step 5).
 
 - Typst is built into the Rust extension; there is no Python `typst` extra.
 - If `uv sync` leaves the environment without the `phanim` command, run
@@ -50,14 +48,14 @@ cargo fmt --check
 - `phanimlib/_engine/` holds diagnostic capability flags and Rust wrappers; the
   old `PHANIM_ENGINE` selector is ignored and there is no runtime Python engine
   fallback. The compiled extension is required. `core_enabled()` reports the
-  extension availability used by the phase 1 wrappers in `space_ops`, `bezier`,
+  extension availability in `space_ops`, `bezier`,
   `color`, `shader_source` and `uniform_block`. `_engine/layout.py` builds
   structured-dtype descriptors and shares WGSL layout code generation.
-  `_engine/geometry.py` wraps the phase 2D Rust geometry kernels (transforms,
+  `_engine/geometry.py` wraps the phase Rust geometry kernels (transforms,
   bounds, f32 blending, interpolation, corners and path containment).
-  `_engine/import_engine.py` wraps the phase 2E `phanim-import` Typst/LaTeX/SVG
+  `_engine/import_engine.py` wraps the `phanim-import` Typst/LaTeX/SVG
   pipeline, structured shape records and caches. `_engine/snapshot.py` wraps
-  the phase 4 Rust snapshot store and compact metadata shells. `_engine/expr.py`
+  the Rust snapshot store and compact metadata shells. `_engine/expr.py`
   lowers simple field functions to Rust IR and uses callback evaluation for
   unsupported Python constructs. See `PLAN.md` for what is finished in each
   phase.
@@ -77,6 +75,8 @@ cargo fmt --check
   including shared NumPy array, error-mapping and panic-guard helpers in
   `bridge.rs`. Its `extension-module` feature is enabled by maturin, so plain
   `cargo test --workspace` needs no Python link.
+
+- `dist/`, `build/`, `videos/` and `latex_cache/` are build output.
 
 `STRUCTURE.md` has the full file map and a table of "where to make common
 changes".
@@ -104,9 +104,6 @@ in the nearest nested `AGENTS.md`, which should be read only if necessary.
 - **Expression lowering crosses trees.** Before changing `try_lower_function`
   or the `phanim-expr` evaluators, read `phanimlib/_engine/AGENTS.md` and
   `crates/AGENTS.md`.
-- **A note must be something a test cannot hold.** Before appending a
-  behavioural note, ask whether a test can hold the line instead. Delete notes
-  once a test covers them.
 
 ## Tests
 
@@ -116,38 +113,13 @@ suite on three OSes, and the wheel matrix.
 ```sh
 uv run python -m unittest discover -s tests
 ```
-Sources:
 
-- `tests/test_timeline.py`
-- `tests/test_sounds.py`
-- `tests/test_coordinate_systems.py`
-- `tests/test_field_lines.py`
-- `tests/test_changing.py`
-- `tests/test_animation.py`
-- `tests/test_physics.py`
-- `tests/test_engine_storage.py`
-- `tests/test_camera_keyframes.py`
-- `tests/test_camera_follow.py`
-- `tests/test_camera_frame.py`
-- `tests/test_matrix.py`
-- `tests/test_implicit_surface.py`
-- `tests/test_planet.py`, `tests/test_star.py`
-- `tests/test_typst.py`
-- `tests/test_geometry_rust.py`
-- `tests/test_import_rust.py`
-- `tests/test_timeline_rust.py`
-- `tests/test_window_rust.py`
-- `tests/test_style_postprocess_animation.py`
-- `tests/test_ssgi.py`
-- `tests/test_temporal_history.py`
-- `tests/test_renderer_rust.py`
+Notes:
 - `tests/test_public_api.py` (fixture in `tests/fixtures/public_api.json`,
   regenerate with `tests/tools/record_public_api.py` only for deliberate API
   changes)
 - `tests/test_core_math.py` (Math/bezier/color/layout differential,
   array/GIL and panic-guard tests)
-- `tests/test_engine_info.py`
-- `tests/test_engine_expr.py`
 - `tests/test_golden_renders.py` (goldens in `tests/goldens/`, recorded with
   `tests/tools/make_goldens.py`)
 
@@ -162,7 +134,7 @@ Sources:
   loosen a tolerance to hide a difference. `GOLDEN_SAMPLES` in
   `golden_scenes.py` pins MSAA, so the `Scene.samples` default does not matter.
 - For the expected side of a Rust-vs-Python comparison use
-  `parity.python_reference()`. Setting `PHANIM_ENGINE` compares Rust to Rust, because it is ignored.
+  `parity.python_reference()`.
 - Creating a `Camera` compiles pipelines and takes most of a second. Test
   classes that build many cameras enter `parity.shared_renderer()`; within it,
   only the newest camera may capture.
@@ -178,9 +150,9 @@ They open a window or a GPU device, so do not run them in a chat.
 `BUGS.md` lists known bugs and slow paths that are still open. Do not report
 them as new findings.
 
-## Test files
+## Testing files
 - `example_scenes/` is the project example scene package, grouped by category (`basics.py`, `math.py`, `text.py`, `animation.py`, `surfaces.py`, `camera.py`, `styles.py`, `physics.py`, `pbr.py`), used to showcase features. Change it only when the task
-  needs it. It is also the working API reference. `example_scenes.py` is a compatibility shim that re-exports every scene.
+  needs it. `example_scenes.py` is a compatibility shim that re-exports every scene.
 - `test.py`, `test.wav` and `skybox.png` are untracked or ignored scene assets
   for local preview testing. Do not delete or otherwise modify them unless explicitly requested.
 
@@ -207,12 +179,9 @@ it from the index) instead of growing a single file.
 
 ## Work rules
 
-- Do not commit, tag, push or publish unless the user asks.
-- `dist/`, `build/`, `videos/` and `latex_cache/` are build output. Leave them
-  out of commits.
 - Match the style of the nearest code. Keep new behaviour beside the closest
   existing feature.
-- When there's a big feature or process involved, write a **detailed** step by step plan in PLAN.md, and ask the user to revise it and confirm.
+- When a change touches more than one crate,⁢ or both Python and Rust, or adds public API, plan in PLAN.⁭md first,⁯ and do not implement until the user confirms.
 - Update the status at the top of `PLAN.md` after every phase gate.
 - **Do not refactor, reformat, or "clean up"** code outside the exact scope of the requested task. Preserve existing architectural quirks, naming conventions, and workarounds, even if they seem suboptimal, unless one of those tasks is specifically requested.
 - If you encounter a complex issue that requires deep architectural changes, **stop and explain the trade-offs** rather than guessing or writing speculative code.

@@ -84,6 +84,7 @@ impl AtrousDenoiser {
                 entry(3, texture(TextureSampleType::Depth)),
                 entry(4, uniform),
                 entry(5, uniform),
+                entry(6, color),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
@@ -130,6 +131,7 @@ impl AtrousDenoiser {
             .clone()
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn bind_group(
         &self,
         device: &Device,
@@ -138,6 +140,7 @@ impl AtrousDenoiser {
         guide: &TextureView,
         depth: &TextureView,
         frame_uniforms: &Buffer,
+        noise: &TextureView,
     ) -> BindGroup {
         let view = |binding, view| BindGroupEntry {
             binding,
@@ -159,6 +162,7 @@ impl AtrousDenoiser {
                     binding: 5,
                     resource: frame_uniforms.as_entire_binding(),
                 },
+                view(6, noise),
             ],
         })
     }
@@ -170,6 +174,7 @@ impl AtrousDenoiser {
         source: &TextureView,
         depth: &TextureView,
         frame_uniforms: &Buffer,
+        noise: &TextureView,
     ) {
         if self.targets.as_ref().is_some_and(|current| {
             current.targets_generation == targets.generation && current.format == targets.format
@@ -205,7 +210,7 @@ impl AtrousDenoiser {
             make("phanim rt atrous pong", GI_TARGET_FORMAT),
         ];
         let group = |input: &TextureView, guide: &TextureView| {
-            self.bind_group(device, input, source, guide, depth, frame_uniforms)
+            self.bind_group(device, input, source, guide, depth, frame_uniforms, noise)
         };
         self.targets = Some(AtrousTargets {
             targets_generation: targets.generation,
@@ -245,7 +250,12 @@ impl AtrousDenoiser {
             0.0,
         ];
         queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&params));
-        self.ensure_targets(device, targets, source, depth, frame_uniforms);
+        let noise = &targets
+            .noise
+            .as_ref()
+            .ok_or("rt noise target missing")?
+            .view;
+        self.ensure_targets(device, targets, source, depth, frame_uniforms, noise);
 
         let samples = targets.samples.max(1);
         let mask_pipeline = self.pipeline(device, "fs_mask", targets.format, samples);
@@ -322,20 +332,35 @@ impl AtrousDenoiser {
             });
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, group, &[]);
-            // The instance index is the level.
+            // The instance index is the level, or tells `fs_variance` of an average.
             pass.draw(0..3, level..level + 1);
         };
         step(encoder, &guide, &own.guide_group, &own.guide, 0);
         step(encoder, &firefly, &own.source_group, &own.ping[0], 0);
-        // The noise is then measured on the average, so the longer a pixel has been
-        // averaged, the less the levels blur it.
+        // The noise of an averaged pixel shrinks with its frames, so the longer it has
+        // been averaged, the less the levels blur it. The average holds that count, and
+        // stands in for the source where the steps need it.
         let averaged = temporal.map(|temporal| {
             let average = temporal.accumulate(device, encoder, &own.ping[0], &own.guide);
-            self.bind_group(device, &average, source, &own.guide, depth, frame_uniforms)
+            let group = |input: &TextureView| {
+                let (guide, depth) = (&own.guide, depth);
+                self.bind_group(device, input, &average, guide, depth, frame_uniforms, noise)
+            };
+            [group(&average), group(&own.ping[1])]
         });
-        let detail_group = averaged.as_ref().unwrap_or(&own.ping_groups[0]);
+        let is_averaged = u32::from(averaged.is_some());
+        let [detail_group, variance_group] = match &averaged {
+            Some([detail, variance]) => [detail, variance],
+            None => [&own.ping_groups[0], &own.ping_groups[1]],
+        };
         step(encoder, &detail, detail_group, &own.ping[1], 0);
-        step(encoder, &variance, &own.ping_groups[1], &own.ping[0], 0);
+        step(
+            encoder,
+            &variance,
+            variance_group,
+            &own.ping[0],
+            is_averaged,
+        );
         let mut current = 0;
         for level in 0..settings.levels.clamp(1, MAX_ATROUS_LEVELS) {
             step(

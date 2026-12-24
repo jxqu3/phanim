@@ -180,9 +180,10 @@ self.add_post_processing_effect(RTDenoise(
 ))
 ```
 
-For noisy frames, try the variance-guided à-trous filter. It measures the noise
-around each pixel and smooths only that much, so it cleans noise the bilateral
-filter leaves behind and keeps more texture. It costs about three times as much
+For noisy frames, try the variance-guided à-trous filter. It knows how much
+the ray samples of each pixel disagree and smooths only that much, so it cleans noise
+the bilateral filter leaves behind and keeps fine texture. In dark contact shadows
+with 4 samples or fewer some grain can remain; raise `noise_sigma` or the samples. It costs about three times as much
 GPU time as the default single pass, which fewer samples can win back:
 
 ```python

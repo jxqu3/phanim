@@ -215,6 +215,80 @@ pub fn texture_binding_code(names: &[String], kinds: &[String]) -> String {
     lines.join("\n")
 }
 
+/// A PBR surface shader that also writes how noisy its color is to a second
+/// target, for the à-trous denoiser: `pbr_rt_noise`, or 0 if the
+/// surface is not ray traced. `None` if `fs_main` does not return one color.
+///
+/// `fs_main` becomes a plain function that the new entry point calls. The noise
+/// blends like the color, by the alpha in the last channel.
+pub fn noise_variant(source: &str, hdr: bool) -> Option<String> {
+    const ENTRY: &str = "fn fs_main(";
+    const RESULT: &str = "-> @location(0) vec4f";
+    let name = source.find(ENTRY)?;
+    let attribute = source[..name].rfind("@fragment")?;
+    let result = name + source[name..].find(RESULT)?;
+    let parameters = source[name + ENTRY.len()..result]
+        .trim_end()
+        .strip_suffix(')')?;
+
+    // Split at the commas between parameters, not those of an attribute.
+    let mut depth = 0;
+    let mut plain = Vec::new();
+    for part in parameters.split(|c: char| {
+        depth += i32::from(c == '(') - i32::from(c == ')');
+        c == ',' && depth == 0
+    }) {
+        // `@builtin(front_facing) front_facing: bool`
+        let declared = match part.trim().strip_prefix('@') {
+            Some(attribute) => attribute.rsplit_once(')')?.1.trim(),
+            None => part.trim(),
+        };
+        if !declared.is_empty() {
+            plain.push(declared);
+        }
+    }
+    let arguments: Option<Vec<&str>> = plain
+        .iter()
+        .map(|declared| Some(declared.split_once(':')?.0.trim()))
+        .collect();
+
+    let ray_traced = source.contains("var<private> pbr_rt_noise: f32");
+    let mut variant = format!(
+        "{}fn fs_main_color({}) -> vec4f{}\n\n\
+         struct NoisyColor {{\n    \
+             @location(0) color: vec4f,\n    \
+             @location(1) noise: vec4f,\n\
+         }}\n\n\
+         @fragment\n\
+         fn fs_main({parameters}) -> NoisyColor {{\n    \
+             let color = fs_main_color({});\n    \
+             let noise = {} * color.a * color.a;\n    \
+             return NoisyColor(color, vec4f(noise, 0.0, 0.0, color.a));\n\
+         }}\n",
+        &source[..attribute],
+        plain.join(", "),
+        &source[result + RESULT.len()..],
+        arguments?.join(", "),
+        if ray_traced { "pbr_rt_noise" } else { "0.0" },
+    );
+    if ray_traced {
+        variant = variant
+            .replace(
+                "const PBR_RT_MEASURES_NOISE: bool = false;",
+                "const PBR_RT_MEASURES_NOISE: bool = true;",
+            )
+            .replace(
+                "///// INSERT PBR NOISE /////",
+                if hdr {
+                    "pbr_rt_noise = dot(pbr_rt_variance, vec3f(1.0));"
+                } else {
+                    "pbr_rt_noise = pbr_rt_display_noise(color);"
+                },
+            );
+    }
+    Some(variant)
+}
+
 /// Parse and validate a WGSL module with naga.
 pub fn validate_wgsl(source: &str) -> Result<(), String> {
     let module =
@@ -604,6 +678,12 @@ mod tests {
         assert!(code.contains("fn pbr_rt_fresnel_dielectric("));
         assert!(code.contains("return pbr_rt_lighting_ex("));
         validate_wgsl(&code).unwrap();
+        for hdr in [false, true] {
+            let noisy = noise_variant(&code, hdr).unwrap();
+            assert!(noisy.contains("const PBR_RT_MEASURES_NOISE: bool = true;"));
+            assert!(!noisy.contains("INSERT PBR NOISE"));
+            validate_wgsl(&noisy).unwrap();
+        }
         let plain = build_shader_source(
             "surface.wgsl",
             &dir,
@@ -618,6 +698,9 @@ mod tests {
         assert!(!plain.contains("var tlas: acceleration_structure;"));
         assert!(!plain.contains("pbr_rt_lighting_ex"));
         validate_wgsl(&plain).unwrap();
+        let noisy = noise_variant(&plain, false).unwrap();
+        assert!(noisy.contains("let noise = 0.0 * color.a"));
+        validate_wgsl(&noisy).unwrap();
     }
 
     #[test]

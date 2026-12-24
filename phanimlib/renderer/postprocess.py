@@ -302,8 +302,8 @@ class RTDenoise(PostProcessingEffect):
     ``strength`` (0-1) blends the filtered result with the source.
 
     ``method`` picks the filter. ``"bilateral"`` (the default) smooths every
-    pixel equally. ``"atrous"`` estimates the noise around each pixel and
-    smooths only that much, over a wider area.
+    pixel equally. ``"atrous"`` smooths each pixel only as much as its
+    ray samples disagree, over a wider area.
 
     Settings of ``"atrous"``: ``levels`` (1-5) sets the reach, which doubles
     with each level; ``noise_sigma`` is how many noise deviations of color

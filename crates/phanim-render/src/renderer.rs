@@ -603,7 +603,7 @@ impl Renderer {
             dimension: Some(wgpu::TextureViewDimension::D2Array),
             ..Default::default()
         });
-        let targets = RenderTargets::new(&device, 1, 1, 1, 0, crate::pipeline::COLOR_FORMAT);
+        let targets = RenderTargets::empty(&device);
         let post = PostProcessCache::new(&device, &shader_dir)?;
         Ok(Self {
             _instance: None,
@@ -872,6 +872,17 @@ impl Renderer {
         }
         let effect_count = effects.len();
         let format = crate::pipeline::scene_format(frame.hdr);
+        // The à-trous denoiser reads how noisy the ray-traced colors are.
+        let noise = effects
+            .iter()
+            .any(|effect| matches!(effect, EffectDesc::RtAtrous { .. }));
+        if noise {
+            for input in &frame.draws {
+                if let Some(material) = self.materials.get_mut(input.material_key) {
+                    material.ensure_noise_module(&mut self.caches);
+                }
+            }
+        }
         if self.targets.format != format {
             // A recorded bundle carries the old color target format.
             self.bundling.invalidate();
@@ -881,9 +892,17 @@ impl Renderer {
             || self.targets.samples != samples
             || self.targets.effect_count != effect_count
             || self.targets.format != format
+            || self.targets.noise.is_some() != noise
         {
-            self.targets =
-                RenderTargets::new(&self.device, width, height, samples, effect_count, format);
+            self.targets = RenderTargets::new(
+                &self.device,
+                width,
+                height,
+                samples,
+                effect_count,
+                format,
+                noise,
+            );
         }
         if self.samples != samples {
             self.bundling.invalidate();
@@ -1751,7 +1770,7 @@ impl Renderer {
             timer.mark(&mut encoder, "shadow");
         }
         {
-            let attachments = [Some(RenderPassColorAttachment {
+            let mut attachments = vec![Some(RenderPassColorAttachment {
                 view: self.targets.drawn_view(),
                 depth_slice: None,
                 resolve_target: self.targets.resolve_view.as_ref(),
@@ -1765,6 +1784,22 @@ impl Renderer {
                     store: StoreOp::Store,
                 },
             })];
+            if let Some(noise) = &self.targets.noise {
+                let multisampled = noise.multisample_view.as_ref();
+                attachments.push(Some(RenderPassColorAttachment {
+                    view: multisampled.unwrap_or(&noise.view),
+                    depth_slice: None,
+                    resolve_target: multisampled.map(|_| &noise.view),
+                    ops: Operations {
+                        load: LoadOp::Clear(Color::TRANSPARENT),
+                        store: if multisampled.is_some() {
+                            StoreOp::Discard
+                        } else {
+                            StoreOp::Store
+                        },
+                    },
+                }));
+            }
             let depth = RenderPassDepthStencilAttachment {
                 view: &self.targets.depth_view,
                 depth_ops: Some(Operations {
@@ -2050,6 +2085,8 @@ impl Renderer {
             } else {
                 self.targets.format
             };
+            // Those overlays are drawn in a pass without the noise target.
+            let has_noise = self.targets.noise.is_some() && !split_this_overlay;
             match material.desc.kind {
                 DrawingKind::Generic => {
                     let vertices = material.desc.vertex_count(records as u32);
@@ -2068,6 +2105,7 @@ impl Renderer {
                         vertices,
                         samples,
                         target_format,
+                        has_noise,
                     )?;
                 }
                 DrawingKind::Surface => {
@@ -2088,6 +2126,7 @@ impl Renderer {
                                 order_count,
                                 samples,
                                 target_format,
+                                has_noise,
                             )?;
                             if let Some(last) = passes.last_mut() {
                                 last.indexed = Some((buffer, order_count));
@@ -2105,6 +2144,7 @@ impl Renderer {
                             vertices,
                             samples,
                             target_format,
+                            has_noise,
                         )?;
                     }
                 }
@@ -2128,6 +2168,7 @@ impl Renderer {
                             stroke_vertices,
                             samples,
                             target_format,
+                            has_noise,
                         )?;
                     }
                     if has_fill {
@@ -2141,6 +2182,7 @@ impl Renderer {
                             fill_vertices,
                             samples,
                             target_format,
+                            has_noise,
                         )?;
                         add_pass(
                             &mut self.caches,
@@ -2152,6 +2194,7 @@ impl Renderer {
                             border_vertices,
                             samples,
                             target_format,
+                            has_noise,
                         )?;
                         add_pass(
                             &mut self.caches,
@@ -2163,6 +2206,7 @@ impl Renderer {
                             fill_vertices,
                             samples,
                             target_format,
+                            has_noise,
                         )?;
                         if gi_active {
                             // The cover pass only resets the winding bits, so
@@ -2178,6 +2222,7 @@ impl Renderer {
                                 fill_vertices,
                                 samples,
                                 target_format,
+                                has_noise,
                             )?;
                         }
                     }
@@ -2192,6 +2237,7 @@ impl Renderer {
                             stroke_vertices,
                             samples,
                             target_format,
+                            has_noise,
                         )?;
                     }
                 }
@@ -2409,11 +2455,15 @@ impl Renderer {
 
     /// Read back a texture of the last frame's motion data or history, as its
     /// width, height and bytes. `None` if the frame had none.
+    /// `"noise"` is the variance of ray-traced colors, which needs no history.
+    /// Its rows are padded to four bytes.
     pub fn temporal_buffer(&self, name: &str) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
-        let Some(temporal) = &self.temporal else {
-            return Ok(None);
+        let texture = match (name, &self.temporal) {
+            ("noise", _) => self.targets.noise.as_ref().map(|noise| &noise.texture),
+            (_, Some(temporal)) => temporal.texture(name)?,
+            _ => None,
         };
-        let Some(texture) = temporal.texture(name)? else {
+        let Some(texture) = texture else {
             return Ok(None);
         };
         let mut scratch = ReadbackScratch::new();
@@ -2568,11 +2618,12 @@ fn add_pass(
     vertices: u32,
     samples: u32,
     format: wgpu::TextureFormat,
+    has_noise: bool,
 ) -> Result<(), String> {
     if vertices == 0 {
         return Ok(());
     }
-    let pipeline = caches.pipeline(device, material, module, state, samples, format)?;
+    let pipeline = caches.pipeline(device, material, module, state, samples, format, has_noise)?;
     passes.push(PassDraw {
         pipeline,
         vertices,

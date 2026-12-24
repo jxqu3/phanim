@@ -1939,6 +1939,126 @@ class RayTracingShadingTests(unittest.TestCase):
                 self.assertLess(error(atrous), 0.95 * error(bilateral))
                 np.testing.assert_array_equal(atrous, capture())
 
+    @staticmethod
+    def _noisy_scene(samples=4, **rt):
+        camera = Camera(resolution=(192, 192), samples=samples)
+        camera.set_lighting(
+            ambient_intensity=0.4, key=Light([-3, -2, 5], intensity=1.2, radius=1.0)
+        )
+        floor = Square3D(side_length=8, resolution=(2, 2), color="#999999")
+        ball = Sphere(radius=1.0, resolution=(32, 20), color="#cccccc")
+        ball.move_to([0, 0, 1.2])
+        group = PBRGroup(
+            floor, ball,
+            default_material=PBRMaterial(metallic=0.5, roughness=0.4),
+            ray_tracing="on",
+        )
+        group.set_pbr(**{"rt_shadows": False, **rt})
+        # Filters nothing, but has the noise measured
+        camera.add_post_processing_effect(RTDenoise(method="atrous", strength=1e-6))
+        return camera, group
+
+    def test_atrous_is_given_the_noise_of_the_samples(self):
+        """The shader's estimate of one frame against the spread over many seeds."""
+        for kind in ("rt_shadows", "rt_ao", "rt_reflections"):
+            for samples in (1, 4):
+                with self.subTest(kind=kind, samples=samples):
+                    camera, group = self._noisy_scene(samples, **{kind: True})
+                    images, noise = [], []
+                    for seed in range(12):
+                        group.set_pbr(sample_seed=float(seed))
+                        camera.capture(group)
+                        image = camera.get_image().convert("RGB")
+                        images.append(np.asarray(image, dtype=float) / 255)
+                        noise.append(camera.renderer.temporal_buffer("noise"))
+                    spread = np.var(images, axis=0, ddof=1).sum(axis=-1)
+                    noise = np.mean(noise, axis=0)
+
+                    def blocks(pixels):
+                        return pixels.reshape(12, 16, 12, 16).mean(axis=(1, 3)).ravel()
+
+                    spread, noise = blocks(spread), blocks(noise)
+                    ratio = noise.sum() / spread.sum()
+                    self.assertGreater(ratio, 0.5)
+                    self.assertLess(ratio, 2.5)
+                    self.assertGreater(np.corrcoef(spread, noise)[0, 1], 0.7)
+
+    def test_atrous_ignores_what_covers_a_noisy_surface(self):
+        camera, group = self._noisy_scene(rt_shadows=True, rt_ao=True)
+        # In front of the ball's shadow: raster PBR, see-through PBR, text, an image
+        raster = Sphere(radius=0.6, resolution=(24, 16), color=BLUE)
+        raster.set_pbr_material(PBRMaterial(roughness=0.5)).move_to([1.6, 1.4, 2.0])
+        pane = Square3D(side_length=1.0, resolution=(2, 2), color=WHITE)
+        pane.set_opacity(0.5).move_to([-1.6, 1.4, 1.0])
+        group.add(pane)
+        label = Square(side_length=1.0, fill_color=WHITE, fill_opacity=1, stroke_width=4)
+        label.move_to([1.6, -1.4, 2.0])
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "gray.png"
+            Image.new("RGB", (8, 8), (200, 200, 200)).save(path)
+            image = UniqueImage(str(path), height=1.0)
+            image.image.load()
+        image.move_to([-1.6, -1.4, 2.0])
+        mobjects = (group, raster, label, image)
+
+        def capture():
+            camera.capture(*mobjects)
+            return np.asarray(camera.get_image().convert("RGB"), dtype=int)
+
+        def shown(mob):
+            """Pixels well inside of what ``mob`` alone covers."""
+            camera.background_rgba = [0.0] * 4
+            camera.capture(mob)
+            mask = np.asarray(camera.get_image())[..., 3] > 254
+            camera.background_rgba = [0.0, 0.0, 0.0, 1.0]
+            for _ in range(2):
+                mask[1:-1, 1:-1] &= (
+                    mask[:-2, 1:-1] & mask[2:, 1:-1] & mask[1:-1, :-2] & mask[1:-1, 2:]
+                )
+            self.assertGreater(int(mask.sum()), 50)
+            return mask
+
+        raw = capture()
+        noise = camera.renderer.temporal_buffer("noise")
+        self.assertGreater(float(noise.max()), 0.0)
+        masks = {mob: shown(mob) for mob in (raster, label, image)}
+        self.assertEqual(float(noise[masks[raster]].max()), 0.0)
+        camera.post_processing_effects[0].set_strength(1.0)
+        filtered = capture()
+        self.assertFalse(np.array_equal(raw, filtered))
+        for mask in masks.values():
+            np.testing.assert_allclose(filtered[mask], raw[mask], atol=1)
+
+    def test_atrous_keeps_fine_texture_under_soft_shadows(self):
+        camera, group = self._noisy_scene(rt_shadows=True, rt_ao=True)
+        # About one texel per pixel, as in a detailed model
+        grain = np.random.default_rng(0).choice([90, 110, 130], size=(192, 192))
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "grain.png"
+            Image.fromarray(grain.astype(np.uint8)).convert("RGB").save(path)
+            floor = TexturedSurface(Square3D(side_length=8, resolution=(2, 2)), str(path))
+            floor.pbr_eligible = True
+            group = PBRGroup(
+                floor, group.submobjects[1],
+                default_material=PBRMaterial(metallic=0.0, roughness=0.8),
+                ray_tracing="on",
+            )
+            group.set_pbr(rt_shadows=True, rt_ao=True)
+
+            def fine_detail():
+                camera.capture(group)
+                light = np.asarray(camera.get_image().convert("L"), dtype=float)
+                around = sum(
+                    np.roll(light, step, axis) for step in (1, -1) for axis in (0, 1)
+                )
+                return light - around / 4
+
+            raw = fine_detail()
+            camera.post_processing_effects[0].set_strength(1.0)
+            kept = float((fine_detail() * raw).sum() / (raw * raw).sum())
+        # It was below 0.6 while the noise was guessed from the image
+        self.assertGreater(kept, 0.9)
+
     def test_transparent_material_stays_opaque_without_rt(self):
         clear, camera0, _ = self._render_secondary(
             glass=True, mode="off", rt_reflections=False, transmission=0.0

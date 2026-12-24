@@ -324,8 +324,9 @@ class RayTracingShowcase(ThreeDScene):
 
     def construct(self):
         self.add(SpaceSkybox(star_density=0.8, nebula_strength=0.8, twinkle=0.2))
-        self.add_bloom(threshold=0.75, intensity=0.5, radius=4)
-        self.add_post_processing_effect(RTDenoise(method="atrous"))
+        self.add_post_processing_effect(RTDenoise(
+            method="atrous",
+            ))
         self.camera.temporal_history = True
         self.camera.set_lighting(
             ambient_intensity=0.16,
@@ -371,7 +372,7 @@ class RayTracingShowcase(ThreeDScene):
         tiles = []
         for i in range(10):
             for j in range(10):
-                color = "#e4ded4" if (i + j) % 2 else "#4a4640"
+                color = "#e4ded4" if (i + j) % 2 else "#111111"
                 tile = Square3D(side_length=1.4, resolution=(2, 2), color=color)
                 tile.set_shading(0.15, 0.05, 0.2)
                 tile.move_to([-6.3 + 1.4 * i, -6.3 + 1.4 * j, -1.6001])

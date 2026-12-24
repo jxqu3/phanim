@@ -60,7 +60,7 @@ pub fn read_output_rgba(
     let height = texture.height();
     // Rows are counted in RGBA8 pixels, so a half-float pixel counts as two.
     let pixel_bytes = texture.format().block_copy_size(None).unwrap_or(4);
-    let width = texture.width() * pixel_bytes / 4;
+    let width = (texture.width() * pixel_bytes).div_ceil(4);
     let padded = padded_row(width);
     let buffer = scratch.buffer(device, width, height);
     let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor {

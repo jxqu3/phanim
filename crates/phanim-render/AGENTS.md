@@ -78,7 +78,10 @@ together" tripwire is in the repository root `AGENTS.md`.
   `RtAtrous` is the same effect with `method="atrous"`: treat both alike
   (`is_rt_denoise`).
 - Judge an `rt_atrous.wgsl` change by its error against a many-seed reference,
-  on a textured floor too: more smoothing looks cleaner but scores worse.
+  on a textured floor too: more smoothing looks cleaner but scores worse
+  (`benchmarks/bench_rt_heavy.py --quality`).
+- A sampled effect added to `pbr_rt.wgsl` must add its variance to
+  `pbr_rt_variance`, or the à-trous filter treats its noise as texture.
 - Frame history (`temporal.rs`) is for live previews only: a recorded frame must
   never depend on the one before it, or rendering a sub-range changes it. Any new
   jump in time or view calls `Camera.reset_history()`; playback must not.

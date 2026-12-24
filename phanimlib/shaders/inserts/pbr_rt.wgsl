@@ -105,6 +105,49 @@ const PBR_RT_AVERAGED_MAX_AO_SAMPLES: i32 = 4;
 // from its RGB radiance.
 const PBR_RT_LUMINANCE: vec3f = vec3f(0.2126, 0.7152, 0.0722);
 
+/* Whether to measure how noisy the sampled light is, for the à-trous denoiser.
+The renderer sets this in the variant of a surface shader that also writes
+pbr_rt_noise to a second target, see noise_variant in shader.rs. */
+const PBR_RT_MEASURES_NOISE: bool = false;
+// The variance of the last average over samples, per color channel.
+var<private> pbr_rt_spread: vec3f = vec3f(0.0);
+// The variance of this pixel's light, per color channel.
+var<private> pbr_rt_variance: vec3f = vec3f(0.0);
+// The variance of the color it is drawn with, summed over the channels.
+var<private> pbr_rt_noise: f32 = 0.0;
+// The most a visibility between 0 and 1 can vary.
+const PBR_RT_MOST_SPREAD: f32 = 0.25;
+const PBR_RT_EVENNESS: f32 = 0.75;
+
+/* The variance of an average over samples, from the mean of their squares. They
+are spread evenly, so it is less than if they were independent. By how much was
+measured over many seeds. One sample says nothing of its error, so that counts as
+the most it can be. */
+fn pbr_rt_mean_variance(squares: vec3f, mean: vec3f, count: i32, most: vec3f) -> vec3f {
+    if (count < 2) {
+        return most;
+    }
+    return max(squares - mean * mean, vec3f(0.0))
+        * PBR_RT_EVENNESS / f32(count - 1);
+}
+
+/* The same for shadows and AO. Unlike reflections, which can meet anything, they
+mostly have one edge across the samples, and those get better with their count. */
+fn pbr_rt_visibility_variance(squares: vec3f, mean: vec3f, count: i32) -> vec3f {
+    let variance = pbr_rt_mean_variance(squares, mean, count, vec3f(PBR_RT_MOST_SPREAD));
+    return variance / sqrt(f32(count));
+}
+
+/* pbr_rt_noise for a pixel of this light. The step the color takes over one
+deviation, rather than its slope, stays right where noise reaches black. */
+fn pbr_rt_display_noise(color: vec3f) -> f32 {
+    let deviation = sqrt(pbr_rt_variance);
+    let high = pbr_aces_tonemap(color + deviation);
+    let low = pbr_aces_tonemap(max(color - deviation, vec3f(0.0)));
+    let change = 0.5 * (pow(high, vec3f(1.0 / 2.2)) - pow(low, vec3f(1.0 / 2.2)));
+    return dot(change, change);
+}
+
 struct PbrRtHit {
     // 1.0 when a triangle was hit, 0.0 otherwise. A float keeps the struct a
     // plain value type.
@@ -1137,6 +1180,7 @@ fn pbr_rt_shadow_visibility(
     jitter: vec2f,
     n_dot_l: f32,
 ) -> vec3f {
+    pbr_rt_spread = vec3f(0.0);
     let to_light = light_position - point;
     let distance = length(to_light);
     if (distance <= PBR_RT_EPSILON) {
@@ -1163,6 +1207,7 @@ fn pbr_rt_shadow_visibility(
         ));
     }
     var visible = vec3f(0.0);
+    var squares = vec3f(0.0);
     var lowest = vec3f(1.0);
     var highest = vec3f(0.0);
     for (var i: i32 = 0; i < sample_count; i = i + 1) {
@@ -1183,6 +1228,9 @@ fn pbr_rt_shadow_visibility(
             );
         }
         visible += light;
+        if (PBR_RT_MEASURES_NOISE) {
+            squares += light * light;
+        }
         lowest = min(lowest, light);
         highest = max(highest, light);
         if (
@@ -1192,7 +1240,13 @@ fn pbr_rt_shadow_visibility(
             return visible / f32(PBR_RT_PROBE_SAMPLES);
         }
     }
-    return visible / f32(sample_count);
+    let average = visible / f32(sample_count);
+    if (PBR_RT_MEASURES_NOISE) {
+        pbr_rt_spread = pbr_rt_visibility_variance(
+            squares / f32(sample_count), average, sample_count,
+        );
+    }
+    return average;
 }
 
 /* Cosine-weighted hemisphere visibility around the normal, as a transmittance
@@ -1200,6 +1254,7 @@ color through the same traversal as shadows. pbr_options.y is the strength:
 0 skips the rays, 1 applies full occlusion. It does not stop early like the
 shadows: that saved little time and missed nearby occluders. */
 fn pbr_rt_ambient_visibility(point: vec3f, normal: vec3f) -> vec3f {
+    pbr_rt_spread = vec3f(0.0);
     let strength = clamp(mob.pbr_options.y, 0.0, 1.0);
     if (strength <= 0.0) {
         return vec3f(1.0);
@@ -1216,6 +1271,7 @@ fn pbr_rt_ambient_visibility(point: vec3f, normal: vec3f) -> vec3f {
         ));
     }
     var visible = vec3f(0.0);
+    var squares = vec3f(0.0);
     for (var i: i32 = 0; i < sample_count; i = i + 1) {
         let square = pbr_rt_sample(i, sample_count, jitter);
         let radial = sqrt(square.x);
@@ -1226,11 +1282,21 @@ fn pbr_rt_ambient_visibility(point: vec3f, normal: vec3f) -> vec3f {
             sqrt(max(1.0 - radial * radial, 0.0)),
         );
         let direction = normalize(basis * local);
-        visible += pbr_rt_shadow_transmittance(
+        let light = pbr_rt_shadow_transmittance(
             origin, direction, PBR_RT_AO_RADIUS,
         );
+        visible += light;
+        if (PBR_RT_MEASURES_NOISE) {
+            squares += light * light;
+        }
     }
-    return mix(vec3f(1.0), visible / f32(sample_count), strength);
+    let average = visible / f32(sample_count);
+    if (PBR_RT_MEASURES_NOISE) {
+        pbr_rt_spread = strength * strength * pbr_rt_visibility_variance(
+            squares / f32(sample_count), average, sample_count,
+        );
+    }
+    return mix(vec3f(1.0), average, strength);
 }
 
 /* The ray-traced replacement for the raster lighting sum. With
@@ -1264,6 +1330,9 @@ fn pbr_rt_lighting_ex(
     let ior = clamp(mob.pbr_transmission.y, 1.0, 3.0);
     let rotation = pbr_rt_jitter(point, 0.0).y * PBR_RT_TAU;
 
+    var key_spread = vec3f(0.0);
+    var fill_spread = vec3f(0.0);
+    var rim_spread = vec3f(0.0);
     var key_visibility = vec3f(1.0);
     if (frame.key_color.a > 0.0) {
         let key_dir = pbr_safe_normal(frame.light_position - point, normal);
@@ -1274,6 +1343,7 @@ fn pbr_rt_lighting_ex(
                     point, normal, frame.light_position, frame.light_radii.x,
                     pbr_rt_jitter(point, 0.0), key_n_dot_l,
                 );
+                key_spread = pbr_rt_spread;
             } else {
                 key_visibility = vec3f(
                     pbr_shadow(point, normal, key_n_dot_l),
@@ -1290,6 +1360,7 @@ fn pbr_rt_lighting_ex(
                 point, normal, frame.fill_position, frame.light_radii.y,
                 pbr_rt_jitter(point, 1.0), fill_n_dot_l,
             );
+            fill_spread = pbr_rt_spread;
         }
     }
     var rim_visibility = vec3f(1.0);
@@ -1301,6 +1372,7 @@ fn pbr_rt_lighting_ex(
                 point, normal, frame.rim_position, frame.light_radii.z,
                 pbr_rt_jitter(point, 2.0), rim_n_dot_l,
             );
+            rim_spread = pbr_rt_spread;
         }
     }
 
@@ -1321,15 +1393,42 @@ fn pbr_rt_lighting_ex(
     }
     let coated_reflectance = transmission > PBR_RT_EPSILON;
 
-    var color = pbr_light_sum(
-        albedo, metallic, roughness, f0, point, normal, view_dir,
-        key_visibility, fill_visibility, rim_visibility,
-        film_color, film_reflectance, coated_reflectance,
-    );
+    var color: vec3f;
+    var variance = vec3f(0.0);
+    if (PBR_RT_MEASURES_NOISE) {
+        // As pbr_light_sum, which cannot tell what each light's shadow scales
+        let key = pbr_direct_light_coated(
+            albedo, metallic, roughness, f0, point, normal, view_dir,
+            frame.light_position, frame.key_color.rgb, frame.key_color.a,
+            film_color, film_reflectance, coated_reflectance,
+        );
+        let fill = pbr_direct_light_coated(
+            albedo, metallic, roughness, f0, point, normal, view_dir,
+            frame.fill_position, frame.fill_color.rgb, frame.fill_intensity,
+            film_color, film_reflectance, coated_reflectance,
+        );
+        let rim = pbr_direct_light_coated(
+            albedo, metallic, roughness, f0, point, normal, view_dir,
+            frame.rim_position, frame.rim_color.rgb, frame.rim_intensity,
+            film_color, film_reflectance, coated_reflectance,
+        );
+        color = key * key_visibility + fill * fill_visibility + rim * rim_visibility;
+        variance = key * key * key_spread + fill * fill * fill_spread
+            + rim * rim * rim_spread;
+    } else {
+        color = pbr_light_sum(
+            albedo, metallic, roughness, f0, point, normal, view_dir,
+            key_visibility, fill_visibility, rim_visibility,
+            film_color, film_reflectance, coated_reflectance,
+        );
+    }
 
+    var ambient_spread = vec3f(0.0);
+    var reflected_spread = vec3f(0.0);
     var ambient_visibility = vec3f(1.0);
     if (ambient_scale > 0.0 && frame.ambient_intensity > 0.0) {
         ambient_visibility = pbr_rt_ambient_visibility(point, normal);
+        ambient_spread = pbr_rt_spread;
     }
     let ambient = frame.ambient_color * clamp(frame.ambient_intensity, 0.0, 1.0);
     let diffuse_ambient = albedo * ambient * (1.0 - clamp(metallic, 0.0, 1.0));
@@ -1356,6 +1455,7 @@ fn pbr_rt_lighting_ex(
         let reflection_rotation = reflection_jitter.y * PBR_RT_TAU;
         let origin = point + normal * PBR_SHADOW_NORMAL_OFFSET;
         var accumulated = vec3f(0.0);
+        var squares = vec3f(0.0);
         var weight_total = 0.0;
         for (
             var sample_index: i32 = 0;
@@ -1373,7 +1473,7 @@ fn pbr_rt_lighting_ex(
                 }
             }
             weight_total += direction.w;
-            accumulated += direction.w * pbr_rt_trace_path(
+            let light = pbr_rt_trace_path(
                 origin,
                 direction.xyz,
                 roughness,
@@ -1381,15 +1481,36 @@ fn pbr_rt_lighting_ex(
                 0.0,
                 reflection_rotation + f32(sample_index) * 3.17,
             );
+            accumulated += direction.w * light;
+            if (PBR_RT_MEASURES_NOISE) {
+                squares += direction.w * light * light;
+            }
         }
         // Dividing by the weights keeps the lobe's average brightness, as the
         // raster path does; Fresnel scales it below.
         if (weight_total > 0.0) {
             reflected = accumulated / weight_total;
+            // A smooth surface has only one direction to trace, without noise
+            if (
+                PBR_RT_MEASURES_NOISE
+                && roughness > PBR_RT_ROUGH_REFLECTION_THRESHOLD
+            ) {
+                reflected_spread = pbr_rt_mean_variance(
+                    squares / weight_total, reflected, sample_count,
+                    reflected * reflected,
+                );
+            }
         }
     }
     if (film_reflectance >= 0.0) {
         reflected *= film_color;
+        reflected_spread *= film_color * film_color;
+    }
+    if (PBR_RT_MEASURES_NOISE) {
+        let indirect = (diffuse_ambient + fresnel * reflected) * ambient_scale;
+        let mirrored = fresnel * ambient_scale * ambient_visibility;
+        variance += indirect * indirect * ambient_spread
+            + mirrored * mirrored * reflected_spread;
     }
     color += (diffuse_ambient + fresnel * reflected)
         * ambient_scale * ambient_visibility;
@@ -1455,6 +1576,13 @@ fn pbr_rt_lighting_ex(
         }
         let glass = mix(transmitted * albedo, reflected, glass_fresnel);
         color = mix(color, glass, transmission);
+        // What is seen through the surface has no noise of its own
+        let shared_part = transmission * glass_fresnel;
+        variance = variance * (1.0 - transmission) * (1.0 - transmission)
+            + shared_part * shared_part * reflected_spread;
+    }
+    if (PBR_RT_MEASURES_NOISE) {
+        pbr_rt_variance += variance;
     }
     return color;
 }

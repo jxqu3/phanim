@@ -10,9 +10,11 @@ use wgpu::{
 };
 
 use crate::acceleration::{RtInstanceMaterial, SurfaceRtOffsets, surface_rt_material};
-use crate::pipeline::{PipelineState, build_pipeline};
+use crate::pipeline::{NoiseTarget, PipelineState, build_pipeline};
 use crate::resources::TextureKind;
-use crate::shader::{ShaderLayout, build_shader_source, build_shader_source_with_directives};
+use crate::shader::{
+    ShaderLayout, build_shader_source, build_shader_source_with_directives, noise_variant,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DrawingKind {
@@ -103,6 +105,10 @@ pub struct Material {
     /// Built by `ensure_temporal_pipeline` when a frame first needs it.
     pub temporal_pipeline: Option<RenderPipeline>,
 }
+
+/// The main module of a PBR surface, writing to the noise target too. Only made
+/// for frames that have one, see `ensure_noise_module`.
+const NOISE_MODULE: &str = "main_noise";
 
 /// The module of the motion-data pass. Most frames never draw it, so it is not
 /// compiled with the others.
@@ -296,6 +302,20 @@ impl Material {
             styled_vertices,
             temporal_pipeline: None,
         })
+    }
+
+    /// Make the module that writes to the noise target. Only PBR surfaces have one:
+    /// everything else clears the PBR mask, and is not denoised.
+    pub fn ensure_noise_module(&mut self, caches: &mut ShaderCaches) {
+        if !self.desc.gi_mask || self.module_sources.contains_key(NOISE_MODULE) {
+            return;
+        }
+        let main = self.module_sources.get("main");
+        if let Some(source) = main.and_then(|source| noise_variant(source, self.desc.hdr)) {
+            let program = caches.program_id(&self.texture_kinds, &source);
+            self.program_ids.insert(NOISE_MODULE.to_string(), program);
+            self.module_sources.insert(NOISE_MODULE.to_string(), source);
+        }
     }
 
     /// Build the motion-data pipeline if this material has one to build.
@@ -577,6 +597,7 @@ pub struct PipelineKey {
     pub state: PipelineState,
     pub samples: u32,
     pub format: wgpu::TextureFormat,
+    pub noise: NoiseTarget,
 }
 
 pub struct ShaderCaches {
@@ -663,13 +684,22 @@ impl ShaderCaches {
         state: PipelineState,
         samples: u32,
         format: wgpu::TextureFormat,
+        has_noise: bool,
     ) -> Result<RenderPipeline, String> {
+        let (module_name, noise) = if !has_noise {
+            (module_name, NoiseTarget::Absent)
+        } else if module_name == "main" && material.module_sources.contains_key(NOISE_MODULE) {
+            (NOISE_MODULE, NoiseTarget::Written)
+        } else {
+            (module_name, NoiseTarget::Kept)
+        };
         let source = material.module_source(module_name)?;
         let key = PipelineKey {
             program: material.program_ids[module_name],
             state,
             samples,
             format,
+            noise,
         };
         if let Some(pipeline) = self.pipelines.get(&key) {
             return Ok(pipeline.clone());
@@ -685,6 +715,7 @@ impl ShaderCaches {
                 state,
                 samples,
                 format,
+                noise,
             )
         };
         self.pipelines.insert(key, pipeline.clone());

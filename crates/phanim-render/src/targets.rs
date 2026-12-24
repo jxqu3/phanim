@@ -7,9 +7,17 @@ use wgpu::{
     TextureUsages, TextureView, TextureViewDescriptor,
 };
 
-use crate::pipeline::{COLOR_FORMAT, DEPTH_STENCIL_FORMAT};
+use crate::pipeline::{COLOR_FORMAT, DEPTH_STENCIL_FORMAT, NOISE_FORMAT};
 
 static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+/// How noisy each pixel of a ray-traced scene is, for the à-trous denoiser.
+pub struct NoiseTargets {
+    /// One sample per pixel, also what a multisampled target resolves into.
+    pub texture: Texture,
+    pub view: TextureView,
+    pub multisample_view: Option<TextureView>,
+}
 
 pub struct RenderTargets {
     pub generation: u64,
@@ -32,6 +40,8 @@ pub struct RenderTargets {
     pub display_msaa_view: Option<TextureView>,
     pub post_textures: Vec<Texture>,
     pub post_views: Vec<TextureView>,
+    /// Drawn with the scene if the frame's denoiser reads it.
+    pub noise: Option<NoiseTargets>,
     pub depth_texture: Texture,
     pub depth_view: TextureView,
     /// Depth-only view for shader reads, without the stencil aspect.
@@ -71,7 +81,7 @@ fn view(device: &Device, texture: &Texture) -> TextureView {
 
 impl RenderTargets {
     pub fn empty(device: &Device) -> Self {
-        Self::new(device, 1, 1, 1, 0, COLOR_FORMAT)
+        Self::new(device, 1, 1, 1, 0, COLOR_FORMAT, false)
     }
 
     pub fn new(
@@ -81,6 +91,7 @@ impl RenderTargets {
         samples: u32,
         effect_count: usize,
         format: TextureFormat,
+        noise: bool,
     ) -> Self {
         let width = width.max(1);
         let height = height.max(1);
@@ -121,6 +132,15 @@ impl RenderTargets {
             post_textures.push(texture);
             post_views.push(view);
         }
+        let noise = noise.then(|| {
+            let make = |samples| make_target_texture(device, width, height, samples, NOISE_FORMAT);
+            let texture = make(1);
+            NoiseTargets {
+                view: view(device, &texture),
+                multisample_view: (samples > 1).then(|| view(device, &make(samples))),
+                texture,
+            }
+        });
         let depth_texture = device.create_texture(&TextureDescriptor {
             label: Some("phanim depth stencil"),
             size: Extent3d {
@@ -158,6 +178,7 @@ impl RenderTargets {
             display_msaa_view,
             post_textures,
             post_views,
+            noise,
             depth_texture,
             depth_view,
             depth_sample_view,
