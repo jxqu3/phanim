@@ -20,6 +20,8 @@ use wgpu::{
     VertexFormat,
 };
 
+use crate::emitters::{EmitterTable, RtEmitter, RtEmitterTriangle};
+
 /// Hard cap on the triangles gathered into the TLAS.
 pub const MAX_TRIANGLES: u64 = 2_000_000;
 /// Hard cap on the estimated acceleration structure memory.
@@ -64,11 +66,13 @@ pub struct RtTextureSlot {
 /// The per-instance material record a hit shader reads. `base_color` is the
 /// base-color factor (white when the vertex color carries the albedo),
 /// `params` holds metallic, roughness, specular and transmission strength,
-/// `optics` holds IOR, Abbe number and absorption, `emission` holds RGB and
+/// `optics` holds IOR, Abbe number, absorption and whether the emission lights
+/// no other surface (read by emitters.rs only), `emission` holds RGB and
 /// strength, `pbr_rt_samples` holds the sample counts and spectral fields,
 /// `pbr_optics` and `pbr_optics_extra` hold the grating and thin-film fields,
 /// `options` holds the RT switches, `flags` holds the PBR model flag, whether the
-/// mesh is closed and whether the base color texture has alpha,
+/// mesh is closed, whether the base color texture has alpha and whether the
+/// instance is left out of shadow and AO rays,
 /// `gltf_options` holds (double_sided, alpha_cutoff, normal_scale,
 /// occlusion_strength) and `textures` holds the five atlas slots.
 #[repr(C)]
@@ -210,6 +214,18 @@ fn blocks_light(mesh: &RtMesh, material: &RtInstanceMaterial) -> bool {
         && transmission <= 0.0
         && cutoff < 1.0
         && material.flags[2] <= 0.0
+}
+
+/// The instance mask bit that shadow and AO rays test, `PBR_RT_SHADOW_MASK` in
+/// pbr_rt.wgsl. All other rays test every bit.
+pub(crate) const SHADOW_INSTANCE_MASK: u8 = 1;
+
+fn instance_mask(material: &RtInstanceMaterial) -> u8 {
+    if material.flags[3] > 0.5 {
+        !SHADOW_INSTANCE_MASK
+    } else {
+        0xFF
+    }
 }
 
 /// The stretch of the shared vertex and index buffers one mesh keeps while it
@@ -922,6 +938,7 @@ pub struct SurfaceRtOffsets {
     pub pbr_optics: Option<usize>,
     pub pbr_optics_extra: Option<usize>,
     pub pbr_options: Option<usize>,
+    pub pbr_light_options: Option<usize>,
     pub gltf_options: Option<usize>,
 }
 
@@ -948,6 +965,7 @@ pub fn surface_rt_material(uniforms: &[u8], offsets: &SurfaceRtOffsets) -> RtIns
     let optics = uniform_vec4(uniforms, offsets.pbr_optics, [0.0; 4]);
     let optics_extra = uniform_vec4(uniforms, offsets.pbr_optics_extra, [1.5, 0.0, 0.0, 0.0]);
     let options = uniform_vec4(uniforms, offsets.pbr_options, [1.0, 0.0, 0.0, 0.0]);
+    let light = uniform_vec4(uniforms, offsets.pbr_light_options, [1.0, 1.0, 16.0, 0.0]);
     let gltf_options = uniform_vec4(uniforms, offsets.gltf_options, [1.0, 0.0, 1.0, 1.0]);
     RtInstanceMaterial {
         base_color: [1.0, 1.0, 1.0, 1.0],
@@ -961,14 +979,14 @@ pub fn surface_rt_material(uniforms: &[u8], offsets: &SurfaceRtOffsets) -> RtIns
             transmission[1].clamp(1.0, 3.0),
             transmission[3].max(0.0),
             rt_samples[3].max(0.0),
-            0.0,
+            if light[0] > 0.5 { 0.0 } else { 1.0 },
         ],
         emission,
         pbr_rt_samples: rt_samples,
         pbr_optics: optics,
         pbr_optics_extra: optics_extra,
         options,
-        flags: [params[3], 0.0, 0.0, 0.0],
+        flags: [params[3], 0.0, 0.0, if light[1] > 0.5 { 0.0 } else { 1.0 }],
         gltf_options,
         textures: [RtTextureSlot::default(); RT_TEXTURE_SLOTS],
     }
@@ -1024,6 +1042,17 @@ pub struct AccelerationStats {
     pub triangles: u64,
     pub skipped: u32,
     pub builds: u64,
+    pub emitters: u32,
+}
+
+/// The shader-readable scene buffers, in the order of the ray-tracing bindings.
+pub struct RtBuffers<'a> {
+    pub vertices: &'a Buffer,
+    pub indices: &'a Buffer,
+    pub instances: &'a Buffer,
+    pub ranges: &'a Buffer,
+    pub emitters: &'a Buffer,
+    pub emitter_triangles: &'a Buffer,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1080,6 +1109,11 @@ pub struct AccelerationStructures {
     rt_range_buffer: Option<Buffer>,
     rt_range_capacity: u64,
     rt_slots: RtSlots,
+    emitters: EmitterTable,
+    rt_emitter_buffer: Option<Buffer>,
+    rt_emitter_capacity: u64,
+    rt_emitter_triangle_buffer: Option<Buffer>,
+    rt_emitter_triangle_capacity: u64,
 }
 
 impl Default for AccelerationStructures {
@@ -1110,6 +1144,11 @@ impl AccelerationStructures {
             rt_range_buffer: None,
             rt_range_capacity: 0,
             rt_slots: RtSlots::default(),
+            emitters: EmitterTable::default(),
+            rt_emitter_buffer: None,
+            rt_emitter_capacity: 0,
+            rt_emitter_triangle_buffer: None,
+            rt_emitter_triangle_capacity: 0,
         }
     }
 
@@ -1120,6 +1159,7 @@ impl AccelerationStructures {
             triangles: self.triangles,
             skipped: self.skipped,
             builds: self.builds,
+            emitters: self.emitters.count() as u32,
         }
     }
 
@@ -1128,15 +1168,16 @@ impl AccelerationStructures {
         self.tlas.as_ref()
     }
 
-    /// The shader-readable scene buffers, in the order the ray-tracing bind
-    /// group expects: vertices, indices, instance materials, instance ranges.
-    pub fn rt_buffers(&self) -> Option<(&Buffer, &Buffer, &Buffer, &Buffer)> {
-        Some((
-            self.rt_vertex_buffer.as_ref()?,
-            self.rt_index_buffer.as_ref()?,
-            self.rt_instance_buffer.as_ref()?,
-            self.rt_range_buffer.as_ref()?,
-        ))
+    /// The shader-readable scene buffers, once a frame has filled them.
+    pub fn rt_buffers(&self) -> Option<RtBuffers<'_>> {
+        Some(RtBuffers {
+            vertices: self.rt_vertex_buffer.as_ref()?,
+            indices: self.rt_index_buffer.as_ref()?,
+            instances: self.rt_instance_buffer.as_ref()?,
+            ranges: self.rt_range_buffer.as_ref()?,
+            emitters: self.rt_emitter_buffer.as_ref()?,
+            emitter_triangles: self.rt_emitter_triangle_buffer.as_ref()?,
+        })
     }
 
     /// Make sure a TLAS exists for a material which binds group 3, even when
@@ -1166,6 +1207,10 @@ impl AccelerationStructures {
         self.skipped = 0;
         self.budget_warned = false;
         self.rt_slots = RtSlots::default();
+        self.emitters.clear();
+        // The next update then writes the emptied table
+        self.rt_emitter_buffer = None;
+        self.rt_emitter_triangle_buffer = None;
     }
 
     /// Refresh the cached BLASes for this frame's sources.
@@ -1273,10 +1318,11 @@ impl AccelerationStructures {
             } else if let Some(material) = material_update
                 && let Some(entry) = self.entries.get_mut(&source.draw_id)
             {
+                let mask_changed = instance_mask(&entry.rt_material) != instance_mask(&material);
                 entry.rt_material = material;
                 let blocks_light = blocks_light(&entry.rt_mesh, &material);
-                if entry.blocks_light != blocks_light {
-                    // The TLAS holds the instance flags.
+                if entry.blocks_light != blocks_light || mask_changed {
+                    // The TLAS holds the instance flags and masks.
                     entry.blocks_light = blocks_light;
                     self.tlas_pending = true;
                 }
@@ -1296,6 +1342,9 @@ impl AccelerationStructures {
             self.tlas_pending = true;
         }
         self.update_rt_scene(device, queue, &changed, reordered);
+        if reordered || !changed.is_empty() || self.rt_emitter_buffer.is_none() {
+            self.update_emitters(device, queue);
+        }
         self.triangles = triangles_used;
         self.skipped = skipped;
         if skipped > 0 {
@@ -1311,6 +1360,41 @@ impl AccelerationStructures {
         }
     }
 
+    /// List the emissive surfaces again and upload what changed.
+    fn update_emitters(&mut self, device: &Device, queue: &Queue) {
+        let entries = &self.entries;
+        let changes = self.emitters.update(
+            self.order
+                .iter()
+                .filter_map(|id| Some((*id, entries.get(id)?)))
+                .map(|(id, entry)| (id, &entry.rt_mesh, &entry.rt_material)),
+        );
+        if changes.records || self.rt_emitter_buffer.is_none() {
+            upload_storage_buffer(
+                device,
+                queue,
+                &mut self.rt_emitter_buffer,
+                &mut self.rt_emitter_capacity,
+                "phanim rt emitters",
+                cast_slice(&self.emitters.records()),
+                size_of::<RtEmitter>() as u64,
+                0,
+            );
+        }
+        if changes.triangles || self.rt_emitter_triangle_buffer.is_none() {
+            upload_storage_buffer(
+                device,
+                queue,
+                &mut self.rt_emitter_triangle_buffer,
+                &mut self.rt_emitter_triangle_capacity,
+                "phanim rt emitter triangles",
+                cast_slice(self.emitters.triangles()),
+                size_of::<RtEmitterTriangle>() as u64,
+                0,
+            );
+        }
+    }
+
     /// Bring the shader-readable scene up to date. `changed` holds positions in
     /// the instance order. Only the meshes and records that changed are
     /// written, unless the buffers have to be packed again.
@@ -1321,7 +1405,7 @@ impl AccelerationStructures {
         changed: &[usize],
         reordered: bool,
     ) {
-        if self.rt_buffers().is_none() || !self.place_meshes(changed) {
+        if self.rt_instance_buffer.is_none() || !self.place_meshes(changed) {
             self.pack_rt_scene(device, queue);
             return;
         }
@@ -1455,6 +1539,7 @@ impl AccelerationStructures {
         let index_bytes = mesh.index_bytes();
         let rt_mesh = RtMesh::from_triangle_mesh(mesh);
         let blocks_light = blocks_light(&rt_mesh, &material);
+        self.emitters.mesh_changed(id);
         let entry = match self.entries.entry(id) {
             std::collections::hash_map::Entry::Vacant(slot) => {
                 let vertex_buffer = create_buffer(device, "phanim blas vertices", vertex_bytes);
@@ -1700,7 +1785,7 @@ impl AccelerationStructures {
                     &entry.blas,
                     IDENTITY_TRANSFORM,
                     index as u32,
-                    0xFF,
+                    instance_mask(&entry.rt_material),
                     0,
                     flags,
                 ));
@@ -1966,7 +2051,7 @@ mod tests {
                 .all(|slot| slot.flags[0] == 0.0)
         );
 
-        let mut uniforms = [0u8; 128];
+        let mut uniforms = [0u8; 144];
         let write = |uniforms: &mut [u8], at: usize, values: [f32; 4]| {
             for (component, value) in values.iter().enumerate() {
                 uniforms[at + component * 4..at + component * 4 + 4]
@@ -1981,6 +2066,7 @@ mod tests {
         write(&mut uniforms, 80, [1.38, 0.0, 0.0, 0.0]);
         write(&mut uniforms, 96, [1.0, 0.0, 1.0, 0.5]);
         write(&mut uniforms, 112, [0.0, 0.5, 1.5, 0.75]);
+        write(&mut uniforms, 128, [0.0, 0.0, 16.0, 0.0]);
         let offsets = SurfaceRtOffsets {
             pbr_params: Some(0),
             pbr_emission: Some(16),
@@ -1989,17 +2075,20 @@ mod tests {
             pbr_optics: Some(64),
             pbr_optics_extra: Some(80),
             pbr_options: Some(96),
+            pbr_light_options: Some(128),
             gltf_options: Some(112),
         };
         let material_two = surface_rt_material(&uniforms, &offsets);
         assert_eq!(material_two.params, [1.0, 0.15, 0.5, 0.75]);
-        assert_eq!(material_two.optics, [1.4, 30.0, 0.03, 0.0]);
+        assert_eq!(material_two.optics, [1.4, 30.0, 0.03, 1.0]);
         assert_eq!(material_two.emission, [0.1, 0.2, 0.3, 2.0]);
         assert_eq!(material_two.pbr_rt_samples, [8.0, 12.0, 6.0, 0.03]);
         assert_eq!(material_two.pbr_optics, [900.0, 2.0, 0.4, 300.0]);
         assert_eq!(material_two.pbr_optics_extra, [1.38, 0.0, 0.0, 0.0]);
         assert_eq!(material_two.options, [1.0, 0.0, 1.0, 0.5]);
         assert_eq!(material_two.flags[0], 1.0);
+        assert_eq!(instance_mask(&material_one), 0xFF);
+        assert_eq!(instance_mask(&material_two), 0xFE);
         assert_eq!(material_two.gltf_options, [0.0, 0.5, 1.5, 0.75]);
 
         let rt_mesh_one = RtMesh::from_triangle_mesh(&mesh);

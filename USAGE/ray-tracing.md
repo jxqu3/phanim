@@ -20,7 +20,10 @@ up to `rt_shadow_samples` samples over the light's radius (clamped to 1..32,
 default 16), and stop after 8 where those agree, so raising the count costs
 little outside soft shadow edges. They are on by default for RT materials;
 `set_pbr(rt_shadows=False)` keeps the RT material but falls back to the raster
-key-light shadow. `set_pbr(rt_reflections=True)` enables traced reflections for
+key-light shadow. `set_pbr(cast_shadows=False)`, or
+`PBRMaterial(cast_shadows=False)`, lets light pass through one object: it casts
+no shadow and no ambient occlusion, and mirrors and glass still show it.
+`set_pbr(rt_reflections=True)` enables traced reflections for
 metallic and low-roughness surfaces. Rough surfaces average
 `rt_reflection_samples` rays (clamped to 1..32, default 16) over the GGX lobe
 for their roughness, the same one the light highlights use; smooth surfaces use one ray. Each ray returns the hit color or

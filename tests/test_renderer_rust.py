@@ -712,6 +712,27 @@ class RayTracingAccelerationTests(unittest.TestCase):
         self.assertGreater(third["builds"], second["builds"])
         self.assertEqual(third["triangles"], first["triangles"])
 
+    def test_emitters_are_listed_as_they_change(self):
+        lamp, other = (Sphere(radius=0.5, resolution=(6, 4)) for _ in range(2))
+        group = self.group(lamp, other)
+
+        def emitters():
+            frame(self.camera, group)
+            return self.camera.renderer.acceleration_info["emitters"]
+
+        self.assertEqual(emitters(), 0)
+        lamp.set_pbr(emission=RED, emission_strength=2.0)
+        self.assertEqual(emitters(), 1)
+        other.set_pbr(emission=BLUE, emission_strength=1.0)
+        self.assertEqual(emitters(), 2)
+        lamp.set_pbr(cast_light=False)
+        self.assertEqual(emitters(), 1)
+        lamp.set_pbr(cast_light=True)
+        other.set_opacity(0.0)
+        self.assertEqual(emitters(), 1)
+        group.remove(lamp)
+        self.assertEqual(emitters(), 0)
+
     def test_vector_and_fixed_mobjects_stay_out(self):
         sphere = Sphere(radius=1.0, resolution=(6, 4))
         square = Square(side_length=1.0, fill_color=RED)
@@ -1011,6 +1032,46 @@ class RayTracingShadingTests(unittest.TestCase):
         camera.capture(group)
         again = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
         np.testing.assert_array_equal(occluded, again)
+
+    def test_cast_shadows_removes_the_shadow_and_ao_but_not_the_mirror_image(self):
+        def image(camera, group):
+            camera.capture(group)
+            return np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
+
+        for keywords in (
+            dict(rt_shadows=True), dict(lights=False, rt_shadows=False, rt_ao=True),
+        ):
+            with self.subTest(keywords=keywords):
+                before, camera, group = self._render(**keywords)
+                floor, sphere = group.submobjects
+                builds = camera.renderer.acceleration_info["builds"]
+                sphere.set_pbr(cast_shadows=False)
+                after = image(camera, group)
+                self.assertGreater(int((after - before).max(axis=2).__gt__(5).sum()), 50)
+                self.assertGreater(camera.renderer.acceleration_info["builds"], builds)
+                sphere.set_pbr(cast_shadows=True)
+                np.testing.assert_array_equal(image(camera, group), before)
+
+        # Glass in front of the light, out of view, makes the shadow rays take
+        # the walk through see-through surfaces instead
+        before, camera, group = self._render()
+        pane = Square3D(side_length=1.0, resolution=(2, 2), color=WHITE)
+        pane.set_pbr_material(PBRMaterial(transmission=1.0))
+        group.add(pane.move_to([-2.6, -1.75, 7.0]))
+        walked = image(camera, group)
+        self.assertLess(int(np.abs(walked - before).max()), 60)
+        group.submobjects[1].set_pbr(cast_shadows=False)
+        difference = (image(camera, group) - walked).max(axis=2)
+        self.assertGreater(int((difference > 5).sum()), 50)
+
+        # A mirror floor shows the sphere either way
+        _, camera, group = self._render(rt_shadows=False)
+        floor, sphere = group.submobjects
+        floor.set_pbr(metallic=1.0, roughness=0.02)
+        group.set_pbr(rt_reflections=True)
+        mirrored = image(camera, group)
+        sphere.set_pbr(cast_shadows=False)
+        np.testing.assert_array_equal(image(camera, group), mirrored)
 
     def test_rough_reflections_keep_the_raster_brightness(self):
         # A lone convex metal only reflects the studio environment, which the

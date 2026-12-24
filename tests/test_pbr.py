@@ -77,6 +77,10 @@ class PBRUniformTests(unittest.TestCase):
             (dict(thin_film_thickness=300.0), "pbr_optics", 3, 300.0),
             (dict(thin_film_ior=1.375), "pbr_optics_extra", 0, 1.375),
             (dict(grating_direction=(0, 0, 2)), "pbr_optics_extra", 3, 1.0),
+            (dict(cast_light=False), "pbr_light_options", 0, 0.0),
+            (dict(cast_shadows=False), "pbr_light_options", 1, 0.0),
+            (dict(rt_emissive_samples=0), "pbr_light_options", 2, 0.0),
+            (dict(rt_emissive_samples=100), "pbr_light_options", 2, 32.0),
         ]
         for keywords, uniform, index, expected in cases:
             with self.subTest(keywords=keywords, uniform=uniform):
@@ -90,6 +94,7 @@ class PBRUniformTests(unittest.TestCase):
             dict(ior=0.5), dict(ior=inf), dict(emission_strength=-1.0),
             dict(sample_seed=inf), dict(rt_reflection_samples=nan),
             dict(rt_shadow_samples=nan), dict(rt_ao_samples=inf),
+            dict(rt_emissive_samples=nan),
             dict(abbe=-1.0), dict(absorption=nan), dict(spectral_samples=inf),
             dict(grating_spacing=nan), dict(thin_film_thickness=-1.0),
             dict(thin_film_ior=0.9), dict(grating_direction=(0, 0, 0)),
@@ -277,6 +282,32 @@ class PBRGroupTests(unittest.TestCase):
         np.testing.assert_allclose(
             sphere.data["rgba"][0, :3], color_to_rgb(BLUE), atol=1e-2
         )
+
+    def test_light_options_split_into_material_and_ray_tracing_state(self):
+        def options(mob):
+            return mob.uniforms["pbr_light_options"].tolist()
+
+        # A material without the switches keeps what the object chose
+        sphere = small_sphere().set_pbr(cast_shadows=False)
+        group = PBRGroup(sphere, ray_tracing="on")
+        self.assertEqual(options(sphere), [1.0, 0.0, 16.0, 0.0])
+        group.set_pbr(rt_emissive_samples=0)
+        self.assertEqual(group.ray_tracing_settings.emissive_samples, 0)
+        self.assertEqual(options(sphere), [1.0, 0.0, 0.0, 0.0])
+        sphere.set_pbr(rt_emissive_samples=5)
+        group.set_pbr(rt_emissive_samples=9)
+        self.assertEqual(options(sphere), [1.0, 0.0, 5.0, 0.0])
+        sphere.clear_ray_tracing_settings("emissive_samples")
+        self.assertEqual(options(sphere), [1.0, 0.0, 9.0, 0.0])
+
+        # An override brings its own switches, not a sample count
+        sphere.set_pbr_material(PBRMaterial(cast_light=False, cast_shadows=True))
+        self.assertEqual(options(sphere), [0.0, 1.0, 9.0, 0.0])
+        self.assertEqual(options(sphere.copy()), [0.0, 1.0, 9.0, 0.0])
+        sphere.clear_pbr_material()
+        self.assertEqual(options(sphere), [1.0, 0.0, 9.0, 0.0])
+        group.remove(sphere)
+        self.assertEqual(options(sphere), [1.0, 0.0, 16.0, 0.0])
 
     def test_ray_tracing_settings_apply_to_current_and_later_members(self):
         sphere = small_sphere()

@@ -286,6 +286,14 @@ class ShadowCacheTests(unittest.TestCase):
             shifted, self.render(fresh_camera, fresh_floor, fresh_sphere)
         )
 
+        # So must a caster that stops casting, and one that starts again.
+        sphere.set_pbr(cast_shadows=False)
+        unshadowed = self.render(camera, floor, sphere)
+        self.assertGreater(int((np.abs(unshadowed - shifted) > 10).sum()), 50)
+        self.assertTrue((unshadowed >= shifted).all())
+        sphere.set_pbr(cast_shadows=True)
+        np.testing.assert_array_equal(shifted, self.render(camera, floor, sphere))
+
 
 if __name__ == "__main__":
     unittest.main()

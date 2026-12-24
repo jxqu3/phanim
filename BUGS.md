@@ -319,6 +319,16 @@ the second triangle of the same face just after the first is the likely one.
 second crossing at the same distance.
 **Complexity:** S to M. | **Severity:** 4/10.
 
+#### B-89 — Some glowing surfaces light nothing
+**File:** `crates/phanim-render/src/emitters.rs`
+**Problem:** the emitter table leaves out glTF surfaces with an emissive texture (their
+factor alone would make the whole mesh a lamp), the glow `Star` computes in its shader (its
+`pbr_emission` does count), surfaces outside a ray-traced `PBRGroup`, those skipped by the
+ray tracing budget, and all but the 64 strongest emitters. They keep looking emissive.
+**Fix:** weigh the triangles of a textured emitter by the mean of the texture over them,
+and read the texture at the sampled point.
+**Complexity:** M. | **Severity:** 3/10.
+
 ### 8.2 Performance bottlenecks
 
 #### P-26 — Moving a rigid object rebuilds its mesh and BLAS

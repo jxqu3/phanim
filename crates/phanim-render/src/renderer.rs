@@ -1675,7 +1675,7 @@ impl Renderer {
                 self.acceleration.as_ref().and_then(|a| a.tlas()),
                 self.acceleration.as_ref().and_then(|a| a.rt_buffers()),
             ) {
-                (Some(layout), Some(tlas), Some((vertices, indices, instances, ranges))) => {
+                (Some(layout), Some(tlas), Some(buffers)) => {
                     Some(self.device.create_bind_group(&BindGroupDescriptor {
                         label: Some("phanim ray tracing bind group"),
                         layout,
@@ -1687,7 +1687,7 @@ impl Renderer {
                             BindGroupEntry {
                                 binding: 1,
                                 resource: BindingResource::Buffer(BufferBinding {
-                                    buffer: vertices,
+                                    buffer: buffers.vertices,
                                     offset: 0,
                                     size: None,
                                 }),
@@ -1695,7 +1695,7 @@ impl Renderer {
                             BindGroupEntry {
                                 binding: 2,
                                 resource: BindingResource::Buffer(BufferBinding {
-                                    buffer: indices,
+                                    buffer: buffers.indices,
                                     offset: 0,
                                     size: None,
                                 }),
@@ -1703,7 +1703,7 @@ impl Renderer {
                             BindGroupEntry {
                                 binding: 3,
                                 resource: BindingResource::Buffer(BufferBinding {
-                                    buffer: instances,
+                                    buffer: buffers.instances,
                                     offset: 0,
                                     size: None,
                                 }),
@@ -1711,7 +1711,7 @@ impl Renderer {
                             BindGroupEntry {
                                 binding: 4,
                                 resource: BindingResource::Buffer(BufferBinding {
-                                    buffer: ranges,
+                                    buffer: buffers.ranges,
                                     offset: 0,
                                     size: None,
                                 }),
@@ -1723,6 +1723,22 @@ impl Renderer {
                             BindGroupEntry {
                                 binding: 6,
                                 resource: BindingResource::TextureView(&rt_atlas_view),
+                            },
+                            BindGroupEntry {
+                                binding: 7,
+                                resource: BindingResource::Buffer(BufferBinding {
+                                    buffer: buffers.emitters,
+                                    offset: 0,
+                                    size: None,
+                                }),
+                            },
+                            BindGroupEntry {
+                                binding: 8,
+                                resource: BindingResource::Buffer(BufferBinding {
+                                    buffer: buffers.emitter_triangles,
+                                    offset: 0,
+                                    size: None,
+                                }),
                             },
                         ],
                     }))
@@ -2303,6 +2319,16 @@ impl Renderer {
                 if at + 4 <= state.uniforms.len() {
                     let fixed = f32::from_le_bytes(state.uniforms[at..at + 4].try_into().unwrap());
                     if fixed > 0.5 {
+                        continue;
+                    }
+                }
+            }
+            if let Some(field) = material.uniform_layout.field("pbr_light_options") {
+                // The second component is cast_shadows
+                let at = field.offset + 4;
+                if at + 4 <= state.uniforms.len() {
+                    let casts = f32::from_le_bytes(state.uniforms[at..at + 4].try_into().unwrap());
+                    if casts <= 0.5 {
                         continue;
                     }
                 }

@@ -46,6 +46,9 @@ COMMON_UNIFORMS = (
     # Thin-film index of refraction (`x`) and the direction a grating spreads
     # its orders in (`yzw`).
     ("pbr_optics_extra", 4),
+    # Whether emission lights other surfaces (`x`), whether the surface casts
+    # shadows (`y`) and how many rays it spends on emitted light (`z`).
+    ("pbr_light_options", 4),
     ("clip_plane0", 4),
     ("clip_plane1", 4),
     ("clip_plane2", 4),

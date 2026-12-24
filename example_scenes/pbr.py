@@ -488,3 +488,115 @@ class RayTracingShowcase(ThreeDScene):
 
         self.frame.add_ambient_rotation(14 * DEG)
         self.wait(5)
+
+
+class EmissiveLightsShowcase(ThreeDScene):
+    """A closed room lit only by the colored emissive balls and LED strips inside
+    it, with a small mirror ball in the middle."""
+
+    def construct(self):
+        # Walls block the scene lights and nothing blocks ambient light, so all
+        # of them are off: whatever is lit here is lit by an emissive object.
+        dark = Light(ORIGIN, intensity=0)
+        self.camera.set_lighting(ambient_intensity=0, key=dark, fill=dark, rim=dark)
+
+        # The camera has to stay inside the room while it turns
+        size, height = 9.0, 4.5
+        self.frame.set_height(4.2)
+        self.frame.set_field_of_view(60 * DEG)
+        self.camera_face(
+            np.array([0.0, 0.0, 1.2]),
+            direction=np.array([1.2, -4.0, 1.4]),
+            animate=False,
+        )
+
+        # Separate tiles keep the edges of the checker pattern sharp
+        count = 10
+        side = size / count
+        tiles = []
+        for i in range(count):
+            for j in range(count):
+                color = "#e8e8e8" if (i + j) % 2 else "#202020"
+                tile = Square3D(side_length=side, resolution=(2, 2), color=color)
+                tile.move_to([
+                    (i + 0.5) * side - size / 2, (j + 0.5) * side - size / 2, 0
+                ])
+                tiles.append(tile)
+
+        ceiling = Square3D(side_length=size, resolution=(2, 2), color=WHITE)
+        ceiling.move_to([0, 0, height])
+        walls = []
+        for index in range(4):
+            wall = Square3D(side_length=size, resolution=(2, 2), color=WHITE)
+            wall.set_height(height, stretch=True)
+            wall.rotate(PI / 2, axis=RIGHT).move_to([0, size / 2, height / 2])
+            walls.append(wall.rotate(index * PI / 2, axis=OUT, about_point=ORIGIN))
+
+        # Thin glowing lines just in front of the walls, like LED strips
+        strips = []
+        for index, color, length, level in (
+            (0, "#ff0060", 7.0, 3.1),
+            (0, "#00ffff", 4.5, 2.7),
+            (1, "#2800ff", 7.0, 2.9),
+            (2, "#ff1800", 7.0, 3.1),
+            (2, "#ff0060", 4.5, 2.7),
+            (3, "#00ffff", 7.0, 2.9),
+        ):
+            strip = Square3D(side_length=length, resolution=(2, 2), color=color)
+            strip.set_height(0.06, stretch=True)
+            strip.rotate(PI / 2, axis=RIGHT)
+            strip.move_to([0, size / 2 - 0.03, level])
+            strip.rotate(index * PI / 2, axis=OUT, about_point=ORIGIN)
+            strip.set_pbr_material(
+                PBRMaterial(base_color=color, emission=color, emission_strength=4.0)
+            )
+            strips.append(strip)
+
+        mirror = _pbr_sphere(
+            0.6,
+            (64, 32),
+            [0, 0, 0.6],
+            WHITE,
+            metallic=1.0,
+            roughness=0.02,
+            base_color=WHITE,
+        )
+        balls = [
+            _pbr_sphere(
+                radius,
+                (32, 20),
+                position,
+                color,
+                metallic=0.0,
+                roughness=0.6,
+                base_color=color,
+                emission=color,
+                emission_strength=3.0,
+            )
+            for color, radius, position in (
+                # Nearly pure colors, since tone mapping pales bright mixed ones
+                ("#ff0000", 0.45, [-1.9, -0.6, 0.45]),
+                ("#ff2000", 0.30, [-0.7, -1.2, 0.30]),
+                ("#ff9000", 0.35, [2.9, 2.8, 0.35]),
+                ("#00ff00", 0.40, [1.7, -0.5, 0.40]),
+                ("#00a0ff", 0.30, [-3.1, 2.9, 2.60]),
+                ("#0004ff", 0.50, [0.9, 2.2, 0.50]),
+                ("#c000ff", 0.40, [-1.5, 2.0, 0.40]),
+            )
+        ]
+
+        room = PBRGroup(
+            *tiles,
+            ceiling,
+            *walls,
+            *strips,
+            mirror,
+            *balls,
+            default_material=PBRMaterial(metallic=0.0, roughness=0.9),
+            ray_tracing="on",
+        )
+        room.set_pbr(rt_shadows=True, rt_ao=True, rt_reflections=True)
+        self.add(room)
+
+        self.frame.add_ambient_rotation(12 * DEG)
+        self.wait(6)

@@ -1,6 +1,7 @@
 //! Rust renderer for phanim, built on wgpu.
 
 pub mod acceleration;
+mod emitters;
 pub mod material;
 pub mod pipeline;
 pub mod postprocess;

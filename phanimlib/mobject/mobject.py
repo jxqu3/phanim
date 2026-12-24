@@ -220,6 +220,8 @@ class PBRMaterial:
         thin_film_thickness: float = 0.0,
         thin_film_ior: float = 1.5,
         grating_direction: Vect3 = RIGHT,
+        cast_light: bool | None = None,
+        cast_shadows: bool | None = None,
     ):
         self.metallic = _pbr_unit(metallic, "metallic")
         self.roughness = _pbr_unit(roughness, "roughness")
@@ -248,6 +250,9 @@ class PBRMaterial:
         )
         self.thin_film_ior = _pbr_ior(thin_film_ior)
         self.grating_direction = _pbr_direction(grating_direction)
+        # None leaves the mobject's own setting alone
+        self.cast_light = None if cast_light is None else bool(cast_light)
+        self.cast_shadows = None if cast_shadows is None else bool(cast_shadows)
 
     def apply(self, mob: Mobject) -> Mobject:
         """Write this material into one mobject's uniforms."""
@@ -277,6 +282,8 @@ class PBRMaterial:
             thin_film_thickness=self.thin_film_thickness,
             thin_film_ior=self.thin_film_ior,
             grating_direction=self.grating_direction,
+            cast_light=self.cast_light,
+            cast_shadows=self.cast_shadows,
             recurse=False,
         )
         return mob
@@ -339,6 +346,8 @@ class PBRMaterial:
                 self.thin_film_ior, other.thin_film_ior, alpha
             ),
             grating_direction=direction,
+            cast_light=self.cast_light if alpha < 0.5 else other.cast_light,
+            cast_shadows=self.cast_shadows if alpha < 0.5 else other.cast_shadows,
         )
 
     def __eq__(self, other) -> bool:
@@ -362,6 +371,8 @@ class PBRMaterial:
             and self.thin_film_thickness == other.thin_film_thickness
             and self.thin_film_ior == other.thin_film_ior
             and np.array_equal(self.grating_direction, other.grating_direction)
+            and self.cast_light == other.cast_light
+            and self.cast_shadows == other.cast_shadows
         )
 
     def __repr__(self) -> str:
@@ -377,7 +388,8 @@ class PBRMaterial:
             f"grating_efficiency={self.grating_efficiency}, "
             f"thin_film_thickness={self.thin_film_thickness}, "
             f"thin_film_ior={self.thin_film_ior}, "
-            f"grating_direction={self.grating_direction.tolist()})"
+            f"grating_direction={self.grating_direction.tolist()}, "
+            f"cast_light={self.cast_light}, cast_shadows={self.cast_shadows})"
         )
 
 
@@ -468,8 +480,8 @@ class RayTracingSettings:
 
     The fields mirror the ray-traced options of ``Mobject.set_pbr``: which
     secondary rays run (``shadows``, ``ao``, ``reflections``), the ray hash
-    ``sample_seed`` and the sample counts for soft shadows, ambient occlusion
-    and rough reflections. A group applies its settings after its default
+    ``sample_seed`` and the sample counts for soft shadows, ambient occlusion,
+    rough reflections and light from emissive surfaces. A group applies its settings after its default
     material, to every eligible member, including members added later. A field
     a member sets itself with ``set_pbr`` overrides the group default for that
     member; ``Mobject.clear_ray_tracing_settings`` drops the override.
@@ -489,6 +501,7 @@ class RayTracingSettings:
         "shadow_samples",
         "ao_samples",
         "reflection_samples",
+        "emissive_samples",
     )
     FIELD_BITS = {name: 1 << index for index, name in enumerate(FIELDS)}
 
@@ -501,6 +514,7 @@ class RayTracingSettings:
         shadow_samples: int = 16,
         ao_samples: int = 16,
         reflection_samples: int = 16,
+        emissive_samples: int = 16,
     ):
         self.shadows = bool(shadows)
         self.ao = bool(ao)
@@ -514,13 +528,17 @@ class RayTracingSettings:
         self.reflection_samples = self._sample_count(
             reflection_samples, "reflection_samples"
         )
+        # Zero receives no light from emissive surfaces
+        self.emissive_samples = self._sample_count(
+            emissive_samples, "emissive_samples", minimum=0
+        )
 
     @classmethod
-    def _sample_count(cls, value, name: str) -> int:
+    def _sample_count(cls, value, name: str, minimum: int = 1) -> int:
         count = float(value)
         if not np.isfinite(count):
             raise ValueError(f"Ray tracing {name} must be finite")
-        return int(min(max(round(count), 1), cls.MAX_SAMPLES))
+        return int(min(max(round(count), minimum), cls.MAX_SAMPLES))
 
     def apply(self, mob: Mobject) -> Mobject:
         """Write these options into one mobject's uniforms.
@@ -541,10 +559,13 @@ class RayTracingSettings:
         samples[1] = float(self.ao_samples)
         transmission = mob.uniforms["pbr_transmission"].copy()
         transmission[2] = float(self.reflection_samples)
+        light = mob.uniforms["pbr_light_options"].copy()
+        light[2] = float(self.emissive_samples)
         mob.set_uniform(
             pbr_options=options,
             pbr_rt_samples=samples,
             pbr_transmission=transmission,
+            pbr_light_options=light,
             recurse=False,
         )
         return mob
@@ -558,6 +579,7 @@ class RayTracingSettings:
             "shadow_samples": self.shadow_samples,
             "ao_samples": self.ao_samples,
             "reflection_samples": self.reflection_samples,
+            "emissive_samples": self.emissive_samples,
         }
 
     def copy(self) -> RayTracingSettings:
@@ -605,6 +627,10 @@ def _rt_explicit_values(mob: Mobject) -> dict:
         values["ao_samples"] = int(round(float(samples[1])))
     if mask & bits["reflection_samples"]:
         values["reflection_samples"] = int(round(float(transmission[2])))
+    if mask & bits["emissive_samples"]:
+        values["emissive_samples"] = int(
+            round(float(mob.uniforms["pbr_light_options"][2]))
+        )
     return values
 
 
@@ -615,6 +641,7 @@ def _write_rt_values(mob: Mobject, values: dict) -> None:
     options = mob.uniforms["pbr_options"].copy()
     samples = mob.uniforms["pbr_rt_samples"].copy()
     transmission = mob.uniforms["pbr_transmission"].copy()
+    light = mob.uniforms["pbr_light_options"].copy()
     for name, value in values.items():
         if name == "shadows":
             options[0] = 1.0 if value else 0.0
@@ -630,10 +657,13 @@ def _write_rt_values(mob: Mobject, values: dict) -> None:
             samples[1] = float(value)
         elif name == "reflection_samples":
             transmission[2] = float(value)
+        elif name == "emissive_samples":
+            light[2] = float(value)
     mob.set_uniform(
         pbr_options=options,
         pbr_rt_samples=samples,
         pbr_transmission=transmission,
+        pbr_light_options=light,
         recurse=False,
     )
 
@@ -644,6 +674,7 @@ def _capture_rt_state(mob: Mobject):
         mob.uniforms["pbr_options"].copy(),
         mob.uniforms["pbr_rt_samples"].copy(),
         float(mob.uniforms["pbr_transmission"][2]),
+        float(mob.uniforms["pbr_light_options"][2]),
     )
 
 
@@ -655,10 +686,13 @@ def _restore_rt_state(mob: Mobject, state) -> None:
     samples = mob.uniforms["pbr_rt_samples"].copy()
     samples[0] = state[1][0]
     samples[1] = state[1][1]
+    light = mob.uniforms["pbr_light_options"].copy()
+    light[2] = state[3]
     mob.set_uniform(
         pbr_options=state[0].copy(),
         pbr_rt_samples=samples,
         pbr_transmission=transmission,
+        pbr_light_options=light,
         recurse=False,
     )
 
@@ -897,6 +931,8 @@ class Mobject(object):
         self.uniforms["pbr_optics"] = np.zeros(4)
         # (thin-film ior, reserved, reserved, reserved).
         self.uniforms["pbr_optics_extra"] = np.array([1.5, 1.0, 0.0, 0.0])
+        # (cast_light, cast_shadows, emissive samples, reserved)
+        self.uniforms["pbr_light_options"] = np.array([1.0, 1.0, 16.0, 0.0])
 
     def init_colors(self):
         self.set_color(self.color, self.opacity)
@@ -1557,6 +1593,7 @@ class Mobject(object):
                 self._rt_original[0].copy(),
                 self._rt_original[1].copy(),
                 self._rt_original[2],
+                self._rt_original[3],
             )
         if hasattr(self, "_shader_style_slots"):
             result._shader_style_slots = set(self._shader_style_slots)
@@ -2563,6 +2600,9 @@ class Mobject(object):
         thin_film_thickness: float | None = None,
         thin_film_ior: float | None = None,
         grating_direction: Vect3 | None = None,
+        cast_light: bool | None = None,
+        cast_shadows: bool | None = None,
+        rt_emissive_samples: int | None = None,
     ) -> Self:
         """Set the PBR material fields used instead of the legacy lighting.
 
@@ -2601,6 +2641,14 @@ class Mobject(object):
         thin-film interference coating to the surface reflection. All of these
         are inert without ray tracing; they are approximations, not wave
         optics.
+
+        ``cast_shadows=False`` lets light pass through the mobject, in both
+        ray-traced and shadow-map shadows, and leaves it out of ray-traced
+        ambient occlusion; mirrors still show it. ``cast_light`` sets whether
+        its emission lights other surfaces, and ``rt_emissive_samples``
+        (clamped to 0..32, default 16) how many rays the mobject spends on
+        the light it receives from emissive surfaces. None of these turns the
+        PBR path on.
         """
         # Validate every value before writing, so a rejected call leaves the
         # mobject exactly as it was.
@@ -2644,6 +2692,17 @@ class Mobject(object):
             if not np.isfinite(ao_samples):
                 raise ValueError("PBR rt_ao_samples must be finite")
             ao_samples_value = int(min(max(round(ao_samples), 1), 32))
+        emissive_samples_value = None
+        if rt_emissive_samples is not None:
+            emissive_samples = float(rt_emissive_samples)
+            if not np.isfinite(emissive_samples):
+                raise ValueError("PBR rt_emissive_samples must be finite")
+            emissive_samples_value = int(min(max(round(emissive_samples), 0), 32))
+        light_options_given = (
+            cast_light is not None
+            or cast_shadows is not None
+            or emissive_samples_value is not None
+        )
         abbe_value = None
         if abbe is not None:
             abbe_value = float(abbe)
@@ -2710,6 +2769,7 @@ class Mobject(object):
             ("shadow_samples", shadow_samples_value),
             ("ao_samples", ao_samples_value),
             ("reflection_samples", reflection_samples_value),
+            ("emissive_samples", emissive_samples_value),
         ):
             if value is not None:
                 explicit_fields.append(name)
@@ -2722,6 +2782,7 @@ class Mobject(object):
         )
         inert_options_given = (
             options_given
+            or light_options_given
             or abbe_value is not None
             or absorption_value is not None
             or spectral_samples_value is not None
@@ -2844,6 +2905,15 @@ class Mobject(object):
                 if seed_value is not None:
                     values[3] = seed_value
                 mob.set_uniform(pbr_options=values, recurse=False)
+            if light_options_given:
+                values = mob.uniforms["pbr_light_options"].copy()
+                if cast_light is not None:
+                    values[0] = 1.0 if cast_light else 0.0
+                if cast_shadows is not None:
+                    values[1] = 1.0 if cast_shadows else 0.0
+                if emissive_samples_value is not None:
+                    values[2] = float(emissive_samples_value)
+                mob.set_uniform(pbr_light_options=values, recurse=False)
             if explicit_fields:
                 _mark_rt_explicit(mob, explicit_fields)
         return self
@@ -2923,6 +2993,7 @@ class Mobject(object):
                     pbr_options=original[5],
                     pbr_optics=original[6],
                     pbr_optics_extra=original[7],
+                    pbr_light_options=_original_light_options(mob, original),
                     recurse=False,
                 )
                 _restore_pbr_color(mob, original)
@@ -3615,7 +3686,15 @@ def _pbr_capture_state(member: Mobject):
         member.uniforms["pbr_options"].copy(),
         member.uniforms["pbr_optics"].copy(),
         member.uniforms["pbr_optics_extra"].copy(),
+        member.uniforms["pbr_light_options"][:2].copy(),
     )
+
+
+def _original_light_options(member: Mobject, original) -> np.ndarray:
+    """The light options with the saved switches; the sample count is RT state."""
+    values = member.uniforms["pbr_light_options"].copy()
+    values[:2] = original[8]
+    return values
 
 
 def _refresh_pbr_member(member: Mobject) -> None:
@@ -3644,6 +3723,7 @@ def _refresh_pbr_member(member: Mobject) -> None:
             pbr_options=original[5],
             pbr_optics=original[6],
             pbr_optics_extra=original[7],
+            pbr_light_options=_original_light_options(member, original),
             recurse=False,
         )
         _restore_pbr_color(member, original)
@@ -3737,7 +3817,7 @@ class PBRGroup(Group):
         """Set material fields, with the RT options treated as group defaults.
 
         The ray-traced keywords (``rt_shadows``, ``rt_ao``,
-        ``rt_reflections``, ``sample_seed`` and the three sample counts)
+        ``rt_reflections``, ``sample_seed`` and the four sample counts)
         update ``ray_tracing_settings`` instead of marking every member as an
         explicit override. Material keywords keep ``Mobject.set_pbr``
         behaviour.
@@ -3750,6 +3830,7 @@ class PBRGroup(Group):
             "rt_shadow_samples": "shadow_samples",
             "rt_ao_samples": "ao_samples",
             "rt_reflection_samples": "reflection_samples",
+            "rt_emissive_samples": "emissive_samples",
         }
         updates = {}
         for keyword, name in rt_names.items():

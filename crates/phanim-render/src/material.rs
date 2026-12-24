@@ -378,6 +378,7 @@ impl Material {
             pbr_optics: field_offset("pbr_optics"),
             pbr_optics_extra: field_offset("pbr_optics_extra"),
             pbr_options: field_offset("pbr_options"),
+            pbr_light_options: field_offset("pbr_light_options"),
             gltf_options: field_offset("gltf_options"),
         };
         surface_rt_material(uniforms, &offsets)
@@ -504,17 +505,18 @@ pub fn make_ray_tracing_layout(device: &Device) -> BindGroupLayout {
         },
         count: None,
     }];
+    let storage = |binding| BindGroupLayoutEntry {
+        binding,
+        visibility: ShaderStages::FRAGMENT,
+        ty: BindingType::Buffer {
+            ty: BufferBindingType::Storage { read_only: true },
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    };
     for binding in 1..=4 {
-        entries.push(BindGroupLayoutEntry {
-            binding,
-            visibility: ShaderStages::FRAGMENT,
-            ty: BindingType::Buffer {
-                ty: BufferBindingType::Storage { read_only: true },
-                has_dynamic_offset: false,
-                min_binding_size: None,
-            },
-            count: None,
-        });
+        entries.push(storage(binding));
     }
     entries.push(BindGroupLayoutEntry {
         binding: 5,
@@ -532,6 +534,9 @@ pub fn make_ray_tracing_layout(device: &Device) -> BindGroupLayout {
         },
         count: None,
     });
+    for binding in 7..=8 {
+        entries.push(storage(binding));
+    }
     device.create_bind_group_layout(&BindGroupLayoutDescriptor {
         label: Some("phanim ray tracing layout"),
         entries: &entries,

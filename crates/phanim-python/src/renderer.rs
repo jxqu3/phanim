@@ -321,9 +321,9 @@ impl RustRenderer {
             .map_err(pyo3::exceptions::PyRuntimeError::new_err)
     }
 
-    /// `(instances, blas, triangles, skipped, builds)` for the last frame, or
+    /// `(instances, blas, triangles, skipped, builds, emitters)` for the last frame, or
     /// `None` when ray tracing is unavailable.
-    fn acceleration_info(&self) -> Option<(u32, u32, u64, u32, u64)> {
+    fn acceleration_info(&self) -> Option<(u32, u32, u64, u32, u64, u32)> {
         self.inner.acceleration_stats().map(|stats| {
             (
                 stats.instances,
@@ -331,6 +331,7 @@ impl RustRenderer {
                 stats.triangles,
                 stats.skipped,
                 stats.builds,
+                stats.emitters,
             )
         })
     }

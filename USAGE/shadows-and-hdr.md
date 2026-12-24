@@ -16,7 +16,8 @@ tap, 1 gives a 3x3 PCF kernel with one-texel spacing, and each further step
 adds a ring of taps up to 9x9). `enable_shadows(False)` turns shadows off again.
 Every opaque, depth-tested 3D surface casts a shadow, including surfaces
 outside a `PBRGroup`; clipped surfaces, vectors, text, images and videos do not
-cast shadows. PBR shading applies the shadow to the key light only; fill and
+cast shadows. `surface.set_pbr(cast_shadows=False)` keeps one surface from
+casting, without turning PBR on for it. PBR shading applies the shadow to the key light only; fill and
 rim stay unshadowed. Timeline snapshots save and restore the camera shadow
 settings and the key light's shadow fields.
 

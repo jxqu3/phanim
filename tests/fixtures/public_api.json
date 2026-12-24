@@ -6944,6 +6944,7 @@
       "CameraKeyframeExample",
       "ControlsExample",
       "CoordinateSystemExample",
+      "EmissiveLightsShowcase",
       "FieldLinesExample",
       "FireShader",
       "FragmentShaderStyleExample",

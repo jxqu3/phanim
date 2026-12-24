@@ -170,13 +170,14 @@ class RustEngineRenderer:
         info = self.native.acceleration_info()
         if info is None:
             return None
-        instances, blas, triangles, skipped, builds = info
+        instances, blas, triangles, skipped, builds, emitters = info
         return {
             "instances": int(instances),
             "blas": int(blas),
             "triangles": int(triangles),
             "skipped": int(skipped),
             "builds": int(builds),
+            "emitters": int(emitters),
         }
 
     @property

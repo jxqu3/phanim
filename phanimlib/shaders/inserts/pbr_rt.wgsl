@@ -45,17 +45,41 @@ struct RtInstanceRange {
     vertex_count: u32,
 }
 
+// The emissive surfaces that light the scene and, for each, an alias table that
+// picks one of its triangles by area. See emitters.rs, which builds both. A
+// record without triangles ends the list.
+struct RtEmitter {
+    center: vec3f,
+    radius: f32,
+    emission: vec3f,
+    area: f32,
+    instance: u32,
+    first_triangle: u32,
+    triangle_count: u32,
+    padding: u32,
+}
+
+struct RtEmitterTriangle {
+    threshold: f32,
+    alias_triangle: u32,
+}
+
 @group(3) @binding(1) var<storage, read> rt_vertices: array<RtVertex>;
 @group(3) @binding(2) var<storage, read> rt_indices: array<u32>;
 @group(3) @binding(3) var<storage, read> rt_instances: array<RtInstanceMaterial>;
 @group(3) @binding(4) var<storage, read> rt_ranges: array<RtInstanceRange>;
 @group(3) @binding(5) var rt_atlas_sampler: sampler;
 @group(3) @binding(6) var rt_atlas: texture_2d_array<f32>;
+@group(3) @binding(7) var<storage, read> rt_emitters: array<RtEmitter>;
+@group(3) @binding(8) var<storage, read> rt_emitter_triangles: array<RtEmitterTriangle>;
 
 const PBR_RT_EPSILON: f32 = 0.001;
 const PBR_RT_TRACE_OFFSET: f32 = 0.004;
 const PBR_RT_MAX_DISTANCE: f32 = 1000.0;
 const PBR_RT_CULL_MASK: u32 = 0xFFu;
+// Shadow and AO rays test this bit only, which an instance that casts no
+// shadows lacks (acceleration.rs sets the masks).
+const PBR_RT_SHADOW_MASK: u32 = 1u;
 const PBR_RT_MAX_SAMPLES: i32 = 32;
 const PBR_RT_MAX_REFLECTION_SAMPLES: i32 = 32;
 const PBR_RT_ROUGH_REFLECTION_THRESHOLD: f32 = 0.05;
@@ -247,7 +271,13 @@ confirmed in the loop so a future skip rule can ignore selected instances;
 the committed result is the nearest confirmed triangle. The instance's
 range maps the BLAS primitive index to three global vertex indices, and the
 barycentrics interpolate both position and the stored shading normal. */
-fn pbr_rt_trace(origin: vec3f, direction: vec3f, t_min: f32, t_max: f32) -> PbrRtHit {
+fn pbr_rt_trace(
+    origin: vec3f,
+    direction: vec3f,
+    t_min: f32,
+    t_max: f32,
+    mask: u32,
+) -> PbrRtHit {
     var result = PbrRtHit(
         0.0, 0u, vec3f(0.0), vec3f(0.0, 0.0, 1.0), 0.0,
         vec4f(1.0), vec2f(0.0), vec4f(1.0, 0.0, 0.0, 1.0), 0.0,
@@ -262,7 +292,7 @@ fn pbr_rt_trace(origin: vec3f, direction: vec3f, t_min: f32, t_max: f32) -> PbrR
         &query,
         tlas,
         RayDesc(
-            RAY_FLAG_FORCE_OPAQUE, PBR_RT_CULL_MASK,
+            RAY_FLAG_FORCE_OPAQUE, mask,
             t_min, t_max, origin, unit_direction,
         ),
     );
@@ -427,7 +457,9 @@ fn pbr_rt_trace_alpha(
     var remaining = t_max;
     let max_hits = pbr_rt_max_attenuation_hits();
     for (var index: i32 = 0; index < max_hits; index = index + 1) {
-        let hit = pbr_rt_trace(current_origin, unit_direction, t_min, remaining);
+        let hit = pbr_rt_trace(
+            current_origin, unit_direction, t_min, remaining, PBR_RT_CULL_MASK,
+        );
         if (hit.hit < 0.5) {
             return PbrRtTraceResult(hit, transmittance);
         }
@@ -1089,7 +1121,7 @@ fn pbr_rt_occlusion(origin: vec3f, unit_direction: vec3f, t_max: f32) -> u32 {
         &query,
         tlas,
         RayDesc(
-            RAY_FLAG_TERMINATE_ON_FIRST_HIT, PBR_RT_CULL_MASK,
+            RAY_FLAG_TERMINATE_ON_FIRST_HIT, PBR_RT_SHADOW_MASK,
             PBR_RT_EPSILON, t_max, origin, unit_direction,
         ),
     );
@@ -1130,6 +1162,7 @@ fn pbr_rt_shadow_transmittance(
     for (var index: i32 = 0; index < max_hits; index = index + 1) {
         let hit = pbr_rt_trace(
             current_origin, unit_direction, PBR_RT_EPSILON, remaining,
+            PBR_RT_SHADOW_MASK,
         );
         if (hit.hit < 0.5) {
             break;

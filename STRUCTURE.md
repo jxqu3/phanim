@@ -51,7 +51,7 @@ preview startup.
   - `phanim-import` — Typst, LaTeX, SVG, and glTF/GLB import.
   - `phanim-render` — wgpu engine: `renderer`, `material`, `pipeline`,
     `shader`, `resources`, `shared_buffer`, `surface`, `targets`,
-    `postprocess`, `readback`, `acceleration`, `temporal`, `rt_atrous`,
+    `postprocess`, `readback`, `acceleration`, `emitters`, `temporal`, `rt_atrous`,
     `timing`.
   - `phanim-window` — winit host/input/model/math, presenter + FSR `scaler`,
     and the egui `overlay/` HUD.
@@ -172,6 +172,7 @@ theme, glTF), `custom_config.yml`, `skybox.png`, `test.wav`, `downloads/`,
 | Change PBR shading or materials | `shaders/inserts/pbr.wgsl`, `mobject/mobject.py` (`set_pbr`, `PBRMaterial`, `PBRGroup`) | `crates/phanim-render/AGENTS.md`; `renderer/uniform_block.py`; `tests/test_pbr.py` |
 | Change raster shadows | `shaders/shadow_surface.wgsl`, `renderer/lighting.py` | `pbr_shadow` in `shaders/inserts/pbr.wgsl`; `crates/phanim-render/src/renderer.rs`; `tests/test_shadows.py` |
 | Change glTF import | `mobject/types/three_d_model.py`, `crates/phanim-import/src/gltf.rs` | `shaders/gltf_surface.wgsl`, `tests/test_gltf.py` |
+| Change which surfaces emit light | `crates/phanim-render/src/emitters.rs` | `RtEmitter` in `shaders/inserts/pbr_rt.wgsl`; `crates/phanim-render/src/acceleration.rs` |
 | Change RT shadows/AO/refraction | `shaders/inserts/pbr_rt.wgsl`, `crates/phanim-render/src/acceleration.rs` | `crates/phanim-render/src/renderer.rs` TLAS eligibility; `tests/test_renderer_rust.py` (`RayTracingShadingTests`) |
 | Change reload behavior | `phanimlib/__main__.py`, `scene/scene.py` | `module_loader.py`, `window.py`, timeline state restore |
 | Add a CLI/config option | `phanimlib/config.py` | `default_config.yml` and its consumer |
