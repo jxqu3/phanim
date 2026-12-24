@@ -249,7 +249,7 @@ impl AtrousDenoiser {
             settings.strength.clamp(0.0, 1.0),
             settings.noise_sigma.clamp(0.0, 16.0),
             f32::from(settings.firefly_clamp),
-            1.0,
+            0.0,
         ];
         queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&params));
         let noise = targets.noise.as_ref().ok_or("rt noise targets missing")?;

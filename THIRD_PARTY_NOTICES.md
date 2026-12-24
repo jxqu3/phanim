@@ -9,8 +9,7 @@ which keep their own licenses. This file covers the tone mapping shaders.
 - Source: https://github.com/KhronosGroup/ToneMapping (`PBR_Neutral/`)
 - Copyright 2024 The Khronos Group Inc.
 - License: Apache License, Version 2.0 (`LICENSES/Apache-2.0.txt`)
-- Changed: ported from GLSL and JavaScript to WGSL, renamed, and the inverse limited
-  below white.
+- Changed: ported from GLSL to WGSL and renamed.
 
 ## AgX looks
 
@@ -18,7 +17,7 @@ which keep their own licenses. This file covers the tone mapping shaders.
 - Source: https://github.com/google/filament (`filament/src/ToneMapper.cpp`)
 - Copyright (C) 2021 The Android Open Source Project
 - License: Apache License, Version 2.0 (`LICENSES/Apache-2.0.txt`)
-- Changed: ported from C++ to WGSL, renamed, negative values limited, and an inverse added.
+- Changed: ported from C++ to WGSL, renamed, and negative values limited.
 
 ## AgX tone mapping
 
@@ -26,7 +25,7 @@ which keep their own licenses. This file covers the tone mapping shaders.
 - Source: https://github.com/mrdoob/three.js
   (`src/renderers/shaders/ShaderChunk/tonemapping_pars_fragment.glsl.js`), with the contrast
   curve from https://iolite-engine.com/blog_posts/minimal_agx_implementation
-- Changed: ported from GLSL to WGSL, renamed, and an inverse added.
+- Changed: ported from GLSL to WGSL and renamed.
 - License: MIT License
 
 AgX was created by Troy Sobotka (https://github.com/sobotka/AgX). The matrices come from

@@ -39,6 +39,7 @@ FRAME_UNIFORMS = (
     ("light_position", 3),
     ("fovy", 1),
     ("time", 1),
+    ("exposure", 1),
     ("ambient_color", 3),
     ("ambient_intensity", 1),
     ("key_color", 4),

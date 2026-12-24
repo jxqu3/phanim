@@ -256,6 +256,21 @@ class SSGIRenderTests(unittest.TestCase):
             float(base[floor_mask].astype(np.float64).mean()),
         )
 
+    def test_a_small_bright_lamp_leaves_no_specks(self):
+        def render(samples):
+            camera, floor, sphere = self.build_scene()
+            lamp = Sphere(radius=0.12, resolution=(16, 10)).move_to([1.4, -0.6, 0.17])
+            lamp.set_pbr(emission=WHITE, emission_strength=30.0)
+            camera.add_post_processing_effect(
+                SSGI(radius=1.0, intensity=1.8, sample_count=samples)
+            )
+            return self.render(camera, floor, sphere, lamp).astype(float)
+
+        # 99.9% of the pixels are near what many samples give; without the limit
+        # they were 90 steps off
+        difference = np.abs(render(8) - render(64)).max(axis=2)
+        self.assertLess(np.quantile(difference, 0.999), 20)
+
     def test_vector_and_image_overlays_are_not_tinted(self):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "overlay.png"

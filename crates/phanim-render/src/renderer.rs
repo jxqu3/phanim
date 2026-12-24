@@ -931,11 +931,10 @@ impl Renderer {
                     &self.shader_dir,
                     width,
                     height,
-                    SCENE_FORMAT,
                 )?);
             }
             if let Some(temporal) = &mut self.temporal {
-                temporal.begin(&self.device, width, height, SCENE_FORMAT, epoch);
+                temporal.begin(&self.device, width, height, epoch);
             }
         } else {
             self.temporal = None;

@@ -63,7 +63,10 @@ WARMUP, REPEATS = 3, 8
 
 def make_scene(resolution, render_scale=1.0):
     camera = Camera(
-        resolution=resolution, render_scale=render_scale, samples=MSAA_SAMPLES
+        resolution=resolution,
+        render_scale=render_scale,
+        samples=MSAA_SAMPLES,
+        tone_mapping="aces",
     )
     camera.set_lighting(
         ambient_intensity=0.18,
@@ -167,7 +170,9 @@ def capture_pixels(camera, group) -> np.ndarray:
 
 def make_helmet_scene():
     """A model whose textures have details about a pixel wide."""
-    camera = Camera(resolution=(1280, 720), samples=MSAA_SAMPLES)
+    camera = Camera(
+        resolution=(1280, 720), samples=MSAA_SAMPLES, tone_mapping="aces"
+    )
     camera.set_lighting(
         ambient_intensity=0.16,
         ambient_color="#eef4ff",
@@ -194,7 +199,9 @@ def make_helmet_scene():
 
 def make_textured_shadow_scene():
     """Noise and texture in the same pixels: wide shadows on a pixel-wide pattern."""
-    camera = Camera(resolution=(1280, 720), samples=MSAA_SAMPLES)
+    camera = Camera(
+        resolution=(1280, 720), samples=MSAA_SAMPLES, tone_mapping="aces"
+    )
     camera.set_lighting(
         ambient_intensity=0.25,
         key=Light([-4, -3, 6], color=WHITE, intensity=1.4, radius=1.2),
@@ -356,7 +363,9 @@ if __name__ == "__main__":
     if WRITE_REFERENCES:
         write_references()
     elif MEASURE_QUALITY:
-        print_json("ray_tracing_quality", run_quality())
+        # A renderer for each of these cameras does not fit into 8 GB
+        with parity.shared_renderer():
+            print_json("ray_tracing_quality", run_quality())
     else:
         results = run()
         print_json("ray_tracing_heavy", results)

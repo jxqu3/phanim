@@ -311,6 +311,32 @@ class TemporalHistoryTests(unittest.TestCase):
         # The shadow is about 80 display steps darker than the floor around it
         self.assertLess(np.quantile(lag, 0.99), 12.0)
 
+    def test_a_dark_scene_follows_a_dimmed_light(self):
+        light = Light([-3, -2, 8], intensity=0.06, radius=0.8)
+
+        def dim(index):
+            self.camera.set_lighting(ambient_intensity=0.01, key=light)
+            light.intensity = 0.06 * (1 - 0.05 * max(index - 13, 0))
+
+        averaged, _ = self.denoised(True, move=dim)
+        single, _ = self.denoised(False, move=dim)
+        # A margin that is not relative to the light left the whole picture 1.4 steps too bright
+        self.assertLess(abs(np.mean(averaged - single)), 0.6)
+
+    def test_exposure_and_tone_mapping_do_not_restart_the_average(self):
+        self.camera.add_post_processing_effect(RTDenoise())
+        for _ in range(4):
+            self.capture()
+        self.camera.set_exposure(3.0)
+        self.camera.set_tone_mapping("agx")
+        before = self.buffer("average")
+        self.capture()
+        average = self.buffer("average")
+        drawn = self.buffer("normal_depth")[..., 3] > 0
+        self.assertEqual(np.median(average[drawn][:, 3]), 5.0)
+        ratio = average[drawn][:, :3].mean() / before[drawn][:, :3].mean()
+        self.assertAlmostEqual(ratio, 1.0, delta=0.02)
+
     def test_only_surfaces_that_reflect_or_refract_start_over(self):
         self.ball.set_pbr_material(PBRMaterial(metallic=1.0, roughness=0.3))
         self.group.set_pbr(rt_reflections=True)

@@ -13,6 +13,8 @@ struct FrameUniforms {
     light_position: vec3f,
     fovy: f32,
     time: f32,
+    // For compared_light only: display.wgsl applies it to the picture
+    exposure: f32,
     ambient_color: vec3f,
     ambient_intensity: f32,
     key_color: vec4f,

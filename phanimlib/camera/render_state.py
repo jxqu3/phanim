@@ -123,6 +123,7 @@ class RenderState:
         )
         return dict(
             light_position=key_position,
+            exposure=self.exposure,
             ambient_color=self.ambient_color,
             ambient_intensity=self.ambient_intensity,
             key_color=(*key.color, key.intensity),

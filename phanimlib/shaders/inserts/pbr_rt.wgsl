@@ -148,7 +148,7 @@ const PBR_RT_MEASURES_NOISE: bool = false;
 var<private> pbr_rt_spread: vec3f = vec3f(0.0);
 // The variance of this pixel's light, per color channel.
 var<private> pbr_rt_variance: vec3f = vec3f(0.0);
-// The variance of the color it is drawn with, summed over the channels.
+// The variance of its compared_light, summed over the channels.
 var<private> pbr_rt_noise: f32 = 0.0;
 // The light with nothing in its way, and the environment for what rough
 // reflections meet. It has the texture of the pixel, but no sampling noise.
@@ -174,6 +174,17 @@ mostly have one edge across the samples, and those get better with their count. 
 fn pbr_rt_visibility_variance(squares: vec3f, mean: vec3f, count: i32) -> vec3f {
     let variance = pbr_rt_mean_variance(squares, mean, count, vec3f(PBR_RT_MOST_SPREAD));
     return variance / sqrt(f32(count));
+}
+
+/* The variance of a color's compared_light, from that of the light. The curve is too bent
+to use its slope, which is infinite at black. */
+fn pbr_rt_compared_noise(color: vec3f) -> f32 {
+    let deviation = sqrt(pbr_rt_variance);
+    let change = 0.5 * (
+        compared_light((color + deviation) * frame.exposure)
+        - compared_light((color - deviation) * frame.exposure)
+    );
+    return dot(change, change);
 }
 
 struct PbrRtHit {

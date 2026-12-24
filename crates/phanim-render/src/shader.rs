@@ -289,7 +289,7 @@ pub fn noise_variant(source: &str) -> Option<String> {
             )
             .replace(
                 "///// INSERT PBR NOISE /////",
-                "pbr_rt_noise = dot(pbr_rt_variance, vec3f(1.0));
+                "pbr_rt_noise = pbr_rt_compared_noise(color + emission.rgb * max(emission.a, 0.0));
     pbr_rt_unshadowed = min(
         pbr_rt_unshadowed + emission.rgb * max(emission.a, 0.0), vec3f(MAX_LIGHT),
     );",
@@ -768,9 +768,7 @@ mod tests {
         }
         assert!(temporal.contains("const STYLE_READS_TIME: bool = false;"));
         let accumulate = read_shader_file("postprocess/rt_accumulate.wgsl", &dir).unwrap();
-        for name in ["HAS_AVERAGE", "DISPLAY_COLORS"] {
-            assert!(int_constant(&accumulate, name).is_some());
-        }
+        assert!(int_constant(&accumulate, "HAS_AVERAGE").is_some());
         let ray_tracing = read_shader_file("inserts/pbr_rt.wgsl", &dir).unwrap();
         assert_eq!(
             int_constant(&ray_tracing, "PBR_RT_SHADOW_MASK"),

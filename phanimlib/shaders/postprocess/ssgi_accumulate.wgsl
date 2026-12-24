@@ -29,6 +29,7 @@ struct FramePrefix {
     light_position: vec3f,
     fovy: f32,
     time: f32,
+    exposure: f32,
 }
 
 @group(0) @binding(0) var scene_texture: texture_2d<f32>;
@@ -101,6 +102,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
 
     var indirect = vec3f(0.0);
     var occlusion = 0.0;
+    var color_weights = 0.0;
     for (var sample = 0; sample < samples; sample++) {
         // Stratified cosine-weighted direction on a golden-angle spiral.
         let u = (f32(sample) + 0.5) / f32(samples);
@@ -115,6 +117,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
         let end = origin + dir * radius;
         // Stagger the steps per sample so the discrete hit test averages out.
         let jitter = random_pair(pixel_seed ^ (u32(sample) * 0x27d4eb2fu)).x;
+        var color_weight = 1.0;
         for (var step = 0; step < step_count; step++) {
             let t = (f32(step) + jitter) / f32(step_count);
             let point = mix(origin, end, t);
@@ -146,14 +149,20 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
                     let hit_color = textureSampleLevel(
                         scene_texture, source_sampler, hit_uv, 0.0
                     ).rgb;
-                    indirect += hit_color * weight;
+                    // What is brighter than white counts less, or the few rays that
+                    // meet a small lamp would leave specks around it. Where most of
+                    // them meet it, it still gives nearly all of its light.
+                    let brightest = max(hit_color.r, max(hit_color.g, hit_color.b));
+                    color_weight = 1.0 / max(brightest * frame.exposure, 1.0);
+                    indirect += hit_color * weight * color_weight;
                 }
                 break;
             }
         }
+        color_weights += color_weight;
     }
     let inv_samples = 1.0 / f32(samples);
-    indirect *= inv_samples;
+    indirect /= color_weights;
     let visibility = clamp(1.0 - occlusion * inv_samples, 0.0, 1.0);
     if (any(indirect != indirect) || visibility != visibility) {
         return vec4f(0.0, 0.0, 0.0, 1.0);

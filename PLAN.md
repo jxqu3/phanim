@@ -2,7 +2,7 @@
 
 Status: **phases 0 to 3 done (2026-12-24). Phases 4 and 5 not started.**
 Also in this file: **one linear HDR pipeline with selectable tone mapping, phases T-1
-to T-3 done** (second plan, below). It comes first: phases 4 and 5 here wait for all of it, see T7.
+to T-5 done** (second plan, below). It comes first: phases 4 and 5 here wait for all of it, see T7.
 
 ## 1. Summary
 
@@ -285,8 +285,8 @@ uv run python -m unittest tests.test_golden_renders
 
 # Plan: one linear HDR pipeline with selectable tone mapping
 
-Status: **phases T-1 to T-4 done (2026-12-24). Phases T-5 to T-9 not started.** Seven goldens fail
-until T-5 and T-7 re-record them, as planned. This replaces the
+Status: **phases T-1 to T-5 done (2026-12-24). Phases T-6 to T-9 not started.** The three bloom
+goldens fail until T-7 re-records them, as planned. This replaces the
 earlier plan, in which only PBR surfaces changed and the denoiser had to undo the curve.
 
 ## T1. Summary
@@ -679,6 +679,33 @@ where noise in bright areas counts too much and noise in dark areas too little.
 **Gate T-5:** the denoised error, measured after the ACES curve, is no worse than the better of
 the two old modes on every benchmark scene; averaged previews of moving scenes show no new
 trails; a search finds no inverse curve; ray tracing and SSGI goldens approved and re-recorded.
+
+**Result (2026-12-24):** passed. You approved `SSGIGolden`, `RayTracingGolden`, `GlassPathGolden` and
+`RTAtrousGolden`, which are re-recorded.
+
+Denoised error (RMS after ACES, recorded / preview / averaged):
+
+| Scene | Better old mode | T-4 | T-5 |
+| --- | --- | --- | --- |
+| heavy | 0.55 / 0.69 / 0.59 | 0.50 / 0.62 / 0.53 | 0.51 / 0.65 / 0.58 |
+| helmet | 1.41 / 1.89 / 1.89 | 1.37 / 1.71 / 1.71 | 1.27 / 1.60 / 1.60 |
+| textured_shadow | 0.35 / 0.42 / 0.34 | 0.34 / 0.37 / 0.34 | 0.34 / 0.37 / 0.34 |
+
+- **Comparison curve:** `compared_light` in `color_space.wgsl`. The exposure is now a frame uniform,
+  in what was padding, since both the material shader and the denoiser need it.
+- **Fireflies** are found on that curve, but limited in light, so nothing has to undo it.
+- **Averaged frames:** the margin for small changes was a fixed amount, which in linear light left
+  trails in dark scenes. It is a share of the light now, and doubt is judged per channel, or
+  a bright channel hides a change in a dark one. Five kinds of motion at three brightnesses, with
+  colors that give the old picture: the 99.9th percentile of the error is no higher than in the old
+  engine. The denoiser's firefly step uses the exposure, so changing it still alters new frames a
+  little, but the average goes on.
+- **SSGI:** the strength needed no change. Lamps brighter than white did leave specks, so samples above
+  white count less where only a few rays meet them. Light up to white is as before.
+- **GPU time** of `make_scene` in `bench_rt_heavy.py` at 1080p, old engine to now: effects 3.6 to 3.7 ms
+  recorded and 4.5 to 4.7 ms in the preview; the scene pass 32.8 to 35.0 ms and 12.9 to 14.6 ms. One
+  run each. How much of the scene pass is from T-4 was not measured; look at it in T-6.
+- `bench_rt_heavy.py` uses ACES now and shares one renderer, since `--quality` ran out of memory.
 
 ### Phase T-6 — Speed and memory
 

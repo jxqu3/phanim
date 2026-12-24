@@ -88,6 +88,9 @@ together" tripwire is in the repository root `AGENTS.md`.
 - Judge an `rt_atrous.wgsl` change by its error against a many-seed reference,
   on a textured floor too: more smoothing looks cleaner but scores worse
   (`benchmarks/bench_rt_heavy.py --quality`).
+- The denoiser filters linear light, but tells noise from detail on `compared_light` of the
+  exposed light. The noise that `pbr_rt.wgsl` measures uses the same function; change both
+  together. It is only for comparing: never turn a compared value back into light.
 - A sampled effect added to `pbr_rt.wgsl` must add its variance to
   `pbr_rt_variance`, or the à-trous filter treats its noise as texture. Its light
   without that noise goes into `pbr_rt_unshadowed`, which must have none.
@@ -98,7 +101,8 @@ together" tripwire is in the repository root `AGENTS.md`.
   jump in time or view calls `Camera.reset_history()`; playback must not.
 - Judge an `rt_accumulate.wgsl` change on moving scenes too, against a converged
   frame of the same moment: a longer average looks better only while still. Keep
-  the average 32-bit and in linear light; both biases look like noise.
+  the average 32-bit and in linear light; both biases look like noise. Its margins are
+  shares of the light, since a fixed amount leaves trails in dark scenes.
 - `pbr_can_average_frames` picks both the samples a pixel traces and whether it is
   averaged. If the two ever disagree, pixels flicker or stay noisy.
 - `temporal_surface.wgsl` must place vertices as the main pass does. A shader

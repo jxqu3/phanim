@@ -2228,7 +2228,9 @@ class RayTracingShadingTests(unittest.TestCase):
                         group.set_pbr(sample_seed=float(seed))
                         camera.capture(group)
                         image = camera.get_image().convert("RGB")
-                        images.append(srgb_to_linear(np.asarray(image, dtype=float) / 255))
+                        light = srgb_to_linear(np.asarray(image, dtype=float) / 255)
+                        # As compared_light in color_space.wgsl
+                        images.append(np.sqrt(light / (1 + light)))
                         noise.append(camera.renderer.temporal_buffer("noise"))
                     spread = np.var(images, axis=0, ddof=1).sum(axis=-1)
                     noise = np.mean(noise, axis=0)
@@ -2301,6 +2303,27 @@ class RayTracingShadingTests(unittest.TestCase):
                 plain = np.asarray(camera.get_image().convert("RGB"), dtype=float)
                 given = linear_to_srgb(np.minimum(given[..., :3], 1.0))
                 np.testing.assert_allclose(given * 255, plain, atol=1.5)
+
+    def test_denoising_depends_on_the_exposed_light(self):
+        """Dim light with a high exposure is the same picture, denoised the same."""
+        off = Light([0, 0, 5], intensity=0.0)
+
+        def render(factor, strength=1.0):
+            camera, group = self._noisy_scene(rt_shadows=True, rt_ao=True)
+            # Smoother surfaces reflect a sky that no light changes
+            group.set_pbr(metallic=0.0, roughness=1.0)
+            camera.set_lighting(
+                ambient_intensity=0.4 * factor, fill=off, rim=off,
+                key=Light([-3, -2, 5], intensity=1.2 * factor, radius=1.0),
+            )
+            camera.set_exposure(1 / factor)
+            camera.post_processing_effects[0].set_strength(strength)
+            camera.capture(group)
+            return np.asarray(camera.get_image().convert("RGB"), dtype=float)
+
+        filtered = render(1.0)
+        self.assertGreater(np.abs(filtered - render(1.0, 0.0)).max(), 3)
+        np.testing.assert_allclose(render(1 / 64), filtered, atol=1)
 
     def test_atrous_smooths_soft_shadows_but_not_the_texture_in_them(self):
         # About one texel per pixel, as in a detailed model

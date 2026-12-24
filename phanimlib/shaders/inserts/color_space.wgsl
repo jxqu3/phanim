@@ -47,6 +47,14 @@ fn written_to_light(color: vec4f) -> vec4f {
     return bounded_light(vec4f(written_to_linear(color.rgb), color.a));
 }
 
+/* Light on a scale where equal steps look about equally large, from 0 to 1, for telling noise
+from detail. It takes light with the exposure applied, is the same for every tone mapping, and
+is only for comparing: nothing turns it back into light. */
+fn compared_light(light: vec3f) -> vec3f {
+    let positive = max(light, vec3f(0.0));
+    return sqrt(positive / (1.0 + positive));
+}
+
 /* The alpha which makes blending light look about as blending written colors did, for the
 coverage of an edge from 0 to 1. Light objects are taken to be on a dark background and dark
 ones on a light background, since the real one is not known here. Fades use the same curve. */

@@ -19,7 +19,7 @@ use wgpu::{
 };
 
 use crate::pipeline::{
-    COLOR_FORMAT, FRAME_UNIFORM_SIZE, GI_DEPTH_FORMAT, TEMPORAL_FORMAT, buffer_size_nonzero,
+    FRAME_UNIFORM_SIZE, GI_DEPTH_FORMAT, TEMPORAL_FORMAT, buffer_size_nonzero,
     build_postprocess_pipeline_entry,
 };
 use crate::shader::{int_constant, read_shader_file};
@@ -54,7 +54,6 @@ pub(crate) struct TemporalDraw<'a> {
 struct Targets {
     width: u32,
     height: u32,
-    scene_format: TextureFormat,
     normal_depth: [Texture; 2],
     /// Averaged color, with the number of frames in it.
     average: [Texture; 2],
@@ -63,7 +62,7 @@ struct Targets {
 }
 
 impl Targets {
-    fn new(device: &Device, width: u32, height: u32, scene_format: TextureFormat) -> Self {
+    fn new(device: &Device, width: u32, height: u32) -> Self {
         let texture = |label, format, usage| {
             device.create_texture(&TextureDescriptor {
                 label: Some(label),
@@ -89,7 +88,6 @@ impl Targets {
         Self {
             width,
             height,
-            scene_format,
             normal_depth: [normal_depth(), normal_depth()],
             average: [average(), average()],
             velocity: texture("phanim velocity", TEMPORAL_FORMAT, drawn),
@@ -123,8 +121,8 @@ pub(crate) struct TemporalHistory {
     averaged: [bool; 2],
     accumulate_layout: BindGroupLayout,
     accumulate_pipeline: RenderPipeline,
-    /// The shader's values for having an average, and for display colors.
-    accumulate_flags: [u32; 2],
+    /// The shader's value for having an average.
+    has_average: u32,
 }
 
 fn points_buffer(device: &Device, size: u64) -> Buffer {
@@ -142,7 +140,6 @@ impl TemporalHistory {
         shader_dir: &Path,
         width: u32,
         height: u32,
-        scene_format: TextureFormat,
     ) -> Result<Self, String> {
         let source = read_shader_file("temporal_surface.wgsl", shader_dir)?;
         let value = |name: &str| {
@@ -191,11 +188,8 @@ impl TemporalHistory {
             entries: &[0, 1, 2, 3, 4, 5].map(texture_entry),
         });
         let accumulate_source = read_shader_file("postprocess/rt_accumulate.wgsl", shader_dir)?;
-        let flag = |name: &str| {
-            int_constant(&accumulate_source, name)
-                .ok_or_else(|| format!("rt_accumulate.wgsl no longer declares {name}"))
-        };
-        let accumulate_flags = [flag("HAS_AVERAGE")?, flag("DISPLAY_COLORS")?];
+        let has_average = int_constant(&accumulate_source, "HAS_AVERAGE")
+            .ok_or("rt_accumulate.wgsl no longer declares HAS_AVERAGE")?;
         let accumulate_pipeline = build_postprocess_pipeline_entry(
             device,
             &device.create_pipeline_layout(&PipelineLayoutDescriptor {
@@ -224,7 +218,7 @@ impl TemporalHistory {
             points: Vec::new(),
             points_buffer: points_buffer(device, 4096),
             history_values,
-            targets: Targets::new(device, width, height, scene_format),
+            targets: Targets::new(device, width, height),
             current: 0,
             epoch: 0,
             finished: false,
@@ -232,25 +226,17 @@ impl TemporalHistory {
             averaged: [false; 2],
             accumulate_layout,
             accumulate_pipeline,
-            accumulate_flags,
+            has_average,
         })
     }
 
     /// Start a frame, and settle whether the last one can be used by it: not
-    /// after a new epoch, a new size or format, or a frame that failed.
-    pub fn begin(
-        &mut self,
-        device: &Device,
-        width: u32,
-        height: u32,
-        scene_format: TextureFormat,
-        epoch: u64,
-    ) {
+    /// after a new epoch, a new size, or a frame that failed.
+    pub fn begin(&mut self, device: &Device, width: u32, height: u32, epoch: u64) {
         let targets = &self.targets;
-        let fits =
-            (targets.width, targets.height, targets.scene_format) == (width, height, scene_format);
+        let fits = (targets.width, targets.height) == (width, height);
         if !fits {
-            self.targets = Targets::new(device, width, height, scene_format);
+            self.targets = Targets::new(device, width, height);
         }
         self.has_previous = self.finished && fits && self.epoch == epoch;
         self.epoch = epoch;
@@ -374,14 +360,10 @@ impl TemporalHistory {
             });
             pass.set_pipeline(&self.accumulate_pipeline);
             pass.set_bind_group(0, &bind_group, &[]);
-            // The shader takes its flags from the instance index.
-            let [has_average, display_colors] = self.accumulate_flags;
+            // The shader takes this from the instance index.
             let mut flags = 0;
             if self.has_previous && self.averaged[1] {
-                flags |= has_average;
-            }
-            if targets.scene_format == COLOR_FORMAT {
-                flags |= display_colors;
+                flags = self.has_average;
             }
             pass.draw(0..3, flags..flags + 1);
         }

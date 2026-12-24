@@ -5,17 +5,16 @@ frame before, and blends this frame into the average kept there. It runs inside 
 
 A pixel starts over where its surface was hidden, off the screen or has no known
 velocity. Elsewhere the average is first corrected by what changed around the pixel,
-so a shadow or a light that moves does not leave a trail.
+so a shadow or a light that moves does not leave a trail. All of this is linear light, without
+exposure or tone mapping, so changing those does not disturb the average.
 */
 
-// The frame before left an average to use. temporal.rs reads both values.
+// The frame before left an average to use. temporal.rs reads this value.
 const HAS_AVERAGE: u32 = 1u;
-// Colors are tone mapped and gamma encoded, rather than linear light.
-const DISPLAY_COLORS: u32 = 2u;
 
 struct VertexOutput {
     @builtin(position) position: vec4f,
-    // A sum of the values above, passed as the instance index
+    // HAS_AVERAGE or 0, passed as the instance index
     @location(0) @interpolate(flat) flags: u32,
 }
 
@@ -55,8 +54,9 @@ const AREA_RADIUS: i32 = 2;
 const LAG_DEVIATIONS: f32 = 0.7;
 // How far from the area's mean the average may be, in deviations of a pixel.
 const CLIP_DEVIATIONS: f32 = 2.0;
-// About half a display step, so flat colors do not clip the average to one frame.
-const MARGIN: f32 = 0.002;
+// A share of the light, about half a display step, so flat colors do not clip the average to
+// one frame. A fixed amount would leave trails in the dark.
+const MARGIN: f32 = 0.004;
 // Pixels with less PBR coverage than this hold something else too, like text.
 const FULL_COVERAGE: f32 = 0.99;
 
@@ -65,24 +65,6 @@ const VELOCITY_AVERAGES: f32 = 0.75;
 
 fn inside(pixel: vec2i) -> bool {
     return all(pixel >= vec2i(0)) && all(pixel < vec2i(textureDimensions(current_texture)));
-}
-
-/* Noise has to be averaged as light: the mean of two display colors is darker than
-what the mean of their light looks like. This is close to the inverse of the tone
-map, which is all it takes, since from_light undoes it exactly. */
-fn to_light(color: vec3f, flags: u32) -> vec3f {
-    if ((flags & DISPLAY_COLORS) == 0u) {
-        return color;
-    }
-    let mapped = pow(clamp(color, vec3f(0.0), vec3f(1.0)), vec3f(2.2));
-    return mapped / (1.25 - mapped);
-}
-
-fn from_light(light: vec3f, flags: u32) -> vec3f {
-    if ((flags & DISPLAY_COLORS) == 0u) {
-        return light;
-    }
-    return pow(1.25 * light / (1.0 + light), vec3f(1.0 / 2.2));
 }
 
 fn covered(pixel: vec2i) -> bool {
@@ -257,21 +239,19 @@ fn fs_accumulate(in: VertexOutput) -> @location(0) vec4f {
     }
     let mean = sum / count;
     let deviation = sqrt(max(squares / count - mean * mean, vec3f(0.0)));
+    let margin = MARGIN * mean;
     // Noise and texture mostly cancel in a mean, so a change of light shows there long
     // before it stands out in one pixel. Move the average along with it, and trust
     // it less.
     change /= max(compared, 1.0);
-    let noise = LAG_DEVIATIONS * deviation / sqrt(max(compared, 1.0)) + MARGIN;
+    let noise = LAG_DEVIATIONS * deviation / sqrt(max(compared, 1.0)) + margin;
     let lag = change - clamp(change, -noise, noise);
-    let reach = CLIP_DEVIATIONS * deviation + MARGIN;
+    let reach = CLIP_DEVIATIONS * deviation + margin;
     let limited = clamp(previous.rgb + lag, mean - reach, mean + reach);
     let most = select(
         MAX_MOVING_FRAMES, MAX_FRAMES, all(abs(velocity.xy) < vec2f(STILL)),
     );
-    let doubt = 2.0 * largest(abs(lag)) / largest(noise);
+    let doubt = 2.0 * largest(abs(lag) / max(noise, vec3f(1e-6)));
     let frames = max(min(previous.a, most - 1.0) / (1.0 + doubt) + 1.0, 2.0);
-    let light = mix(
-        to_light(limited, in.flags), to_light(color, in.flags), 1.0 / frames,
-    );
-    return vec4f(from_light(light, in.flags), frames);
+    return vec4f(mix(limited, color, 1.0 / frames), frames);
 }

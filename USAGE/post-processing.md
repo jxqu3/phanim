@@ -118,6 +118,10 @@ self.add_post_processing_effect(SSAO(radius=0.75, intensity=0.8))
 `SSAO` only when you want occlusion without color bleed; enabling both repeats
 the tracing work.
 
+Small lamps brighter than white give less light than they should, since the few rays that
+meet them would leave specks. For lamps that light a scene, use
+[ray tracing](ray-tracing.md).
+
 SSGI reads scene color and depth after the main pass, reconstructs position and
 normals from depth, and marches cosine-weighted rays in screen space with a
 deterministic per-pixel hash seeded by the frame time (there is no temporal
