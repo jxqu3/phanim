@@ -6,7 +6,8 @@ code that snapshots and restores scene state. Snapshot shell mechanics live in
 
 - State outside mobjects needs its own snapshot: effects implement
   `_timeline_state()`/`_restore_timeline_state()`. A camera setting that
-  changes how a frame looks (lights, ambient, shadows, HDR, background) belongs
+  changes how a frame looks (lights, ambient, shadows, tone curve, exposure,
+  background) belongs
   in `RenderState` (`camera/render_state.py`), whose fields are all restored.
 - Zone state outside `submobjects` (e.g. `subzones`) must be handled in
   timeline restore, `Zone.become` and `Zone._snapshot_extra_equal`;

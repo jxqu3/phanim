@@ -183,7 +183,8 @@ not a target. **Read only** entries come from reading the code and were not run.
 depth-test, stroke-order, fill-group or material setting regroups merged draws, and file
 images take their texture version from the file. Tests in `tests/test_renderer_rust.py`.
 B-76 is resolved: seeking restores every setting in `RenderState`, tested in
-`tests/test_shadows.py`.)
+`tests/test_shadows.py`. B-79 is resolved: bloom is as wide at every resolution, tested in
+`tests/test_renderer_rust.py`.)
 
 #### B-77 — An open glass pane is rendered as an endless block of glass
 **File:** `phanimlib/shaders/inserts/pbr_rt.wgsl`, `pbr_rt_lighting_ex`, `pbr_rt_trace_transmitted`
@@ -208,18 +209,6 @@ on `key_light` do apply, so only the position is dropped, silently.
 **Fix:** make `light_source` and `key_light` share one position, or clear the flag when the
 key light is moved.
 **Complexity:** S. | **Severity:** 5/10.
-
-#### B-79 — Bloom changes size with output resolution
-**File:** `phanimlib/shaders/postprocess/blur.wgsl`; `crates/phanim-render/src/postprocess.rs`
-**Problem:** the radius is in texels, so the glow covers less of the picture as the
-resolution grows. The preview window, `render_scale` and the final render do not match.
-The 17-tap kernel also limits how far a large radius can spread.
-**Check:** Reproduced. The same scene's glowing row covers 2.3%, 1.1% and 0.8% of the
-width at 360p, 720p and 1080p.
-**Fix:** define the radius against a reference frame height and scale it to texels. Reach
-large radii with a downsample chain, not wider tap spacing (AGENTS.md explains why).
-Changes the look of existing scenes and goldens.
-**Complexity:** M. | **Severity:** 5/10.
 
 #### B-80 — Ray-traced AO darkens traced reflections
 **File:** `phanimlib/shaders/inserts/pbr_rt.wgsl`, `pbr_rt_lighting_ex`
@@ -414,7 +403,7 @@ reads the camera position from a hardcoded offset.
 #### S-30 — Duplicated GPU setup and shader code
 **Files:** `crates/phanim-render/src/renderer.rs`, `crates/phanim-window/src/presenter.rs`; `phanimlib/shaders/postprocess/*.wgsl`
 **Problem:** adapter, limits and ray-query setup exist twice, although the renderer often
-uses the window's device. Twelve post-processing shaders repeat the full-screen vertex stage.
+uses the window's device. Eleven post-processing shaders repeat the full-screen vertex stage.
 **Fix:** a shared device-request helper, and an `#INSERT` file for the vertex stage.
 **Complexity:** S. | **Severity:** 3/10.
 

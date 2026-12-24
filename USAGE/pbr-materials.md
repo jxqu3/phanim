@@ -23,11 +23,24 @@ lamp.set_pbr(emission=ORANGE, emission_strength=1.0)
 
 Colors may be brighter than one: `rgb_to_color([3, 0, 0])` is a red three times
 as bright as `"#ff0000"`. For an emission it is multiplied by
-`emission_strength`. Tone mapping turns anything bright in all three channels
+`emission_strength`. Every curve turns anything bright in all three channels
 white, as a camera does, so `[3, 1, 1]` times a strength of 3 looks white although
 its light is reddish. For a lamp that looks strongly colored, keep the other
 channels near zero. Hex codes (and SVG export) hold no more than one and get the
 same hue at full brightness.
+
+## Colors and light
+
+Write colors as usual. They are converted to linear light before shading, and the light may go
+far above white. A [tone curve](shadows-and-hdr.md#tone-mapping-and-exposure) then fits the
+picture to the display, so the class of the scene matters:
+
+- `ThreeDScene` uses `khronos`, which keeps detail in bright highlights and darkens dark grays.
+- `Scene` uses `standard`, which cuts everything above white off. Use `ThreeDScene` for PBR, or
+  set `tone_mapping` on your scene class.
+
+If a whole scene is too dark or too bright, change the exposure with
+`self.camera.set_exposure(...)` before the lights.
 
 ## PBR groups
 

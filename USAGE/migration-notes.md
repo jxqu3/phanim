@@ -50,5 +50,22 @@ display (see [shadows-and-hdr.md](shadows-and-hdr.md#tone-mapping-and-exposure))
   `color` itself is linear when the snippet starts; `linear_to_srgb(color.rgb)` gives the old value.
 - A whole custom shader includes `color_space.wgsl` and ends with `written_to_light(color)`, or with
   `bounded_light(color)` if its color is linear already.
+- Bloom thresholds are in linear light. Raise an old one to the power of 2.2: 0.5 becomes 0.2, and
+  0.75 becomes 0.53. They are no longer limited to 1. The defaults are converted (0.2 for
+  `add_bloom`, 0.7 for `Bloom`), and `radius` now looks the same at every resolution.
+- Pictures and videos with a transparent background hold straight alpha instead of premultiplied.
+  Set your editor to "straight" (or "unmatted") if it asks.
+- Exposure and curve also apply to text and shapes that are fixed in frame.
 - `ShaderPostProcessingEffect` still works on the finished picture. `space="linear"` runs it before
   the curve. Bloom, GI and other built-in light effects run on linear light.
+
+## Getting close to the old look
+
+```python
+class MyScene(ThreeDScene):
+    tone_mapping = "standard"
+```
+
+With `standard`, written colors come out as written again: flat shapes, text, images and surfaces
+without PBR look as before, except where something translucent lies on top. PBR surfaces are
+lit in linear light under every curve, so they need their exposure or lights adjusted by eye.
