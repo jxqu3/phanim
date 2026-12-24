@@ -311,6 +311,22 @@ class TemporalHistoryTests(unittest.TestCase):
         # The shadow is about 80 display steps darker than the floor around it
         self.assertLess(np.quantile(lag, 0.99), 12.0)
 
+    def test_a_moving_lamp_leaves_no_outline(self):
+        # Far brighter than the floor, whose average must not take part of it
+        self.ball.set_pbr_material(PBRMaterial(emission="#ffd0a0", emission_strength=8.0))
+        dark = Light([0, 0, 8], intensity=0.0)
+        images = []
+        for history in (True, False):
+            self.camera = self.make_camera(history=history)
+            self.camera.set_lighting(ambient_intensity=0.0, key=dark, fill=dark, rim=dark)
+            self.ball.move_to([-0.5, 0.0, 1.5])
+            for _ in range(10):
+                self.ball.shift([0.1, 0.0, 0.0])
+                self.capture()
+            images.append(self.image())
+        wrong = np.abs(images[0] - images[1]).max(axis=-1) > 40
+        self.assertLess(int(wrong.sum()), 20)
+
     def test_a_dark_scene_follows_a_dimmed_light(self):
         light = Light([-3, -2, 8], intensity=0.06, radius=0.8)
 

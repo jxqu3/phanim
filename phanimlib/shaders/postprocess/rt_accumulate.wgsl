@@ -115,14 +115,46 @@ fn at_edge(pixel: vec2i) -> bool {
     return false;
 }
 
+// Whether `other`, a normal and clip w, belongs to the surface with this normal and w.
+fn same_surface(other: vec4f, normal: vec3f, w: f32, tolerance: f32) -> bool {
+    return other.w > 0.0 && abs(other.w - w) <= tolerance && dot(other.xyz, normal) >= 0.9;
+}
+
+// Whether the outline of something passes `pixel` of a still surface in one of the last two
+// frames but not in the other, or passes it and moves. The color of the pixel holds a share of
+// that, which is wrong by now, and shows if it is as bright as a lamp.
+fn outline_moved(pixel: vec2i, surface: vec4f, tolerance: f32) -> bool {
+    var now = false;
+    var before = false;
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            let near = pixel + vec2i(x, y);
+            if (!inside(near)) {
+                continue;
+            }
+            if (!same_surface(
+                textureLoad(surface_texture, near, 0), surface.xyz, surface.w, tolerance,
+            )) {
+                now = true;
+                if (any(abs(textureLoad(velocity_texture, near, 0).xy) >= vec2f(STILL))) {
+                    return true;
+                }
+            }
+            before = before || !same_surface(
+                textureLoad(previous_surface_texture, near, 0), surface.xyz, surface.w, tolerance,
+            );
+        }
+    }
+    return now != before;
+}
+
 // The average at `pixel` of the frame before, with 0 frames if it is of another surface.
 fn previous_at(pixel: vec2i, normal: vec3f, w: f32, tolerance: f32) -> vec4f {
     if (!inside(pixel)) {
         return vec4f(0.0);
     }
     let surface = textureLoad(previous_surface_texture, pixel, 0);
-    if (surface.w <= 0.0 || abs(surface.w - w) > tolerance
-        || dot(surface.xyz, normal) < 0.9) {
+    if (!same_surface(surface, normal, w, tolerance)) {
         return vec4f(0.0);
     }
     return textureLoad(previous_texture, pixel, 0);
@@ -148,6 +180,9 @@ fn reproject(pixel: vec2i, velocity: vec4f) -> vec4f {
     let surface = textureLoad(surface_texture, pixel, 0);
     let tolerance = depth_tolerance(pixel, surface.w);
     if (all(abs(velocity.xy) < vec2f(STILL))) {
+        if (outline_moved(pixel, surface, tolerance)) {
+            return vec4f(0.0);
+        }
         return previous_at(pixel, surface.xyz, velocity.z, tolerance);
     }
     // How much of an edge pixel each surface covers changes as they move
@@ -212,6 +247,9 @@ fn fs_accumulate(in: VertexOutput) -> @location(0) vec4f {
     }
 
     let moved = vec2i(round(velocity.xy * vec2f(textureDimensions(current_texture))));
+    // Only this surface counts: next to a lamp the lamp would hide any change
+    let surface = textureLoad(surface_texture, pixel, 0);
+    let tolerance = f32(AREA_RADIUS) * depth_tolerance(pixel, surface.w);
     var sum = vec3f(0.0);
     var squares = vec3f(0.0);
     var count = 0.0;
@@ -220,7 +258,9 @@ fn fs_accumulate(in: VertexOutput) -> @location(0) vec4f {
     for (var y = -AREA_RADIUS; y <= AREA_RADIUS; y++) {
         for (var x = -AREA_RADIUS; x <= AREA_RADIUS; x++) {
             let near = pixel + vec2i(x, y);
-            if (!inside(near) || !covered(near)) {
+            if (!inside(near) || !covered(near) || !same_surface(
+                textureLoad(surface_texture, near, 0), surface.xyz, surface.w, tolerance,
+            )) {
                 continue;
             }
             let value = textureLoad(current_texture, near, 0).rgb;
@@ -230,15 +270,18 @@ fn fs_accumulate(in: VertexOutput) -> @location(0) vec4f {
             let old = near - moved;
             if (inside(old)) {
                 let before = textureLoad(previous_texture, old, 0);
-                if (before.a > 0.0) {
+                if (before.a > 0.0 && same_surface(
+                    textureLoad(previous_surface_texture, old, 0),
+                    surface.xyz, velocity.z, tolerance,
+                )) {
                     change += value - before.rgb;
                     compared += 1.0;
                 }
             }
         }
     }
-    let mean = sum / count;
-    let deviation = sqrt(max(squares / count - mean * mean, vec3f(0.0)));
+    let mean = sum / max(count, 1.0);
+    let deviation = sqrt(max(squares / max(count, 1.0) - mean * mean, vec3f(0.0)));
     let margin = MARGIN * mean;
     // Noise and texture mostly cancel in a mean, so a change of light shows there long
     // before it stands out in one pixel. Move the average along with it, and trust

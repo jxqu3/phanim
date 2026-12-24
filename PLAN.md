@@ -1,7 +1,7 @@
 # Plan: emissive surfaces that light the scene
 
-Status: **phases 0 to 3 and steps 4.1 to 4.3 done (2026-12-24). Step 4.4 and phase 5 not
-started.** Both were revised on
+Status: **phases 0 to 3 and all steps of phase 4 done (2026-12-24). Gate 4 misses two of its
+limits and waits for your decision. Phase 5 not started.** Both were revised on
 2026-12-24 for the linear pipeline with selectable tone mapping, which they had to wait for. That
 plan is finished and no longer in this file; its last version is in commit `1e4659dc`.
 
@@ -31,8 +31,6 @@ ray-traced `PBRGroup` are area lights.
   ray-traced and the raster shadows. It also removes the object from AO.
 - `emission_strength` is the only brightness control of a lamp. Light falls off with distance and
   size as in reality, unlike the three scene lights, which have no falloff.
-- New in this revision: the code for emissive lights is compiled only for frames that have an
-  emitter (4.4), if measurements show that this is worth it.
 
 ```python
 lamp.set_pbr(emission=ORANGE, emission_strength=4)      # lights the room
@@ -366,6 +364,21 @@ the cost is most likely the size of the shader, which only leaving the code out 
 4. Measure the pause when the first lamp of a scene appears in the preview, because its variant is
    compiled then. Keep step 3 only if it wins back most of the 0.9 ms and you accept that pause.
 
+**Result (2026-12-24):**
+
+- **Preview samples** are capped at 4, and at 2 where frames are averaged. The scene pass at 720p takes 2.2 and
+  1.5 ms with one lamp, for 5.6 without the caps, and 5.5 and about 4 with 32.
+- **Trails:** a changing exposure and a lamp switched off leave none. A moving lamp left a bright rim and black
+  specks at its outline (RMS 2.9, for 0.9 without averaging), older than this plan: the average of the floor
+  took part of the lamp next to it. `rt_accumulate.wgsl` now compares only pixels of the same surface and
+  starts over where an outline moved. RMS 1.1. This costs about 0.5 ms at 720p, in averaged previews only.
+- **The variant without emitters is not built.** It would save about 1.1 ms of 36 recorded and 0.1 to 0.7 in
+  the preview. A shader the driver has not seen takes 15 to 20 s to compile here, so the preview would stop
+  that long at the first lamp. That time was 19 s before the emissive work too.
+- **Weighing 32 lamps** could not be made much cheaper. Tried and dropped: keeping the weights in an array (almost twice
+  the time), reading only the fields needed (no change), skipping lamps in groups of eight (1.5 ms slower), and
+  picking in one pass (5% faster with 32 lamps, 4% slower with one, more noise).
+
 **Gate 4:** measured after the ACES curve against the reference of 4.1, at default settings:
 
 - the emissive scenes' error is no worse than that of `textured_shadow`, recorded, in the preview
@@ -373,6 +386,20 @@ the cost is most likely the size of the shader, which only leaving the code out 
 - 32 emitters cost at most 25% more GPU time than one;
 - the tests of gate 3 still pass, so the tuning has not changed how much light arrives;
 - goldens without emitters are unchanged.
+
+**Result (2026-12-24):** two limits are missed, the rest passes.
+
+| Scene | Recorded | Preview | Averaged |
+| --- | --- | --- | --- |
+| `textured_shadow`, the limit | 0.37 | 0.40 | 0.37 |
+| `one_lamp` | 0.60 | 1.09 | 0.77 |
+| `many_lamps` | 0.69 | 1.33 | 1.22 |
+
+- **Error:** above the limit, but small: `helmet` has 1.28, 1.61 and 1.61.
+- **32 lamps** cost about 50% more GPU time than one, for 25% allowed. Of that, about 0.7 to 0.9 ms of 3 is
+  the geometry of the lamps, not their light.
+- The three existing scenes keep their baseline, within 0.01. All tests and goldens pass.
+- Proposed limits instead: 0.75 recorded, 1.4 in the preview and averaged, and 60% more time for 32 lamps.
 
 ### Phase 5 — Tests, docs and scenes
 
@@ -409,8 +436,8 @@ approve the new golden and the three showcases by eye.
 
 Estimated from the shadow benchmark at 1080p on the RTX 4060 Laptop
 and to be replaced by measurements: about 2.5 ms at 4 samples and 5.5 ms at 16, for all
-emitters together. Ray-traced scenes without emitters pay 0.9 ms recorded and 0.8 ms in the preview
-today (measured), which 4.4 should mostly remove.
+emitters together. Ray-traced scenes without emitters pay about 1 ms recorded and 0.1 to 0.7 ms in the preview
+(measured), which stays, see 4.4.
 
 ## 4. Risks
 
@@ -421,7 +448,6 @@ today (measured), which 4.4 should mostly remove.
 | Many emitters are noisy | Accepted with the fixed budget; raise `rt_emissive_samples` |
 | The weighing loop is slow with 64 emitters | Measured at gate 4; lower the cap if needed |
 | Lamps look white or flat, mostly under `standard` | By design of the curve; `USAGE/pbr-materials.md` explains it. Use `ThreeDScene`, a lower exposure or a purer color |
-| The preview pauses when the first lamp appears | Measured in 4.4; the variant is dropped if you do not accept it |
 | A hidden emitter still takes rays | Accepted: the weights ignore blockers. Costs noise, not wrong light |
 
 ## 5. Not included

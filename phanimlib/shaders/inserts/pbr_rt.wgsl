@@ -142,9 +142,11 @@ const PBR_RT_MAX_MEDIUM_STACK: u32 = 8u;
 const PBR_RT_PREVIEW_MAX_SHADOW_SAMPLES: i32 = 4;
 const PBR_RT_PREVIEW_MAX_AO_SAMPLES: i32 = 8;
 const PBR_RT_PREVIEW_MAX_REFLECTION_SAMPLES: i32 = 8;
+const PBR_RT_PREVIEW_MAX_EMISSIVE_SAMPLES: i32 = 4;
 // The caps where a preview averages frames.
 const PBR_RT_AVERAGED_MAX_SHADOW_SAMPLES: i32 = 2;
 const PBR_RT_AVERAGED_MAX_AO_SAMPLES: i32 = 4;
+const PBR_RT_AVERAGED_MAX_EMISSIVE_SAMPLES: i32 = 2;
 // Rec. 709 luminance weights, used to read a band's scalar spectral power
 // from its RGB radiance.
 const PBR_RT_LUMINANCE: vec3f = vec3f(0.2126, 0.7152, 0.0722);
@@ -1557,9 +1559,14 @@ fn pbr_rt_emissive_light(
 ) -> vec3f {
     pbr_rt_spread = vec3f(0.0);
     pbr_rt_emissive_clean = vec3f(0.0);
-    let sample_count = i32(clamp(
+    var sample_count = i32(clamp(
         round(mob.pbr_light_options.z), 0.0, f32(PBR_RT_MAX_SAMPLES),
     ));
+    if (frame.light_radii.w > 0.5) {
+        sample_count = min(sample_count, pbr_rt_preview_cap(
+            PBR_RT_PREVIEW_MAX_EMISSIVE_SAMPLES, PBR_RT_AVERAGED_MAX_EMISSIVE_SAMPLES,
+        ));
+    }
     if (sample_count == 0 || (!with_specular && metallic >= 1.0)) {
         return vec3f(0.0);
     }

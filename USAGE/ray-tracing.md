@@ -31,7 +31,7 @@ the studio environment on a miss. Higher sample counts give smoother rough
 reflections, shadows and AO at a higher render cost;
 `set_pbr(rt_shadow_samples=16, rt_ao_samples=16, rt_reflection_samples=24)`
 changes the counts without enabling PBR or reflections by itself. In live
-preview those per-pixel ray counts are capped at 4 shadow, 8 AO and 8
+preview those per-pixel ray counts are capped at 4 shadow, 4 lamp, 8 AO and 8
 reflection samples so a 1080p frame stays interactive; recorded frames use the
 configured counts. The RT keywords passed to `PBRGroup.set_pbr` become group
 defaults instead of per-member overrides.
