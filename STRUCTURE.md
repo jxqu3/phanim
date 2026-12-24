@@ -138,7 +138,7 @@ theme, glTF), `custom_config.yml`, `skybox.png`, `test.wav`, `downloads/`,
     `gltf_surface`, `shadow_surface`, `temporal_surface`, `newton_fractal`,
     `mandelbrot_fractal`, `wave_optics`.
   - Window/post: `present`, `upscale` (FSR, used by `phanim-window`), and
-    `postprocess/*.wgsl` (bloom bright/blur/composite, copy, depth copy/resolve,
+    `postprocess/*.wgsl` (bloom, copy, depth copy/resolve,
     `display` (exposure and tone curve), `shader_postprocess`, `gi_common`, SSGI accumulate/blur/
     composite, RT atrous/accumulate).
   - `inserts/` — `#INSERT` snippets: `NOTE.md`, `complex_functions`,

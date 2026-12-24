@@ -105,7 +105,7 @@ class SlidesExample(Scene):
 class ZonesAndSubzones(ThreeDScene):
     def construct(self):
         self.add(SpaceSkybox())
-        self.add_bloom(threshold=0.75, intensity=0.7, radius=4)
+        self.add_bloom(threshold=0.53, intensity=0.7, radius=4)
         self.camera.set_lighting(
             ambient_intensity=0.16,
             fill=Light([8, 2, 5], color=BLUE_A, intensity=0.2),

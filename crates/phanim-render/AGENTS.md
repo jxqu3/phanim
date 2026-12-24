@@ -16,8 +16,9 @@ together" tripwire is in the repository root `AGENTS.md`.
   an invalidated draw; anything `can_follow` compares must trigger one.
 - Strokes test depth (`LessEqual`) but write none, so they do not occlude later
   draws; `stroke.wgsl` moves non-flat corners onto the fill's plane.
-- Do not widen bloom by spacing taps apart (banding). Its bright pass uses the
-  brightest channel, not luminance.
+- Do not widen bloom by spacing taps apart (banding): `bloom_level_weights` picks smaller levels.
+  It relies on the variance of the filters in `bloom.wgsl`; change both together. The
+  bright pass uses the brightest channel, not luminance.
 - GI (SSGI/SSAO) uses stencil bit `GI_MASK_BIT` as every stencil reference:
   PBR surfaces set it, other draws zero it, winding uses the low 7 bits, and
   `GI_MASK_CLEAR` stops hidden fills erasing it. Fixed-in-frame 2D overlays

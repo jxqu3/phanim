@@ -954,11 +954,11 @@ class Scene(object):
     def add_bloom(
         self,
         intensity: float = 1.5,
-        threshold: float = 0.5,
+        threshold: float = 0.2,
         radius: float = 10.0,
         resolution_scale: int = 2,
     ) -> Bloom:
-        """Enable a GPU bloom effect for the whole scene and return its settings."""
+        """Enable a GPU bloom effect for the whole scene and return its settings, see Bloom."""
         effect = Bloom(
             intensity=intensity,
             threshold=threshold,

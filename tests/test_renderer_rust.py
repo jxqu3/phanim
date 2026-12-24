@@ -628,6 +628,55 @@ class RustRendererTests(unittest.TestCase):
         ok, report = parity.frames_close(plain, restored, max_tolerance=4 / 255.0)
         self.assertTrue(ok, f"removing effects did not restore frame: {report}")
 
+    def test_bloom_grows_with_the_light_and_not_with_the_resolution(self):
+        off = Light([0, 0, 5], intensity=0.0)
+
+        def glow(height, emission, radius=10):
+            """Light around a white lamp, as a share of the frame, and how far it reaches."""
+            camera = Camera(resolution=(height * 16 // 9, height), samples=4)
+            camera.set_lighting(ambient_intensity=0.0, key=off, fill=off, rim=off)
+            lamp = Sphere(radius=0.6, resolution=(48, 32), color=BLACK)
+            lamp.set_pbr(emission=WHITE, emission_strength=emission, specular=0.0)
+
+            def capture():
+                camera.capture(lamp)
+                image = camera.get_image().convert("RGB")
+                return np.asarray(image, dtype=float).max(axis=2) / 255
+
+            outside = capture() < 0.01
+            camera.add_post_processing_effect(
+                Bloom(intensity=1.5, threshold=1.0, radius=radius)
+            )
+            picture = capture() * outside
+            reach = (picture[height // 2] > 0.03).sum() / height
+            return srgb_to_linear(picture).sum() / height**2, reach
+
+        some, near = glow(360, 2.0)
+        more, far = glow(360, 5.0)
+        # From 1 above the threshold to 4 above it
+        self.assertAlmostEqual(more / some, 4.0, delta=0.3)
+        self.assertGreater(far, 1.3 * near)
+        self.assertGreater(glow(360, 5.0, radius=20)[1], 1.3 * far)
+        for height in (720, 1080):
+            light, reach = glow(height, 5.0)
+            self.assertAlmostEqual(light / more, 1.0, delta=0.2)
+            self.assertAlmostEqual(reach / far, 1.0, delta=0.1)
+
+    def test_bloom_on_a_transparent_background_is_exported(self):
+        circle = Circle(radius=1.5, fill_color=WHITE, fill_opacity=1, stroke_width=0)
+        pictures = []
+        for opacity in (0.0, 1.0):
+            camera = Camera(resolution=(320, 180), background_opacity=opacity)
+            camera.add_post_processing_effect(Bloom(1.5, threshold=0.2, radius=10))
+            camera.capture(circle)
+            pictures.append(np.asarray(camera.get_image(), dtype=float))
+        transparent, opaque = pictures
+        around = transparent[..., 3] < 60
+        self.assertGreater(transparent[around][:, 3].max(), 30)
+        # Put on black, as a video editor does, it is the same picture
+        over = transparent[..., :3] * transparent[..., 3:] / 255
+        np.testing.assert_allclose(over[around], opaque[around][:, :3], atol=2)
+
     def test_readback_ring_preserves_frames_and_row_padding(self):
         camera = Camera(resolution=(65, 40))
         dot = Square(side_length=1.2, fill_color=RED, fill_opacity=1).set_stroke(WHITE, 2)

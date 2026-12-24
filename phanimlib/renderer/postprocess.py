@@ -93,17 +93,26 @@ class ShaderPostProcessingEffect(PostProcessingEffect):
 
 
 class Bloom(PostProcessingEffect):
-    """A bloom pass that extracts bright pixels, blurs them, and adds the glow."""
+    """
+    A glow around bright light, which adds to what it covers.
+
+    ``threshold`` is in linear light, where white is 1, and is compared with the brightest
+    channel. What is above it glows in proportion, so brighter light glows more and further.
+    A display value from 0 to 1 is about its power of 2.2 in light: half gray is 0.2.
+    Above 1 only what is brighter than white glows.
+    ``radius`` is relative to the frame height, so it looks the same at every resolution.
+    ``resolution_scale`` is how many pixels wide a texel of the sharpest blur is.
+    """
 
     def __init__(
         self,
         intensity: float = 0.65,
-        threshold: float = 0.84,
+        threshold: float = 0.7,
         radius: float = 3.0,
         resolution_scale: int = 2,
     ):
         self.intensity = float(intensity)
-        self.threshold = float(np.clip(threshold, 0.0, 0.999))
+        self.set_threshold(threshold)
         self.radius = max(0.1, float(radius))
         self.resolution_scale = max(1, int(resolution_scale))
 
@@ -112,7 +121,7 @@ class Bloom(PostProcessingEffect):
         return self
 
     def set_threshold(self, threshold: float) -> Bloom:
-        self.threshold = float(np.clip(threshold, 0.0, 0.999))
+        self.threshold = max(0.0, float(threshold))
         return self
 
     def set_radius(self, radius: float) -> Bloom:

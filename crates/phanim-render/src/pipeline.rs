@@ -460,6 +460,30 @@ pub fn build_postprocess_pipeline_entry(
     samples: u32,
     depth_stencil: Option<DepthStencilState>,
 ) -> RenderPipeline {
+    build_blended_postprocess_pipeline(
+        device,
+        layout,
+        module,
+        fragment_entry,
+        format,
+        samples,
+        depth_stencil,
+        None,
+    )
+}
+
+/// Like `build_postprocess_pipeline_entry`, blended into what the target holds.
+#[allow(clippy::too_many_arguments)]
+pub fn build_blended_postprocess_pipeline(
+    device: &Device,
+    layout: &PipelineLayout,
+    module: &ShaderModule,
+    fragment_entry: &str,
+    format: TextureFormat,
+    samples: u32,
+    depth_stencil: Option<DepthStencilState>,
+    blend: Option<BlendState>,
+) -> RenderPipeline {
     device.create_render_pipeline(&RenderPipelineDescriptor {
         label: Some("phanim postprocess pipeline"),
         layout: Some(layout),
@@ -484,7 +508,7 @@ pub fn build_postprocess_pipeline_entry(
             compilation_options: Default::default(),
             targets: &[Some(ColorTargetState {
                 format,
-                blend: None,
+                blend,
                 write_mask: ColorWrites::ALL,
             })],
         }),

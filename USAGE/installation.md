@@ -82,4 +82,4 @@ Above 100, written frames are drawn larger and scaled down, which smooths edges 
 uv run phanim example_scenes/pbr.py RayTracingShowcase -w --render_scale 200
 ```
 
-`200` draws 4 times the pixels, so expect about 4 times the render time. The preview window stays at 100. Effects measured in pixels, such as bloom, look smaller in a supersampled frame. A size that the GPU cannot draw is an error.
+`200` draws 4 times the pixels, so expect about 4 times the render time. The preview window stays at 100. Custom effects measured in pixels look smaller in a supersampled frame. A size that the GPU cannot draw is an error.

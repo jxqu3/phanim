@@ -166,7 +166,7 @@ class ImplicitSurfaceExample(ThreeDScene):
             )
 
         self.add(SpaceSkybox(star_density=1.4, nebula_strength=1.2, twinkle=0.25))
-        self.add_bloom(threshold=0.75, intensity=0.7, radius=4)
+        self.add_bloom(threshold=0.53, intensity=0.7, radius=4)
 
         title = Text("Implicit surfaces", font_size=42).to_edge(UP)
         title.fix_in_frame()

@@ -131,7 +131,7 @@ class PostProcessingParameterTests(unittest.TestCase):
         self.assertIs(bloom.set_intensity(1.25), bloom)
         self.assertEqual(bloom.intensity, 1.25)
         bloom.set_threshold(2.0)
-        self.assertAlmostEqual(bloom.threshold, 0.999)
+        self.assertEqual(bloom.threshold, 2.0)
         bloom.set_threshold(-1.0)
         self.assertEqual(bloom.threshold, 0.0)
         bloom.set_radius(0.0)

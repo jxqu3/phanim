@@ -26,7 +26,7 @@ Some features over Manim:
 - Procedural Skybox object for custom shaders `self.add(SpaceSkybox() # example procedural space skybox`
 - Quickly make shaders for objects (fragment and vertex!)
 - Post processing effects
-- Bloom (looks nice) `self.add_bloom(intensity=3.0, threshold=0.52, radius=5.0)`
+- Bloom (looks nice) `self.add_bloom(intensity=3.0, threshold=0.24, radius=5.0)`
 - Styles and themes for objects 
 
 - Ray Traced AO, Reflections, and Transmission

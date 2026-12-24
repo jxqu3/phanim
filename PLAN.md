@@ -2,7 +2,7 @@
 
 Status: **phases 0 to 3 done (2026-12-24). Phases 4 and 5 not started.**
 Also in this file: **one linear HDR pipeline with selectable tone mapping, phases T-1
-to T-6 done** (second plan, below). It comes first: phases 4 and 5 here wait for all of it, see T7.
+to T-7 done** (second plan, below). It comes first: phases 4 and 5 here wait for all of it, see T7.
 
 ## 1. Summary
 
@@ -285,8 +285,7 @@ uv run python -m unittest tests.test_golden_renders
 
 # Plan: one linear HDR pipeline with selectable tone mapping
 
-Status: **phases T-1 to T-6 done (2026-12-24). Phases T-7 to T-9 not started.** The three bloom
-goldens fail until T-7 re-records them, as planned. This replaces the
+Status: **phases T-1 to T-7 done (2026-12-24). Phases T-8 and T-9 not started.** This replaces the
 earlier plan, in which only PBR surfaces changed and the denoiser had to undo the curve.
 
 ## T1. Summary
@@ -771,6 +770,28 @@ gives bands, which `crates/phanim-render/AGENTS.md` forbids.
 **Gate T-7:** emission 1, 2 and 5 give a growing glow; its width is the same fraction of the
 frame at 360p, 720p and 1080p; no bands at a large radius; GPU time at 1080p is no more than
 today's; bloom goldens and `HDRGolden` approved and re-recorded.
+
+**Result (2026-12-24):** passed. You approved `BloomStylesGolden`, `BloomTextGolden` and `HDRGolden`, which are
+re-recorded.
+
+- **Passes:** one shader, `bloom.wgsl`, replaces three. Each level is mixed with the smaller ones by a
+  weight that follows from the radius and the frame height (`bloom_level_weights`). A width
+  between two levels mixes both, so animating the radius is smooth. The largest step of a pixel was 4 of 255
+  for a fifth of a radius.
+- **Emission** 5 gives 4.0 to 4.1 times the glow of 2 at a threshold of 1. At a threshold of 1 an emission
+  of 1 gives almost none, only from the soft start of the threshold.
+- **Width:** 0.075 of the frame height at 360p, 720p and 1080p for an emission of 5. Below a radius of
+  about 6 at 360p the first level is the limit, and the glow is a little wider than it should be.
+- **Bands:** none up to a radius of 60; the glow falls steadily along rows, columns and diagonals.
+- **GPU time:** 0.20 ms at 1080p, for 0.26 before.
+- **Look:** `GLOW_STRENGTH` keeps the old intensities useful. A white disc at radius 10 and 1080p has a glow of
+  76 next to its edge, for 67 in the engine before T-4. The glow now has a faint, wider tail.
+- **Single bright pixels:** the limit applies from 16 above the threshold. A stricter one made small lamps
+  flicker, by half of their glow for a lamp of one pixel, since moving spreads them over
+  several pixels. Glints that MSAA does not smooth still vary.
+- **Transparent background:** the alpha of the glow is its display value, not its light. Editors blend display
+  colors, so over black the export shows the same glow as an opaque frame.
+- **Defaults:** 0.7 for `Bloom`, for 0.84; 0.2 for `add_bloom`, for 0.5.
 
 ### Phase T-8 — F12 dropdown
 

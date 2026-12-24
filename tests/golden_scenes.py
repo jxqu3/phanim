@@ -152,7 +152,7 @@ class TexturesGolden(ThreeDScene):
 
 class BloomStylesGolden(Scene):
     def construct(self):
-        self.add_bloom(threshold=0.5, intensity=0.5, radius=3)
+        self.add_bloom(threshold=0.2, intensity=0.5, radius=3)
         circle = Circle(radius=1.2, fill_color=BLUE, fill_opacity=1, stroke_color=WHITE, stroke_width=3)
         style = ShaderStyle(
             "color = vec4f(color.rgb * vec3f(0.6 + 0.4 * sin(point.x * 4.0), 1.0, 1.0), color.a);",
@@ -167,7 +167,7 @@ class BloomTextGolden(Scene):
     def construct(self):
         # A wide radius on thin glyph strokes is where a sparse blur kernel
         # shows as a weave in the glow.
-        self.add_bloom(threshold=0.5, intensity=2.5, radius=8)
+        self.add_bloom(threshold=0.2, intensity=2.5, radius=8)
         self.add(MathTypst("E_p^2 + E_m^2", font_size=96))
 
 
@@ -254,7 +254,7 @@ class PBRMaterialGolden(ThreeDScene):
 class HDRGolden(ThreeDScene):
     def construct(self):
         self.camera.set_exposure(1.6)
-        self.add_bloom(threshold=0.55, intensity=1.1, radius=4)
+        self.add_bloom(threshold=0.27, intensity=1.1, radius=4)
         self.camera.set_lighting(
             ambient_intensity=0.18,
             key=Light([-4, -3, 7], color=WHITE, intensity=1.2),

@@ -5,20 +5,20 @@ use std::path::Path;
 
 use wgpu::{
     AddressMode, BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout,
-    BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingResource, BindingType, Buffer,
-    BufferBinding, BufferDescriptor, BufferUsages, Color, CommandEncoder, Device, Extent3d,
-    FilterMode, LoadOp, MipmapFilterMode, Operations, PipelineLayout, PipelineLayoutDescriptor,
-    Queue, RenderPassColorAttachment, RenderPassDepthStencilAttachment, RenderPassDescriptor,
-    RenderPipeline, Sampler, SamplerBindingType, SamplerDescriptor, ShaderModule,
-    ShaderModuleDescriptor, ShaderSource, ShaderStages, StoreOp, Texture, TextureDescriptor,
-    TextureDimension, TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor,
-    TextureViewDimension,
+    BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingResource, BindingType, BlendComponent,
+    BlendFactor, BlendOperation, BlendState, Buffer, BufferBinding, BufferDescriptor, BufferUsages,
+    Color, CommandEncoder, Device, Extent3d, FilterMode, LoadOp, MipmapFilterMode, Operations,
+    PipelineLayout, PipelineLayoutDescriptor, Queue, RenderPassColorAttachment,
+    RenderPassDepthStencilAttachment, RenderPassDescriptor, RenderPipeline, Sampler,
+    SamplerBindingType, SamplerDescriptor, ShaderModule, ShaderModuleDescriptor, ShaderSource,
+    ShaderStages, StoreOp, Texture, TextureDescriptor, TextureDimension, TextureSampleType,
+    TextureUsages, TextureView, TextureViewDescriptor, TextureViewDimension,
 };
 
 use crate::pipeline::{
     COLOR_FORMAT, FRAME_UNIFORM_SIZE, GI_DEPTH_FORMAT, GI_MASK_BIT, GI_TARGET_FORMAT,
-    PipelineState, SCENE_FORMAT, build_depth_resolve_pipeline, build_postprocess_pipeline_entry,
-    build_postprocess_pipeline_with, depth_stencil_state,
+    PipelineState, SCENE_FORMAT, build_blended_postprocess_pipeline, build_depth_resolve_pipeline,
+    build_postprocess_pipeline_entry, build_postprocess_pipeline_with, depth_stencil_state,
 };
 use crate::rt_atrous::{AtrousDenoiser, AtrousSettings};
 use crate::shader::{read_shader_file, validate_wgsl};
@@ -115,16 +115,13 @@ impl EffectDesc {
     }
 }
 
+/// The brightest first, each half the size of the one before.
 struct BloomSlot {
     generation: u64,
     resolution_scale: u32,
     width: u32,
     height: u32,
-    format: wgpu::TextureFormat,
-    _bright_texture: Texture,
-    bright_view: TextureView,
-    _blur_texture: Texture,
-    blur_view: TextureView,
+    levels: Vec<TextureView>,
 }
 
 struct GiSlot {
@@ -145,14 +142,13 @@ struct GiDepth {
 
 struct PassResources {
     params_buffer: Buffer,
-    blur_params: Buffer,
-    composite_params: Buffer,
     gi_params: Buffer,
 }
 
 struct BloomBindGroups {
     bright: BindGroup,
-    blur: BindGroup,
+    /// For reading each level.
+    levels: Vec<BindGroup>,
     composite: BindGroup,
 }
 
@@ -191,6 +187,51 @@ impl PassBindGroups {
     }
 }
 
+#[derive(Clone)]
+struct BloomPipelines {
+    bright: RenderPipeline,
+    down: RenderPipeline,
+    up: RenderPipeline,
+    composite: RenderPipeline,
+}
+
+/// How wide the glow is at a radius of 1, as a standard deviation relative to the frame
+/// height: a radius of 10 keeps the 7.5 pixels it had at 1080p.
+const BLOOM_SPREAD: f32 = 0.75 / 1080.0;
+/// How the glow is shared between that width, twice, four times it and so on.
+const BLOOM_OCTAVES: [f32; 4] = [0.55, 0.25, 0.13, 0.07];
+
+/// How many levels a bloom of this first size can have.
+fn bloom_level_count(width: u32, height: u32) -> u32 {
+    (width.min(height) / 4).max(1).ilog2() + 1
+}
+
+/// How much each level counts, up to the last one that does. They add up to 1.
+///
+/// The variance of level `n`, once blended back up, is `(0.806 * 4^n - 0.222) * scale^2`
+/// pixels, from the filters of bloom.wgsl. A width between two levels mixes both in the
+/// shares that give its variance. The glow therefore is as wide at every resolution, and
+/// changes smoothly while the radius is animated.
+fn bloom_level_weights(radius: f32, height: u32, scale: u32, count: u32) -> Vec<f32> {
+    let mut weights = vec![0.0; count as usize];
+    let sigma = radius.max(0.0) * BLOOM_SPREAD * height as f32 / scale as f32;
+    let widest = 4f32.powi(count as i32 - 1);
+    for (octave, share) in BLOOM_OCTAVES.iter().enumerate() {
+        let variance = sigma * sigma * 4f32.powi(octave as i32);
+        let size = ((variance + 0.222) / 0.806).clamp(1.0, widest);
+        let level = (size.log2() / 2.0).floor();
+        let above = (size / 4f32.powf(level) - 1.0) / 3.0;
+        let level = level as usize;
+        weights[level] += share * (1.0 - above);
+        if let Some(next) = weights.get_mut(level + 1) {
+            *next += share * above;
+        }
+    }
+    let used = weights.iter().rposition(|weight| *weight > 0.0);
+    weights.truncate(used.map_or(1, |last| last + 1));
+    weights
+}
+
 pub struct PostProcessCache {
     single_layout: BindGroupLayout,
     composite_layout: BindGroupLayout,
@@ -205,12 +246,8 @@ pub struct PostProcessCache {
     depth_resolve_pipeline_layout: PipelineLayout,
     depth_copy_pipeline_layout: PipelineLayout,
     sampler: Sampler,
-    bright_module: ShaderModule,
-    blur_module: ShaderModule,
-    composite_module: ShaderModule,
-    bright_pipelines: HashMap<wgpu::TextureFormat, RenderPipeline>,
-    blur_pipelines: HashMap<wgpu::TextureFormat, RenderPipeline>,
-    composite_pipelines: HashMap<wgpu::TextureFormat, RenderPipeline>,
+    bloom_module: ShaderModule,
+    bloom_pipelines: Option<BloomPipelines>,
     custom_template: String,
     custom_pipelines: HashMap<(String, wgpu::TextureFormat), RenderPipeline>,
     gi_accumulate_module: ShaderModule,
@@ -277,9 +314,7 @@ fn with_gi_common(source: &str, common: &str) -> String {
 
 impl PostProcessCache {
     pub fn new(device: &Device, shader_dir: &Path) -> Result<Self, String> {
-        let bright_source = read_shader_file("postprocess/bright.wgsl", shader_dir)?;
-        let blur_source = read_shader_file("postprocess/blur.wgsl", shader_dir)?;
-        let composite_source = read_shader_file("postprocess/composite.wgsl", shader_dir)?;
+        let bloom_source = read_shader_file("postprocess/bloom.wgsl", shader_dir)?;
         let custom_template = read_shader_file("postprocess/shader_postprocess.wgsl", shader_dir)?;
         let gi_common = read_shader_file("postprocess/gi_common.wgsl", shader_dir)?;
         let gi_accumulate_source = with_gi_common(
@@ -332,44 +367,11 @@ impl PostProcessCache {
             label: Some("phanim postprocess single layout"),
             entries: &single_entries,
         });
-        let composite_entries = [
-            BindGroupLayoutEntry {
-                binding: 0,
-                visibility: ShaderStages::FRAGMENT,
-                ty: BindingType::Texture {
-                    sample_type: TextureSampleType::Float { filterable: true },
-                    view_dimension: TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            },
-            BindGroupLayoutEntry {
-                binding: 1,
-                visibility: ShaderStages::FRAGMENT,
-                ty: BindingType::Texture {
-                    sample_type: TextureSampleType::Float { filterable: true },
-                    view_dimension: TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            },
-            BindGroupLayoutEntry {
-                binding: 2,
-                visibility: ShaderStages::FRAGMENT,
-                ty: BindingType::Sampler(SamplerBindingType::Filtering),
-                count: None,
-            },
-            BindGroupLayoutEntry {
-                binding: 3,
-                visibility: ShaderStages::FRAGMENT,
-                ty: BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            },
-        ];
+        let mut composite_entries = single_entries.to_vec();
+        composite_entries.push(BindGroupLayoutEntry {
+            binding: 3,
+            ..single_entries[0]
+        });
         let composite_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("phanim postprocess composite layout"),
             entries: &composite_entries,
@@ -552,9 +554,7 @@ impl PostProcessCache {
         // launch does not pay for effects the scene never enables. The shader
         // modules stay eager: wgpu validates them here, which keeps bad WGSL
         // an early error.
-        let bright_module = module(&bright_source);
-        let blur_module = module(&blur_source);
-        let composite_module = module(&composite_source);
+        let bloom_module = module(&bloom_source);
         let gi_accumulate_module = module(&gi_accumulate_source);
         let gi_blur_module = module(&gi_blur_source);
         let gi_composite_module = module(&gi_composite_source);
@@ -581,12 +581,8 @@ impl PostProcessCache {
             depth_resolve_pipeline_layout,
             depth_copy_pipeline_layout,
             sampler,
-            bright_module,
-            blur_module,
-            composite_module,
-            bright_pipelines: HashMap::new(),
-            blur_pipelines: HashMap::new(),
-            composite_pipelines: HashMap::new(),
+            bloom_module,
+            bloom_pipelines: None,
             custom_template,
             custom_pipelines: HashMap::new(),
             gi_accumulate_module,
@@ -619,8 +615,6 @@ impl PostProcessCache {
         while self.pass_resources.len() <= index {
             self.pass_resources.push(PassResources {
                 params_buffer: uniform_buffer(device, "phanim postprocess params"),
-                blur_params: uniform_buffer(device, "phanim bloom blur params"),
-                composite_params: uniform_buffer(device, "phanim bloom composite params"),
                 gi_params: uniform_buffer_size(device, "phanim gi params", 32),
             });
             self.pass_bind_groups.push(PassBindGroups::new());
@@ -633,61 +627,46 @@ impl PostProcessCache {
         index: usize,
         width: u32,
         height: u32,
-        resolution_scale: u32,
-        format: wgpu::TextureFormat,
+        scale: u32,
     ) {
-        let scale = resolution_scale.max(1);
-        let need = match self.bloom_slots.get(index).and_then(Option::as_ref) {
-            Some(slot) => {
-                slot.resolution_scale != scale
-                    || slot.width != width
-                    || slot.height != height
-                    || slot.format != format
-            }
-            None => true,
-        };
-        if need {
-            let bw = (width / scale).max(1);
-            let bh = (height / scale).max(1);
-            let usage = TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING;
-            let make = |label: &str| {
-                device.create_texture(&TextureDescriptor {
-                    label: Some(label),
-                    size: Extent3d {
-                        width: bw,
-                        height: bh,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: TextureDimension::D2,
-                    format,
-                    usage,
-                    view_formats: &[],
-                    texture_binding_view_dimension: None,
-                })
-            };
-            let bright_texture = make("phanim bloom bright");
-            let blur_texture = make("phanim bloom blur");
-            let bright_view = bright_texture.create_view(&TextureViewDescriptor::default());
-            let blur_view = blur_texture.create_view(&TextureViewDescriptor::default());
-            self.next_bloom_generation += 1;
-            let slot = BloomSlot {
-                generation: self.next_bloom_generation,
-                resolution_scale: scale,
-                width,
-                height,
-                format,
-                _bright_texture: bright_texture,
-                bright_view,
-                _blur_texture: blur_texture,
-                blur_view,
-            };
-            while self.bloom_slots.len() <= index {
-                self.bloom_slots.push(None);
-            }
-            self.bloom_slots[index] = Some(slot);
+        if let Some(Some(slot)) = self.bloom_slots.get(index)
+            && (slot.resolution_scale, slot.width, slot.height) == (scale, width, height)
+        {
+            return;
         }
+        let first = ((width / scale).max(1), (height / scale).max(1));
+        let levels = (0..bloom_level_count(first.0, first.1))
+            .map(|level| {
+                device
+                    .create_texture(&TextureDescriptor {
+                        label: Some("phanim bloom level"),
+                        size: Extent3d {
+                            width: (first.0 >> level).max(1),
+                            height: (first.1 >> level).max(1),
+                            depth_or_array_layers: 1,
+                        },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: TextureDimension::D2,
+                        format: SCENE_FORMAT,
+                        usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+                        view_formats: &[],
+                        texture_binding_view_dimension: None,
+                    })
+                    .create_view(&TextureViewDescriptor::default())
+            })
+            .collect();
+        self.next_bloom_generation += 1;
+        while self.bloom_slots.len() <= index {
+            self.bloom_slots.push(None);
+        }
+        self.bloom_slots[index] = Some(BloomSlot {
+            generation: self.next_bloom_generation,
+            resolution_scale: scale,
+            width,
+            height,
+            levels,
+        });
     }
 
     fn ensure_gi_slot(
@@ -764,64 +743,168 @@ impl PostProcessCache {
         }
     }
 
-    fn ensure_bright_pipeline(
-        &mut self,
-        device: &Device,
-        format: wgpu::TextureFormat,
-    ) -> RenderPipeline {
-        if let Some(pipeline) = self.bright_pipelines.get(&format) {
-            return pipeline.clone();
-        }
-        let pipeline = build_postprocess_pipeline_with(
-            device,
-            &self.single_pipeline_layout,
-            &self.bright_module,
-            format,
-            1,
-            None,
-        );
-        self.bright_pipelines.insert(format, pipeline.clone());
-        pipeline
+    fn ensure_bloom_pipelines(&mut self, device: &Device) -> BloomPipelines {
+        let module = &self.bloom_module;
+        self.bloom_pipelines
+            .get_or_insert_with(|| {
+                let pass = |layout, entry, blend| {
+                    build_blended_postprocess_pipeline(
+                        device,
+                        layout,
+                        module,
+                        entry,
+                        SCENE_FORMAT,
+                        1,
+                        None,
+                        blend,
+                    )
+                };
+                // The blend constant is the share of what is there already
+                let weighted = BlendComponent {
+                    src_factor: BlendFactor::OneMinusConstant,
+                    dst_factor: BlendFactor::Constant,
+                    operation: BlendOperation::Add,
+                };
+                let weighted = BlendState {
+                    color: weighted,
+                    alpha: weighted,
+                };
+                BloomPipelines {
+                    bright: pass(&self.single_pipeline_layout, "fs_bright", None),
+                    down: pass(&self.single_pipeline_layout, "fs_down", None),
+                    up: pass(&self.single_pipeline_layout, "fs_up", Some(weighted)),
+                    composite: pass(&self.composite_pipeline_layout, "fs_composite", None),
+                }
+            })
+            .clone()
     }
 
-    fn ensure_blur_pipeline(
+    /// Record one bloom effect.
+    #[allow(clippy::too_many_arguments)]
+    fn record_bloom(
         &mut self,
         device: &Device,
-        format: wgpu::TextureFormat,
-    ) -> RenderPipeline {
-        if let Some(pipeline) = self.blur_pipelines.get(&format) {
-            return pipeline.clone();
-        }
-        let pipeline = build_postprocess_pipeline_with(
-            device,
-            &self.single_pipeline_layout,
-            &self.blur_module,
-            format,
-            1,
-            None,
+        queue: &Queue,
+        encoder: &mut CommandEncoder,
+        targets: &RenderTargets,
+        index: usize,
+        intensity: f32,
+        threshold: f32,
+        radius: f32,
+        source_view: &TextureView,
+        output_view: &TextureView,
+    ) -> Result<(), String> {
+        let pipelines = self.ensure_bloom_pipelines(device);
+        let slot = self.bloom_slots[index]
+            .as_ref()
+            .ok_or("bloom slot missing")?;
+        let scale = slot.resolution_scale;
+        let weights = bloom_level_weights(radius, targets.height, scale, slot.levels.len() as u32);
+        let params = &self.pass_resources[index].params_buffer;
+        queue.write_buffer(
+            params,
+            0,
+            bytemuck::cast_slice(&[threshold, intensity, scale as f32, 0.0]),
         );
-        self.blur_pipelines.insert(format, pipeline.clone());
-        pipeline
-    }
-
-    fn ensure_composite_pipeline(
-        &mut self,
-        device: &Device,
-        format: wgpu::TextureFormat,
-    ) -> RenderPipeline {
-        if let Some(pipeline) = self.composite_pipelines.get(&format) {
-            return pipeline.clone();
+        let cache = &mut self.pass_bind_groups[index];
+        if cache.bloom.is_none()
+            || cache.bloom_target_generation != targets.generation
+            || cache.bloom_slot_generation != slot.generation
+        {
+            let group = |layout, source, scene: Option<&TextureView>| {
+                let mut entries = vec![
+                    BindGroupEntry {
+                        binding: 0,
+                        resource: BindingResource::TextureView(source),
+                    },
+                    BindGroupEntry {
+                        binding: 1,
+                        resource: BindingResource::Sampler(&self.sampler),
+                    },
+                    BindGroupEntry {
+                        binding: 2,
+                        resource: params.as_entire_binding(),
+                    },
+                ];
+                entries.extend(scene.map(|view| BindGroupEntry {
+                    binding: 3,
+                    resource: BindingResource::TextureView(view),
+                }));
+                device.create_bind_group(&BindGroupDescriptor {
+                    label: Some("phanim bloom bg"),
+                    layout,
+                    entries: &entries,
+                })
+            };
+            cache.bloom = Some(BloomBindGroups {
+                bright: group(&self.single_layout, source_view, None),
+                levels: slot
+                    .levels
+                    .iter()
+                    .map(|level| group(&self.single_layout, level, None))
+                    .collect(),
+                composite: group(&self.composite_layout, &slot.levels[0], Some(source_view)),
+            });
+            cache.bloom_target_generation = targets.generation;
+            cache.bloom_slot_generation = slot.generation;
         }
-        let pipeline = build_postprocess_pipeline_with(
-            device,
-            &self.composite_pipeline_layout,
-            &self.composite_module,
-            format,
-            1,
-            None,
-        );
-        self.composite_pipelines.insert(format, pipeline.clone());
-        pipeline
+        let groups = cache.bloom.as_ref().unwrap();
+        // `kept` is the share of the target's content in the result. None clears it.
+        let mut draw = |view: &TextureView, pipeline, group: &BindGroup, kept: Option<f32>| {
+            let load = match kept {
+                Some(_) => LoadOp::Load,
+                None => LoadOp::Clear(Color::TRANSPARENT),
+            };
+            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                label: Some("phanim bloom pass"),
+                color_attachments: &[Some(RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: Operations {
+                        load,
+                        store: StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            if let Some(kept) = kept {
+                let kept = f64::from(kept);
+                pass.set_blend_constant(Color {
+                    r: kept,
+                    g: kept,
+                    b: kept,
+                    a: kept,
+                });
+            }
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, group, &[]);
+            pass.draw(0..3, 0..1);
+        };
+        draw(&slot.levels[0], &pipelines.bright, &groups.bright, None);
+        for level in 1..weights.len() {
+            let from = &groups.levels[level - 1];
+            draw(&slot.levels[level], &pipelines.down, from, None);
+        }
+        // Each level is mixed with all smaller ones by its share of their weight, which
+        // gives every level its own weight in the end
+        let mut below = weights[weights.len() - 1];
+        for level in (1..weights.len()).rev() {
+            let weight = weights[level - 1];
+            below += weight;
+            let from = &groups.levels[level];
+            draw(
+                &slot.levels[level - 1],
+                &pipelines.up,
+                from,
+                Some(weight / below),
+            );
+        }
+        draw(output_view, &pipelines.composite, &groups.composite, None);
+        Ok(())
     }
 
     fn ensure_gi_accumulate_pipeline(&mut self, device: &Device) -> RenderPipeline {
@@ -997,8 +1080,6 @@ impl PostProcessCache {
     ) -> Result<(), String> {
         let width = targets.width;
         let height = targets.height;
-        // Every effect with targets of its own works on linear light
-        let format = SCENE_FORMAT;
         // GI and RT denoise both read depth and the frame uniforms, so both
         // need the MSAA depth resolve before the effect chain runs.
         let has_depth_reader = effects.iter().any(EffectDesc::is_depth_reader);
@@ -1091,7 +1172,13 @@ impl PostProcessCache {
                 EffectDesc::Bloom {
                     resolution_scale, ..
                 } => {
-                    self.ensure_bloom_slot(device, index, width, height, *resolution_scale, format);
+                    self.ensure_bloom_slot(
+                        device,
+                        index,
+                        width,
+                        height,
+                        (*resolution_scale).max(1),
+                    );
                 }
                 EffectDesc::Gi {
                     half_resolution, ..
@@ -1122,144 +1209,18 @@ impl PostProcessCache {
                     radius,
                     ..
                 } => {
-                    let (slot_generation, bright_view, blur_view) = {
-                        let slot = self.bloom_slots[index]
-                            .as_ref()
-                            .ok_or("bloom slot missing")?;
-                        (
-                            slot.generation,
-                            slot.bright_view.clone(),
-                            slot.blur_view.clone(),
-                        )
-                    };
-                    let bright_pipeline = self.ensure_bright_pipeline(device, format);
-                    let blur_pipeline = self.ensure_blur_pipeline(device, format);
-                    let composite_pipeline = self.ensure_composite_pipeline(device, format);
-                    let resources = &self.pass_resources[index];
-                    queue.write_buffer(
-                        &resources.params_buffer,
-                        0,
-                        bytemuck::cast_slice(&[*threshold, 0.0, 0.0, 0.0]),
-                    );
-                    queue.write_buffer(
-                        &resources.blur_params,
-                        0,
-                        bytemuck::cast_slice(&[1.0, 0.0, *radius, 0.0]),
-                    );
-                    queue.write_buffer(
-                        &resources.composite_params,
-                        0,
-                        bytemuck::cast_slice(&[*intensity, *radius, 0.0, 0.0]),
-                    );
-                    let cache = &mut self.pass_bind_groups[index];
-                    if cache.bloom.is_none()
-                        || cache.bloom_target_generation != targets.generation
-                        || cache.bloom_slot_generation != slot_generation
-                    {
-                        let bright_bg = device.create_bind_group(&BindGroupDescriptor {
-                            label: Some("phanim bloom bright bg"),
-                            layout: &self.single_layout,
-                            entries: &[
-                                BindGroupEntry {
-                                    binding: 0,
-                                    resource: BindingResource::TextureView(&source_view),
-                                },
-                                BindGroupEntry {
-                                    binding: 1,
-                                    resource: BindingResource::Sampler(&self.sampler),
-                                },
-                                BindGroupEntry {
-                                    binding: 2,
-                                    resource: BindingResource::Buffer(BufferBinding {
-                                        buffer: &resources.params_buffer,
-                                        offset: 0,
-                                        size: None,
-                                    }),
-                                },
-                            ],
-                        });
-                        let blur_bg = device.create_bind_group(&BindGroupDescriptor {
-                            label: Some("phanim bloom blur bg"),
-                            layout: &self.single_layout,
-                            entries: &[
-                                BindGroupEntry {
-                                    binding: 0,
-                                    resource: BindingResource::TextureView(&bright_view),
-                                },
-                                BindGroupEntry {
-                                    binding: 1,
-                                    resource: BindingResource::Sampler(&self.sampler),
-                                },
-                                BindGroupEntry {
-                                    binding: 2,
-                                    resource: BindingResource::Buffer(BufferBinding {
-                                        buffer: &resources.blur_params,
-                                        offset: 0,
-                                        size: None,
-                                    }),
-                                },
-                            ],
-                        });
-                        let composite_bg = device.create_bind_group(&BindGroupDescriptor {
-                            label: Some("phanim bloom composite bg"),
-                            layout: &self.composite_layout,
-                            entries: &[
-                                BindGroupEntry {
-                                    binding: 0,
-                                    resource: BindingResource::TextureView(&source_view),
-                                },
-                                BindGroupEntry {
-                                    binding: 1,
-                                    resource: BindingResource::TextureView(&blur_view),
-                                },
-                                BindGroupEntry {
-                                    binding: 2,
-                                    resource: BindingResource::Sampler(&self.sampler),
-                                },
-                                BindGroupEntry {
-                                    binding: 3,
-                                    resource: BindingResource::Buffer(BufferBinding {
-                                        buffer: &resources.composite_params,
-                                        offset: 0,
-                                        size: None,
-                                    }),
-                                },
-                            ],
-                        });
-                        cache.bloom = Some(BloomBindGroups {
-                            bright: bright_bg,
-                            blur: blur_bg,
-                            composite: composite_bg,
-                        });
-                        cache.bloom_target_generation = targets.generation;
-                        cache.bloom_slot_generation = slot_generation;
-                    }
-                    let bloom_bgs = cache.bloom.as_ref().unwrap();
-                    let mut clear_pass =
-                        |view: &TextureView, pipeline: &RenderPipeline, bg: &wgpu::BindGroup| {
-                            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-                                label: Some("phanim bloom pass"),
-                                color_attachments: &[Some(RenderPassColorAttachment {
-                                    view,
-                                    depth_slice: None,
-                                    resolve_target: None,
-                                    ops: Operations {
-                                        load: LoadOp::Clear(Color::TRANSPARENT),
-                                        store: StoreOp::Store,
-                                    },
-                                })],
-                                depth_stencil_attachment: None,
-                                timestamp_writes: None,
-                                occlusion_query_set: None,
-                                multiview_mask: None,
-                            });
-                            pass.set_pipeline(pipeline);
-                            pass.set_bind_group(0, bg, &[]);
-                            pass.draw(0..3, 0..1);
-                        };
-                    clear_pass(&bright_view, &bright_pipeline, &bloom_bgs.bright);
-                    clear_pass(&blur_view, &blur_pipeline, &bloom_bgs.blur);
-                    clear_pass(&output_view, &composite_pipeline, &bloom_bgs.composite);
+                    self.record_bloom(
+                        device,
+                        queue,
+                        encoder,
+                        targets,
+                        index,
+                        *intensity,
+                        *threshold,
+                        *radius,
+                        &source_view,
+                        &output_view,
+                    )?;
                 }
                 EffectDesc::Gi {
                     kind,
@@ -1761,9 +1722,7 @@ mod tests {
             .join("shaders");
         let common = read_shader_file("postprocess/gi_common.wgsl", &dir).unwrap();
         for file in [
-            "postprocess/bright.wgsl",
-            "postprocess/blur.wgsl",
-            "postprocess/composite.wgsl",
+            "postprocess/bloom.wgsl",
             "postprocess/shader_postprocess.wgsl",
             "postprocess/ssgi_accumulate.wgsl",
             "postprocess/ssgi_blur.wgsl",
@@ -1780,6 +1739,37 @@ mod tests {
                 &common,
             );
             validate_wgsl(&source).unwrap_or_else(|e| panic!("{file}: {e}"));
+        }
+    }
+
+    /// The standard deviation of the glow, relative to the frame height.
+    fn spread(radius: f32, height: u32, scale: u32) -> f32 {
+        let first = height / scale;
+        let weights = bloom_level_weights(radius, height, scale, bloom_level_count(first, first));
+        assert!((weights.iter().sum::<f32>() - 1.0).abs() < 1e-5);
+        let variance: f32 = (0..)
+            .zip(&weights)
+            .map(|(level, weight)| weight * (0.806 * 4f32.powi(level) - 0.222))
+            .sum();
+        variance.sqrt() * scale as f32 / height as f32
+    }
+
+    #[test]
+    fn bloom_is_as_wide_at_every_resolution() {
+        for radius in [9.0, 10.0, 14.0] {
+            let expected = spread(radius, 1080, 2);
+            for (height, scale) in [(360, 2), (720, 2), (2160, 2), (1080, 1), (1080, 3)] {
+                let found = spread(radius, height, scale);
+                assert!(
+                    (found / expected - 1.0).abs() < 0.02,
+                    "{radius} {height} {scale}"
+                );
+            }
+        }
+        // Up to where the levels run out
+        assert!(spread(20.0, 1080, 2) > 1.9 * spread(10.0, 1080, 2));
+        for (radius, height) in [(0.1, 8), (1e6, 1080), (10.0, 1)] {
+            spread(radius, height, 1);
         }
     }
 }

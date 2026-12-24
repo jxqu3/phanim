@@ -3,12 +3,13 @@ import numpy as np
 from phanimlib import *
 
 
-class FieldLinesExample(Scene):
+class FieldLinesExample(ThreeDScene):
     """Show animated electrostatic and gravitational field lines."""
 
     def construct(self):
         self.add_bloom()
         self.add(SpaceSkybox())
+        self.camera_face([0, 0, 0], direction=OUT, animate=False)
         axes = Axes(x_range=(-6, 6, 1), y_range=(-4, 4, 1))
 
         # Electric dipole: red + charge on the right, blue - charge on the left

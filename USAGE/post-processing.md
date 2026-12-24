@@ -6,7 +6,7 @@ to a separate output texture. `Bloom` is one implementation, and
 `self.add_bloom(...)` remains a convenient shorthand:
 
 ```python
-bloom = self.add_bloom(threshold=0.6, intensity=1.5, radius=4)
+bloom = self.add_bloom(threshold=0.3, intensity=1.5, radius=8)
 self.add_post_processing_effect(MyPostProcessingEffect(...))
 # Later, remove a particular effect:
 self.remove_post_processing_effect(bloom)
@@ -60,7 +60,16 @@ self.add(level_tracker)
 self.play(level_tracker.animate.set_value(8.0), run_time=2)
 ```
 
-`Bloom` has `set_intensity`, `set_threshold`, `set_radius`, and `set_params(...)`
+`Bloom` adds a glow around bright light:
+
+- `threshold` is in linear light, where white is 1 and half gray about 0.2. What is above it
+  glows in proportion, so an emission of 5 glows more and further than one of 2. Above 1, only
+  what is brighter than white glows.
+- `radius` is relative to the frame height, so it looks the same at every resolution.
+- `intensity` scales the glow, and the tone curve takes care of the brightest parts.
+- On a transparent background the glow is part of the alpha.
+
+It has `set_intensity`, `set_threshold`, `set_radius`, and `set_params(...)`
 for several settings at once. `ShaderPostProcessingEffect` and `Posterize` use
 `set_params(...)`, and `get_params()` returns the current four values.
 `Posterize.get_levels()` returns the number of color levels.

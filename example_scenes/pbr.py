@@ -54,7 +54,7 @@ class PBRGallery(ThreeDScene):
 
     def construct(self):
         self.add(SpaceSkybox(star_density=1.2, nebula_strength=1.5, twinkle=0.3))
-        self.add_bloom(threshold=0.65, intensity=0.9, radius=5)
+        self.add_bloom(threshold=0.39, intensity=0.9, radius=5)
         self.camera.set_lighting(
             ambient_intensity=0.18,
             ambient_color="#fff4e6",
