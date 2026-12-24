@@ -158,11 +158,13 @@ class StructuredArray(object):
         Fields the array has no room for are passed over, since one mobject's values
         are often handed to another which holds a different set of them.
         """
+        # Asked for once, since the frame's uniforms are written like this every frame
+        fields = self.keys()
         for source in (values, kwargs):
             if not source:
                 continue
             for key in source:
-                if key in self:
+                if key in fields:
                     self[key] = source[key]
 
     @property

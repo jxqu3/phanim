@@ -2,7 +2,7 @@
 
 Status: **phases 0 to 3 done (2026-12-24). Phases 4 and 5 not started.**
 Also in this file: **one linear HDR pipeline with selectable tone mapping, phases T-1
-to T-5 done** (second plan, below). It comes first: phases 4 and 5 here wait for all of it, see T7.
+to T-6 done** (second plan, below). It comes first: phases 4 and 5 here wait for all of it, see T7.
 
 ## 1. Summary
 
@@ -285,7 +285,7 @@ uv run python -m unittest tests.test_golden_renders
 
 # Plan: one linear HDR pipeline with selectable tone mapping
 
-Status: **phases T-1 to T-5 done (2026-12-24). Phases T-6 to T-9 not started.** The three bloom
+Status: **phases T-1 to T-6 done (2026-12-24). Phases T-7 to T-9 not started.** The three bloom
 goldens fail until T-7 re-records them, as planned. This replaces the
 earlier plan, in which only PBR surfaces changed and the denoiser had to undo the curve.
 
@@ -725,6 +725,28 @@ What is left is the test of step 2 and the gate.
 
 **Gate T-6:** against the 8-bit path measured before T-4, CPU time per frame is within 5% on
 both scenes of T2, and GPU time at 1080p within 0.3 ms. If not, stop and show the numbers.
+
+**Result (2026-12-24):** passed. The old engine is commit `6ae7c09e`, the last one before T-4. Both ran
+in turns, 16 runs each for the CPU and 12 for the GPU; the values are medians. "Before" is the new
+engine without the fix below.
+
+| Scene | CPU old, ms | CPU before | CPU now | GPU old, ms | GPU now |
+| --- | --- | --- | --- | --- | --- |
+| `text_1080p_msaa` | 1.79 | +6.2% | 1.77 (-1.3%) | 0.171 | 0.214 |
+| `shapes_1080p_msaa` | 7.45 | +1.1% | 7.38 (-1.0%) | 0.676 | 0.729 |
+| one moving circle, 360p | 0.31 | +16% | 0.28 (-8%) | | |
+
+- **The fix:** T-4 costs every frame about 0.05 to 0.1 ms, for the display pass, the background's
+  conversion and one more uniform. `StructuredArray.update` listed all fields again for each value it
+  wrote. It asks once now, which saves more than T-4 added.
+- **The PBR mark:** `test_a_fill_lying_on_a_noisy_surface_is_not_denoised`. It fails, by 9 to 12 steps of
+  255, if the denoiser does not request the pass that clears the mark. The older overlay test
+  does not notice that.
+- **Ray-traced scene pass** (asked in T-5; `make_scene` at 1080p, no emitters in it): 32.6 to 34.9 ms
+  recorded and 17.4 to 18.9 ms in the preview without averaging. By switching parts off, the code for
+  emissive lights takes 0.9 and 0.8 ms, although nothing emits, and the color conversions of T-4 about 0.6
+  ms. The rest, 0.7 and 0.2 ms, was not traced. Nothing was changed here. Phase 4 of the emissive plan
+  could compile that code only for scenes with emitters.
 
 ### Phase T-7 — Bloom
 

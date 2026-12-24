@@ -2290,6 +2290,35 @@ class RayTracingShadingTests(unittest.TestCase):
         for mask in masks.values():
             np.testing.assert_allclose(filtered[mask], raw[mask], atol=1)
 
+    def test_a_fill_lying_on_a_noisy_surface_is_not_denoised(self):
+        """Fills clear the PBR mark, or the noisy floor blends into their rim."""
+        for samples in (1, 4):
+            with self.subTest(samples=samples):
+                camera, group = self._noisy_scene(
+                    samples, rt_shadows=True, rt_ao=True,
+                    rt_shadow_samples=1, rt_ao_samples=1,
+                )
+                denoise = camera.post_processing_effects[0]
+                denoise.set_noise_sigma(16.0)
+                label = Square(
+                    side_length=1.0, fill_color="#333333", fill_opacity=1, stroke_width=0
+                ).move_to([1.2, 0.8, 0.01])
+
+                def capture(*mobjects):
+                    camera.capture(*mobjects)
+                    return np.asarray(camera.get_image(), dtype=int)
+
+                camera.background_rgba = [0.0] * 4
+                inside = capture(label)[..., 3] > 254
+                self.assertGreater(int(inside.sum()), 100)
+                camera.background_rgba = [0.0, 0.0, 0.0, 1.0]
+                raw = capture(group, label)
+                denoise.set_strength(1.0)
+                filtered = capture(group, label)
+                self.assertGreater(np.abs(filtered - raw)[~inside].max(), 20)
+                # About 10 steps off if the mark stays
+                np.testing.assert_allclose(filtered[inside], raw[inside], atol=1)
+
     def test_atrous_is_given_the_colors_without_shadows(self):
         """They match a frame that traces nothing, whatever the samples."""
         rays = {"rt_shadows": True, "rt_ao": True, "rt_reflections": True}
