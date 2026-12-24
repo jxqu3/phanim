@@ -1,7 +1,7 @@
 # Plan: emissive surfaces that light the scene
 
-Status: **phases 0 to 3 and steps 4.1 and 4.2 done (2026-12-24). The rest of phase 4 and
-phase 5 not started.** Both were revised on
+Status: **phases 0 to 3 and steps 4.1 to 4.3 done (2026-12-24). Step 4.4 and phase 5 not
+started.** Both were revised on
 2026-12-24 for the linear pipeline with selectable tone mapping, which they had to wait for. That
 plan is finished and no longer in this file; its last version is in commit `1e4659dc`.
 
@@ -18,7 +18,8 @@ ray-traced `PBRGroup` are area lights.
 - `cast_light` (default `True`), per object: `False` is today's behavior, a surface
   that looks emissive and lights nothing.
 - `cast_shadows` (default `True`), per object: `False` lets light pass through it.
-- Emitters are sampled on their real triangles, not as a bounding sphere.
+- Emitters are sampled on their real triangles, not as a bounding sphere. Exception since 4.3: a mesh
+  that is a ball is sampled as the ball with the same area.
 - One ray budget per pixel is shared by all emitters, so more emitters mean more noise
   rather than more time.
 
@@ -320,6 +321,35 @@ the area around the strip:
    wasted. This is for the floor under a ball.
 3. Check `PBR_RT_EMISSIVE_CLAMP` again. It limits linear light, so it does not depend on the curve,
    but the denoiser's firefly step may now make a looser limit possible, which loses less light.
+
+**Result (2026-12-24):** done; all goldens unchanged. Denoised error (RMS), at the same 16 samples:
+
+| Scene | Recorded | Preview | Averaged | Error of the reference |
+| --- | --- | --- | --- | --- |
+| `one_lamp` | 0.60 | 0.60 | 0.42 | 0.07 |
+| `many_lamps` | 0.69 | 0.69 | 0.42 | 0.14 |
+
+- **The reference of 4.1 was wrong** next to the strip: the limit on single samples took 41% of the light
+  there, compared with the exact integral. The numbers of 4.1 and 4.2 for the lamp scenes contain that error,
+  so do not compare them with these. The new sampling is within 1% there. References settle faster too:
+  128 seeds instead of 1024, and `--quality` takes 2 minutes.
+- **Nearest part:** a record holds a segment (`axis`) and how far the mesh reaches from it (`radius`). The
+  weight is the exact mean of one over the squared distance along the segment.
+- **Not in the plan, and most of the gain at the strip:** a triangle that is large for its distance is
+  sampled evenly over the directions to it (`PBR_RT_LARGE_TRIANGLE`), not over its area. Good weights still
+  spread the samples over all of a strip, and only the part next to the pixel matters.
+- **Balls:** taking the opposite point instead of one that faces away did nothing, since our spheres have
+  an odd number of segments and no opposite points. Balls are recognized (`as_ball`) and sampled over
+  the cone of directions that meets them.
+- **The limit** stays at 16, for all other shapes: 4 and 64 or more gave more error.
+- **Reported noise** is 4 to 6 times too high for these even samples in the test scene. Correcting it gave more
+  error (0.64 and 0.74 recorded), so it stays, and the test allows it.
+- **Flat lamps split into many small triangles** are still noisy next to them: the error of `one_lamp` is 2.1
+  with a strip of 5 by 5 points and 5.3 with 17 by 17. `Square3D` and `Cube` have 2 by 2 unless told otherwise.
+- **GPU time** of the scene pass at 720p: 5.6 ms with one lamp, for 4.1 before, and 9.6 ms with 32, for 9.0.
+- **For 4.4:** 32 lamps cost 70% more than one, where gate 4 allows 25%. Most of it is weighing: with one
+  sample per pixel it is 3.5 against 1.2 ms. Each pixel weighs every lamp twice, once for the sum and
+  once to pick.
 
 #### 4.4 — Preview and speed
 

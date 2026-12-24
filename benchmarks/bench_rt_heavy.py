@@ -321,8 +321,8 @@ AVERAGED_FRAMES = 30
 # A frame holds light up to one over its exposure
 REFERENCE_EXPOSURES = (16.0, 4.0, 1.0, 1 / 4, 1 / 16, 1 / 64)
 REFERENCE_SEEDS = 32
-# The light next to a strip and under a ball takes this many to settle
-EMISSIVE_REFERENCE_SEEDS = 1024
+# The light next to a strip takes longer to settle
+EMISSIVE_REFERENCE_SEEDS = 128
 
 
 def rgb_pixels(camera, group) -> np.ndarray:

@@ -915,13 +915,14 @@ class EmissiveLightTests(unittest.TestCase):
 
     def light(self, group, seeds=8):
         """The linear light of every pixel, averaged over sample seeds."""
-        total = 0.0
-        for seed in range(seeds):
-            group.set_pbr(sample_seed=float(seed))
-            self.camera.capture(group)
-            image = np.asarray(self.camera.get_image().convert("RGB"), dtype=np.float64)
-            total = total + srgb_to_linear(image / 255)
-        return total / seeds
+        return sum(self.seeded(group, seed) for seed in range(seeds)) / seeds
+
+    def seeded(self, group, seed):
+        """The linear light of one frame."""
+        group.set_pbr(sample_seed=float(seed))
+        self.camera.capture(group)
+        image = np.asarray(self.camera.get_image().convert("RGB"), dtype=np.float64)
+        return srgb_to_linear(image / 255)
 
     def at(self, light, x, y=0.0):
         """The mean around a place on the floor, which fills the 8 unit frame."""
@@ -1012,6 +1013,24 @@ class EmissiveLightTests(unittest.TestCase):
                 )
                 measured = light[row, 82:110].mean()
                 self.assertAlmostEqual(measured / expected, 1.0, delta=0.1)
+
+    def test_one_frame_is_almost_free_of_noise_next_to_a_lamp(self):
+        ball = Sphere(radius=0.5, resolution=(48, 24), color="#000000")
+        ball.move_to([0.0, 0.0, 0.5])
+        strip = Square3D(side_length=7.0, color="#000000")
+        strip.set_height(0.06, stretch=True).move_to([0.0, 0.0, 0.1])
+        for name, lamp in (("ball", ball), ("strip", strip)):
+            with self.subTest(lamp=name):
+                lamp.set_pbr_material(
+                    PBRMaterial(emission=WHITE, emission_strength=4.0, specular=0.0)
+                )
+                group = self.scene(lamp)
+                group.set_pbr(rt_emissive_samples=16)
+                frames = np.array([self.seeded(group, seed) for seed in range(8)])
+                # From next to the lamp to about its width away
+                near = frames[:, 38:46, 80:112].mean(axis=-1)
+                noise = near.std(axis=0) / near.mean(axis=0)
+                self.assertLess(noise.mean(), 0.1)
 
     def test_reflection_rays_and_samples_do_not_count_a_lamp_twice(self):
         # A rough floor shows the lamp by rays or by samples, alike
@@ -2291,7 +2310,9 @@ class RayTracingShadingTests(unittest.TestCase):
             for samples in (1, 4):
                 with self.subTest(kind=kind, samples=samples):
                     if kind == "lamp":
-                        camera, group = self._noisy_scene(samples)
+                        # Its soft shadows are what is noisy, with no other light
+                        camera, group = self._noisy_scene(samples, rt_shadows=True)
+                        camera.key_light.intensity = 0.0
                         lamp = Sphere(radius=0.4, resolution=(24, 12)).move_to([2, -1, 1.5])
                         group.add(lamp.set_pbr_material(
                             PBRMaterial(emission=WHITE, emission_strength=8.0)
@@ -2316,9 +2337,9 @@ class RayTracingShadingTests(unittest.TestCase):
                     spread, noise = blocks(spread), blocks(noise)
                     ratio = noise.sum() / spread.sum()
                     self.assertGreater(ratio, 0.5)
-                    # Light from a lamp in plain view is steadier than its samples tell.
-                    # Reporting less would leave the noise near lamps in the picture
-                    self.assertLess(ratio, 4.0 if kind == "lamp" else 2.5)
+                    # The even samples of a lamp are 4 to 6 times better than they tell,
+                    # but correcting that left more error in the denoised picture
+                    self.assertLess(ratio, 6.0 if kind == "lamp" else 2.5)
                     self.assertGreater(np.corrcoef(spread, noise)[0, 1], 0.7)
 
     def test_atrous_ignores_what_covers_a_noisy_surface(self):

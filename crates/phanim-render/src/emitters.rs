@@ -24,8 +24,14 @@ const EMISSIVE_SLOT: usize = 3;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct RtEmitter {
     pub center: [f32; 3],
-    /// Distance from `center` to the farthest vertex.
+    /// Distance from the segment `center - axis` to `center + axis` to the
+    /// farthest vertex.
     pub radius: f32,
+    /// Half the segment the emitter lies along, zero unless it is longer than wide.
+    pub axis: [f32; 3],
+    /// The radius of the ball with the same area, if the mesh is close enough to
+    /// one to be sampled as that, or 0.
+    pub ball: f32,
     /// Linear color times strength and opacity.
     pub emission: [f32; 3],
     pub area: f32,
@@ -96,6 +102,64 @@ fn alias_table(weights: &[f64]) -> Vec<RtEmitterTriangle> {
     table
 }
 
+/// The segment through `center` that a mesh lies along, as half its length and
+/// direction, and how far the mesh reaches from it. A strip has a long one, a ball
+/// or a square none.
+fn axis_and_radius(mesh: &RtMesh, center: [f32; 3]) -> ([f32; 3], f32) {
+    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let offsets = || {
+        mesh.vertices.iter().map(|vertex| -> [f32; 3] {
+            std::array::from_fn(|axis| vertex.position[axis] - center[axis])
+        })
+    };
+    let farthest = offsets()
+        .max_by(|&a, &b| dot(a, a).total_cmp(&dot(b, b)))
+        .unwrap_or_default();
+    let reach = dot(farthest, farthest).sqrt();
+    if reach <= 0.0 || !reach.is_finite() {
+        return ([0.0; 3], 0.0);
+    }
+    let direction = farthest.map(|x| x / reach);
+    let width = offsets()
+        .map(|offset| {
+            let along = dot(offset, direction);
+            (dot(offset, offset) - along * along).max(0.0)
+        })
+        .fold(0.0, f32::max)
+        .sqrt();
+    let half_length = (reach - width).max(0.0);
+    let radius = offsets()
+        .map(|offset| {
+            let along = dot(offset, direction);
+            let nearest = along.clamp(-half_length, half_length);
+            let rest: [f32; 3] =
+                std::array::from_fn(|axis| offset[axis] - nearest * direction[axis]);
+            dot(rest, rest)
+        })
+        .fold(0.0, f32::max)
+        .sqrt();
+    (direction.map(|x| x * half_length), radius)
+}
+
+/// The center and radius of the ball a closed mesh stands for, if it is one: its
+/// vertices are equally far from `centroid`, and its flat triangles have nearly the area
+/// of the ball. The radius is that of a ball with the area of the mesh.
+fn as_ball(mesh: &RtMesh, centroid: [f64; 3], area: f64) -> Option<([f32; 3], f32)> {
+    let mut nearest = f64::INFINITY;
+    let mut farthest = 0.0f64;
+    for vertex in &mesh.vertices {
+        let distance = (0..3)
+            .map(|axis| (vertex.position[axis] as f64 - centroid[axis]).powi(2))
+            .sum::<f64>()
+            .sqrt();
+        nearest = nearest.min(distance);
+        farthest = farthest.max(distance);
+    }
+    let radius = (area / (4.0 * std::f64::consts::PI)).sqrt();
+    (mesh.closed && nearest > 0.995 * farthest && radius > 0.97 * farthest)
+        .then(|| (centroid.map(|x| x as f32), radius as f32))
+}
+
 /// What an emitter's mesh contributes, kept until the mesh changes.
 #[derive(Debug)]
 struct EmitterMesh {
@@ -103,6 +167,8 @@ struct EmitterMesh {
     revision: u64,
     center: [f32; 3],
     radius: f32,
+    axis: [f32; 3],
+    ball: f32,
     area: f32,
     /// Mean opacity over the area, so a fading lamp dims.
     opacity: f32,
@@ -119,6 +185,7 @@ impl EmitterMesh {
         // Of the solid the triangles bound, times six. Its sign tells whether
         // they are wound outward, which a mirrored mesh is not.
         let mut volume = 0.0;
+        let mut centroid = [0.0; 3];
         for triangle in mesh.indices.chunks_exact(3) {
             let (Some(a), Some(b), Some(c)) = (
                 corner(triangle[0]),
@@ -146,6 +213,10 @@ impl EmitterMesh {
                 .sum::<f64>();
             let alpha = (a.color[3] + b.color[3] + c.color[3]) as f64 / 3.0;
             faded_area += area * alpha.clamp(0.0, 1.0);
+            for (axis, sum) in centroid.iter_mut().enumerate() {
+                let corners = [a, b, c].map(|vertex| vertex.position[axis] as f64);
+                *sum += area * corners.iter().sum::<f64>() / 3.0;
+            }
             weights.push(area);
         }
         let area: f64 = weights.iter().sum();
@@ -158,20 +229,16 @@ impl EmitterMesh {
             }
         }
         let center: [f32; 3] = std::array::from_fn(|axis| 0.5 * (low[axis] + high[axis]));
-        let radius = mesh
-            .vertices
-            .iter()
-            .map(|vertex| {
-                (0..3)
-                    .map(|axis| (vertex.position[axis] - center[axis]).powi(2))
-                    .sum::<f32>()
-                    .sqrt()
-            })
-            .fold(0.0, f32::max);
+        let ball = as_ball(mesh, centroid.map(|sum| sum / area), area);
+        // The box around a ball with an odd number of segments is off its center
+        let center = ball.map_or(center, |(center, _)| center);
+        let (axis, radius) = axis_and_radius(mesh, center);
         Self {
             revision,
             center,
             radius,
+            axis,
+            ball: ball.map_or(0.0, |(_, radius)| radius),
             area: area as f32,
             opacity: if area > 0.0 {
                 (faded_area / area) as f32
@@ -285,6 +352,8 @@ impl EmitterTable {
                 RtEmitter {
                     center: prepared.center,
                     radius: prepared.radius,
+                    axis: prepared.axis,
+                    ball: prepared.ball,
                     emission,
                     area: prepared.area,
                     instance: instance as u32,
@@ -431,6 +500,70 @@ mod tests {
     }
 
     #[test]
+    fn strips_have_an_axis_and_balls_are_recognized() {
+        let shape = |corners: &[[f32; 3]]| RtMesh {
+            vertices: corners
+                .iter()
+                .map(|&[x, y, z]| RtVertex {
+                    position: [x + 5.0, y - 3.0, z, 1.0],
+                    ..RtVertex::default()
+                })
+                .collect(),
+            indices: vec![0, 1, 2],
+            closed: true,
+            opaque: true,
+        };
+        let rectangle =
+            |x: f32, y: f32| shape(&[[-x, -y, 0.0], [x, -y, 0.0], [x, y, 0.0], [-x, y, 0.0]]);
+        let strip = EmitterMesh::build(&rectangle(3.0, 0.1), 1);
+        let length = strip.axis.iter().map(|x| x * x).sum::<f32>().sqrt();
+        assert!(length > 2.7 && length < 3.0);
+        // Every corner is within the radius of the segment
+        assert!(strip.radius < 0.3 && length + strip.radius >= 3.0);
+        let square = EmitterMesh::build(&rectangle(1.0, 1.0), 1);
+        assert!(square.axis.iter().all(|x| x.abs() < 1e-3));
+        assert!((square.radius - 2.0f32.sqrt()).abs() < 1e-3);
+
+        // Segments around, and rings from pole to pole
+        let ball = |segments: u32, rings: u32, stretch: f32| {
+            let mut mesh = RtMesh {
+                closed: true,
+                ..RtMesh::default()
+            };
+            for ring in 0..=rings {
+                for segment in 0..=segments {
+                    let polar = std::f32::consts::PI * ring as f32 / rings as f32;
+                    let turn = std::f32::consts::TAU * segment as f32 / segments as f32;
+                    mesh.vertices.push(RtVertex {
+                        position: [
+                            4.0 + 0.5 * polar.sin() * turn.cos(),
+                            0.5 * polar.sin() * turn.sin(),
+                            0.5 * stretch * polar.cos(),
+                            1.0,
+                        ],
+                        ..RtVertex::default()
+                    });
+                }
+            }
+            for ring in 0..rings {
+                for segment in 0..segments {
+                    let first = ring * (segments + 1) + segment;
+                    let below = first + segments + 1;
+                    mesh.indices
+                        .extend([first, below, first + 1, first + 1, below, below + 1]);
+                }
+            }
+            mesh
+        };
+        let round = EmitterMesh::build(&ball(23, 11, 1.0), 1);
+        assert!(round.ball > 0.485 && round.ball < 0.5);
+        assert!((round.center[0] - 4.0).abs() < 1e-4);
+        assert_eq!(EmitterMesh::build(&ball(23, 11, 1.2), 1).ball, 0.0);
+        assert_eq!(EmitterMesh::build(&ball(5, 3, 1.0), 1).ball, 0.0);
+        assert_eq!(square.ball, 0.0);
+    }
+
+    #[test]
     fn only_surfaces_that_should_emit_are_listed() {
         let shape = mesh(0.0, &[1.0], 1.0);
         let lists = |material: RtInstanceMaterial| {
@@ -517,17 +650,6 @@ mod tests {
         let record = table.records()[0];
         assert_eq!((record.center, record.instance), ([3.5, 0.5, 0.5], 0));
         assert_eq!(record.emission, [2.0, 1.0, 0.0]);
-        let reach = moved
-            .vertices
-            .iter()
-            .map(|vertex| {
-                (0..3)
-                    .map(|axis| (vertex.position[axis] - record.center[axis]).powi(2))
-                    .sum::<f32>()
-                    .sqrt()
-            })
-            .fold(0.0, f32::max);
-        assert_eq!(record.radius, reach);
 
         // One leaves, then the rest
         assert_eq!(table.update([(3, &far, &glowing(1.0))]), both);

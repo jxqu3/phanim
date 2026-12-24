@@ -50,7 +50,11 @@ struct RtInstanceRange {
 // record without triangles ends the list.
 struct RtEmitter {
     center: vec3f,
+    // How far it reaches from the segment center - axis to center + axis
     radius: f32,
+    axis: vec3f,
+    // The radius if it is a ball, or 0
+    ball: f32,
     emission: vec3f,
     area: f32,
     instance: u32,
@@ -93,6 +97,9 @@ const PBR_RT_EMISSIVE_CLAMP: f32 = 16.0;
 // The sharpest highlight emitters leave where no reflection ray shows them. Few
 // samples meet a sharper one, so it would be bright specks.
 const PBR_RT_EMISSIVE_ROUGHNESS: f32 = 0.3;
+// The squared longest edge of a triangle times the nearness of its emitter from which on
+// it is sampled by direction.
+const PBR_RT_LARGE_TRIANGLE: f32 = 1.0;
 // How much of its area a closed emitter shows from one side, on average.
 const PBR_RT_SEEN_SHARE: f32 = 0.25;
 const PBR_RT_TAU: f32 = 6.28318530718;
@@ -859,8 +866,7 @@ fn pbr_rt_emissive_estimate(
         // of the area that shines, and an open one shines on both sides.
         let seen_area = emitter.area * select(0.25, 0.5, emitter.side == 0.0);
         let to_center = emitter.center - point;
-        let intensity = seen_area
-            / max(dot(to_center, to_center), emitter.radius * emitter.radius);
+        let intensity = seen_area * pbr_rt_emitter_nearness(emitter, to_center).x;
         color += pbr_direct_light_coated(
             albedo, metallic, max(roughness, PBR_RT_EMISSIVE_ROUGHNESS), f0,
             point, normal, view_dir, emitter.center, emitter.emission, intensity,
@@ -1376,19 +1382,43 @@ fn pbr_rt_ambient_visibility(point: vec3f, normal: vec3f) -> vec3f {
     return mix(vec3f(1.0), average, strength);
 }
 
+/* How near an emitter is to a point. x is the mean of one over the squared distance
+along its axis: a long strip counts by the part next to the point, and not by its
+center. y is one over the distance to its nearest part. */
+fn pbr_rt_emitter_nearness(emitter: RtEmitter, to_center: vec3f) -> vec2f {
+    let radius2 = emitter.radius * emitter.radius;
+    let half_length2 = dot(emitter.axis, emitter.axis);
+    if (half_length2 <= radius2) {
+        let nearness = 1.0 / max(dot(to_center, to_center), radius2);
+        return vec2f(nearness, sqrt(nearness));
+    }
+    let half_length = sqrt(half_length2);
+    let along = dot(to_center, emitter.axis) / half_length;
+    let distance = sqrt(max(dot(to_center, to_center) - along * along, radius2));
+    let mean = (atan((along + half_length) / distance) - atan((along - half_length) / distance))
+        / (2.0 * half_length * distance);
+    // Far off its end the difference of the angles is lost to rounding
+    let farthest = abs(along) + half_length;
+    let beyond = max(abs(along) - half_length, 0.0);
+    return vec2f(
+        max(mean, 1.0 / (farthest * farthest + distance * distance)),
+        inverseSqrt(beyond * beyond + distance * distance),
+    );
+}
+
 /* How much light an emitter could send to a point, for sharing out the samples:
-its power over the squared distance to its center, which its radius bounds, and
-the largest cosine any part of it can have. Zero when all of it is below the
-surface. */
+its power by how near it is, and the largest cosine any part of it can have. Zero
+when all of it is below the surface. */
 fn pbr_rt_emitter_weight(emitter: RtEmitter, point: vec3f, normal: vec3f) -> f32 {
     let to_center = emitter.center - point;
-    let distance2 = max(dot(to_center, to_center), emitter.radius * emitter.radius);
-    let height = dot(to_center, normal) + emitter.radius;
-    if (height <= 1e-3 * emitter.radius) {
+    let reach = abs(dot(emitter.axis, normal)) + emitter.radius;
+    let height = dot(to_center, normal) + reach;
+    if (height <= 1e-3 * reach) {
         return 0.0;
     }
-    return dot(emitter.emission, PBR_RT_LUMINANCE) * emitter.area / distance2
-        * min(height * inverseSqrt(distance2), 1.0);
+    let nearness = pbr_rt_emitter_nearness(emitter, to_center);
+    return dot(emitter.emission, PBR_RT_LUMINANCE) * emitter.area * nearness.x
+        * min(height * nearness.y, 1.0);
 }
 
 struct PbrRtEmitterPoint {
@@ -1396,16 +1426,71 @@ struct PbrRtEmitterPoint {
     // Of the side that shines, or zero length where the emitter has no such
     // triangle. An open emitter shines on both sides, so its sign means nothing.
     normal: vec3f,
+    // One over the density of such points over the directions from the shaded point,
+    // or 0 if they are spread over the area of the emitter
+    solid_angle: f32,
 }
 
-/* A point on an emitter, spread evenly over its area: pick chooses the triangle
-and corner the place on it, all in 0..1. */
+/* The direction to a place on a triangle, spread evenly over the directions that meet
+it (Arvo 1995). a, b and c are the directions to its corners. */
+fn pbr_rt_triangle_direction(a: vec3f, b: vec3f, c: vec3f, place: vec2f) -> vec3f {
+    let normal_ab = pbr_safe_normal(cross(a, b), a);
+    let normal_bc = pbr_safe_normal(cross(b, c), b);
+    let normal_ca = pbr_safe_normal(cross(c, a), c);
+    let cos_a = clamp(-dot(normal_ab, normal_ca), -1.0, 1.0);
+    let sin_a = max(length(cross(normal_ab, normal_ca)), 1e-7);
+    let angles = atan2(sin_a, cos_a)
+        + atan2(length(cross(normal_bc, normal_ab)), -dot(normal_bc, normal_ab))
+        + atan2(length(cross(normal_ca, normal_bc)), -dot(normal_ca, normal_bc));
+    let part = place.x * (angles - PBR_PI);
+    // The sine and cosine of the partial area plus pi, less the angle at a
+    let sin_phi = -sin(part) * cos_a + cos(part) * sin_a;
+    let cos_phi = -cos(part) * cos_a - sin(part) * sin_a;
+    let k1 = cos_phi + cos_a;
+    let k2 = sin_phi - sin_a * dot(a, b);
+    let divisor = (k2 * sin_phi + k1 * cos_phi) * sin_a;
+    var cos_side = 1.0;
+    if (abs(divisor) > 1e-12) {
+        cos_side = clamp((k2 + (k2 * cos_phi - k1 * sin_phi) * cos_a) / divisor, -1.0, 1.0);
+    }
+    let on_side = cos_side * a + sqrt(1.0 - cos_side * cos_side)
+        * pbr_safe_normal(c - dot(c, a) * a, vec3f(0.0));
+    let cos_down = 1.0 - place.y * (1.0 - dot(on_side, b));
+    return cos_down * b + sqrt(max(1.0 - cos_down * cos_down, 0.0))
+        * pbr_safe_normal(on_side - dot(on_side, b) * b, vec3f(0.0));
+}
+
+/* A point on an emitter: pick chooses the triangle by its area and corner the place on
+it, all in 0..1. A ball needs no triangle, and only its near side is picked. Places are spread evenly over the triangle, or over the directions to it
+if it is large for its distance, since then most of its light comes from a small part.
+nearness is that of the emitter. */
 fn pbr_rt_emitter_point(
     emitter: RtEmitter,
+    point: vec3f,
+    nearness: f32,
     pick: f32,
     corner: vec2f,
 ) -> PbrRtEmitterPoint {
-    var result = PbrRtEmitterPoint(vec3f(0.0), vec3f(0.0));
+    var result = PbrRtEmitterPoint(vec3f(0.0), vec3f(0.0), 0.0);
+    let to_center = emitter.center - point;
+    let distance2 = dot(to_center, to_center);
+    if (emitter.ball > 0.0 && distance2 > emitter.radius * emitter.radius) {
+        // Even over the cone of directions that meet the ball
+        let sine2 = emitter.ball * emitter.ball / distance2;
+        let height = sine2 / (1.0 + sqrt(1.0 - sine2));
+        let down = corner.x * height;
+        let sine = sqrt(down * (2.0 - down));
+        let angle = corner.y * PBR_RT_TAU;
+        let direction = pbr_rt_basis(to_center * inverseSqrt(distance2))
+            * vec3f(sine * cos(angle), sine * sin(angle), 1.0 - down);
+        // Where it enters the ball around the vertices, which holds the whole mesh
+        let along = dot(direction, to_center);
+        let depth2 = emitter.radius * emitter.radius - (distance2 - along * along);
+        result.position = point + direction * (along - sqrt(max(depth2, 0.0)));
+        result.normal = -direction;
+        result.solid_angle = PBR_RT_TAU * height;
+        return result;
+    }
     let scaled = pick * f32(emitter.triangle_count);
     var triangle = min(u32(scaled), emitter.triangle_count - 1u);
     let at = emitter.first_triangle + triangle;
@@ -1425,9 +1510,29 @@ fn pbr_rt_emitter_point(
     let c = rt_vertices[min(rt_indices[first + 2u], arrayLength(&rt_vertices) - 1u)].position.xyz;
     let from_a = sqrt(corner.x);
     result.position = mix(a, mix(b, c, corner.y), from_a);
-    result.normal = pbr_safe_normal(cross(b - a, c - a), vec3f(0.0));
+    let doubled = cross(b - a, c - a);
+    result.normal = pbr_safe_normal(doubled, vec3f(0.0));
     if (emitter.side < 0.0) {
         result.normal = -result.normal;
+    }
+    let longest = max(dot(b - a, b - a), max(dot(c - a, c - a), dot(c - b, c - b)));
+    if (longest * nearness > PBR_RT_LARGE_TRIANGLE) {
+        let to_a = pbr_safe_normal(a - point, vec3f(0.0));
+        let to_b = pbr_safe_normal(b - point, vec3f(0.0));
+        let to_c = pbr_safe_normal(c - point, vec3f(0.0));
+        let solid_angle = 2.0 * atan2(
+            abs(dot(a - point, doubled))
+                / max(length(a - point) * length(b - point) * length(c - point), 1e-20),
+            1.0 + dot(to_a, to_b) + dot(to_b, to_c) + dot(to_c, to_a),
+        );
+        // Smaller ones are lost to rounding
+        if (solid_angle > 1e-3) {
+            let direction = pbr_rt_triangle_direction(to_a, to_b, to_c, corner);
+            let facing = dot(direction, result.normal);
+            let along = dot(a - point, result.normal) / select(facing, 1e-9, abs(facing) < 1e-9);
+            result.position = point + direction * max(along, 0.0);
+            result.solid_angle = solid_angle * emitter.area / (0.5 * length(doubled));
+        }
     }
     return result;
 }
@@ -1509,6 +1614,8 @@ fn pbr_rt_emissive_light(
         }
         let place = pbr_rt_emitter_point(
             emitter,
+            point,
+            pbr_rt_emitter_nearness(emitter, emitter.center - point).x,
             clamp((target_weight - below) / weight, 0.0, 1.0),
             vec2f(fract(f32(i) * PBR_RT_CORNER_STEP + corner_jitter), square.y),
         );
@@ -1527,9 +1634,12 @@ fn pbr_rt_emissive_light(
         // The geometry term over the chance of this point, relative to total
         let geometry = emitter.area * n_dot_l * emitter_cosine / distance2;
         let scale = luminance / weight;
-        let share = min(
+        var share = min(
             geometry * scale, PBR_RT_EMISSIVE_CLAMP * max(1.0, scale),
         );
+        if (place.solid_angle > 0.0) {
+            share = place.solid_angle * n_dot_l * scale;
+        }
         var visibility = vec3f(1.0);
         if (use_rt_shadows) {
             let slope = clamp(1.0 - n_dot_l, 0.0, 1.0);
