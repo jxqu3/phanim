@@ -16,8 +16,11 @@ import numpy as np
 
 from phanimlib._engine.layout import describe_layout
 from phanimlib.renderer.drawing import SurfaceDrawing, VDrawing
+from phanimlib.renderer.shader_source import MAX_LIGHT
 from phanimlib.renderer.shader_source import read_shader_file
+from phanimlib.renderer.shader_source import tone_mapping_index
 from phanimlib.renderer.texture import ImageFile, LayeredPixels
+from phanimlib.utils.color import _written_to_linear
 from phanimlib.utils.directories import get_shader_dir
 
 from typing import TYPE_CHECKING
@@ -290,7 +293,6 @@ class RustEngineRenderer:
         uid: int,
         ray_tracing: bool,
         gi_mask: bool,
-        hdr: bool,
     ) -> str:
         cached = self._material_by_uid.get(uid)
         if (
@@ -300,10 +302,9 @@ class RustEngineRenderer:
             and cached[3] is mobject.shader_file
             and cached[4] == gi_mask
             and cached[5] == ray_tracing
-            and cached[6] == hdr
         ):
             return cached[0]
-        key = (drawing_class.key(mobject, ray_tracing, hdr), gi_mask)
+        key = (drawing_class.key(mobject, ray_tracing), gi_mask)
         existing = self._material_keys.get(key)
         if existing is not None:
             self._material_by_uid[uid] = (
@@ -313,7 +314,6 @@ class RustEngineRenderer:
                 mobject.shader_file,
                 gi_mask,
                 ray_tracing,
-                hdr,
             )
             return existing
         material_key = f"m{self._next_material}"
@@ -347,7 +347,6 @@ class RustEngineRenderer:
             modules,
             gi_mask,
             ray_tracing,
-            hdr,
         )
         self._material_keys[key] = material_key
         self._material_by_uid[uid] = (
@@ -357,7 +356,6 @@ class RustEngineRenderer:
             mobject.shader_file,
             gi_mask,
             ray_tracing,
-            hdr,
         )
         return material_key
 
@@ -495,12 +493,20 @@ class RustEngineRenderer:
                     str(effect.wgsl_code),
                     str(getattr(effect, "helper_functions", "")),
                     params,
+                    getattr(effect, "space", "display") == "linear",
                 ))
             else:
                 raise TypeError(
                     f"Post-processing effect {type(effect).__name__} cannot be run by the Rust renderer"
                 )
         return effects
+
+    def _background(self) -> tuple[float, float, float, float]:
+        """What the scene is cleared to: linear light, multiplied by alpha."""
+        *rgb, alpha = self.camera.background_rgba
+        alpha = min(max(float(alpha), 0.0), 1.0)
+        light = np.minimum(_written_to_linear(rgb), MAX_LIGHT) * alpha
+        return (*light.tolist(), alpha)
 
     def _resolve(self, mobjects: Iterable[Mobject]) -> list[tuple[Mobject, type, int, bool]]:
         tops = mobjects if isinstance(mobjects, tuple) else tuple(mobjects)
@@ -563,7 +569,6 @@ class RustEngineRenderer:
         pending_ray_tracing_active = False
         pending_ray_tracing_wanted = False
         ray_tracing_allowed = camera._preview_allows("ray_tracing_enabled")
-        hdr = bool(getattr(camera, "hdr_enabled", False))
         from phanimlib.mobject.mobject import _pbr_eligible
         for mob, drawing_class, uid, _ in active:
             ray_tracing = self._ray_tracing_for(mob)
@@ -581,12 +586,11 @@ class RustEngineRenderer:
                 and cached[3] is mob.shader_file
                 and cached[4] == gi_mask
                 and cached[5] == ray_tracing
-                and cached[6] == hdr
             ):
                 material_key = cached[0]
             else:
                 material_key = self._material_for(
-                    mob, drawing_class, uid, ray_tracing, gi_mask, hdr
+                    mob, drawing_class, uid, ray_tracing, gi_mask
                 )
             data_version = mob.data.version
             uniform_version = mob.uniforms.version
@@ -646,7 +650,7 @@ class RustEngineRenderer:
             int(width),
             int(height),
             int(camera.gpu.samples),
-            tuple(float(value) for value in camera.background_rgba),
+            self._background(),
             frame_uniforms,
             self._effects(
                 denoise_only=not camera._preview_allows("effects_enabled"),
@@ -657,8 +661,8 @@ class RustEngineRenderer:
             shadows_active,
             int(camera.shadow_resolution),
             shadow_key,
-            hdr,
-            float(getattr(camera, "hdr_exposure", 1.0)),
+            tone_mapping_index(camera.tone_mapping),
+            float(camera.exposure),
             camera.history_epoch
             if pending_ray_tracing_active and camera._temporal_active()
             else None,

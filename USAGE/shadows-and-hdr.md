@@ -1,4 +1,4 @@
-# Shadows and HDR rendering
+# Shadows, tone mapping and exposure
 
 ## Shadows
 
@@ -32,30 +32,42 @@ blur comes from `softness` and does not widen away from the caster. This raster 
 works on every GPU; in a `PBRGroup` with ray tracing enabled, ray-traced shadows replace the
 shadow-map lookup and shadow all three scene lights.
 
-## HDR rendering
+## Tone mapping and exposure
 
-By default frames render into an 8-bit target and PBR surfaces tone map inside
-their own shader. `camera.enable_hdr(exposure=1.0)` is an opt-in mode that
-switches the scene and post-processing targets to half-float and moves PBR tone
-mapping to a final display pass:
+Every scene is drawn and blended in linear light, without an upper limit. A tone mapping
+curve then brings the whole picture into the range of a display:
 
 ```python
-self.camera.enable_hdr(exposure=1.2)
-# ...
-self.camera.set_hdr_exposure(0.8)
-self.camera.disable_hdr()   # back to the default 8-bit path
+self.camera.set_tone_mapping("agx")
+self.camera.set_exposure(1.5)   # multiplies the light before the curve
+
+class MyScene(ThreeDScene):
+    tone_mapping = "standard"
 ```
 
-In HDR mode PBR surfaces keep linear radiance above 1.0, so bloom, GI and
-ray-traced reflections see real highlights before tone mapping. The display
-pass applies `exposure`, ACES tone mapping and gamma only to PBR pixels (using
-the existing PBR stencil mask). Fixed-in-frame vector overlays (text, HUD
-shapes) are composited after tone mapping in their own display colors, so they
-do not blend against linear radiance; other legacy draws pass through the mask
-unchanged. Those split overlays do not take part in bloom or GI for that HDR
-frame. The final output is still RGBA8, so readback, video encoding, the window
-and golden tests are unchanged. The exposure must be finite and positive.
-Multisampling is supported, and the HDR mode is a camera setting, not a
-timeline-animated property. Bloom thresholds now see linear radiance rather than
-tone-mapped colors, so retune them for HDR scenes (a threshold of 1.0 means
-"above white").
+| Name | Look |
+| --- | --- |
+| `standard` | No curve. Colors come out as written, and light above white is cut off. The default of `Scene` |
+| `khronos` | Close to the written colors, with soft highlights. The default of `ThreeDScene` |
+| `agx` | Film look, like Blender's AgX. Strong lights fade to white |
+| `agx_punchy`, `agx_golden` | AgX with more contrast, or warmer |
+| `aces` | Contrasty film look |
+
+`khronos` makes dark grays darker: `#333333` comes out as `#141414`. Use `standard` where the
+written colors matter more than highlights. `Camera(tone_mapping=, exposure=)` and the `camera`
+section of the configuration file set both too. The curve switches at once, and the exposure can
+be animated:
+
+```python
+exposure = ValueTracker(1.0)
+exposure.add_updater(lambda t: self.camera.set_exposure(t.get_value()))
+self.add(exposure)
+self.play(exposure.animate.set_value(3.0))
+```
+
+Exposure and curve apply to everything in the frame, including text and shapes that are fixed in
+frame. White text comes out as `#F0F0F0` under `khronos`, for example.
+
+Translucent objects blend in linear light, so 50% white over black is brighter (188 of 255) than
+the average of the two written colors. Fades are corrected for this and look even.
+With a transparent background, pictures and videos hold straight alpha.

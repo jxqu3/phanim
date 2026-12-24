@@ -27,6 +27,10 @@ class Invert(ShaderPostProcessingEffect):
 self.add_post_processing_effect(Invert())
 ```
 
+The snippet works on the finished picture, with sRGB colors from 0 to 1. With
+`space="linear"` it runs before [tone mapping](shadows-and-hdr.md#tone-mapping-and-exposure)
+instead, on linear light without an upper limit.
+
 `set_params(...)` updates the uniform vector, and `set_shader_code(...)`
 replaces the WGSL snippet. `Posterize` is itself implemented on top of this
 class:

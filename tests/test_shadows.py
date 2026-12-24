@@ -10,11 +10,12 @@ if str(TESTS) not in sys.path:
 
 import parity
 
-from phanimlib import Camera, Light, Sphere, Square3D, WHITE
+from phanimlib import BLUE, GREEN, RED, WHITE, Camera, Light, Sphere, Square3D
 from phanimlib.scene.scene import Scene
 from phanimlib import _phanim
 from phanimlib.camera.camera import FRAME_DTYPE
 from phanimlib.renderer.lighting import shadow_view_projection
+from phanimlib.renderer.shader_source import TONE_MAPPINGS
 
 
 class LightShadowTests(unittest.TestCase):
@@ -121,33 +122,82 @@ class CameraShadowTests(unittest.TestCase):
         self.assertLess(depth, 1.0)
 
 
-class ShadowSeekScene(Scene):
+class LightingSeekScene(Scene):
     def construct(self):
-        self.camera.enable_shadows(True, resolution=256, softness=0.0)
+        camera = self.camera
+        self.first_key = camera.key_light
+        self.first_background = list(camera.background_rgba)
+        camera.enable_shadows(True, resolution=256, softness=0.0)
         self.wait(0.5)
-        self.camera.enable_shadows(False)
+
+        # In place, as a script holding the light would
+        camera.key_light.position[0] = 3.0
+        camera.key_light.set_color(RED).set_intensity(0.3).set_radius(1.5)
+        camera.key_light.shadow_target[1] = 2.0
+        camera.light_source.move_to([1.0, 2.0, 3.0])
+        camera.enable_shadows(False)
+        camera.set_tone_mapping("agx").set_exposure(2.0)
+        self.set_background_color(BLUE, 0.5)
+        self.wait(0.5)
+
+        self.second_key = Light([4, 5, 6], color=GREEN)
+        camera.set_lighting(
+            ambient_intensity=0.7, ambient_color=RED, key=self.second_key,
+            fill=Light([7, 8, 9], color=RED), rim=Light([1, 0, 0], intensity=0.9),
+        )
         self.wait(0.5)
 
 
-class ShadowTimelineTests(unittest.TestCase):
-    def test_timeline_seek_restores_shadow_settings_and_light_radius(self):
-        scene = ShadowSeekScene(
+class LightingTimelineTests(unittest.TestCase):
+    def test_timeline_seek_restores_every_render_setting(self):
+        scene = LightingSeekScene(
             camera_config={"fps": 10},
             file_writer_config={"write_to_movie": False, "quiet": True},
         )
         scene.setup()
-        scene.camera.key_light.radius = 0.4
+        camera = scene.camera
+
+        def frame():
+            camera.refresh_uniforms()
+            uniforms = camera.gpu.frame_uniforms
+            values = {
+                name: np.array(uniforms[name]) for name in camera.render_state.get_uniforms()
+            }
+            values["light_radii"] = np.array(uniforms["light_radii"])
+            values["target"] = camera.key_light.shadow_target.copy()
+            values["other"] = np.array([
+                camera.shadow_resolution,
+                TONE_MAPPINGS[camera.tone_mapping], camera.exposure,
+                *camera.background_rgba,
+            ])
+            return values
+
+        live = []
+        wait = scene.wait
+
+        def recording_wait(*args, **kwargs):
+            live.append(frame())
+            return wait(*args, **kwargs)
+
+        scene.wait = recording_wait
         scene.timeline.begin_recording()
         scene.construct()
         scene.timeline.finish_recording()
-        scene.camera.key_light.radius = 1.5
-        scene.seek(0.25)
-        self.assertTrue(scene.camera.shadows_enabled)
-        self.assertEqual(scene.camera.shadow_resolution, 256)
-        self.assertAlmostEqual(scene.camera.shadow_softness, 0.0)
-        self.assertAlmostEqual(scene.camera.key_light.radius, 0.4)
-        scene.seek(0.75)
-        self.assertFalse(scene.camera.shadows_enabled)
+        camera.key_light.set_intensity(5.0)
+
+        for part in (0, 2, 1, 0):
+            with self.subTest(part=part):
+                scene.seek(0.25 + 0.5 * part)
+                restored = frame()
+                for name, value in live[part].items():
+                    np.testing.assert_array_equal(restored[name], value, err_msg=name)
+                self.assertIs(
+                    camera.key_light, scene.second_key if part == 2 else scene.first_key
+                )
+        self.assertEqual(camera.background_rgba, scene.first_background)
+
+        states = [item.state.render_state for item in scene.timeline.frames]
+        self.assertLessEqual(len({id(state) for state in states}), 4)
 
 
 def _shadow_scene(shadows, key_shadow=True, from_below=False):

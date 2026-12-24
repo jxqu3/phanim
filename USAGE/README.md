@@ -16,7 +16,7 @@ page for the feature you need:
 | [ray-tracing.md](ray-tracing.md) | RT settings and samples, shadows, AO, reflections, glass, dispersion, gratings, thin films, `RTDenoise` |
 | [wave-optics.md](wave-optics.md) | Illustrative interference and diffraction patterns: `SlitPattern`, `AiryPattern`, `WaveSources` |
 | [gltf-models.md](gltf-models.md) | Loading glTF/GLB models |
-| [shadows-and-hdr.md](shadows-and-hdr.md) | Raster shadows and opt-in HDR rendering |
+| [shadows-and-hdr.md](shadows-and-hdr.md) | Raster shadows, tone mapping and exposure |
 | [skyboxes.md](skyboxes.md) | Image, procedural and space skyboxes |
 | [planets-and-stars.md](planets-and-stars.md) | Procedural `Planet` and `Star` |
 | [animation-and-slides.md](animation-and-slides.md) | Background animations and slides |

@@ -200,7 +200,8 @@ class ShaderStyle(StyleModifier):
     Fragment snippets can read ``color``, ``point``, ``normal``, ``frame.time``,
     and ``mob.style_params`` and should write the resulting ``vec4f`` to ``color``.
     Vertex snippets can mutate ``point`` and ``normal`` and can read ``frame.time``
-    and ``mob.style_params``. Styled grid surfaces also evaluate the snippet at
+    and ``mob.style_params``. In a fragment snippet ``color`` is linear light: wrap
+    a color picked by eye in ``srgb_to_linear``. Styled grid surfaces also evaluate the snippet at
     neighboring samples so their lighting normals follow deformation. Unstyled
     surfaces keep the faster source-normal path. Imported triangle meshes keep
     their triangle normals. Vertex styles work on vector fills/strokes and 3D
@@ -398,7 +399,7 @@ class WaterShader(ShaderStyle):
         let deep_blue = vec3f(0.012, 0.11, 0.28);
         let shallow_blue = vec3f(0.025, 0.48, 0.68);
         let water_color = mix(deep_blue, shallow_blue, depth) + vec3f(foam);
-        color = vec4f(water_color, color.a);
+        color = vec4f(srgb_to_linear(water_color), color.a);
         """
         super().__init__(
             wgsl_code,

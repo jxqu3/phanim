@@ -222,7 +222,7 @@ pub fn texture_binding_code(names: &[String], kinds: &[String]) -> String {
 ///
 /// `fs_main` becomes a plain function that the new entry point calls. Both blend
 /// like the color, by the alpha in the last channel.
-pub fn noise_variant(source: &str, hdr: bool) -> Option<String> {
+pub fn noise_variant(source: &str) -> Option<String> {
     const ENTRY: &str = "fn fs_main(";
     const RESULT: &str = "-> @location(0) vec4f";
     let name = source.find(ENTRY)?;
@@ -289,17 +289,10 @@ pub fn noise_variant(source: &str, hdr: bool) -> Option<String> {
             )
             .replace(
                 "///// INSERT PBR NOISE /////",
-                if hdr {
-                    "pbr_rt_noise = dot(pbr_rt_variance, vec3f(1.0));
+                "pbr_rt_noise = dot(pbr_rt_variance, vec3f(1.0));
     pbr_rt_unshadowed = min(
-        pbr_rt_unshadowed + emission.rgb * max(emission.a, 0.0), vec3f(PBR_HDR_MAX),
-    );"
-                } else {
-                    "pbr_rt_noise = pbr_rt_display_noise(color);
-    pbr_rt_unshadowed = pbr_rt_display_color(
-        pbr_rt_unshadowed + emission.rgb * max(emission.a, 0.0),
-    );"
-                },
+        pbr_rt_unshadowed + emission.rgb * max(emission.a, 0.0), vec3f(MAX_LIGHT),
+    );",
             );
     }
     Some(variant)
@@ -724,12 +717,10 @@ mod tests {
         assert!(code.contains("fn pbr_rt_fresnel_dielectric("));
         assert!(code.contains("return pbr_rt_lighting_ex("));
         validate_wgsl(&code).unwrap();
-        for hdr in [false, true] {
-            let noisy = noise_variant(&code, hdr).unwrap();
-            assert!(noisy.contains("const PBR_RT_MEASURES_NOISE: bool = true;"));
-            assert!(!noisy.contains("INSERT PBR NOISE"));
-            validate_wgsl(&noisy).unwrap();
-        }
+        let noisy = noise_variant(&code).unwrap();
+        assert!(noisy.contains("const PBR_RT_MEASURES_NOISE: bool = true;"));
+        assert!(!noisy.contains("INSERT PBR NOISE"));
+        validate_wgsl(&noisy).unwrap();
         let plain = build_shader_source(
             "surface.wgsl",
             &dir,
@@ -744,7 +735,7 @@ mod tests {
         assert!(!plain.contains("var tlas: acceleration_structure;"));
         assert!(!plain.contains("pbr_rt_lighting_ex"));
         validate_wgsl(&plain).unwrap();
-        let noisy = noise_variant(&plain, false).unwrap();
+        let noisy = noise_variant(&plain).unwrap();
         assert!(noisy.contains("let noise = 0.0 * color.a"));
         validate_wgsl(&noisy).unwrap();
     }

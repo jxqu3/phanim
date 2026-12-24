@@ -158,7 +158,7 @@ class FireShader(ShaderStyle):
         let red = vec3f(0.8, 0.38, 0.05);
         let orange = vec3f(0.35, 0.20, 0.02);
         let fire_color = mix(red, orange, depth);
-        color = vec4f(fire_color, color.a);
+        color = vec4f(srgb_to_linear(fire_color), color.a);
         """
         super().__init__(
             wgsl_code,

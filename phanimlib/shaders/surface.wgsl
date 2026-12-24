@@ -56,7 +56,7 @@ fn fs_main(
     @builtin(front_facing) front_facing: bool,
 ) -> @location(0) vec4f {
     clip_test(in.clip_distances);
-    var color = in.color;
+    var color = written_to_light(in.color);
     let point = in.point;
     // A surface is opaque, so a face seen from behind shows its own side: light
     // from the other side of it cannot reach that face.
@@ -68,5 +68,5 @@ fn fs_main(
         );
     }
     ///// INSERT FILL FRAGMENT COLOR HERE /////
-    return color;
+    return bounded_light(color);
 }

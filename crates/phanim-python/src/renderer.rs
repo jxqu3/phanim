@@ -182,10 +182,12 @@ fn parse_effects(list: &Bound<'_, PyAny>) -> PyResult<Vec<EffectDesc>> {
                 let wgsl_code: String = item.get_item(1)?.extract()?;
                 let helper_functions: String = item.get_item(2)?.extract()?;
                 let params: (f32, f32, f32, f32) = item.get_item(3)?.extract()?;
+                let linear: bool = item.get_item(4)?.extract()?;
                 effects.push(EffectDesc::Shader {
                     wgsl_code,
                     helper_functions,
                     params: [params.0, params.1, params.2, params.3],
+                    linear,
                 });
             }
             other => {
@@ -345,7 +347,7 @@ impl RustRenderer {
         key, kind, verts_per_record, vertices, record_size, uniform_size,
         data_layout_json, uniform_layout_json,
         texture_names, texture_kinds, merges, records_between, modules, gi_mask,
-        ray_tracing=false, hdr=false
+        ray_tracing=false
     ))]
     fn register_material(
         &mut self,
@@ -364,7 +366,6 @@ impl RustRenderer {
         modules: Vec<(String, String, Vec<(String, String)>)>,
         gi_mask: bool,
         ray_tracing: bool,
-        hdr: bool,
     ) -> PyResult<()> {
         let kind = DrawingKind::parse(&kind).map_err(PyValueError::new_err)?;
         let modules = modules
@@ -391,7 +392,6 @@ impl RustRenderer {
             modules,
             gi_mask,
             ray_tracing,
-            hdr,
         };
         catch_string(|| self.inner.register_material(desc))
     }
@@ -400,7 +400,7 @@ impl RustRenderer {
     #[pyo3(signature = (
         width, height, samples, background, frame_uniforms, effects, draws,
         bundle=true, together=true, shadows=false, shadow_resolution=2048,
-        shadow_key=0, hdr=false, exposure=1.0, history_epoch=None
+        shadow_key=0, tone_mapping=0, exposure=1.0, history_epoch=None
     ))]
     #[allow(clippy::type_complexity)]
     fn render_frame(
@@ -417,7 +417,7 @@ impl RustRenderer {
         shadows: bool,
         shadow_resolution: u32,
         shadow_key: u64,
-        hdr: bool,
+        tone_mapping: u32,
         exposure: f32,
         history_epoch: Option<u64>,
     ) -> PyResult<Vec<String>> {
@@ -472,7 +472,7 @@ impl RustRenderer {
             shadows,
             shadow_resolution,
             shadow_key,
-            hdr,
+            tone_mapping,
             exposure,
             history_epoch,
         };

@@ -67,7 +67,9 @@ WaterShader().apply(sphere)
 
 `WaterShaderExample` in `test.py` shows an animated water fill. To
 write a custom `ShaderStyle`, pass a WGSL snippet and optionally select
-`target="fill"` or `target="stroke"` and four numeric `params`.
+`target="fill"` or `target="stroke"` and four numeric `params`. A fragment snippet reads and
+writes `color` in linear light: wrap colors written as in a hex code in `srgb_to_linear(...)`, and
+use `linear_to_srgb(...)` to go back.
 
 Vertex styles run before projection and can mutate `point` and `normal`. This
 lets a style displace geometry over time. Vertex styles work on vector fills,

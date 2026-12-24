@@ -1,3 +1,5 @@
+#INSERT color_space.wgsl
+
 struct VertexOutput {
     @builtin(position) position: vec4f,
     @location(0) uv: vec2f,

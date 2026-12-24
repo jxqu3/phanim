@@ -1,4 +1,5 @@
 import colorsys
+import copy
 import math
 import threading
 import unittest
@@ -9,6 +10,8 @@ from scipy.spatial.transform import Rotation
 
 from phanimlib import _phanim
 from phanimlib.constants import OUT
+from phanimlib.mobject.geometry import Square
+from phanimlib.mobject.three_dimensions import Square3D
 from phanimlib.renderer.shader_source import (
     TEXTURE_KINDS,
     data_layout_code,
@@ -367,6 +370,30 @@ class CoreColorTests(unittest.TestCase):
             self.assertTrue(
                 np.allclose(_phanim.color_hsv_to_rgb(hsv), colorsys.hsv_to_rgb(*hsv), atol=1e-12)
             )
+
+    def test_colors_brighter_than_one(self):
+        bright = color.rgb_to_color([3, 1, 1])
+        self.assertTrue(np.allclose(color.color_to_rgb(bright), [3, 1, 1]))
+        self.assertTrue(np.allclose(color.color_to_rgb(copy.deepcopy(bright)), [3, 1, 1]))
+        self.assertNotEqual(bright, color.rgb_to_color([6, 2, 2]))
+        # A hex code cannot be that bright, but keeps the hue
+        self.assertEqual(color.color_to_hex(bright), "#FF5555")
+        self.assertEqual(color.rgb_to_hex([3, 1, 1]), "#FF5555")
+        self.assertTrue(np.allclose(color.color_to_rgb(color.invert_color(bright)), 0))
+        middle = color.interpolate_color(bright, "#000000", 0.5)
+        self.assertTrue(np.allclose(color.color_to_rgb(middle), np.array([3, 1, 1]) / 2 ** 0.5))
+        # Mobjects hand it on
+        for mob in (Square(fill_opacity=1), Square(), Square3D()):
+            with self.subTest(mob=mob):
+                mob.set_color(bright)
+                self.assertTrue(np.allclose(
+                    color.color_to_rgb(mob.copy().set_color("#000000").match_color(mob).get_color()),
+                    [3, 1, 1],
+                ))
+        # Rounding does not count, and what is no color is still white
+        self.assertEqual(color.rgb_to_color([1 + 1e-9, 0, 0]).get_hex_l(), "#ff0000")
+        for rgb in ([np.nan, 0, 0], [np.inf, 0, 0], [2, -1, 0]):
+            self.assertEqual(color.rgb_to_color(rgb).get_hex_l(), "#ffffff")
 
     def test_resample_and_colormap_lookup(self):
         rng = np.random.default_rng(6)

@@ -113,5 +113,6 @@ Rust handles the rendering, the window, the typst importing (to make it faster),
 Most modifications on this fork have been written by AI. My main input has been asking for features, making the example scenes, and having a mild understanding of how Manim and graphics works. I didn't write that much code. I'm generally against vibe coding because it produces bad code that you don't understand. However, unlike most of my projects that I do for fun and therefore code them myself, I made this project out of the necessity to achieve the kind of visuals I'd like for my videos without losing as much time, because I'm busy studying and I don't have much free time. The style I aim for is not possible or reasonable in stock Manim, and I instead use blender, which has a slow workflow for algebraic deductions animations and for animating objects appearing and disappearing. For that reason, spending much time developing this would defeat its whole purpose of saving me time, and so this is mostly vibecoded over the ManimGL repo, albeit with revisions on changes and testing the results on hand-made scenes.
 
 ## License
-This project falls under the MIT license.
+This project falls under the MIT license, except for a few shader files under the Apache License 2.0.
+Those and other third-party parts are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 The fonts included (Fira Math and Fira Sans) have their own licenses available next to the fonts in phanimlib/fonts/.

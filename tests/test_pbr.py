@@ -15,7 +15,7 @@ from phanimlib.mobject.mobject import (
 )
 from phanimlib.mobject.three_dimensions import Sphere
 from phanimlib.scene.scene import Scene
-from phanimlib.utils.color import color_to_rgb
+from phanimlib.utils.color import _written_to_linear, color_to_rgb
 
 
 class PBRUniformTests(unittest.TestCase):
@@ -51,7 +51,8 @@ class PBRUniformTests(unittest.TestCase):
                 mob.uniforms["pbr_transmission"], [1.0, 1.33, 16.0, 0.0]
             )
             np.testing.assert_allclose(
-                mob.uniforms["pbr_emission"], [*color_to_rgb(RED), 2.0]
+                mob.uniforms["pbr_emission"], [*_written_to_linear(color_to_rgb(RED)), 2.0],
+                rtol=1e-6,
             )
         first.set_pbr(enabled=False)
         self.assertEqual(first.get_pbr()[3], 0.0)

@@ -9,6 +9,7 @@ them to read, see mobject/types/video_mobject.py.
 #INSERT project_point.wgsl
 #INSERT quad_corners.wgsl
 #INSERT clip_test.wgsl
+#INSERT color_space.wgsl
 
 // TEXTURES
 
@@ -29,5 +30,5 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     let layer = u32(index);
     var color = textureSample(Texture, image_sampler, in.im_coords, layer);
     color.a *= in.opacity;
-    return color;
+    return written_to_light(color);
 }

@@ -226,12 +226,12 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
         // emission term, while the material fields add the scene lights on
         // top and pbr_emission adds extra emission.
         let lit = pbr_lighting(
-            base, mob.pbr_params.x, mob.pbr_params.y, mob.pbr_params.z,
+            written_to_linear(base), mob.pbr_params.x, mob.pbr_params.y, mob.pbr_params.z,
             in.point, normal,
         );
-        let emission = rgb + mob.pbr_emission.rgb * max(mob.pbr_emission.a, 0.0);
+        let emission = written_to_linear(rgb) + mob.pbr_emission.rgb * max(mob.pbr_emission.a, 0.0);
         return pbr_finish(lit, vec4f(emission, 1.0), alpha);
     }
 
-    return vec4f(clamp(rgb, vec3f(0.0), vec3f(1.0)), alpha);
+    return written_to_light(vec4f(clamp(rgb, vec3f(0.0), vec3f(1.0)), alpha));
 }

@@ -231,21 +231,24 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
         let roughness = clamp(
             mob.pbr_params.y * mix(1.0, 0.1, water), PBR_MIN_ROUGHNESS, 1.0,
         );
-        let f0 = pbr_f0(albedo, metallic, specular);
+        let base = written_to_linear(albedo);
+        let f0 = pbr_f0(base, metallic, specular);
         var lit = pbr_lighting(
-            albedo, metallic, roughness, specular, in.point, normal,
+            base, metallic, roughness, specular, in.point, normal,
         );
         lit += pbr_directional_light(
-            albedo, metallic, roughness, f0, normal, view_dir,
-            normalize(mob.sun_direction), vec3f(1.0, 0.96, 0.88) * 1.15,
+            base, metallic, roughness, f0, normal, view_dir,
+            normalize(mob.sun_direction),
+            srgb_to_linear(vec3f(1.0, 0.96, 0.88)) * 1.15,
         );
         // The sun's specular glint already comes from pbr_directional_light;
         // adding the legacy specular term too would double it.
-        let emission = mob.atmosphere_color * rim * max(mob.atmosphere, 0.0) * atmo_vis
-            + vec3f(1.0, 0.72, 0.35) * cities
+        let emission = written_to_linear(mob.atmosphere_color)
+                * rim * max(mob.atmosphere, 0.0) * atmo_vis
+            + srgb_to_linear(vec3f(1.0, 0.72, 0.35)) * cities
             + mob.pbr_emission.rgb * max(mob.pbr_emission.a, 0.0);
         return pbr_finish(lit, vec4f(emission, 1.0), alpha);
     }
 
-    return vec4f(clamp(rgb, vec3f(0.0), vec3f(1.0)), alpha);
+    return written_to_light(vec4f(clamp(rgb, vec3f(0.0), vec3f(1.0)), alpha));
 }

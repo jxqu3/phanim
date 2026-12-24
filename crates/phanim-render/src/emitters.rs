@@ -34,7 +34,9 @@ pub struct RtEmitter {
     pub first_triangle: u32,
     /// Zero marks the end of the list.
     pub triangle_count: u32,
-    pub padding: u32,
+    /// Which side of its triangles shines: 1 the one their winding faces, -1
+    /// the other, 0 both. A closed mesh shines outward only.
+    pub side: f32,
 }
 
 /// One alias table entry, `RtEmitterTriangle` in pbr_rt.wgsl. A triangle drawn
@@ -104,6 +106,8 @@ struct EmitterMesh {
     area: f32,
     /// Mean opacity over the area, so a fading lamp dims.
     opacity: f32,
+    /// See `RtEmitter::side`.
+    side: f32,
     triangles: Vec<RtEmitterTriangle>,
 }
 
@@ -112,6 +116,9 @@ impl EmitterMesh {
         let corner = |index: u32| mesh.vertices.get(index as usize);
         let mut weights = Vec::with_capacity(mesh.indices.len() / 3);
         let mut faded_area = 0.0;
+        // Of the solid the triangles bound, times six. Its sign tells whether
+        // they are wound outward, which a mirrored mesh is not.
+        let mut volume = 0.0;
         for triangle in mesh.indices.chunks_exact(3) {
             let (Some(a), Some(b), Some(c)) = (
                 corner(triangle[0]),
@@ -131,6 +138,12 @@ impl EmitterMesh {
                 u[0] * v[1] - u[1] * v[0],
             ];
             let area = 0.5 * cross.iter().map(|x| x * x).sum::<f64>().sqrt();
+            // Measured from the first vertex, to keep the terms small
+            volume += (0..3)
+                .map(|axis| {
+                    (a.position[axis] as f64 - mesh.vertices[0].position[axis] as f64) * cross[axis]
+                })
+                .sum::<f64>();
             let alpha = (a.color[3] + b.color[3] + c.color[3]) as f64 / 3.0;
             faded_area += area * alpha.clamp(0.0, 1.0);
             weights.push(area);
@@ -162,6 +175,11 @@ impl EmitterMesh {
             area: area as f32,
             opacity: if area > 0.0 {
                 (faded_area / area) as f32
+            } else {
+                0.0
+            },
+            side: if mesh.closed {
+                volume.signum() as f32
             } else {
                 0.0
             },
@@ -271,6 +289,7 @@ impl EmitterTable {
                     area: prepared.area,
                     instance: instance as u32,
                     triangle_count: prepared.triangles.len() as u32,
+                    side: prepared.side,
                     ..RtEmitter::default()
                 },
             ));
@@ -382,6 +401,33 @@ mod tests {
         assert_eq!(built.area, 2.0);
         let chances = chances(&built.triangles);
         assert!((chances[0] - 0.25).abs() < 1e-6 && chances[1] == 0.0);
+    }
+
+    #[test]
+    fn closed_meshes_shine_outward_whichever_way_they_are_wound() {
+        let corners = [
+            [5.0, 0.0, 0.0],
+            [6.0, 0.0, 0.0],
+            [5.0, 1.0, 0.0],
+            [5.0, 0.0, 1.0],
+        ];
+        let mut solid = RtMesh {
+            vertices: corners
+                .iter()
+                .map(|&[x, y, z]| RtVertex {
+                    position: [x, y, z, 1.0],
+                    ..RtVertex::default()
+                })
+                .collect(),
+            indices: vec![0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3],
+            closed: true,
+            opaque: true,
+        };
+        assert_eq!(EmitterMesh::build(&solid, 1).side, 1.0);
+        solid.indices.reverse();
+        assert_eq!(EmitterMesh::build(&solid, 1).side, -1.0);
+        solid.closed = false;
+        assert_eq!(EmitterMesh::build(&solid, 1).side, 0.0);
     }
 
     #[test]

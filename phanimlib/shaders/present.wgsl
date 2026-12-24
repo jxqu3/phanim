@@ -27,5 +27,7 @@ fn vs_main(@builtin(vertex_index) index: u32) -> VertexOutput {
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4f {
-    return textureSample(frame_texture, frame_sampler, in.im_coords);
+    let color = textureSample(frame_texture, frame_sampler, in.im_coords);
+    // A window is opaque, so a transparent background is shown as black
+    return vec4f(color.rgb * color.a, 1.0);
 }

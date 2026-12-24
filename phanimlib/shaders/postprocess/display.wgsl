@@ -1,10 +1,11 @@
-/* Final HDR display pass.
+/* From light to what a display shows, for the whole frame at once: 2D, text and PBR
+surfaces blend as light, fixed in frame or not, and a pixel that holds several of them
+gets one curve.
 
-PBR pixels carry linear radiance (the HDR material variant skips the tone map in
-pbr_finish), so they are exposed, ACES tone mapped and gamma encoded here. Every
-other pixel is already in display space and is copied unchanged. The two entry
-points are drawn with stencil states that split the frame on the PBR mask bit.
+fs_curve returns linear display color, and the sRGB view it is drawn through encodes it.
 */
+#INSERT color_space.wgsl
+#INSERT tonemap.wgsl
 
 struct VertexOutput {
     @builtin(position) position: vec4f,
@@ -23,41 +24,43 @@ fn vs_main(@builtin(vertex_index) index: u32) -> VertexOutput {
     return out;
 }
 
-struct Params { values: vec4f, }
+struct Params {
+    exposure: f32,
+    tone_mapping: f32,
+    // 1 if the background lets something through
+    transparent: f32,
+    unused: f32,
+}
 @group(0) @binding(0) var source_texture: texture_2d<f32>;
 @group(0) @binding(1) var source_sampler: sampler;
 @group(0) @binding(2) var<uniform> params: Params;
 
-fn display_aces_tonemap(color_in: vec3f) -> vec3f {
-    let a = 2.51;
-    let b = 0.03;
-    let c = 2.43;
-    let d = 0.59;
-    let e = 0.14;
-    let mapped = (color_in * (a * color_in + b))
-        / (color_in * (c * color_in + d) + e);
-    return clamp(mapped, vec3f(0.0), vec3f(1.0));
+// Blending leaves colors multiplied by alpha. This undoes it.
+fn straight(color: vec4f) -> vec3f {
+    return color.rgb / max(color.a, 1e-5);
 }
 
 @fragment
-fn fs_tone(in: VertexOutput) -> @location(0) vec4f {
-    let source = textureSample(source_texture, source_sampler, in.uv);
-    // The HDR source can carry Inf (an overflow) or NaN (an undefined earlier
-    // pass). Both would make the tone map produce NaN, whose clamp result is
-    // implementation defined, so sanitize before mapping: NaN becomes black,
-    // Inf is bounded to a value the fitted curve handles.
-    var rgb = source.rgb;
-    if (any(rgb != rgb)) {
-        rgb = vec3f(0.0);
+fn fs_curve(in: VertexOutput) -> @location(0) vec4f {
+    // An effect before this one may have left anything here
+    let source = bounded_light(textureLoad(source_texture, vec2i(in.position.xy), 0));
+    let transparent = params.transparent > 0.5;
+    var light = source.rgb;
+    if (transparent) {
+        light = straight(source);
     }
-    var exposed = max(rgb, vec3f(0.0)) * params.values.x;
-    exposed = min(exposed, vec3f(60000.0));
-    let mapped = display_aces_tonemap(exposed);
-    let encoded = pow(mapped, vec3f(1.0 / 2.2));
-    return vec4f(encoded, source.a);
+    light = min(light * params.exposure, vec3f(MAX_LIGHT));
+    var mapped = pbr_tonemap(light, i32(params.tone_mapping));
+    if (transparent) {
+        mapped *= source.a;
+    }
+    return vec4f(mapped, source.a);
 }
 
+/* A transparent picture stays half-float and multiplied by alpha until here, since dividing
+8-bit colors by a small alpha would show steps. */
 @fragment
-fn fs_passthrough(in: VertexOutput) -> @location(0) vec4f {
-    return textureSample(source_texture, source_sampler, in.uv);
+fn fs_straight(in: VertexOutput) -> @location(0) vec4f {
+    let color = textureLoad(source_texture, vec2i(in.position.xy), 0);
+    return vec4f(linear_to_srgb(clamp(straight(color), vec3f(0.0), vec3f(1.0))), color.a);
 }

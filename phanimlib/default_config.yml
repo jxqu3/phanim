@@ -71,6 +71,10 @@ camera:
   background_color: "#000000"
   fps: 60
   background_opacity: 1.0
+  # How light becomes display colors: standard, khronos, agx, agx_punchy, agx_golden or aces.
+  # Left out, each scene class decides: khronos for a ThreeDScene, standard for the rest.
+  # tone_mapping: khronos
+  # exposure: 1.0
 file_writer:
   # What command to use for ffmpeg
   ffmpeg_bin: "ffmpeg"

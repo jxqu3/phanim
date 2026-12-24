@@ -172,5 +172,6 @@ fn procedural_skybox_color(direction: vec3f, time: f32, params: vec4f) -> vec4f 
     // Dust absorbs everything behind it: nebula, haze, and stars
     rgb *= 1.0 - neb.a * 0.6;
 
-    return vec4f(rgb, 1.0);
+    // Mixed as written colors
+    return vec4f(srgb_to_linear(clamp(rgb, vec3f(0.0), vec3f(1.0))), 1.0);
 }

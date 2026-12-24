@@ -24,6 +24,7 @@ import parity  # noqa: E402
 from phanimlib import (  # noqa: E402
     BLACK,
     BLUE,
+    LEFT,
     OUT,
     RIGHT,
     PI,
@@ -33,6 +34,7 @@ from phanimlib import (  # noqa: E402
     YELLOW,
     Camera,
     Circle,
+    FadeIn,
     GratingMaterial,
     ImageMobject,
     Light,
@@ -50,9 +52,13 @@ from phanimlib import (  # noqa: E402
     TexturedSurface,
     Torus,
     TriangularPrism,
+    ThreeDScene,
     VideoMobject,
+    linear,
 )
 from phanimlib.camera.camera import FrameStream  # noqa: E402
+from phanimlib.renderer.shader_source import TONE_MAPPINGS  # noqa: E402
+from phanimlib.utils.color import rgb_to_color  # noqa: E402
 from phanimlib.renderer.texture import ImageFile, LayeredPixels  # noqa: E402
 from phanimlib.mobject.types.three_d_model import (  # noqa: E402
     TriangleMeshSurface,
@@ -66,6 +72,15 @@ from phanimlib.renderer.postprocess import (  # noqa: E402
 
 HAS_GPU = parity.gpu_available()
 
+
+def srgb_to_linear(color):
+    return np.where(color <= 0.04045, color / 12.92, ((color + 0.055) / 1.055) ** 2.4)
+
+
+def linear_to_srgb(light):
+    return np.where(light <= 0.0031308, 12.92 * light, 1.055 * light ** (1 / 2.4) - 0.055)
+
+
 CUSTOM_SHADER = """
 #INSERT mobject_uniforms.wgsl
 #INSERT frame_uniforms.wgsl
@@ -73,6 +88,7 @@ CUSTOM_SHADER = """
 #INSERT project_point.wgsl
 #INSERT quad_corners.wgsl
 #INSERT clip_test.wgsl
+#INSERT color_space.wgsl
 
 struct VertexOutput {
     @builtin(position) position: vec4f,
@@ -100,7 +116,7 @@ fn vs_main(@builtin(vertex_index) index: u32) -> VertexOutput {
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     clip_test(in.clip_distances);
-    return in.color;
+    return written_to_light(in.color);
 }
 """
 
@@ -793,6 +809,177 @@ class RayTracingAccelerationTests(unittest.TestCase):
 
 
 @unittest.skipUnless(HAS_GPU, "no GPU adapter available")
+class EmissiveLightTests(unittest.TestCase):
+    """Light from emissive surfaces, against what it should be exactly."""
+
+    HEIGHT = 2.0
+    RADIUS = 0.3
+
+    @classmethod
+    def setUpClass(cls):
+        cls.enterClassContext(parity.shared_renderer())
+
+    def setUp(self):
+        self.camera = Camera(resolution=(192, 108), samples=1)
+        if not self.camera.renderer.ray_tracing_supported:
+            self.skipTest("hardware ray queries are not supported")
+        dark = Light([0, 0, 5], intensity=0.0)
+        self.camera.set_lighting(ambient_intensity=0.0, key=dark, fill=dark, rim=dark)
+        self.camera.add_post_processing_effect(RTDenoise(enabled=False))
+
+    def lamp(self, x=0.0, strength=4.0, color=WHITE):
+        lamp = Sphere(radius=self.RADIUS, resolution=(48, 24), color="#000000")
+        lamp.move_to([x, 0.0, self.HEIGHT])
+        return lamp.set_pbr_material(
+            PBRMaterial(emission=color, emission_strength=strength, specular=0.0)
+        )
+
+    @staticmethod
+    def scene(*lamps, **options):
+        floor = Square3D(side_length=12, resolution=(2, 2), color=WHITE)
+        group = PBRGroup(
+            floor, *lamps,
+            default_material=PBRMaterial(metallic=0.0, roughness=1.0, specular=0.0),
+            ray_tracing="on",
+        )
+        group.set_pbr(rt_emissive_samples=32, **options)
+        return group
+
+    def light(self, group, seeds=8):
+        """The linear light of every pixel, averaged over sample seeds."""
+        total = 0.0
+        for seed in range(seeds):
+            group.set_pbr(sample_seed=float(seed))
+            self.camera.capture(group)
+            image = np.asarray(self.camera.get_image().convert("RGB"), dtype=np.float64)
+            total = total + srgb_to_linear(image / 255)
+        return total / seeds
+
+    def at(self, light, x, y=0.0):
+        """The mean around a place on the floor, which fills the 8 unit frame."""
+        column, row = int(round(96 + 13.5 * x)), int(round(54 - 13.5 * y))
+        return light[row - 3:row + 3, column - 3:column + 3].mean(axis=(0, 1))
+
+    def exact(self, x, y):
+        """The light of the default lamp on a white floor."""
+        distance2 = x * x + y * y + self.HEIGHT ** 2
+        cosine = self.HEIGHT / np.sqrt(distance2)
+        return 4.0 * self.RADIUS ** 2 / distance2 * cosine
+
+    def test_floor_under_a_sphere_matches_the_exact_light(self):
+        light = self.light(self.scene(self.lamp()))
+        for x, y in ((1.5, 0.0), (0.0, 2.0), (-2.5, 1.0), (3.0, -3.0)):
+            with self.subTest(x=x, y=y):
+                np.testing.assert_allclose(
+                    self.at(light, x, y), self.exact(x, y), rtol=0.05
+                )
+
+    def test_lights_add_up_and_can_be_turned_off(self):
+        first, second = self.lamp(-1.5, 3.0, RED), self.lamp(1.5, 6.0, BLUE)
+        group = self.scene(first, second)
+        both = self.light(group)
+        first.set_pbr(cast_light=False)
+        only_second = self.light(group)
+        first.set_pbr(cast_light=True)
+        second.set_pbr(cast_light=False)
+        only_first = self.light(group)
+        for x, y in ((0.0, 1.5), (0.0, -2.0), (-3.0, 1.0)):
+            with self.subTest(x=x, y=y):
+                np.testing.assert_allclose(
+                    self.at(both, x, y),
+                    self.at(only_first, x, y) + self.at(only_second, x, y),
+                    rtol=0.06, atol=0.002,
+                )
+        # Without any the floor is black, but the lamps still show
+        first.set_pbr(cast_light=False)
+        off = self.light(group, seeds=1)
+        self.assertLess(self.at(off, 0.0, 1.5).max(), 1e-3)
+        self.assertGreater(off.max(), 0.5)
+        first.set_pbr(cast_light=True)
+        second.set_pbr(cast_light=True)
+        group.set_pbr(rt_emissive_samples=0)
+        np.testing.assert_array_equal(self.light(group, seeds=1), off)
+
+    def test_only_shadow_casters_stand_in_the_way(self):
+        blocker = Square3D(side_length=1.0, resolution=(2, 2), color="#000000")
+        blocker.move_to([0.75, 0.0, 1.0])
+        group = self.scene(self.lamp(), blocker)
+        open_light = self.at(self.light(self.scene(self.lamp())), 1.9)
+        self.assertLess(self.at(self.light(group, seeds=2), 1.9).max(), 1e-3)
+        blocker.set_pbr(cast_shadows=False)
+        np.testing.assert_allclose(
+            self.at(self.light(group), 1.9), open_light, rtol=0.05
+        )
+
+    def test_a_lamp_without_a_shadow_shines_from_its_outside_only(self):
+        # Its far side is not hidden by the near one, and must not count too
+        plain = self.at(self.light(self.scene(self.lamp())), 1.5)
+        lamp = self.lamp().set_pbr(cast_shadows=False)
+        np.testing.assert_allclose(
+            self.at(self.light(self.scene(lamp)), 1.5), plain, rtol=0.05
+        )
+        # A mirrored mesh is wound the other way round
+        flipped = self.lamp().stretch(-1.0, 0).set_pbr(cast_shadows=False)
+        np.testing.assert_allclose(
+            self.at(self.light(self.scene(flipped)), 1.5), plain, rtol=0.05
+        )
+
+    def test_a_long_strip_glows_on_what_is_next_to_it(self):
+        length, width, gap = 7.0, 0.06, 0.3
+        strip = Square3D(side_length=length, resolution=(2, 2), color="#000000")
+        strip.set_height(width, stretch=True).move_to([0.0, 0.0, gap])
+        strip.set_pbr_material(
+            PBRMaterial(emission=WHITE, emission_strength=2.0, specular=0.0)
+        )
+        light = self.light(self.scene(strip), seeds=16)
+        # The sum over the strip, both of whose cosines are gap / distance
+        x = np.linspace(-length / 2, length / 2, 4001)
+        for y in (0.4, 0.8):
+            with self.subTest(y=y):
+                row = int(round(54 - 13.5 * y))
+                middle = (54 - row - 0.5) / 13.5
+                distance2 = x ** 2 + middle ** 2 + gap ** 2
+                expected = (
+                    2.0 / PI * width * length * np.mean(gap ** 2 / distance2 ** 2)
+                )
+                measured = light[row, 82:110].mean()
+                self.assertAlmostEqual(measured / expected, 1.0, delta=0.1)
+
+    def test_reflection_rays_and_samples_do_not_count_a_lamp_twice(self):
+        # A rough floor shows the lamp by rays or by samples, alike
+        group = self.scene(self.lamp())
+        floor = group.submobjects[0]
+        floor.set_pbr(roughness=0.5, metallic=0.5, specular=0.5)
+        sampled = self.light(group, seeds=16)
+        group.set_pbr(rt_reflections=True, rt_reflection_samples=32)
+        traced = self.light(group, seeds=16)
+        for x in (1.0, 1.5, 2.0):
+            with self.subTest(x=x):
+                ratio = self.at(traced, x).mean() / self.at(sampled, x).mean()
+                self.assertLess(abs(ratio - 1.0), 0.25)
+
+    def test_a_mirror_shows_the_floor_lit(self):
+        # Seen in a mirror, the light is an estimate from the lamp's center
+        center, tilt = np.array([1.5, 1.5, 3.0]), 70 * PI / 180
+        mirror = Square3D(side_length=2.0, resolution=(2, 2), color=WHITE)
+        mirror.rotate(tilt, axis=RIGHT).move_to(center)
+        mirror.set_pbr_material(PBRMaterial(metallic=1.0, roughness=0.0))
+        group = self.scene(self.lamp(), mirror)
+        group.set_pbr(rt_reflections=True)
+        light = self.light(group, seeds=1)
+        # Follow the ray through the middle of the mirror to the floor
+        camera = self.camera.frame.get_implied_camera_location()
+        ray = center - camera
+        normal = np.array([0.0, -np.sin(tilt), np.cos(tilt)])
+        reflected = ray - 2 * np.dot(ray, normal) * normal
+        spot = center - reflected * center[2] / reflected[2]
+        shown = camera - ray * camera[2] / ray[2]
+        np.testing.assert_allclose(
+            self.at(light, *shown[:2]), self.exact(*spot[:2]), rtol=0.15
+        )
+
+
+@unittest.skipUnless(HAS_GPU, "no GPU adapter available")
 class RayTracingFallbackTests(unittest.TestCase):
     def setUp(self):
         self.camera = Camera(resolution=(32, 32))
@@ -829,114 +1016,110 @@ class RayTracingFallbackTests(unittest.TestCase):
 
 
 @unittest.skipUnless(HAS_GPU, "no GPU adapter available")
-class HDRRenderTests(unittest.TestCase):
-    def test_toggling_hdr_after_the_bundle_settled(self):
-        square = Square(fill_opacity=1, fill_color=BLUE)
-        sphere = Sphere(resolution=(12, 8)).set_pbr(metallic=0.1)
-
-        def fresh(hdr: bool) -> np.ndarray:
-            camera = Camera(resolution=(96, 54))
-            if hdr:
-                camera.enable_hdr()
-            camera.capture(square, sphere)
-            return np.asarray(camera.get_image())
-
-        expected = {hdr: fresh(hdr) for hdr in (False, True)}
-        camera = Camera(resolution=(96, 54))
-        for hdr in (False, True, False, True):
-            camera.enable_hdr() if hdr else camera.disable_hdr()
-            for _ in range(6):
-                camera.capture(square, sphere)
-                np.testing.assert_array_equal(
-                    np.asarray(camera.get_image()), expected[hdr]
-                )
+class ToneMappingTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # Only the newest camera may capture; see shared_renderer.
+        cls.enterClassContext(parity.shared_renderer())
 
     @staticmethod
-    def _emissive_camera(**kwargs) -> tuple[Camera, Sphere]:
-        camera = Camera(resolution=(64, 64), **kwargs)
-        sphere = Sphere(radius=1.0, resolution=(16, 10))
-        sphere.set_pbr(emission=WHITE, emission_strength=2.0)
-        return camera, sphere
+    def _shot(camera, *mobjects) -> np.ndarray:
+        # Ambient light brightens flat colors too, under any curve
+        camera.ambient_intensity = 0.0
+        camera.capture(*mobjects)
+        return np.asarray(camera.get_image().convert("RGBA"), dtype=int)
 
-    def test_hdr_is_off_by_default_and_validates_exposure(self):
-        camera = Camera(resolution=(32, 32))
-        self.assertFalse(camera.hdr_enabled)
-        self.assertEqual(camera.hdr_exposure, 1.0)
-        camera.enable_hdr(exposure=2.0)
-        self.assertTrue(camera.hdr_enabled)
-        self.assertEqual(camera.hdr_exposure, 2.0)
-        camera.set_hdr_exposure(0.5)
-        self.assertEqual(camera.hdr_exposure, 0.5)
+    @staticmethod
+    def _bright_wall() -> Square3D:
+        wall = Square3D(side_length=20, resolution=(2, 2), color=WHITE)
+        return wall.set_pbr(emission=WHITE, emission_strength=20.0)
+
+    def test_settings_are_validated(self):
+        camera = Camera(resolution=(16, 16))
+        self.assertIn("khronos", TONE_MAPPINGS)
+        with self.assertRaisesRegex(ValueError, "'khronos'.*'agx'"):
+            camera.set_tone_mapping("filmic")
         with self.assertRaises(ValueError):
-            camera.enable_hdr(exposure=0.0)
+            Camera(resolution=(16, 16), tone_mapping="filmic")
+        for exposure in (-1.0, float("nan")):
+            with self.assertRaises(ValueError):
+                camera.set_exposure(exposure)
+
+    def test_a_camera_configuration_wins_over_the_scene_class(self):
+        class Configured(ThreeDScene):
+            default_camera_config = {"tone_mapping": "agx"}
+
+        writer = {"write_to_movie": False, "quiet": True}
+        for scene_class, expected in ((ThreeDScene, "khronos"), (Configured, "agx")):
+            scene = scene_class(file_writer_config=writer)
+            self.assertEqual(scene.camera.tone_mapping, expected)
+
+    def test_fixed_objects_get_exposure_and_curve_like_the_world(self):
+        square = Square(side_length=2, stroke_width=0).set_fill("#808080", 1)
+        fixed = square.copy().fix_in_frame()
+        for samples in (1, 4):
+            camera = Camera(resolution=(48, 48), samples=samples)
+            for name, exposure in (("standard", 1.0), ("khronos", 1.0), ("agx", 2.0)):
+                with self.subTest(samples=samples, tone_mapping=name):
+                    camera.set_tone_mapping(name).set_exposure(exposure)
+                    pixel = self._shot(camera, fixed)[24, 24, 0]
+                    self.assertEqual(pixel, self._shot(camera, square)[24, 24, 0])
+                    self.assertEqual(pixel == 128, name == "standard")
+
+    def test_a_fade_looks_even_on_both_kinds_of_background(self):
+        """Halfway, white on black and black on white are both about middle gray"""
+        for color, background in ((WHITE, BLACK), (BLACK, WHITE)):
+            square = Square(side_length=2, stroke_width=0).set_fill(color, 1)
+            fade = FadeIn(square, rate_func=linear)
+            fade.begin()
+            fade.interpolate(0.5)
+            camera = Camera(resolution=(32, 32), background_color=background)
+            self.assertAlmostEqual(self._shot(camera, square)[16, 16, 0], 128, delta=4)
+
+    def test_a_pixel_of_2d_and_pbr_gets_one_curve(self):
+        """A veil lets 70% of a light through that is still far brighter than white"""
+        veil = Square(side_length=20, stroke_width=0).set_fill(BLUE, 0.3)
+        for samples in (1, 4):
+            camera = Camera(resolution=(32, 32), samples=samples, tone_mapping="khronos")
+            image = self._shot(camera, self._bright_wall(), veil)
+            self.assertGreater(image[16, 16, :3].min(), 235)
+
+    def test_transparent_output_has_straight_alpha(self):
+        square = Square(side_length=2, stroke_width=0).set_fill(WHITE, 0.5)
+        for fixed in (False, True):
+            for samples in (1, 4):
+                with self.subTest(fixed=fixed, samples=samples):
+                    camera = Camera(resolution=(32, 32), samples=samples, background_opacity=0)
+                    shape = square.copy().fix_in_frame() if fixed else square
+                    image = self._shot(camera, shape)
+                    np.testing.assert_allclose(image[16, 16], [255, 255, 255, 128], atol=1)
+                    np.testing.assert_array_equal(image[0, 0], [0, 0, 0, 0])
+
+    def test_effects_run_on_their_side_of_the_curve(self):
+        square = Square(side_length=2, stroke_width=0).set_fill("#808080", 1)
+        halve = "color = vec4f(color.rgb * 0.5, color.a);"
+        halved_light = 255 * float(linear_to_srgb(srgb_to_linear(128 / 255) / 2))
+        for space, expected in (("display", 64), ("linear", halved_light)):
+            camera = Camera(resolution=(32, 32))
+            camera.add_post_processing_effect(ShaderPostProcessingEffect(halve, space=space))
+            self.assertAlmostEqual(self._shot(camera, square)[16, 16, 0], expected, delta=1)
         with self.assertRaises(ValueError):
-            camera.set_hdr_exposure(float("nan"))
-        camera.disable_hdr()
-        self.assertFalse(camera.hdr_enabled)
+            ShaderPostProcessingEffect(halve, space="srgb")
 
-    def test_hdr_exposure_brightens_pbr_output(self):
-        camera, sphere = self._emissive_camera()
-        camera.capture(sphere)
-        ldr = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
-        camera.enable_hdr(exposure=1.0)
-        camera.capture(sphere)
-        hdr = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
-        # At exposure 1 the display pass applies the same ACES + gamma the
-        # LDR PBR shader used, so the two paths agree up to rounding.
-        self.assertLessEqual(int(np.abs(ldr - hdr).max()), 1)
-        camera.enable_hdr(exposure=2.0)
-        camera.capture(sphere)
-        bright = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
-        self.assertGreater(float(bright.mean()), float(hdr.mean()))
-
-    def test_hdr_passes_legacy_draws_through(self):
-        camera = Camera(resolution=(64, 64))
-        circle = Circle(radius=1.0, color=RED)
-        camera.capture(circle)
-        ldr = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
-        self.assertGreater(float(ldr.mean()), 0.1)
-        camera.enable_hdr()
-        camera.capture(circle)
-        hdr = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
-        # Legacy draws are already display-referred; only float->8-bit
-        # rounding may differ.
-        self.assertLessEqual(int(np.abs(ldr - hdr).max()), 1)
-
-    def test_hdr_overlay_over_pbr_is_not_tone_mapped(self):
-        camera = Camera(resolution=(64, 64))
-        sphere = Sphere(radius=1.2, resolution=(16, 10), color=WHITE)
-        sphere.set_pbr(metallic=0.0, roughness=0.5)
-        circle = Circle(radius=0.5, color=RED)
-        circle.set_fill(RED, opacity=1.0)
-        camera.capture(sphere, circle)
-        ldr = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
-        camera.enable_hdr()
-        camera.capture(sphere, circle)
-        hdr = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
-        center = (32, 32)
-        self.assertLessEqual(
-            int(np.abs(ldr[center] - hdr[center]).max()), 1
+    def test_color_snippets_read_and_write_linear_light(self):
+        square = Square(side_length=2, stroke_width=0).set_fill("#c04080", 1)
+        written = square.copy().set_color_by_code("color = color;")
+        picked = square.copy().set_color_by_code(
+            "color = vec4f(srgb_to_linear(vec3f(192.0, 64.0, 128.0) / 255.0), color.a);"
         )
+        camera = Camera(resolution=(32, 32))
+        for shape in (square, written, picked):
+            np.testing.assert_allclose(
+                self._shot(camera, shape)[16, 16, :3], [192, 64, 128], atol=1
+            )
 
-    def test_hdr_fixed_vector_overlay_is_composited_after_tonemap(self):
-        def shot(hdr):
-            camera = Camera(resolution=(96, 96))
-            sphere = Sphere(radius=2.0, resolution=(16, 10), color=WHITE)
-            sphere.set_pbr(metallic=0.0, roughness=0.5)
-            square = Square(side_length=1.4, color=RED)
-            square.set_fill(RED, opacity=1.0)
-            square.fix_in_frame()
-            if hdr:
-                camera.enable_hdr()
-            camera.capture(sphere, square)
-            return np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
-
-        ldr = shot(False)
-        hdr = shot(True)
-        self.assertLessEqual(int(np.abs(ldr - hdr).max()), 1)
-
-    def test_hdr_with_ray_tracing_and_group_settings(self):
-        camera = Camera(resolution=(64, 64))
+    def test_ray_tracing_keeps_group_settings(self):
+        camera = Camera(resolution=(64, 64), tone_mapping="khronos")
         if not camera.renderer.ray_tracing_supported:
             self.skipTest("hardware ray queries are not supported")
         floor = Square3D(side_length=6, resolution=(4, 4), color="#999999")
@@ -954,11 +1137,7 @@ class HDRRenderTests(unittest.TestCase):
                 ao=True, reflections=True, shadows=True
             ),
         )
-        camera.enable_hdr()
-        camera.capture(group)
-        image = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
-        self.assertEqual(image.shape, (64, 64, 3))
-        self.assertGreater(float(image.mean()), 0.0)
+        self.assertGreater(self._shot(camera, group)[..., :3].mean(), 0.0)
         # The override member receives the group's RT options.
         self.assertEqual(sphere.uniforms["pbr_options"][2], 1.0)
 
@@ -1150,11 +1329,8 @@ class RayTracingShadingTests(unittest.TestCase):
         target_normal_texture=None,
         target_uv_scale=1.0,
         target_wrap_repeat=False,
-        hdr=False,
     ):
         camera = Camera(resolution=resolution, samples=samples)
-        if hdr:
-            camera.enable_hdr()
         if dispersion_bench:
             # Zoom in: the per-band direction split is a fraction of a degree,
             # so it only spans pixels when the prism fills the frame.
@@ -1994,9 +2170,9 @@ class RayTracingShadingTests(unittest.TestCase):
             rt_ao=True,
             resolution=(144, 144),
         )
-        for samples, hdr in ((1, False), (4, False), (1, True), (4, True)):
-            with self.subTest(samples=samples, hdr=hdr):
-                setup = dict(common, samples=samples, hdr=hdr)
+        for samples in (1, 4):
+            with self.subTest(samples=samples):
+                setup = dict(common, samples=samples)
                 _, camera, group = self._render_secondary(
                     **setup, post_effects=[RTDenoise(enabled=False)]
                 )
@@ -2052,7 +2228,7 @@ class RayTracingShadingTests(unittest.TestCase):
                         group.set_pbr(sample_seed=float(seed))
                         camera.capture(group)
                         image = camera.get_image().convert("RGB")
-                        images.append(np.asarray(image, dtype=float) / 255)
+                        images.append(srgb_to_linear(np.asarray(image, dtype=float) / 255))
                         noise.append(camera.renderer.temporal_buffer("noise"))
                     spread = np.var(images, axis=0, ddof=1).sum(axis=-1)
                     noise = np.mean(noise, axis=0)
@@ -2123,7 +2299,8 @@ class RayTracingShadingTests(unittest.TestCase):
                 group.set_pbr(**dict.fromkeys(rays, False))
                 camera.capture(group)
                 plain = np.asarray(camera.get_image().convert("RGB"), dtype=float)
-                np.testing.assert_allclose(given[..., :3] * 255, plain, atol=1.5)
+                given = linear_to_srgb(np.minimum(given[..., :3], 1.0))
+                np.testing.assert_allclose(given * 255, plain, atol=1.5)
 
     def test_atrous_smooths_soft_shadows_but_not_the_texture_in_them(self):
         # About one texel per pixel, as in a detailed model
@@ -2131,14 +2308,10 @@ class RayTracingShadingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "grain.png"
             Image.fromarray(grain.astype(np.uint8)).convert("RGB").save(path)
-            for hdr in (False, True):
-                with self.subTest(hdr=hdr):
-                    self._check_texture_in_shadow(str(path), hdr)
+            self._check_texture_in_shadow(str(path))
 
-    def _check_texture_in_shadow(self, texture, hdr):
+    def _check_texture_in_shadow(self, texture):
         camera, group = self._noisy_scene()
-        if hdr:
-            camera.enable_hdr()
         floor = TexturedSurface(Square3D(side_length=8, resolution=(2, 2)), texture)
         floor.pbr_eligible = True
         group = PBRGroup(

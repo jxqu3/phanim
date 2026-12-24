@@ -7,14 +7,16 @@ from PIL import Image
 from scipy.spatial.transform import Rotation
 
 from phanimlib.camera.camera_frame import CameraFrame
+from phanimlib.camera.render_state import RenderState as _RenderState
 from phanimlib.constants import BLACK
 from phanimlib.constants import DEFAULT_RESOLUTION
 from phanimlib.constants import FRAME_HEIGHT
 from phanimlib.mobject.mobject import Mobject
 from phanimlib.mobject.mobject import Point
 from phanimlib._presenter import FrameView as _FrameView
-from phanimlib.renderer.lighting import Light, shadow_view_projection
+from phanimlib.renderer.lighting import Light, shadow_view_projection  # noqa: F401 (public)
 from phanimlib.renderer.postprocess import Bloom, PostProcessingEffect
+from phanimlib.renderer.shader_source import tone_mapping_index
 from phanimlib.renderer.uniform_block import Uniforms, uniform_block_dtype
 from phanimlib.utils.color import color_to_rgba
 
@@ -128,7 +130,32 @@ class FrameStream(object):
         self._rust_ring = None
 
 
+def _render_setting(name: str) -> property:
+    """An attribute of the camera which lives in its RenderState."""
+    def get(self):
+        return getattr(self.render_state, name)
+
+    def set(self, value):
+        setattr(self.render_state, name, value)
+
+    return property(get, set)
+
+
 class Camera(object):
+    light_source = _render_setting("light_source")
+    key_light = _render_setting("key_light")
+    fill_light = _render_setting("fill_light")
+    rim_light = _render_setting("rim_light")
+    background_rgba = _render_setting("background_rgba")
+    ambient_color = _render_setting("ambient_color")
+    ambient_intensity = _render_setting("ambient_intensity")
+    shadows_enabled = _render_setting("shadows_enabled")
+    shadow_resolution = _render_setting("shadow_resolution")
+    shadow_softness = _render_setting("shadow_softness")
+    tone_mapping = _render_setting("tone_mapping")
+    exposure = _render_setting("exposure")
+    _use_legacy_key_position = _render_setting("use_legacy_key_position")
+
     def __init__(
         self,
         window: Optional[Presenter] = None,
@@ -146,6 +173,8 @@ class Camera(object):
         # to set samples to be greater than 0.
         samples: int = 0,
         render_scale: float = 1.0,
+        tone_mapping: str = "standard",
+        exposure: float = 1.0,
     ):
         self.window = window
         scale = float(render_scale)
@@ -157,17 +186,15 @@ class Camera(object):
         self.default_pixel_shape = resolution  # Rename?
         self.fps = fps
         self.light_source_position = light_source_position
-        self.key_light = Light(light_source_position, intensity=1.0)
-        self.fill_light = Light([10, 4, 5], intensity=0.18)
-        self.rim_light = Light([0, -10, 5], intensity=0.28)
-        self.ambient_color = np.ones(3, dtype=float)
-        self.ambient_intensity = 0.12
-        self.shadows_enabled = False
-        self.shadow_resolution = 2048
-        self.shadow_softness = 1.0
-        self.hdr_enabled = False
-        self.hdr_exposure = 1.0
-        self._use_legacy_key_position = True
+        self.render_state = _RenderState(
+            light_source=Point(light_source_position),
+            key_light=Light(light_source_position, intensity=1.0),
+            fill_light=Light([10, 4, 5], intensity=0.18),
+            rim_light=Light([0, -10, 5], intensity=0.28),
+            background_rgba=list(color_to_rgba(background_color, background_opacity)),
+        )
+        self.set_tone_mapping(tone_mapping)
+        self.set_exposure(exposure)
         self.animation_time = 0.0
         # Whether ray-traced preview frames vary their noise and are averaged with the
         # ones before them, which lets them trace fewer samples. Written frames never do.
@@ -178,9 +205,6 @@ class Camera(object):
         self.bundle_draws = bundle_draws
         self.draw_together = draw_together
 
-        self.background_rgba: list[float] = list(color_to_rgba(
-            background_color, background_opacity
-        ))
         # Where a window is showing the scene, frames are drawn at its size rather than at
         # the resolution they are written at, since drawing 4k to shrink into a small window
         # costs more than it shows. See at_output_resolution for the exception.
@@ -445,81 +469,27 @@ class Camera(object):
         return self
 
     def _shadows_active(self) -> bool:
-        return bool(self.shadows_enabled and self.key_light.shadow)
+        return self.render_state.shadows_active()
 
-    def enable_hdr(self, exposure: float = 1.0) -> Camera:
-        """Render into a half-float target and tone map PBR pixels at the end.
+    def set_tone_mapping(self, name: str) -> Camera:
+        """Choose the curve which brings the light of a frame into the range of a display.
 
-        Off by default, so existing scenes keep the exact 8-bit path. PBR
-        surfaces write linear radiance without tone mapping; the final display
-        pass applies ``exposure``, ACES tone mapping and gamma only to PBR
-        pixels, while 2D, text and other legacy draws pass through unchanged.
+        ``"standard"`` clips and leaves every other color as written. ``"khronos"`` keeps
+        colors close to how they were written and rolls off highlights. ``"agx"``,
+        ``"agx_punchy"``, ``"agx_golden"`` and ``"aces"`` give a film look. It applies
+        to everything in the frame, also to what is fixed in frame.
         """
+        tone_mapping_index(name)
+        self.tone_mapping = name
+        return self
+
+    def set_exposure(self, exposure: float) -> Camera:
+        """Multiply the light of the scene by this before tone mapping."""
         value = float(exposure)
-        if not np.isfinite(value) or value <= 0:
-            raise ValueError("HDR exposure must be finite and positive")
-        self.hdr_enabled = True
-        self.hdr_exposure = value
+        if not np.isfinite(value) or value < 0:
+            raise ValueError("Camera exposure must be a finite, non-negative value")
+        self.exposure = value
         return self
-
-    def disable_hdr(self) -> Camera:
-        """Return to the default 8-bit LDR pipeline."""
-        self.hdr_enabled = False
-        return self
-
-    def set_hdr_exposure(self, exposure: float) -> Camera:
-        """Change the exposure used by the HDR display pass."""
-        value = float(exposure)
-        if not np.isfinite(value) or value <= 0:
-            raise ValueError("HDR exposure must be finite and positive")
-        self.hdr_exposure = value
-        return self
-
-    def _timeline_shadow_state(self):
-        """The shadow settings a timeline snapshot has to restore."""
-        key = self.key_light
-        return (
-            bool(self.shadows_enabled),
-            int(self.shadow_resolution),
-            float(self.shadow_softness),
-            bool(key.shadow),
-            float(key.shadow_angle),
-            float(key.shadow_distance),
-            float(key.shadow_bias),
-            tuple(float(value) for value in key.shadow_target),
-            float(key.radius),
-            float(self.fill_light.radius),
-            float(self.rim_light.radius),
-        )
-
-    def _restore_timeline_shadow_state(self, state) -> None:
-        if state is None:
-            return
-        if len(state) == 8:
-            (
-                enabled, resolution, softness, key_shadow,
-                angle, distance, bias, target,
-            ) = state
-            radii = None
-        else:
-            (
-                enabled, resolution, softness, key_shadow,
-                angle, distance, bias, target,
-                key_radius, fill_radius, rim_radius,
-            ) = state
-            radii = (key_radius, fill_radius, rim_radius)
-        self.shadows_enabled = bool(enabled)
-        self.shadow_resolution = int(resolution)
-        self.shadow_softness = float(softness)
-        self.key_light.shadow = bool(key_shadow)
-        self.key_light.shadow_angle = float(angle)
-        self.key_light.shadow_distance = float(distance)
-        self.key_light.shadow_bias = float(bias)
-        self.key_light.shadow_target = np.asarray(target, dtype=float).reshape(3).copy()
-        if radii is not None:
-            self.key_light.radius = float(radii[0])
-            self.fill_light.radius = float(radii[1])
-            self.rim_light.radius = float(radii[2])
 
     def get_attachments(self) -> dict:
         """Compatibility no-op; the Rust renderer owns its attachments."""
@@ -690,23 +660,8 @@ class Camera(object):
         written into the block they all share.
         """
         frame = self.get_preview_frame()
-        key_position = (
-            self.light_source.get_location()
-            if self._use_legacy_key_position
-            else self.key_light.position
-        )
-        shadows_active = self._shadows_active()
-        shadow_matrix = (
-            shadow_view_projection(
-                key_position,
-                self.key_light.shadow_target,
-                self.key_light.shadow_angle,
-                self.key_light.shadow_distance,
-            )
-            if shadows_active
-            else np.identity(4)
-        )
         self.gpu.frame_uniforms.update(
+            **self.render_state.get_uniforms(),
             view=frame.get_view_matrix().T.flatten(),
             frame_scale=frame.get_scale(),
             frame_rescale_factors=(
@@ -718,22 +673,8 @@ class Camera(object):
             ),
             pixel_size=self.get_pixel_size(),
             camera_position=frame.get_implied_camera_location(),
-            light_position=key_position,
             fovy=frame.get_field_of_view(),
             time=self.animation_time,
-            ambient_color=self.ambient_color,
-            ambient_intensity=self.ambient_intensity,
-            key_color=(*self.key_light.color, self.key_light.intensity),
-            fill_position=self.fill_light.position,
-            fill_intensity=self.fill_light.intensity,
-            fill_color=(*self.fill_light.color, self.fill_light.intensity),
-            rim_position=self.rim_light.position,
-            rim_intensity=self.rim_light.intensity,
-            rim_color=(*self.rim_light.color, self.rim_light.intensity),
-            shadow_view_proj=shadow_matrix.T.flatten(),
-            shadow_enabled=1.0 if shadows_active else 0.0,
-            shadow_bias=self.key_light.shadow_bias,
-            shadow_softness=self.shadow_softness,
             sample_frame=self._sample_frame if self._temporal_active() else 0,
             light_radii=(
                 self.key_light.radius,

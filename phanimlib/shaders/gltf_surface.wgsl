@@ -44,9 +44,13 @@ fn vs_main(@builtin(vertex_index) index: u32) -> VertexOutput {
     out.point = point;
     out.normal = normal;
     out.uv = read_vec2(vertex.index, DATA_OFFSET_im_coords);
-    out.color = apply_color_function(
-        read_vec4(vertex.index, DATA_OFFSET_rgba), point, normal,
+    // Stored as linear light, which glTF has them in, while a color function is
+    // given and gives written colors
+    let own_color = read_vec4(vertex.index, DATA_OFFSET_rgba);
+    let color = apply_color_function(
+        vec4f(linear_to_written(own_color.rgb), own_color.a), point, normal,
     );
+    out.color = vec4f(written_to_linear(color.rgb), color.a);
     out.opacity = read_float(vertex.index, DATA_OFFSET_opacity);
     return out;
 }
@@ -88,13 +92,8 @@ fn gltf_tangent_frame(point: vec3f, uv: vec2f, normal: vec3f) -> mat3x3f {
 }
 
 /* Base color and emissive textures are sRGB encoded (glTF spec), while the
-lighting below works in linear light. Metallic-roughness, normal and occlusion
+lighting works in linear light. Metallic-roughness, normal and occlusion
 textures are linear and are read as stored. */
-fn gltf_srgb_to_linear(color: vec3f) -> vec3f {
-    let low = color / 12.92;
-    let high = pow((color + vec3f(0.055)) / 1.055, vec3f(2.4));
-    return select(high, low, color <= vec3f(0.04045));
-}
 
 @fragment
 fn fs_main(
@@ -119,7 +118,7 @@ fn fs_main(
     if (!double_sided && !front_facing) { discard; }
 
     // The texture is sRGB, the base color factor in in.color is linear.
-    let base = vec4f(gltf_srgb_to_linear(base_sample.rgb), base_sample.a) * in.color;
+    let base = vec4f(srgb_to_linear(base_sample.rgb), base_sample.a) * in.color;
     let source_alpha = base.a * in.opacity;
     let cutoff = mob.gltf_options.y;
     if (cutoff > 0.0 && source_alpha < cutoff) { discard; }
@@ -145,7 +144,7 @@ fn fs_main(
         clamp(mob.gltf_options.w, 0.0, 1.0),
     );
     let emission = vec4f(
-        gltf_srgb_to_linear(emissive_sample.rgb) * mob.pbr_emission.rgb,
+        srgb_to_linear(emissive_sample.rgb) * mob.pbr_emission.rgb,
         mob.pbr_emission.a,
     );
     let lit = pbr_lighting_ex(
@@ -155,5 +154,5 @@ fn fs_main(
     var color = pbr_finish(lit, emission, alpha);
     let point = in.point;
     ///// INSERT FILL FRAGMENT COLOR HERE /////
-    return color;
+    return bounded_light(color);
 }

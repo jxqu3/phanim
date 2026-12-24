@@ -23,10 +23,11 @@ together" tripwire is in the repository root `AGENTS.md`.
   `GI_MASK_CLEAR` stops hidden fills erasing it. Fixed-in-frame 2D overlays
   write no depth. GI runs before `Bloom`. Keep `gi_common.wgsl` in step with
   `project_point.wgsl`.
-- HDR (`Camera.enable_hdr`) tone maps only PBR pixels, in the display pass;
-  fixed vector overlays draw after it, and there is no render bundle. Do not
-  tone map in the material, keep LDR order and formats unchanged, and clamp
-  wherever code assumes values <= 1.
+- Materials output linear light (`written_to_light`, or `bounded_light` if already linear) into
+  the half-float scene target, and only `display.wgsl` applies exposure and the curve. Never tone
+  map or encode in a material, and clamp wherever code assumes values <= 1.
+- Mobject colors stay as written in data, uniforms and vertex shaders; they are converted once,
+  per fragment. PBR takes linear colors, and glTF colors are linear already.
 - Raster shadows (`Camera.enable_shadows`) come from the key light only. The
   pass is skipped while its signature (casters, resolution, `shadow_key`) is
   unchanged, but must still clear the map when casters disappear. The depth
@@ -69,6 +70,10 @@ together" tripwire is in the repository root `AGENTS.md`.
   `FORCE_NO_OPAQUE` (`blocks_light` in `acceleration.rs`), and other rays pass
   `RAY_FLAG_FORCE_OPAQUE`. Tracing opaque and see-through instances as two
   masked queries was measured slower, since most rays hit nothing.
+- Emitters (`emitters.rs`) are lit by `pbr_rt_emissive_light`. A pixel that traces
+  reflection rays gets only its diffuse part, since those rays meet the emitter;
+  adding specular there counts the lamp twice. On hits, `pbr_rt_emissive_estimate`
+  must stay free of noise.
 - RT samples are a lattice shifted by a per-pixel screen-space pattern
   (`pbr_rt_jitter`). Neighbors are spread on purpose so the denoiser cancels
   their error: judge a sampling change on denoised frames, not raw ones.

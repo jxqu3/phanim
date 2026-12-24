@@ -36,6 +36,30 @@ reflection samples so a 1080p frame stays interactive; recorded frames use the
 configured counts. The RT keywords passed to `PBRGroup.set_pbr` become group
 defaults instead of per-member overrides.
 
+## Light from emissive surfaces
+
+In a ray-traced `PBRGroup`, every surface with emission lights the others, with
+soft shadows, and mirrors and glass show the lit scene:
+
+```python
+lamp.set_pbr_material(PBRMaterial(emission=ORANGE, emission_strength=4))
+marker.set_pbr(cast_light=False)        # still glows, but lights nothing
+room.set_pbr(rt_emissive_samples=32)    # less noise, more time; 0 turns it off
+```
+
+`emission_strength` is the only brightness control. The light falls off with
+distance and grows with the lamp's size, as in reality, so a small lamp needs a
+higher strength. A lamp that fades in lights up gradually. Set the emission on the
+lamp's own material, or after it joined the group: the group's default material
+replaces what `set_pbr` set before.
+
+`rt_emissive_samples` (0 to 32, default 16) is how many rays each pixel of a
+surface spends on all lamps together. More lamps therefore cost noise rather than
+time. At most 64 lamps light a frame, the strongest ones. With
+`rt_shadows=False` their light passes through everything. In mirrors and behind
+glass their light has no shadows. glTF surfaces with an emissive texture and the
+glow of `Star` light nothing.
+
 ## RayTracingSettings
 
 `RayTracingSettings` is the explicit form:
@@ -58,7 +82,7 @@ gallery.set_ray_tracing_settings(ao_samples=20)  # update one field
 
 `RayTracingSettings` takes `shadows`, `ao`, `reflections`, `sample_seed`,
 `shadow_samples`, `ao_samples` and `reflection_samples` (counts clamped to
-1..32), and a group also accepts a plain dict of those fields. Its settings are
+1..32) and `emissive_samples` (0..32), and a group also accepts a plain dict of those fields. Its settings are
 applied after the group's default material to every eligible member, including
 members added later and members with a per-object `set_pbr_material` override,
 and are reverted when a member leaves the group. A field a member sets itself

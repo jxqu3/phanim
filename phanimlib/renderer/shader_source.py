@@ -196,6 +196,54 @@ def _shader_int_constant(source: str | None, name: str) -> int:
     return int(match.group(1))
 
 
+def _shader_float_constant(source: str | None, name: str) -> float:
+    """The value of a ``const NAME: f32 = X;`` declaration in WGSL source."""
+    match = re.search(rf"const\s+{re.escape(name)}\s*:\s*f32\s*=\s*([\d.]+)\s*;", source or "")
+    if match is None:
+        raise RuntimeError(
+            f"The shader source does not declare {name}, which Python reads from it"
+        )
+    return float(match.group(1))
+
+
+# The tone curves of the display pass by name, as the shader numbers them.
+TONE_MAPPINGS = {
+    name.lower(): int(number)
+    for name, number in re.findall(
+        r"const\s+TONE_MAPPING_(\w+)\s*:\s*i32\s*=\s*(\d+)\s*;",
+        read_shader_file(os.path.join("inserts", "tonemap.wgsl")) or "",
+    )
+}
+
+
+def tone_mapping_index(name: str) -> int:
+    """The number of a tone curve in the shader."""
+    try:
+        return TONE_MAPPINGS[name]
+    except (KeyError, TypeError):
+        raise ValueError(
+            f"Unknown tone mapping {name!r}, "
+            f"expected one of {', '.join(map(repr, TONE_MAPPINGS))}"
+        ) from None
+
+
+_COLOR_SPACE = read_shader_file(os.path.join("inserts", "color_space.wgsl"))
+MAX_LIGHT = _shader_float_constant(_COLOR_SPACE, "MAX_LIGHT")
+DISPLAY_EXPONENT = _shader_float_constant(_COLOR_SPACE, "DISPLAY_EXPONENT")
+
+
+def color_function_code(snippet: str) -> str:
+    """
+    A snippet for the color function, which reads and writes linear light as every snippet
+    does. What comes after it lights written colors, so it is converted there and back.
+    """
+    return "\n".join((
+        "color = vec4f(written_to_linear(color.rgb), color.a);",
+        snippet,
+        "color = vec4f(linear_to_written(color.rgb), color.a);",
+    ))
+
+
 # How many colors a colormap is sampled at, which is the length of the shader array the
 # generated snippet declares. The shader declares it, so the two cannot disagree.
 COLORMAP_STOPS = _shader_int_constant(

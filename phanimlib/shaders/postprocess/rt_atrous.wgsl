@@ -56,7 +56,7 @@ struct FramePrefix {
 @group(0) @binding(7) var unshadowed_texture: texture_2d<f32>;
 
 ///// INSERT GI COMMON /////
-#INSERT pbr_tonemap.wgsl
+#INSERT tonemap.wgsl
 
 /*
 Variance-guided à-trous denoiser for ray-traced PBR pixels. It filters the light of

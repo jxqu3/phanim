@@ -21,6 +21,14 @@ surface color. Emission is added after the reflected light:
 lamp.set_pbr(emission=ORANGE, emission_strength=1.0)
 ```
 
+Colors may be brighter than one: `rgb_to_color([3, 0, 0])` is a red three times
+as bright as `"#ff0000"`. For an emission it is multiplied by
+`emission_strength`. Tone mapping turns anything bright in all three channels
+white, as a camera does, so `[3, 1, 1]` times a strength of 3 looks white although
+its light is reddish. For a lamp that looks strongly colored, keep the other
+channels near zero. Hex codes (and SVG export) hold no more than one and get the
+same hue at full brightness.
+
 ## PBR groups
 
 A `PBRGroup` is a shading scope: every eligible 3D surface inside it uses PBR,

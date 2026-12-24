@@ -5,6 +5,7 @@
 #INSERT project_point.wgsl
 #INSERT quad_corners.wgsl
 #INSERT clip_test.wgsl
+#INSERT color_space.wgsl
 
 ///// INSERT PROCEDURAL SKYBOX FUNCTIONS HERE /////
 
@@ -48,5 +49,5 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
         frame.view[2].xyz,
     );
     let direction = normalize(transpose(world_to_camera) * camera_direction);
-    return procedural_skybox_color(direction, frame.time, mob.style_params);
+    return bounded_light(procedural_skybox_color(direction, frame.time, mob.style_params));
 }

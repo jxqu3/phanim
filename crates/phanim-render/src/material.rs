@@ -63,9 +63,6 @@ pub struct MaterialDesc {
     /// Whether this material uses the ray-query shader variant and binds the
     /// TLAS at bind group 3.
     pub ray_tracing: bool,
-    /// Whether this material renders into the HDR target and leaves PBR
-    /// radiance unclamped for the final display pass.
-    pub hdr: bool,
 }
 
 impl MaterialDesc {
@@ -187,18 +184,6 @@ impl Material {
                 ));
                 directives = rt_directives.clone();
             }
-            if desc.hdr {
-                // Keep PBR radiance linear and unclamped by the tone map; the
-                // final display pass tone maps only the PBR pixels. The value
-                // is still bounded by the half-float HDR range (see
-                // pbr_hdr_finish). Pass `color_in`: pbr_finish has already
-                // added emission to its local `color`, and pbr_hdr_finish owns
-                // the emission term so it is added once.
-                replacements.push((
-                    "///// INSERT PBR FINISH OVERRIDE /////".to_string(),
-                    "return pbr_hdr_finish(color_in, emission, alpha);".to_string(),
-                ));
-            }
             let source = build_shader_source_with_directives(
                 &spec.filename,
                 shader_dir,
@@ -311,7 +296,7 @@ impl Material {
             return;
         }
         let main = self.module_sources.get("main");
-        if let Some(source) = main.and_then(|source| noise_variant(source, self.desc.hdr)) {
+        if let Some(source) = main.and_then(|source| noise_variant(source)) {
             let program = caches.program_id(&self.texture_kinds, &source);
             self.program_ids.insert(NOISE_MODULE.to_string(), program);
             self.module_sources.insert(NOISE_MODULE.to_string(), source);
@@ -466,7 +451,6 @@ mod tests {
             modules: Vec::new(),
             gi_mask: false,
             ray_tracing: false,
-            hdr: false,
         }
     }
 

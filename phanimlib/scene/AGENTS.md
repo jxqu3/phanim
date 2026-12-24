@@ -5,8 +5,9 @@ code that snapshots and restores scene state. Snapshot shell mechanics live in
 `phanimlib/_engine/AGENTS.md`.
 
 - State outside mobjects needs its own snapshot: effects implement
-  `_timeline_state()`/`_restore_timeline_state()`, camera shadows and light
-  radii live in `SceneState.shadow_state`.
+  `_timeline_state()`/`_restore_timeline_state()`. A camera setting that
+  changes how a frame looks (lights, ambient, shadows, HDR, background) belongs
+  in `RenderState` (`camera/render_state.py`), whose fields are all restored.
 - Zone state outside `submobjects` (e.g. `subzones`) must be handled in
   timeline restore, `Zone.become` and `Zone._snapshot_extra_equal`;
   `Zone.copy` shallow-copies `subzones`. Subzone scales multiply through

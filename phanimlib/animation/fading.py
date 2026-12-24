@@ -7,7 +7,9 @@ from phanimlib.animation.transform import Transform
 from phanimlib.constants import ORIGIN
 from phanimlib.mobject.types.vectorized_mobject import VMobject
 from phanimlib.mobject.mobject import Group
+from phanimlib.renderer.shader_source import DISPLAY_EXPONENT
 from phanimlib.utils.bezier import interpolate
+from phanimlib.utils.color import _written_to_linear
 from phanimlib.utils.rate_functions import there_and_back
 
 from typing import TYPE_CHECKING
@@ -17,9 +19,89 @@ if TYPE_CHECKING:
     from phanimlib.mobject.mobject import Mobject
     from phanimlib.scene.scene import Scene
     from phanimlib.typing import Vect3
+    from phanimlib.utils.structured_array import StructuredArray
 
 
-class Fade(Transform):
+def _fade_opacity(progress: float, brightness: float) -> float:
+    """
+    How opaque something is part of the way through fading in. Opacity blends light, which
+    looks uneven when it changes at a steady rate, so this bends it as display_coverage in
+    color_space.wgsl bends the edges of shapes.
+    """
+    if not 0 < progress < 1:
+        return progress
+    dark = 1 - (1 - progress)**DISPLAY_EXPONENT
+    return interpolate(dark, progress**DISPLAY_EXPONENT, brightness)
+
+
+def _brightness(rgbs: np.ndarray) -> float:
+    """From 0 for black to 1 for white, on average, about as it looks on a display."""
+    luminance = _written_to_linear(np.mean(rgbs, axis=0)) @ (0.2126, 0.7152, 0.0722)
+    return min(float(luminance)**(1 / DISPLAY_EXPONENT), 1.0)
+
+
+class _BlendsOpacity(Transform):
+    """
+    A transform whose mobjects have no opacity at one of its two ends. That opacity follows
+    _fade_opacity, while whatever else changes keeps to the plain progress.
+    """
+
+    def prepare_interpolation(self) -> None:
+        super().prepare_interpolation()
+        self._fading_fields: dict[Mobject, list[tuple[str, bool, float]]] = {}
+
+    def interpolate_submobject(
+        self,
+        submob: Mobject,
+        start: Mobject,
+        target_copy: Mobject,
+        alpha: float
+    ):
+        super().interpolate_submobject(submob, start, target_copy, alpha)
+        if not 0 < alpha < 1:
+            return self
+        fields = self._fading_fields.get(submob)
+        if fields is None:
+            fields = self._find_fading_fields(submob, start, target_copy)
+            self._fading_fields[submob] = fields
+        for values, key, fades_in, brightness in fields:
+            # What is the same at both ends is not blended again, see prepare_interpolation
+            if values.skip_interpolation:
+                continue
+            progress = alpha if fades_in else 1 - alpha
+            with values.being_written() as array:
+                field = array[key]
+                opacity = field if key == "opacity" else field[:, 3]
+                opacity *= _fade_opacity(progress, brightness) / progress
+        return self
+
+    @staticmethod
+    def _find_fading_fields(
+        submob: Mobject, start: Mobject, end: Mobject
+    ) -> list[tuple[StructuredArray, str, bool, float]]:
+        """The opacities which are zero at one end, whether it is the start, and how bright"""
+        fields = []
+        for name in ("data", "uniforms"):
+            values, *ends = (getattr(mob, name) for mob in (submob, start, end))
+            for key in ("rgba", "stroke_rgba", "fill_rgba", "fill_rgba_end", "opacity"):
+                if not all(key in array and len(array) for array in (values, *ends)):
+                    continue
+                colors = [array.array[key] for array in ends]
+                shown = [
+                    bool(np.any(color if key == "opacity" else color[:, 3]))
+                    for color in colors
+                ]
+                if shown[0] == shown[1]:
+                    continue
+                # A picture has no single color, and is taken to be on a dark background
+                brightness = 1.0
+                if key != "opacity":
+                    brightness = _brightness(colors[shown.index(True)][:, :3])
+                fields.append((values, key, shown[1], brightness))
+        return fields
+
+
+class Fade(_BlendsOpacity):
     def __init__(
         self,
         mobject: Mobject,
@@ -88,7 +170,7 @@ class FadeOutToPoint(FadeOut):
         )
 
 
-class FadeTransform(Transform):
+class FadeTransform(_BlendsOpacity):
     def __init__(
         self,
         mobject: Mobject,
@@ -171,11 +253,13 @@ class VFadeIn(Animation):
         start: VMobject,
         alpha: float
     ) -> None:
+        rgbas = start.data.rows_or_defaults["stroke_rgba"]
         submob.set_stroke(
-            opacity=interpolate(0, start.get_stroke_opacity(), alpha)
+            opacity=start.get_stroke_opacity() * _fade_opacity(alpha, _brightness(rgbas[:, :3]))
         )
+        fill_rgb = start.uniforms.array["fill_rgba"][:, :3]
         submob.set_fill(
-            opacity=interpolate(0, start.get_fill_opacity(), alpha)
+            opacity=start.get_fill_opacity() * _fade_opacity(alpha, _brightness(fill_rgb))
         )
 
 

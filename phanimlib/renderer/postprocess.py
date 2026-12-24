@@ -30,6 +30,11 @@ class ShaderPostProcessingEffect(PostProcessingEffect):
     (a ``vec4f`` supplied by the caller). It may also sample ``source_texture``
     using ``source_sampler``. Optional ``helper_functions`` are inserted at
     module scope for custom WGSL functions.
+
+    ``space`` says what the effect works on. ``"display"`` is the finished picture,
+    after tone mapping, with values from 0 to 1.
+    ``"linear"`` is the light before tone mapping, which has no upper limit.
+    ``srgb_to_linear`` and ``linear_to_srgb`` convert between the two.
     """
 
     def __init__(
@@ -37,7 +42,11 @@ class ShaderPostProcessingEffect(PostProcessingEffect):
         wgsl_code: str,
         params=(0.0, 0.0, 0.0, 0.0),
         helper_functions: str = "",
+        space: str = "display",
     ):
+        if space not in ("display", "linear"):
+            raise ValueError("Shader post-processing space must be 'display' or 'linear'")
+        self.space = space
         self.wgsl_code = ""
         self.helper_functions = ""
         self.set_params(params)

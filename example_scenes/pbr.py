@@ -243,7 +243,6 @@ class OpticsShowcase(ThreeDScene):
         self.camera_face(
             ORIGIN, direction=np.array([0.0, -12.0, 0.8]), animate=False
         )
-        self.camera.enable_hdr(exposure=1.0)
 
         def panel(width, height, position, color):
             card = Square3D(side_length=1, resolution=(2, 2), color=color)
@@ -578,7 +577,7 @@ class EmissiveLightsShowcase(ThreeDScene):
                 ("#ff0000", 0.45, [-1.9, -0.6, 0.45]),
                 ("#ff2000", 0.30, [-0.7, -1.2, 0.30]),
                 ("#ff9000", 0.35, [2.9, 2.8, 0.35]),
-                ("#00ff00", 0.40, [1.7, -0.5, 0.40]),
+                (rgb_to_color([3,0.2,0.2]), 0.40, [1.7, -0.5, 0.40]),
                 ("#00a0ff", 0.30, [-3.1, 2.9, 2.60]),
                 ("#0004ff", 0.50, [0.9, 2.2, 0.50]),
                 ("#c000ff", 0.40, [-1.5, 2.0, 0.40]),

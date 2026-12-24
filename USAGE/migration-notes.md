@@ -29,3 +29,26 @@ few public shapes. Keep this list in mind when porting older scene code.
 - `ImplicitSurface` uses only the Rust marching-cubes kernel; the Python
   reference table and `_marching_cubes` helper were removed.
 - `SVGMobject`/`Typst` import uses only the Rust SVG/Typst importer.
+
+# Migration notes: linear light and tone mapping
+
+Everything is drawn and blended in linear light, and one curve brings the finished scene to the
+display (see [shadows-and-hdr.md](shadows-and-hdr.md#tone-mapping-and-exposure)).
+
+- `camera.enable_hdr`, `disable_hdr` and `set_hdr_exposure` are removed. Use
+  `camera.set_exposure(...)` and `camera.set_tone_mapping(...)`.
+- PBR scenes look darker and more saturated, and dark grays most of all. Raise the exposure or the
+  lights, or choose `standard` or `aces`.
+- Translucent objects look brighter on dark backgrounds. Lower their opacity for the old look.
+- Your own WGSL must return linear light. In snippets for `set_color_by_code`, `ShaderStyle` and
+  `ProceduralSkybox`, wrap written colors:
+
+  ```wgsl
+  color = vec4f(srgb_to_linear(vec3f(0.2, 0.5, 0.9)), color.a);
+  ```
+
+  `color` itself is linear when the snippet starts; `linear_to_srgb(color.rgb)` gives the old value.
+- A whole custom shader includes `color_space.wgsl` and ends with `written_to_light(color)`, or with
+  `bounded_light(color)` if its color is linear already.
+- `ShaderPostProcessingEffect` still works on the finished picture. `space="linear"` runs it before
+  the curve. Bloom, GI and other built-in light effects run on linear light.

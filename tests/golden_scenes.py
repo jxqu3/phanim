@@ -234,6 +234,8 @@ class ImplicitSurfaceGolden(ThreeDScene):
 
 
 class PBRMaterialGolden(ThreeDScene):
+    tone_mapping = "agx"
+
     def construct(self):
         self.camera.set_lighting(
             ambient_intensity=0.18,
@@ -251,7 +253,7 @@ class PBRMaterialGolden(ThreeDScene):
 
 class HDRGolden(ThreeDScene):
     def construct(self):
-        self.camera.enable_hdr(exposure=1.6)
+        self.camera.set_exposure(1.6)
         self.add_bloom(threshold=0.55, intensity=1.1, radius=4)
         self.camera.set_lighting(
             ambient_intensity=0.18,

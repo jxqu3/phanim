@@ -182,9 +182,6 @@ class TemporalHistoryTests(unittest.TestCase):
         check_dropped()
         self.camera.reset_preview_view()
         check_dropped()
-        self.camera.enable_hdr()
-        check_dropped()
-        self.camera.disable_hdr()
         with self.camera.at_output_resolution():
             self.capture()
             self.assertIsNone(self.buffer("average"))

@@ -8,7 +8,8 @@ version = "0.1.0"
 authors = [{ name = "JXQU3"}]
 description = "Animation engine for explanatory math and physics videos"
 readme = "README.md"
-license = "MIT"
+license = "MIT AND Apache-2.0"
+license-files = ["LICENSE.md", "THIRD_PARTY_NOTICES.md", "LICENSES/*.txt"]
 requires-python = ">=3.12"
 classifiers = [
     "Development Status :: 4 - Beta",

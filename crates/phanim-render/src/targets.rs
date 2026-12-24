@@ -7,7 +7,9 @@ use wgpu::{
     TextureUsages, TextureView, TextureViewDescriptor,
 };
 
-use crate::pipeline::{COLOR_FORMAT, DEPTH_STENCIL_FORMAT, NOISE_FORMAT};
+use crate::pipeline::{
+    COLOR_FORMAT, DEPTH_STENCIL_FORMAT, DISPLAY_FORMAT, NOISE_FORMAT, SCENE_FORMAT,
+};
 
 static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
 
@@ -23,29 +25,39 @@ pub struct ExtraTarget {
 pub struct NoiseTargets {
     /// How noisy each pixel is, in `NOISE_FORMAT`.
     pub noise: ExtraTarget,
-    /// Its color with nothing in the way of the lights, in the scene's format.
+    /// Its color with nothing in the way of the lights, in `SCENE_FORMAT`.
     pub unshadowed: ExtraTarget,
+}
+
+/// What decides which targets a frame needs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TargetLayout {
+    pub width: u32,
+    pub height: u32,
+    pub samples: u32,
+    /// How many effects there are, and which of them is the tone curve.
+    pub effect_count: usize,
+    pub curve: usize,
+    /// Whether the background lets something through, see display.wgsl.
+    pub transparent: bool,
+    /// Whether the scene also draws `NoiseTargets`.
+    pub noise: bool,
 }
 
 pub struct RenderTargets {
     pub generation: u64,
+    pub layout: TargetLayout,
     pub width: u32,
     pub height: u32,
     pub samples: u32,
-    pub effect_count: usize,
-    /// Scene and post-processing format: `COLOR_FORMAT` in LDR mode and
-    /// `HDR_COLOR_FORMAT` when the camera asks for HDR.
-    pub format: TextureFormat,
     pub color_texture: Texture,
     pub color_view: TextureView,
     pub resolve_view: Option<TextureView>,
     pub output_texture: Texture,
     pub output_view: TextureView,
     pub multisample_texture: Option<Texture>,
-    /// Multisampled RGBA8 target for the final display pass when the scene is
-    /// HDR and multisampled; the display pass resolves it into the output.
-    pub display_msaa_texture: Option<Texture>,
-    pub display_msaa_view: Option<TextureView>,
+    /// What the tone curve is drawn through.
+    pub curve_view: TextureView,
     pub post_textures: Vec<Texture>,
     pub post_views: Vec<TextureView>,
     /// Drawn with the scene if the frame's denoiser reads it.
@@ -77,7 +89,11 @@ pub(crate) fn make_target_texture(
         usage: TextureUsages::RENDER_ATTACHMENT
             | TextureUsages::COPY_SRC
             | TextureUsages::TEXTURE_BINDING,
-        view_formats: &[],
+        view_formats: if format == COLOR_FORMAT {
+            &[DISPLAY_FORMAT]
+        } else {
+            &[]
+        },
         texture_binding_view_dimension: None,
     })
 }
@@ -87,23 +103,41 @@ fn view(device: &Device, texture: &Texture) -> TextureView {
     texture.create_view(&TextureViewDescriptor::default())
 }
 
+impl TargetLayout {
+    /// What the tone curve is drawn into.
+    pub fn curve_format(&self) -> TextureFormat {
+        if self.transparent {
+            SCENE_FORMAT
+        } else {
+            DISPLAY_FORMAT
+        }
+    }
+}
+
 impl RenderTargets {
     pub fn empty(device: &Device) -> Self {
-        Self::new(device, 1, 1, 1, 0, COLOR_FORMAT, false)
+        Self::new(
+            device,
+            TargetLayout {
+                width: 1,
+                height: 1,
+                samples: 1,
+                effect_count: 1,
+                curve: 0,
+                transparent: false,
+                noise: false,
+            },
+        )
     }
 
-    pub fn new(
-        device: &Device,
-        width: u32,
-        height: u32,
-        samples: u32,
-        effect_count: usize,
-        format: TextureFormat,
-        noise: bool,
-    ) -> Self {
-        let width = width.max(1);
-        let height = height.max(1);
-        let samples = samples.max(1);
+    pub fn new(device: &Device, layout: TargetLayout) -> Self {
+        let TargetLayout {
+            width,
+            height,
+            samples,
+            ..
+        } = layout;
+        let format = SCENE_FORMAT;
         let color_texture = make_target_texture(device, width, height, 1, format);
         let (multisample_texture, color_view, resolve_view) = if samples > 1 {
             let msaa = make_target_texture(device, width, height, samples, format);
@@ -114,33 +148,27 @@ impl RenderTargets {
             let single = view(device, &color_texture);
             (None, single, None)
         };
-        // Readback, video and the window all take RGBA8. HDR frames end with a
-        // display pass into that output; the LDR path keeps sharing the scene
-        // texture when there are no effects.
-        let needs_output = effect_count > 0 || format != COLOR_FORMAT;
-        let (output_texture, output_view) = if needs_output {
-            let texture = make_target_texture(device, width, height, 1, COLOR_FORMAT);
-            let view = view(device, &texture);
-            (texture, view)
-        } else {
-            (color_texture.clone(), view(device, &color_texture))
-        };
-        let (display_msaa_texture, display_msaa_view) = if samples > 1 && format != COLOR_FORMAT {
-            let texture = make_target_texture(device, width, height, samples, COLOR_FORMAT);
-            let view = view(device, &texture);
-            (Some(texture), Some(view))
-        } else {
-            (None, None)
-        };
+        // Readback, video and the window all take RGBA8
+        let output_texture = make_target_texture(device, width, height, 1, COLOR_FORMAT);
+        let output_view = view(device, &output_texture);
         let mut post_textures = Vec::new();
         let mut post_views = Vec::new();
-        for _ in 0..effect_count.saturating_sub(1) {
+        for index in 0..layout.effect_count.saturating_sub(1) {
+            let linear = index < layout.curve || (index == layout.curve && layout.transparent);
+            let format = if linear { SCENE_FORMAT } else { COLOR_FORMAT };
             let texture = make_target_texture(device, width, height, 1, format);
             let view = view(device, &texture);
             post_textures.push(texture);
             post_views.push(view);
         }
-        let noise = noise.then(|| {
+        let curve_view = post_textures
+            .get(layout.curve)
+            .unwrap_or(&output_texture)
+            .create_view(&TextureViewDescriptor {
+                format: Some(layout.curve_format()),
+                ..Default::default()
+            });
+        let noise = layout.noise.then(|| {
             let extra = |format| {
                 let make = |samples| make_target_texture(device, width, height, samples, format);
                 let texture = make(1);
@@ -177,19 +205,17 @@ impl RenderTargets {
         });
         Self {
             generation: NEXT_GENERATION.fetch_add(1, Ordering::Relaxed),
+            layout,
             width,
             height,
             samples,
-            effect_count,
-            format,
             color_texture,
             color_view,
             resolve_view,
             output_texture,
             output_view,
             multisample_texture,
-            display_msaa_texture,
-            display_msaa_view,
+            curve_view,
             post_textures,
             post_views,
             noise,
@@ -203,12 +229,8 @@ impl RenderTargets {
         &self.color_view
     }
 
-    pub fn post_output_view(&self, index: usize, effect_count: usize) -> &TextureView {
-        if index + 1 == effect_count {
-            &self.output_view
-        } else {
-            &self.post_views[index]
-        }
+    pub fn post_output_view(&self, index: usize) -> &TextureView {
+        self.post_views.get(index).unwrap_or(&self.output_view)
     }
 }
 

@@ -52,7 +52,9 @@ fn vs_main(@builtin(vertex_index) index: u32) -> VertexOutput {
 
 fn load(at: vec2i) -> vec3f {
     let last = vec2i(textureDimensions(frame_texture)) - vec2i(1);
-    return textureLoad(frame_texture, clamp(at, vec2i(0), last), 0).rgb;
+    let color = textureLoad(frame_texture, clamp(at, vec2i(0), last), 0);
+    // As in present.wgsl. The first pass gives the second an alpha of 1.
+    return color.rgb * color.a;
 }
 
 // Twice the approximate luma, which is all that comparing needs.

@@ -56,7 +56,8 @@ struct RtEmitter {
     instance: u32,
     first_triangle: u32,
     triangle_count: u32,
-    padding: u32,
+    // Which side of the triangles shines: their front (1), back (-1) or both (0)
+    side: f32,
 }
 
 struct RtEmitterTriangle {
@@ -84,8 +85,18 @@ const PBR_RT_MAX_SAMPLES: i32 = 32;
 const PBR_RT_MAX_REFLECTION_SAMPLES: i32 = 32;
 const PBR_RT_ROUGH_REFLECTION_THRESHOLD: f32 = 0.05;
 const PBR_RT_AO_RADIUS: f32 = 1.5;
+// The most one sample may count, as a multiple of the emitter's weight and as a
+// geometry term, whichever is more. Both are reached only close to a part of an
+// emitter, where a sample has no limit. The first alone would take the glow
+// next to a long strip away, whose center is far from most of it.
+const PBR_RT_EMISSIVE_CLAMP: f32 = 16.0;
+// The sharpest highlight emitters leave where no reflection ray shows them. Few
+// samples meet a sharper one, so it would be bright specks.
+const PBR_RT_EMISSIVE_ROUGHNESS: f32 = 0.3;
 const PBR_RT_TAU: f32 = 6.28318530718;
 const PBR_RT_GOLDEN_RATIO: f32 = 0.61803399;
+// The step of a third sample coordinate, which must not follow the other two.
+const PBR_RT_CORNER_STEP: f32 = 0.75487767;
 // Shadow rays traced per light before a pixel may stop early, and how far apart
 // their results may be to count as agreeing.
 const PBR_RT_PROBE_SAMPLES: i32 = 8;
@@ -163,21 +174,6 @@ mostly have one edge across the samples, and those get better with their count. 
 fn pbr_rt_visibility_variance(squares: vec3f, mean: vec3f, count: i32) -> vec3f {
     let variance = pbr_rt_mean_variance(squares, mean, count, vec3f(PBR_RT_MOST_SPREAD));
     return variance / sqrt(f32(count));
-}
-
-/* pbr_rt_noise for a pixel of this light. The step the color takes over one
-deviation, rather than its slope, stays right where noise reaches black. */
-fn pbr_rt_display_noise(color: vec3f) -> f32 {
-    let deviation = sqrt(pbr_rt_variance);
-    let high = pbr_aces_tonemap(color + deviation);
-    let low = pbr_aces_tonemap(max(color - deviation, vec3f(0.0)));
-    let change = 0.5 * (pow(high, vec3f(1.0 / 2.2)) - pow(low, vec3f(1.0 / 2.2)));
-    return dot(change, change);
-}
-
-/* As the end of pbr_finish. */
-fn pbr_rt_display_color(light: vec3f) -> vec3f {
-    return pow(pbr_aces_tonemap(light), vec3f(1.0 / 2.2));
 }
 
 struct PbrRtHit {
@@ -397,15 +393,19 @@ fn pbr_rt_max_path_segments() -> i32 {
 
 /* Interpolated vertex color times the base-color factor, with the base-color
 slot sampled at explicit LOD 0. For generic surfaces the color carries the
-per-vertex albedo and alpha is opacity; for glTF it carries the base-color
-factor and vertex tint, and the texture alpha multiplies the opacity. */
+per-vertex albedo as written and alpha is opacity; for glTF it carries the
+base-color factor and vertex tint, which are linear already, and the texture
+alpha multiplies the opacity. */
 fn pbr_rt_hit_base_color(hit: PbrRtHit, material: RtInstanceMaterial) -> vec4f {
     var base = hit.color * material.base_color;
+    if (material.options.w < 0.5) {
+        base = vec4f(written_to_linear(base.rgb), base.a);
+    }
     let slot = material.textures[0];
     if (slot.flags.x > 0.5) {
         let texel = pbr_rt_sample_slot(slot, hit.uv);
         base = vec4f(
-            base.rgb * pbr_rt_srgb_to_linear(texel.rgb),
+            base.rgb * srgb_to_linear(texel.rgb),
             base.a * texel.a,
         );
     }
@@ -783,12 +783,6 @@ fn pbr_rt_cauchy_ior(ior_d: f32, abbe: f32, lambda_nm: f32) -> f32 {
     return a + b / (lambda_nm * lambda_nm);
 }
 
-fn pbr_rt_srgb_to_linear(color: vec3f) -> vec3f {
-    let low = color / 12.92;
-    let high = pow((color + vec3f(0.055)) / 1.055, vec3f(2.4));
-    return select(high, low, color <= vec3f(0.04045));
-}
-
 /* Apply the material's wrap mode (0 clamp, 1 repeat, 2 mirror) to a sample
 coordinate, then map it inside the atlas rectangle with a half-texel inset so
 bilinear taps stay inside the packed texture. */
@@ -823,6 +817,42 @@ fn pbr_rt_sample_slot(slot: RtTextureSlot, uv: vec2f) -> vec4f {
         i32(round(slot.flags.w)),
         0.0,
     );
+}
+
+/* The light of the emissive surfaces on a point seen in a mirror or through
+glass: each is a point light at its center, without shadows, as the scene lights
+are there. It has no noise, which mirrors would show. */
+fn pbr_rt_emissive_estimate(
+    albedo: vec3f,
+    metallic: f32,
+    roughness: f32,
+    f0: vec3f,
+    point: vec3f,
+    normal: vec3f,
+    view_dir: vec3f,
+    film_color: vec3f,
+    film_reflectance: f32,
+    use_film_reflectance: bool,
+) -> vec3f {
+    var color = vec3f(0.0);
+    for (var index = 0u; index < arrayLength(&rt_emitters); index = index + 1u) {
+        let emitter = rt_emitters[index];
+        if (emitter.triangle_count == 0u) {
+            break;
+        }
+        // How large the emitter looks, averaged over all directions: a quarter
+        // of the area that shines, and an open one shines on both sides.
+        let seen_area = emitter.area * select(0.25, 0.5, emitter.side == 0.0);
+        let to_center = emitter.center - point;
+        let intensity = seen_area
+            / max(dot(to_center, to_center), emitter.radius * emitter.radius);
+        color += pbr_direct_light_coated(
+            albedo, metallic, max(roughness, PBR_RT_EMISSIVE_ROUGHNESS), f0,
+            point, normal, view_dir, emitter.center, emitter.emission, intensity,
+            film_color, film_reflectance, use_film_reflectance,
+        );
+    }
+    return color;
 }
 
 /* Opaque shading of one hit: per-vertex color, the full material record's
@@ -890,13 +920,19 @@ fn pbr_rt_shade_hit(hit: PbrRtHit, view_dir_in: vec3f) -> vec3f {
         vec3f(1.0), vec3f(1.0), vec3f(1.0),
         film_color, film_reflectance, coated_reflectance,
     );
+    if (material.pbr_rt_samples.w >= 0.5) {
+        color += pbr_rt_emissive_estimate(
+            albedo, metallic, roughness, f0, hit.point, normal, view_dir,
+            film_color, film_reflectance, coated_reflectance,
+        );
+    }
     var occlusion = 1.0;
     let occlusion_slot = material.textures[4];
     if (occlusion_slot.flags.x > 0.5) {
         let texel = pbr_rt_sample_slot(occlusion_slot, hit.uv);
         occlusion = mix(1.0, clamp(texel.r, 0.0, 1.0), occlusion_strength);
     }
-    let ambient = frame.ambient_color * clamp(frame.ambient_intensity, 0.0, 1.0);
+    let ambient = pbr_ambient_light();
     let diffuse_ambient = albedo * ambient * (1.0 - metallic);
     let reflection_dir = reflect(-view_dir, normal);
     var env = pbr_environment(reflection_dir, roughness);
@@ -909,7 +945,7 @@ fn pbr_rt_shade_hit(hit: PbrRtHit, view_dir_in: vec3f) -> vec3f {
     let emissive_slot = material.textures[3];
     if (emissive_slot.flags.x > 0.5) {
         let texel = pbr_rt_sample_slot(emissive_slot, hit.uv);
-        emission_rgb *= pbr_rt_srgb_to_linear(texel.rgb);
+        emission_rgb *= srgb_to_linear(texel.rgb);
     } else if (emissive_slot.flags.w < -0.5) {
         // The material supplied an emissive texture which did not fit the RT
         // atlas. Do not use the raw factor as full white emission.
@@ -1325,6 +1361,171 @@ fn pbr_rt_ambient_visibility(point: vec3f, normal: vec3f) -> vec3f {
     return mix(vec3f(1.0), average, strength);
 }
 
+/* How much light an emitter could send to a point, for sharing out the samples:
+its power over the squared distance to its center, which its radius bounds, and
+the largest cosine any part of it can have. Zero when all of it is below the
+surface. */
+fn pbr_rt_emitter_weight(emitter: RtEmitter, point: vec3f, normal: vec3f) -> f32 {
+    let to_center = emitter.center - point;
+    let distance2 = max(dot(to_center, to_center), emitter.radius * emitter.radius);
+    let height = dot(to_center, normal) + emitter.radius;
+    if (height <= 1e-3 * emitter.radius) {
+        return 0.0;
+    }
+    return dot(emitter.emission, PBR_RT_LUMINANCE) * emitter.area / distance2
+        * min(height * inverseSqrt(distance2), 1.0);
+}
+
+struct PbrRtEmitterPoint {
+    position: vec3f,
+    // Of the side that shines, or zero length where the emitter has no such
+    // triangle. An open emitter shines on both sides, so its sign means nothing.
+    normal: vec3f,
+}
+
+/* A point on an emitter, spread evenly over its area: pick chooses the triangle
+and corner the place on it, all in 0..1. */
+fn pbr_rt_emitter_point(
+    emitter: RtEmitter,
+    pick: f32,
+    corner: vec2f,
+) -> PbrRtEmitterPoint {
+    var result = PbrRtEmitterPoint(vec3f(0.0), vec3f(0.0));
+    let scaled = pick * f32(emitter.triangle_count);
+    var triangle = min(u32(scaled), emitter.triangle_count - 1u);
+    let at = emitter.first_triangle + triangle;
+    if (at >= arrayLength(&rt_emitter_triangles) || emitter.instance >= arrayLength(&rt_ranges)) {
+        return result;
+    }
+    let entry = rt_emitter_triangles[at];
+    if (scaled - f32(triangle) >= entry.threshold) {
+        triangle = entry.alias_triangle;
+    }
+    let first = rt_ranges[emitter.instance].index_offset + triangle * 3u;
+    if (first + 2u >= arrayLength(&rt_indices)) {
+        return result;
+    }
+    let a = rt_vertices[min(rt_indices[first], arrayLength(&rt_vertices) - 1u)].position.xyz;
+    let b = rt_vertices[min(rt_indices[first + 1u], arrayLength(&rt_vertices) - 1u)].position.xyz;
+    let c = rt_vertices[min(rt_indices[first + 2u], arrayLength(&rt_vertices) - 1u)].position.xyz;
+    let from_a = sqrt(corner.x);
+    result.position = mix(a, mix(b, c, corner.y), from_a);
+    result.normal = pbr_safe_normal(cross(b - a, c - a), vec3f(0.0));
+    if (emitter.side < 0.0) {
+        result.normal = -result.normal;
+    }
+    return result;
+}
+
+/* The light of the emissive surfaces on a point, from rays aimed at points on
+them. All emitters share the samples by weight, so more of them cost noise and
+not time. With with_specular off only diffuse light is added, for pixels whose
+reflection rays meet the emitters already. Without ray-traced shadows nothing
+blocks the light, as with the fill and rim lights. */
+fn pbr_rt_emissive_light(
+    albedo: vec3f,
+    metallic: f32,
+    roughness: f32,
+    f0: vec3f,
+    point: vec3f,
+    normal: vec3f,
+    view_dir: vec3f,
+    film_color: vec3f,
+    film_reflectance: f32,
+    use_film_reflectance: bool,
+    with_specular: bool,
+) -> vec3f {
+    let sample_count = i32(clamp(
+        round(mob.pbr_light_options.z), 0.0, f32(PBR_RT_MAX_SAMPLES),
+    ));
+    if (sample_count == 0 || (!with_specular && metallic >= 1.0)) {
+        return vec3f(0.0);
+    }
+    var emitter_count = 0u;
+    var total = 0.0;
+    for (; emitter_count < arrayLength(&rt_emitters); emitter_count = emitter_count + 1u) {
+        let emitter = rt_emitters[emitter_count];
+        if (emitter.triangle_count == 0u) {
+            break;
+        }
+        total += pbr_rt_emitter_weight(emitter, point, normal);
+    }
+    if (total <= 0.0) {
+        return vec3f(0.0);
+    }
+
+    let jitter = pbr_rt_jitter(point, 5.0);
+    let corner_jitter = pbr_rt_jitter(point, 6.0).x;
+    let use_rt_shadows = mob.pbr_options.x > 0.5;
+    let shiny = max(roughness, PBR_RT_EMISSIVE_ROUGHNESS);
+    var light = vec3f(0.0);
+    // The samples come in rising order, so one walk along the emitters serves all
+    var index = 0u;
+    var emitter = rt_emitters[0];
+    var weight = pbr_rt_emitter_weight(emitter, point, normal);
+    var below = 0.0;
+    for (var i: i32 = 0; i < sample_count; i = i + 1) {
+        let square = pbr_rt_sample(i, sample_count, jitter);
+        let target_weight = square.x * total;
+        while (target_weight >= below + weight && index + 1u < emitter_count) {
+            below += weight;
+            index = index + 1u;
+            emitter = rt_emitters[index];
+            weight = pbr_rt_emitter_weight(emitter, point, normal);
+        }
+        if (weight <= 0.0) {
+            continue;
+        }
+        let place = pbr_rt_emitter_point(
+            emitter,
+            clamp((target_weight - below) / weight, 0.0, 1.0),
+            vec2f(fract(f32(i) * PBR_RT_CORNER_STEP + corner_jitter), square.y),
+        );
+        let to_place = place.position - point;
+        let distance2 = max(dot(to_place, to_place), 1e-8);
+        let light_dir = to_place * inverseSqrt(distance2);
+        let n_dot_l = dot(normal, light_dir);
+        var emitter_cosine = -dot(place.normal, light_dir);
+        if (emitter.side == 0.0) {
+            emitter_cosine = abs(emitter_cosine);
+        }
+        if (n_dot_l <= 0.0 || emitter_cosine <= 0.0) {
+            continue;
+        }
+        let luminance = max(dot(emitter.emission, PBR_RT_LUMINANCE), 1e-12);
+        // The geometry term over the chance of this point, relative to total
+        let geometry = emitter.area * n_dot_l * emitter_cosine / distance2;
+        let scale = luminance / weight;
+        let share = min(
+            geometry * scale, PBR_RT_EMISSIVE_CLAMP * max(1.0, scale),
+        );
+        var visibility = vec3f(1.0);
+        if (use_rt_shadows) {
+            let slope = clamp(1.0 - n_dot_l, 0.0, 1.0);
+            let origin = point
+                + normal * PBR_SHADOW_NORMAL_OFFSET * (1.0 + 2.0 * slope);
+            let ray = place.position - origin;
+            // Ends just before the emitter, which would block it
+            visibility = pbr_rt_shadow_transmittance(
+                origin, ray, length(ray) - PBR_RT_TRACE_OFFSET,
+            );
+        }
+        var brdf = pbr_brdf_terms(
+            albedo, metallic, roughness, f0, normal, view_dir, light_dir, n_dot_l,
+        ).diffuse;
+        if (with_specular) {
+            let terms = pbr_brdf_terms(
+                albedo, metallic, shiny, f0, normal, view_dir, light_dir, n_dot_l,
+            );
+            brdf += pbr_coated_specular(
+                terms, film_color, film_reflectance, use_film_reflectance,
+            );
+        }
+        light += brdf * emitter.emission / luminance * share * visibility;
+    }
+    return light * total / f32(sample_count);
+}
+
 /* The ray-traced replacement for the raster lighting sum. With
 pbr_options.x enabled, all three scene lights trace soft shadow rays; with it
 disabled the key light falls back to the raster shadow map and fill/rim stay
@@ -1332,7 +1533,9 @@ unshadowed. AO always depends on pbr_options.y and scales ambient only.
 pbr_options.z turns on reflection rays for metallic, low-roughness or
 transmissive surfaces; smooth surfaces trace one ray, rough surfaces average
 rt_reflection_samples rays over the GGX lobe, and a miss falls back to the studio
-environment. A transmission > 0 material traces one refracted ray through the
+environment. Emissive surfaces light the pixel by pbr_rt_emissive_light, and
+reflection rays show them, so those pixels leave their highlights to the rays. A
+transmission > 0 material traces one refracted ray through the
 interface and blends it with the surface reflection by Fresnel. */
 fn pbr_rt_lighting_ex(
     albedo: vec3f,
@@ -1426,17 +1629,17 @@ fn pbr_rt_lighting_ex(
         // As pbr_light_sum, which cannot tell what each light's shadow scales
         let key = pbr_direct_light_coated(
             albedo, metallic, roughness, f0, point, normal, view_dir,
-            frame.light_position, frame.key_color.rgb, frame.key_color.a,
+            frame.light_position, written_to_linear(frame.key_color.rgb), frame.key_color.a,
             film_color, film_reflectance, coated_reflectance,
         );
         let fill = pbr_direct_light_coated(
             albedo, metallic, roughness, f0, point, normal, view_dir,
-            frame.fill_position, frame.fill_color.rgb, frame.fill_intensity,
+            frame.fill_position, written_to_linear(frame.fill_color.rgb), frame.fill_intensity,
             film_color, film_reflectance, coated_reflectance,
         );
         let rim = pbr_direct_light_coated(
             albedo, metallic, roughness, f0, point, normal, view_dir,
-            frame.rim_position, frame.rim_color.rgb, frame.rim_intensity,
+            frame.rim_position, written_to_linear(frame.rim_color.rgb), frame.rim_intensity,
             film_color, film_reflectance, coated_reflectance,
         );
         color = key * key_visibility + fill * fill_visibility + rim * rim_visibility;
@@ -1458,7 +1661,7 @@ fn pbr_rt_lighting_ex(
         ambient_visibility = pbr_rt_ambient_visibility(point, normal);
         ambient_spread = pbr_rt_spread;
     }
-    let ambient = frame.ambient_color * clamp(frame.ambient_intensity, 0.0, 1.0);
+    let ambient = pbr_ambient_light();
     let diffuse_ambient = albedo * ambient * (1.0 - clamp(metallic, 0.0, 1.0));
     let reflection_dir = reflect(-view_dir, normal);
     let env_fallback = pbr_environment(reflection_dir, roughness);
@@ -1466,6 +1669,10 @@ fn pbr_rt_lighting_ex(
     var clean_reflected = env_fallback;
     let should_trace_reflection = use_rt_reflections
         && (metallic > 0.01 || roughness < 0.4 || transmission > 0.01);
+    color += pbr_rt_emissive_light(
+        albedo, metallic, roughness, f0, point, normal, view_dir,
+        film_color, film_reflectance, coated_reflectance, !should_trace_reflection,
+    );
     if (should_trace_reflection) {
         var requested_samples = i32(clamp(
             mob.pbr_transmission.z, 1.0, f32(PBR_RT_MAX_REFLECTION_SAMPLES),

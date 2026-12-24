@@ -31,7 +31,6 @@ class Drawing(object):
         cls,
         mobject: Mobject,
         ray_tracing: bool = False,
-        hdr: bool = False,
     ) -> tuple:
         """What two mobjects have to agree about to share one material."""
         return (
@@ -44,7 +43,6 @@ class Drawing(object):
             mobject.verts_per_record,
             mobject.vertices,
             bool(ray_tracing),
-            bool(hdr),
         )
 
     @classmethod
@@ -84,10 +82,9 @@ class VDrawing(Drawing):
         cls,
         mobject: Mobject,
         ray_tracing: bool = False,
-        hdr: bool = False,
     ) -> tuple:
         return (
-            *super().key(mobject, ray_tracing, hdr),
+            *super().key(mobject, ray_tracing),
             mobject.shader_code_target,
         )
 

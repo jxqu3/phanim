@@ -8,6 +8,7 @@ the shader does no shaping at all: it reads the corners, and reads the image at 
 #INSERT project_point.wgsl
 #INSERT quad_corners.wgsl
 #INSERT clip_test.wgsl
+#INSERT color_space.wgsl
 
 // TEXTURES
 
@@ -18,5 +19,5 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     clip_test(in.clip_distances);
     var color = textureSample(Texture, image_sampler, in.im_coords);
     color.a *= in.opacity;
-    return color;
+    return written_to_light(color);
 }

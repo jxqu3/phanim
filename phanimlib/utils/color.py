@@ -19,6 +19,35 @@ if TYPE_CHECKING:
     from phanimlib.typing import ManimColor, Vect3, Vect4, Vect3Array, Vect4Array, NDArray
 
 
+class _BrightColor(Color):
+    """
+    A color with channels above one, which Color itself does not allow. It is kept
+    as a color whose strongest channel is one, times a brightness. What has no room
+    for the brightness, such as a hex code, gets that color, so the hue stays.
+    """
+
+    def __init__(self, rgb: Sequence[float]):
+        self.__dict__["_brightness"] = 1.0
+        super().__init__(rgb=rgb)
+        self.equality = lambda c1, c2: (
+            isinstance(c2, Color) and np.allclose(c1.get_rgb(), c2.get_rgb())
+        )
+
+    def get_rgb(self) -> tuple[float, ...]:
+        return tuple(self._brightness * value for value in super().get_rgb())
+
+    def set_rgb(self, value: Sequence[float]) -> None:
+        brightness = max(1.0, *value)
+        super().set_rgb(tuple(channel / brightness for channel in value))
+        self.__dict__["_brightness"] = brightness
+
+    def get_hex(self) -> str:
+        return rgb2hex(super().get_rgb())
+
+    def get_hex_l(self) -> str:
+        return rgb2hex(super().get_rgb(), force_long=True)
+
+
 def color_to_rgb(color: ManimColor) -> Vect3:
     if isinstance(color, str):
         return hex_to_rgb(color)
@@ -32,11 +61,29 @@ def color_to_rgba(color: ManimColor, alpha: float = 1.0) -> Vect4:
     return np.array([*color_to_rgb(color), alpha])
 
 
+def _written_to_linear(rgb: Vect3 | Sequence[float]) -> Vect3:
+    """The light of a color, as written_to_linear in color_space.wgsl has it."""
+    rgb = np.asarray(rgb, dtype=float)
+    brightness = max(1.0, np.max(rgb))
+    color = np.maximum(rgb / brightness, 0.0)
+    light = np.where(color <= 0.04045, color / 12.92, ((color + 0.055) / 1.055)**2.4)
+    return light * brightness
+
+
 def rgb_to_color(rgb: Vect3 | Sequence[float]) -> Color:
+    """Channels may be above one, for colors brighter than white."""
+    rgb = tuple(rgb)
     try:
-        return Color(rgb=tuple(rgb))
+        if _is_bright(rgb):
+            return _BrightColor(rgb)
+        return Color(rgb=rgb)
     except ValueError:
         return Color(WHITE)
+
+
+def _is_bright(rgb: Vect3 | Sequence[float]) -> bool:
+    # The same tolerance as Color has, for values that are one but for rounding
+    return bool(np.all(np.isfinite(rgb)) and np.max(rgb) > 1.0 + 5e-7)
 
 
 def rgba_to_color(rgba: Vect4) -> Color:
@@ -53,7 +100,13 @@ def rgb_to_hex(rgb: Vect3 | Sequence[float]) -> str:
                 return core.color_rgb_to_hex(np.ascontiguousarray(arr))
         except Exception:
             pass
-    return rgb2hex(rgb, force_long=True).upper()
+    # A hex code has no room for more than one, so keep the hue
+    return rgb2hex(np.asarray(rgb) / max(1.0, np.max(rgb)), force_long=True).upper()
+
+
+def _rgb_to_hex_or_color(rgb: Vect3 | Sequence[float]) -> ManimColor:
+    """A hex code, or a Color if it is too bright for one."""
+    return rgb_to_color(rgb) if _is_bright(rgb) else rgb_to_hex(rgb)
 
 
 def hex_to_rgb(hex_code: str) -> Vect3:
@@ -67,11 +120,11 @@ def hex_to_rgb(hex_code: str) -> Vect3:
 
 
 def invert_color(color: ManimColor) -> Color:
-    return rgb_to_color(1.0 - color_to_rgb(color))
+    return rgb_to_color(np.maximum(1.0 - color_to_rgb(color), 0.0))
 
 
 def color_to_int_rgb(color: ManimColor) -> np.ndarray[int, np.dtype[np.uint8]]:
-    return (255 * color_to_rgb(color)).astype('uint8')
+    return (255 * np.minimum(color_to_rgb(color), 1.0)).astype('uint8')
 
 
 def color_to_int_rgba(color: ManimColor, opacity: float = 1.0) -> np.ndarray[int, np.dtype[np.uint8]]:

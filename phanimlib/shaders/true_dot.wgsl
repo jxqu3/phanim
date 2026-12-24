@@ -65,12 +65,14 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
 
     var color = in.color;
     if (mob.glow_factor > 0.0) {
-        color.a *= pow(1.0 - r, mob.glow_factor);
+        // As steep in light as glow_factor asks for in written colors
+        color.a *= pow(1.0 - r, mob.glow_factor * DISPLAY_EXPONENT);
     }
     let point_3d = in.point + in.radius * sqrt(1.0 - r * r) * in.to_cam;
     color = finalize_color(color, point_3d, normalize(point_3d - in.center));
     // Said with its edges the right way round, since a reversed smoothstep is
     // undefined in WGSL, and smoothstep(a, b, x) is exactly 1 - smoothstep(b, a, x)
-    color.a *= 1.0 - smoothstep(1.0 - in.scaled_aaw, 1.0, r);
+    let coverage = 1.0 - smoothstep(1.0 - in.scaled_aaw, 1.0, r);
+    color.a *= display_coverage(coverage, color.rgb);
     return color;
 }

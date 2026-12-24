@@ -7,20 +7,15 @@ dielectric specular scale; emission is added after the reflected light. The
 three scene lights and the ambient term come from the same frame block the
 legacy path reads, so no new binding is needed.
 
-Colors are treated as linear during the lighting sum and are tone mapped and
-gamma encoded once at the end, since the color target is an 8-bit unorm
-texture rather than an sRGB one.
+Material colors are linear light, so callers convert written ones. The colors of
+the lights are written and converted here.
 */
+#INSERT color_space.wgsl
 
 const PBR_PI: f32 = 3.14159265359;
 // Below this, the GGX denominator gets too small to trust and a mirror would
 // turn into a firefly.
 const PBR_MIN_ROUGHNESS: f32 = 0.035;
-// HDR radiance is stored in an Rgba16Float target, whose largest finite value
-// is 65504. Very bright specular peaks can exceed that, become Inf, and then
-// turn into NaN in the display pass tone map. Clamp just below the format limit
-// in linear space, where the value is still meaningful.
-const PBR_HDR_MAX: f32 = 60000.0;
 // World-space offset along the normal before the shadow lookup, which keeps a
 // surface from shadowing itself on grazing faces.
 const PBR_SHADOW_NORMAL_OFFSET: f32 = 0.02;
@@ -29,6 +24,11 @@ const PBR_SHADOW_NORMAL_OFFSET: f32 = 0.02;
 @group(0) @binding(2) var shadow_map: texture_depth_2d;
 
 ///// INSERT PBR RAY TRACING /////
+
+/* The ambient light. The legacy lighting mixes its written color instead. */
+fn pbr_ambient_light() -> vec3f {
+    return written_to_linear(frame.ambient_color) * clamp(frame.ambient_intensity, 0.0, 1.0);
+}
 
 /* Whether what this surface shows stays in place on it, so that ray-traced
 previews can average it over frames. What is seen in a mirror or through glass
@@ -146,10 +146,26 @@ fn pbr_direct_light(
         * light_color * light_intensity * n_dot_l;
 }
 
-/* A direct light on a thin-film coated surface. The film tints the specular
-term by its normalized Airy color and leaves diffuse light untinted. When
-use_film_reflectance is true (a transmissive surface), its average
-reflectance also replaces the Schlick Fresnel weight of the specular lobe. */
+/* The specular term under a thin-film coating, which tints it by its
+normalized Airy color. When use_film_reflectance is true (a transmissive
+surface), its average reflectance also replaces the Schlick Fresnel weight of
+the specular lobe. */
+fn pbr_coated_specular(
+    terms: PbrBrdfTerms,
+    film_color: vec3f,
+    film_reflectance: f32,
+    use_film_reflectance: bool,
+) -> vec3f {
+    let weight = select(
+        terms.fresnel,
+        vec3f(clamp(film_reflectance, 0.0, 1.0)),
+        use_film_reflectance,
+    );
+    return (terms.ndf_geometry * (weight * film_color)) / terms.denominator;
+}
+
+/* A direct light on a thin-film coated surface. The film leaves diffuse light
+untinted. */
 fn pbr_direct_light_coated(
     albedo: vec3f,
     metallic: f32,
@@ -177,13 +193,9 @@ fn pbr_direct_light_coated(
     let terms = pbr_brdf_terms(
         albedo, metallic, roughness, f0, normal, view_dir, light_dir, n_dot_l,
     );
-    let weight = select(
-        terms.fresnel,
-        vec3f(clamp(film_reflectance, 0.0, 1.0)),
-        use_film_reflectance,
+    let specular = pbr_coated_specular(
+        terms, film_color, film_reflectance, use_film_reflectance,
     );
-    let specular = (terms.ndf_geometry * (weight * film_color))
-        / terms.denominator;
     return (terms.diffuse + specular) * light_color * light_intensity * n_dot_l;
 }
 
@@ -207,17 +219,17 @@ fn pbr_light_sum(
 ) -> vec3f {
     var color = pbr_direct_light_coated(
         albedo, metallic, roughness, f0, point, normal, view_dir,
-        frame.light_position, frame.key_color.rgb, frame.key_color.a,
+        frame.light_position, written_to_linear(frame.key_color.rgb), frame.key_color.a,
         film_color, film_reflectance, use_film_reflectance,
     ) * key_visibility;
     color += pbr_direct_light_coated(
         albedo, metallic, roughness, f0, point, normal, view_dir,
-        frame.fill_position, frame.fill_color.rgb, frame.fill_intensity,
+        frame.fill_position, written_to_linear(frame.fill_color.rgb), frame.fill_intensity,
         film_color, film_reflectance, use_film_reflectance,
     ) * fill_visibility;
     color += pbr_direct_light_coated(
         albedo, metallic, roughness, f0, point, normal, view_dir,
-        frame.rim_position, frame.rim_color.rgb, frame.rim_intensity,
+        frame.rim_position, written_to_linear(frame.rim_color.rgb), frame.rim_intensity,
         film_color, film_reflectance, use_film_reflectance,
     ) * rim_visibility;
     return color;
@@ -253,7 +265,7 @@ fn pbr_environment(reflection: vec3f, roughness: f32) -> vec3f {
     let up = clamp(reflection.z * 0.5 + 0.5, 0.0, 1.0);
     // Neutral, so a metal's own reflectance is what tints its reflection.
     let sky = mix(vec3f(0.04), vec3f(0.20), up);
-    let ambient = frame.ambient_color * clamp(frame.ambient_intensity, 0.0, 1.0);
+    let ambient = pbr_ambient_light();
     return mix(sky, ambient, clamp(roughness, 0.0, 1.0));
 }
 
@@ -265,7 +277,7 @@ fn pbr_ambient(
     normal: vec3f,
     view_dir: vec3f,
 ) -> vec3f {
-    let ambient = frame.ambient_color * clamp(frame.ambient_intensity, 0.0, 1.0);
+    let ambient = pbr_ambient_light();
     let n_dot_v = max(dot(normal, view_dir), 0.0);
     let fresnel = pbr_fresnel_schlick(n_dot_v, f0);
     let diffuse = albedo * ambient * (1.0 - clamp(metallic, 0.0, 1.0));
@@ -366,29 +378,10 @@ fn pbr_lighting(
     );
 }
 
-#INSERT pbr_tonemap.wgsl
-
-/* Add emission, then tone map and gamma encode into the 8-bit unorm target.
-The HDR material variant replaces the marker with an early return of the
-linear radiance, so the final display pass can tone map only PBR pixels. */
-fn pbr_finish(color_in: vec3f, emission: vec4f, alpha: f32) -> vec4f {
-    var color = color_in + emission.rgb * max(emission.a, 0.0);
+/* Add emission. The result stays linear light. */
+fn pbr_finish(color: vec3f, emission: vec4f, alpha: f32) -> vec4f {
     ///// INSERT PBR NOISE /////
-    ///// INSERT PBR FINISH OVERRIDE /////
-    color = pbr_aces_tonemap(color);
-    color = pow(max(color, vec3f(0.0)), vec3f(1.0 / 2.2));
-    return vec4f(clamp(color, vec3f(0.0), vec3f(1.0)), alpha);
-}
-
-/* The HDR variant of pbr_finish: keep linear radiance for the display pass,
-but bound it first. NaN (which never compares equal to itself) is mapped to
-black because a later tone map would turn it into an undefined value. */
-fn pbr_hdr_finish(color_in: vec3f, emission: vec4f, alpha: f32) -> vec4f {
-    var color = color_in + emission.rgb * max(emission.a, 0.0);
-    if (any(color != color)) {
-        color = vec3f(0.0);
-    }
-    return vec4f(clamp(color, vec3f(0.0), vec3f(PBR_HDR_MAX)), alpha);
+    return bounded_light(vec4f(color + emission.rgb * max(emission.a, 0.0), alpha));
 }
 
 fn pbr_shade(

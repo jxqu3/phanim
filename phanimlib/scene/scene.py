@@ -95,6 +95,8 @@ class Scene(object):
     default_camera_config: dict = dict()
     default_file_writer_config: dict = dict()
     samples = 4
+    # See Camera.set_tone_mapping. A camera configuration which names one wins.
+    tone_mapping = "standard"
     # Euler angles, in degrees
     default_frame_orientation = (0, 0)
 
@@ -150,7 +152,7 @@ class Scene(object):
         self.camera: Camera = Camera(
             window=self.window,
             samples=self.samples,
-            **self.camera_config
+            **{"tone_mapping": self.tone_mapping, **self.camera_config}
         )
         self.frame: CameraFrame = self.camera.frame
         self.frame.reorient(*self.default_frame_orientation)
@@ -1439,8 +1441,7 @@ class SceneState():
             self.num_plays == state.num_plays,
             self.mobjects_to_copies == state.mobjects_to_copies,
             self.effect_states == state.effect_states,
-            getattr(self, "shadow_state", None)
-            == getattr(state, "shadow_state", None),
+            self.render_state == state.render_state,
         ))
 
     def mobjects_match(self, state: SceneState):
@@ -1488,9 +1489,8 @@ class SceneState():
         scene.zones = restored_zones
         for effect, state in self.effect_states:
             effect._restore_timeline_state(state)
-        scene.camera._restore_timeline_shadow_state(
-            getattr(self, "shadow_state", None)
-        )
+        # After the mobjects, since the light source may be one of them
+        scene.camera.render_state.restore(self.render_state)
 
 
 class EndScene(Exception):
@@ -1499,6 +1499,7 @@ class EndScene(Exception):
 
 class ThreeDScene(Scene):
     samples = 4
+    tone_mapping = "khronos"
     default_frame_orientation = (-30, 70)
     always_depth_test = True
 

@@ -65,7 +65,7 @@ None open.
 
 ## Suggested order
 
-1. B-76 with S-27, then B-77, B-78 and B-80.
+1. B-77, B-78 and B-80.
 2. P-30 and the first step of P-27, then P-26.
 3. S-26.
 4. P-02 last: it is real, it is larger, and it changes behaviour a user can see
@@ -181,19 +181,9 @@ not a target. **Read only** entries come from reading the code and were not run.
 
 (B-73, B-74 and B-75 are resolved: HDR frames drop a cached LDR bundle, a changed
 depth-test, stroke-order, fill-group or material setting regroups merged draws, and file
-images take their texture version from the file. Tests in `tests/test_renderer_rust.py`.)
-
-#### B-76 — Seeking does not restore lights, ambient or HDR
-**File:** `phanimlib/camera/camera.py`, `_timeline_shadow_state`; `phanimlib/scene/scene.py`, `SceneState.restore_scene`
-**Problem:** snapshots keep the shadow settings and light radii only. Light position,
-color and intensity, ambient, `_use_legacy_key_position`, `hdr_enabled` and
-`hdr_exposure` keep their latest values, so a scene that changes lighting part way
-through shows the end lighting when seeking back.
-**Check:** Reproduced. After `set_lighting(...)` and `enable_hdr(2)`, `restore_scene` left
-all of the new values in place (up to 161/255 pixel difference).
-**Fix:** replace the shadow tuple with one named camera render state that covers lights,
-ambient, HDR and shadows (see S-27).
-**Complexity:** M. | **Severity:** 6/10.
+images take their texture version from the file. Tests in `tests/test_renderer_rust.py`.
+B-76 is resolved: seeking restores every setting in `RenderState`, tested in
+`tests/test_shadows.py`.)
 
 #### B-77 — An open glass pane is rendered as an endless block of glass
 **File:** `phanimlib/shaders/inserts/pbr_rt.wgsl`, `pbr_rt_lighting_ex`, `pbr_rt_trace_transmitted`
@@ -403,13 +393,7 @@ written the leader's offset.
 return explicit change flags.
 **Complexity:** L. | **Severity:** 6/10.
 
-#### S-27 — Camera render settings have no single owner
-**Files:** `phanimlib/camera/camera.py`, `phanimlib/renderer/lighting.py`, `phanimlib/scene/scene.py`
-**Problem:** lights, ambient, HDR, shadows and the legacy light source are loose attributes.
-Snapshots use a positional tuple with a special case for its old length, so new settings are
-easily missed (B-76), and the key light has two positions (B-78).
-**Fix:** one dataclass which produces the frame uniforms, the snapshot and the restore.
-**Complexity:** M. | **Severity:** 5/10.
+(S-27, camera render settings without a single owner, is resolved by `camera/render_state.py`.)
 
 #### S-28 — Draws and effects cross the FFI as long positional tuples
 **Files:** `phanimlib/renderer/rust_backend.py`; `crates/phanim-python/src/renderer.rs`
@@ -430,10 +414,8 @@ reads the camera position from a hardcoded offset.
 #### S-30 — Duplicated GPU setup and shader code
 **Files:** `crates/phanim-render/src/renderer.rs`, `crates/phanim-window/src/presenter.rs`; `phanimlib/shaders/postprocess/*.wgsl`
 **Problem:** adapter, limits and ray-query setup exist twice, although the renderer often
-uses the window's device. Twelve post-processing shaders repeat the full-screen vertex stage,
-and the ACES curve exists in both `pbr.wgsl` and `display.wgsl`, where a change to one makes
-LDR and HDR drift apart.
-**Fix:** a shared device-request helper, and `#INSERT` files for the vertex stage and tone map.
+uses the window's device. Twelve post-processing shaders repeat the full-screen vertex stage.
+**Fix:** a shared device-request helper, and an `#INSERT` file for the vertex stage.
 **Complexity:** S. | **Severity:** 3/10.
 
 #### S-31 — Calls to the window thread wait forever

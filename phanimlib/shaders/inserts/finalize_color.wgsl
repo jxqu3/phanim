@@ -58,6 +58,8 @@ fn apply_direct_light(
     return result;
 }
 
+/* Takes and gives a written color rather than linear light, since fills, strokes and surfaces
+light their vertices, and what lies between those is a mix of written colors. */
 fn add_light(color: vec4f, point: vec3f, normal_in: vec3f) -> vec4f {
     let normal = safe_normalize(normal_in, vec3f(0.0, 0.0, 1.0));
     var result = color;
@@ -84,7 +86,8 @@ fn add_light(color: vec4f, point: vec3f, normal_in: vec3f) -> vec4f {
     // toward the ambient color instead would pull the key light's highlights down.
     let ambient = color.rgb * frame.ambient_color
         * clamp(frame.ambient_intensity, 0.0, 1.0);
-    result = vec4f(min(result.rgb + ambient, vec3f(1.0)), result.a);
+    // Light takes a color up to white at most, but one brighter than that keeps its brightness
+    result = vec4f(min(result.rgb + ambient, max(color.rgb, vec3f(1.0))), result.a);
     return result;
 }
 
@@ -98,13 +101,14 @@ fn apply_color_function(color_in: vec4f, point: vec3f, normal: vec3f) -> vec4f {
     return color;
 }
 
+/* The light of a written color, for a shader to return. */
 fn finalize_color(color_in: vec4f, point: vec3f, normal: vec3f) -> vec4f {
     let color = apply_color_function(color_in, point, normal);
     if (mob.pbr_params.w > 0.5) {
         return pbr_shade(
-            color.rgb, mob.pbr_params.x, mob.pbr_params.y, mob.pbr_params.z,
+            written_to_linear(color.rgb), mob.pbr_params.x, mob.pbr_params.y, mob.pbr_params.z,
             mob.pbr_emission, point, normal, color.a,
         );
     }
-    return add_light(color, point, normal);
+    return written_to_light(add_light(color, point, normal));
 }

@@ -68,9 +68,11 @@ pub struct RtTextureSlot {
 /// `params` holds metallic, roughness, specular and transmission strength,
 /// `optics` holds IOR, Abbe number, absorption and whether the emission lights
 /// no other surface (read by emitters.rs only), `emission` holds RGB and
-/// strength, `pbr_rt_samples` holds the sample counts and spectral fields,
+/// strength, `pbr_rt_samples` holds the shadow, AO, spectral and emitter sample
+/// counts,
 /// `pbr_optics` and `pbr_optics_extra` hold the grating and thin-film fields,
-/// `options` holds the RT switches, `flags` holds the PBR model flag, whether the
+/// `options` holds the RT switches and whether vertex colors are linear light
+/// rather than written colors, `flags` holds the PBR model flag, whether the
 /// mesh is closed, whether the base color texture has alpha and whether the
 /// instance is left out of shadow and AO rays,
 /// `gltf_options` holds (double_sided, alpha_cutoff, normal_scale,
@@ -111,7 +113,7 @@ impl RtInstanceMaterial {
             params: [metallic, roughness, specular, transmission],
             optics: [ior, 0.0, 0.0, 0.0],
             emission: [0.0; 4],
-            pbr_rt_samples: [16.0, 16.0, 0.0, 0.0],
+            pbr_rt_samples: [16.0, 16.0, 0.0, 16.0],
             pbr_optics: [0.0; 4],
             pbr_optics_extra: [1.5, 0.0, 0.0, 0.0],
             options: [1.0, 0.0, 0.0, 0.0],
@@ -964,9 +966,12 @@ pub fn surface_rt_material(uniforms: &[u8], offsets: &SurfaceRtOffsets) -> RtIns
     let rt_samples = uniform_vec4(uniforms, offsets.pbr_rt_samples, [16.0, 16.0, 0.0, 0.0]);
     let optics = uniform_vec4(uniforms, offsets.pbr_optics, [0.0; 4]);
     let optics_extra = uniform_vec4(uniforms, offsets.pbr_optics_extra, [1.5, 0.0, 0.0, 0.0]);
-    let options = uniform_vec4(uniforms, offsets.pbr_options, [1.0, 0.0, 0.0, 0.0]);
+    let mut options = uniform_vec4(uniforms, offsets.pbr_options, [1.0, 0.0, 0.0, 0.0]);
+    // In place of a seed that only the surface's own rays read. glTF stores linear colors.
+    options[3] = f32::from(offsets.gltf_options.is_some());
     let light = uniform_vec4(uniforms, offsets.pbr_light_options, [1.0, 1.0, 16.0, 0.0]);
     let gltf_options = uniform_vec4(uniforms, offsets.gltf_options, [1.0, 0.0, 1.0, 1.0]);
+    let samples = [rt_samples[0], rt_samples[1], rt_samples[2], light[2]];
     RtInstanceMaterial {
         base_color: [1.0, 1.0, 1.0, 1.0],
         params: [
@@ -982,7 +987,7 @@ pub fn surface_rt_material(uniforms: &[u8], offsets: &SurfaceRtOffsets) -> RtIns
             if light[0] > 0.5 { 0.0 } else { 1.0 },
         ],
         emission,
-        pbr_rt_samples: rt_samples,
+        pbr_rt_samples: samples,
         pbr_optics: optics,
         pbr_optics_extra: optics_extra,
         options,
@@ -2082,10 +2087,10 @@ mod tests {
         assert_eq!(material_two.params, [1.0, 0.15, 0.5, 0.75]);
         assert_eq!(material_two.optics, [1.4, 30.0, 0.03, 1.0]);
         assert_eq!(material_two.emission, [0.1, 0.2, 0.3, 2.0]);
-        assert_eq!(material_two.pbr_rt_samples, [8.0, 12.0, 6.0, 0.03]);
+        assert_eq!(material_two.pbr_rt_samples, [8.0, 12.0, 6.0, 16.0]);
         assert_eq!(material_two.pbr_optics, [900.0, 2.0, 0.4, 300.0]);
         assert_eq!(material_two.pbr_optics_extra, [1.38, 0.0, 0.0, 0.0]);
-        assert_eq!(material_two.options, [1.0, 0.0, 1.0, 0.5]);
+        assert_eq!(material_two.options, [1.0, 0.0, 1.0, 1.0]);
         assert_eq!(material_two.flags[0], 1.0);
         assert_eq!(instance_mask(&material_one), 0xFF);
         assert_eq!(instance_mask(&material_two), 0xFE);

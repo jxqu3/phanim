@@ -21,11 +21,14 @@ constructor:
 gradient_shader = """
 fn procedural_skybox_color(direction: vec3f, time: f32, params: vec4f) -> vec4f {
     let blend = smoothstep(-0.8, 0.6, direction.y);
-    return vec4f(mix(vec3f(0.01, 0.02, 0.08), vec3f(0.2, 0.45, 0.8), blend), 1.0);
+    let color = mix(vec3f(0.01, 0.02, 0.08), vec3f(0.2, 0.45, 0.8), blend);
+    return vec4f(srgb_to_linear(color), 1.0);
 }
 """
 self.add(ProceduralSkybox(gradient_shader))
 ```
+
+The function returns linear light, so `srgb_to_linear` converts colors written as in a hex code.
 
 `SpaceSkybox` inherits from `ProceduralSkybox` and supplies a star-and-nebula
 shader. `SpaceShowcase` demonstrates it with a procedural `Planet` whose orbit

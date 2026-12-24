@@ -14,8 +14,8 @@ use wgpu::{
 };
 
 use crate::pipeline::{
-    GI_MASK_BIT, GI_TARGET_FORMAT, HDR_COLOR_FORMAT, PipelineState,
-    build_postprocess_pipeline_entry, depth_stencil_state,
+    GI_MASK_BIT, GI_TARGET_FORMAT, PipelineState, SCENE_FORMAT, build_postprocess_pipeline_entry,
+    depth_stencil_state,
 };
 use crate::targets::{NoiseTargets, RenderTargets};
 use crate::temporal::TemporalHistory;
@@ -30,10 +30,9 @@ pub(crate) struct AtrousSettings {
     pub firefly_clamp: bool,
 }
 
-/// Targets and bind groups for one frame size and format.
+/// Targets and bind groups for one frame size.
 struct AtrousTargets {
     targets_generation: u64,
-    format: TextureFormat,
     _textures: Vec<Texture>,
     mask: TextureView,
     guide: TextureView,
@@ -178,9 +177,11 @@ impl AtrousDenoiser {
         frame_uniforms: &Buffer,
         noise: &NoiseTargets,
     ) {
-        if self.targets.as_ref().is_some_and(|current| {
-            current.targets_generation == targets.generation && current.format == targets.format
-        }) {
+        if self
+            .targets
+            .as_ref()
+            .is_some_and(|current| current.targets_generation == targets.generation)
+        {
             return;
         }
         let mut textures = Vec::with_capacity(4);
@@ -205,7 +206,7 @@ impl AtrousDenoiser {
             view
         };
         // The mask shares the multisampled scene target, hence its format.
-        let mask = make("phanim rt atrous mask", targets.format);
+        let mask = make("phanim rt atrous mask", SCENE_FORMAT);
         let guide = make("phanim rt atrous guide", GI_TARGET_FORMAT);
         let ping = [
             make("phanim rt atrous ping", GI_TARGET_FORMAT),
@@ -216,7 +217,6 @@ impl AtrousDenoiser {
         };
         self.targets = Some(AtrousTargets {
             targets_generation: targets.generation,
-            format: targets.format,
             // The guide is this step's output, so bind the mask in its place.
             guide_group: group(&mask, &mask),
             source_group: group(source, &guide),
@@ -249,14 +249,14 @@ impl AtrousDenoiser {
             settings.strength.clamp(0.0, 1.0),
             settings.noise_sigma.clamp(0.0, 16.0),
             f32::from(settings.firefly_clamp),
-            f32::from(targets.format == HDR_COLOR_FORMAT),
+            1.0,
         ];
         queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&params));
         let noise = targets.noise.as_ref().ok_or("rt noise targets missing")?;
         self.ensure_targets(device, targets, source, depth, frame_uniforms, noise);
 
         let samples = targets.samples.max(1);
-        let mask_pipeline = self.pipeline(device, "fs_mask", targets.format, samples);
+        let mask_pipeline = self.pipeline(device, "fs_mask", SCENE_FORMAT, samples);
         let [guide, firefly, detail, variance, atrous] = [
             "fs_guide",
             "fs_firefly",
@@ -265,7 +265,7 @@ impl AtrousDenoiser {
             "fs_atrous",
         ]
         .map(|entry| self.pipeline(device, entry, GI_TARGET_FORMAT, 1));
-        let composite = self.pipeline(device, "fs_composite", targets.format, 1);
+        let composite = self.pipeline(device, "fs_composite", SCENE_FORMAT, 1);
         let own = self.targets.as_ref().ok_or("rt atrous targets missing")?;
 
         {

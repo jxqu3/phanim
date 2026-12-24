@@ -1,0 +1,139 @@
+"""The render settings of a camera, kept in one place so that seeking restores all of them."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field, fields
+
+import numpy as np
+
+from phanimlib.mobject.mobject import Point
+from phanimlib.renderer.lighting import Light, shadow_view_projection
+
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from typing import Any
+
+
+# Only what every light has. A subclass may hold anything else.
+_LIGHT_SETTINGS = tuple(vars(Light((0.0, 0.0, 0.0))))
+
+
+def _freeze(value: Any) -> Any:
+    """
+    A setting as a value which later changes in place cannot reach. A light comes with the
+    object it was read from, so that restoring can write into that same object.
+    """
+    if isinstance(value, Light):
+        return value, tuple((name, _freeze(getattr(value, name))) for name in _LIGHT_SETTINGS)
+    if isinstance(value, Point):
+        return value, tuple(value.get_location().tolist())
+    if isinstance(value, np.ndarray):
+        return tuple(value.tolist())
+    if isinstance(value, (list, tuple)):
+        return tuple(value)
+    return value
+
+
+def _thaw(value: Any) -> Any:
+    """What to assign to get back to a frozen setting."""
+    if not isinstance(value, tuple):
+        return value
+    if isinstance(value[0], Light):
+        light, items = value
+        for name, item in items:
+            setattr(light, name, _thaw(item))
+        return light
+    if isinstance(value[0], Point):
+        point, location = value
+        if tuple(point.get_location().tolist()) != location:
+            point.set_location(location)
+        return point
+    return np.array(value, dtype=float)
+
+
+@dataclass(eq=False)
+class RenderState:
+    """
+    Every setting of a camera which decides how a frame looks, apart from where it is seen
+    from and the effects. The camera exposes each one as an attribute of its own.
+
+    A setting added here is part of every snapshot by itself. It has to be a number, a bool, a
+    string, a list or array of numbers, a Light or a Point.
+    """
+
+    light_source: Point
+    key_light: Light
+    fill_light: Light
+    rim_light: Light
+    background_rgba: list[float]
+    # Whether the key light sits at light_source rather than at a position of its own
+    use_legacy_key_position: bool = True
+    ambient_color: np.ndarray = field(default_factory=lambda: np.ones(3))
+    ambient_intensity: float = 0.12
+    shadows_enabled: bool = False
+    shadow_resolution: int = 2048
+    shadow_softness: float = 1.0
+    # The curve from light to display colors, one of renderer.shader_source.TONE_MAPPINGS
+    tone_mapping: str = "standard"
+    # What light is multiplied by before that curve
+    exposure: float = 1.0
+
+    def __post_init__(self):
+        self._snapshot: dict[str, Any] = {}
+
+    def snapshot(self) -> dict[str, Any]:
+        """
+        The settings by name, as values. A state which has not changed gives the same object
+        again, since one is taken for every frame.
+        """
+        state = {item.name: _freeze(getattr(self, item.name)) for item in fields(self)}
+        if state != self._snapshot:
+            self._snapshot = state
+        return self._snapshot
+
+    def restore(self, snapshot: dict[str, Any]) -> None:
+        if self.snapshot() != snapshot:
+            for name, value in snapshot.items():
+                setattr(self, name, _thaw(value))
+            self.background_rgba = list(self.background_rgba)
+        self._snapshot = snapshot
+
+    def shadows_active(self) -> bool:
+        return bool(self.shadows_enabled and self.key_light.shadow)
+
+    def get_uniforms(self) -> dict[str, Any]:
+        """The part of the frame uniforms that these settings decide."""
+        key, fill, rim = self.key_light, self.fill_light, self.rim_light
+        key_position = (
+            self.light_source.get_location()
+            if self.use_legacy_key_position
+            else key.position
+        )
+        shadows_active = self.shadows_active()
+        shadow_matrix = (
+            shadow_view_projection(
+                key_position,
+                key.shadow_target,
+                key.shadow_angle,
+                key.shadow_distance,
+            )
+            if shadows_active
+            else np.identity(4)
+        )
+        return dict(
+            light_position=key_position,
+            ambient_color=self.ambient_color,
+            ambient_intensity=self.ambient_intensity,
+            key_color=(*key.color, key.intensity),
+            fill_position=fill.position,
+            fill_intensity=fill.intensity,
+            fill_color=(*fill.color, fill.intensity),
+            rim_position=rim.position,
+            rim_intensity=rim.intensity,
+            rim_color=(*rim.color, rim.intensity),
+            shadow_view_proj=shadow_matrix.T.flatten(),
+            shadow_enabled=1.0 if shadows_active else 0.0,
+            shadow_bias=key.shadow_bias,
+            shadow_softness=self.shadow_softness,
+        )

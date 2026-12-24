@@ -10,10 +10,13 @@ use wgpu::{
     StencilState, TextureFormat, VertexState,
 };
 
+/// The finished picture, which readback, video and the window take, and what effects
+/// after the tone curve work on.
 pub const COLOR_FORMAT: TextureFormat = TextureFormat::Rgba8Unorm;
-/// Scene and post-processing target format when the camera asks for HDR.
-/// Readback, video and present still end in `COLOR_FORMAT`.
-pub const HDR_COLOR_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
+/// A view of such a picture that encodes and blends the linear colors drawn into it.
+pub const DISPLAY_FORMAT: TextureFormat = TextureFormat::Rgba8UnormSrgb;
+/// The scene in linear light, up to the tone curve.
+pub const SCENE_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 pub const DEPTH_STENCIL_FORMAT: TextureFormat = TextureFormat::Depth24PlusStencil8;
 pub const SHADOW_DEPTH_FORMAT: TextureFormat = TextureFormat::Depth32Float;
 pub const GI_TARGET_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
@@ -38,11 +41,6 @@ pub enum NoiseTarget {
     Kept,
     /// The shader writes it, see `shader::noise_variant`.
     Written,
-}
-
-/// The scene/post target format for a frame.
-pub fn scene_format(hdr: bool) -> TextureFormat {
-    if hdr { HDR_COLOR_FORMAT } else { COLOR_FORMAT }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -255,21 +253,6 @@ impl PipelineState {
         depth_bias: 0,
         color_write: true,
         stencil_compare: StencilCompare::Equal,
-        front: KEEP,
-        back: KEEP,
-        stencil_read_mask: GI_MASK_BIT,
-        stencil_write_mask: 0,
-        stencil_reference: GI_MASK_BIT,
-    };
-
-    /// Final HDR display pass for non-PBR pixels: they are already in display
-    /// space, so they are copied unchanged outside the PBR stencil mask.
-    pub const DISPLAY_LEGACY: Self = Self {
-        depth_test: Some(false),
-        depth_write: false,
-        depth_bias: 0,
-        color_write: true,
-        stencil_compare: StencilCompare::NotEqual,
         front: KEEP,
         back: KEEP,
         stencil_read_mask: GI_MASK_BIT,

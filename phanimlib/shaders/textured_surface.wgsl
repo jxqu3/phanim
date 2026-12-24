@@ -68,5 +68,5 @@ fn fs_main(
     let point = in.point;
     let normal = unit_normal;
     ///// INSERT FILL FRAGMENT COLOR HERE /////
-    return color;
+    return bounded_light(color);
 }

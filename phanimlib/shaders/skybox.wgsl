@@ -8,6 +8,7 @@ fixed-frame quad; each fragment turns its screen position into a world-space vie
 #INSERT project_point.wgsl
 #INSERT quad_corners.wgsl
 #INSERT clip_test.wgsl
+#INSERT color_space.wgsl
 
 // TEXTURES
 
@@ -63,5 +64,5 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     let v = 0.5 - asin(clamp(direction.z, -1.0, 1.0)) / PI;
     var color = textureSample(Texture, image_sampler, vec2f(u, v));
     color.a *= in.opacity;
-    return color;
+    return written_to_light(color);
 }

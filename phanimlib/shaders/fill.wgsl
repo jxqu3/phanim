@@ -111,9 +111,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     colored in.
     */
     if (in.fill_all == 0.0 && in.uv_coords.y < in.uv_coords.x * in.uv_coords.x) { discard; }
-    var color = in.color;
+    var color = written_to_light(in.color);
     let point = in.point;
     let normal = in.normal;
     ///// INSERT FILL FRAGMENT COLOR HERE /////
-    return color;
+    return bounded_light(color);
 }

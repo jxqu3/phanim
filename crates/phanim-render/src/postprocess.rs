@@ -17,10 +17,9 @@ use wgpu::{
 
 use crate::pipeline::{
     COLOR_FORMAT, FRAME_UNIFORM_SIZE, GI_DEPTH_FORMAT, GI_MASK_BIT, GI_TARGET_FORMAT,
-    PipelineState, build_depth_resolve_pipeline, build_postprocess_pipeline_entry,
+    PipelineState, SCENE_FORMAT, build_depth_resolve_pipeline, build_postprocess_pipeline_entry,
     build_postprocess_pipeline_with, depth_stencil_state,
 };
-use crate::renderer::{DrawBatch, record_batches};
 use crate::rt_atrous::{AtrousDenoiser, AtrousSettings};
 use crate::shader::{read_shader_file, validate_wgsl};
 use crate::targets::RenderTargets;
@@ -53,6 +52,9 @@ pub enum EffectDesc {
         wgsl_code: String,
         helper_functions: String,
         params: [f32; 4],
+        /// Whether it takes linear light, before the tone curve, instead of the
+        /// picture after it.
+        linear: bool,
     },
     /// The variance-guided denoiser for ray-traced PBR output. It is inserted
     /// by the renderer when ray tracing is active, or moved to the front when
@@ -63,9 +65,16 @@ pub enum EffectDesc {
         noise_sigma: f32,
         firefly_clamp: bool,
     },
-    /// Internal final pass for HDR frames: tone map PBR pixels and copy the
-    /// rest unchanged into the RGBA8 output.
-    Display { exposure: f32 },
+    /// The tone curve. Every frame has one.
+    Display {
+        /// A `TONE_MAPPING_*` constant of tonemap.wgsl.
+        tone_mapping: u32,
+        exposure: f32,
+        transparent: bool,
+    },
+    /// Follows the curve on a transparent background: writes RGBA8 colors that are not
+    /// multiplied by alpha.
+    StraightAlpha,
 }
 
 impl EffectDesc {
@@ -94,6 +103,11 @@ impl EffectDesc {
 
     pub fn is_gi(&self) -> bool {
         matches!(self, Self::Gi { .. })
+    }
+
+    /// Whether this works on the picture that the tone curve makes.
+    pub fn follows_curve(&self) -> bool {
+        matches!(self, Self::Shader { linear: false, .. })
     }
 
     pub fn is_depth_reader(&self) -> bool {
@@ -208,8 +222,8 @@ pub struct PostProcessCache {
     copy_module: ShaderModule,
     copy_pipelines: HashMap<(u32, wgpu::TextureFormat), RenderPipeline>,
     display_module: ShaderModule,
-    /// (sample count, tone map vs passthrough).
-    display_pipelines: HashMap<(u32, bool), RenderPipeline>,
+    /// By fragment entry, sample count, format and whether the pass has a depth buffer.
+    display_pipelines: HashMap<(&'static str, wgpu::TextureFormat), RenderPipeline>,
     depth_resolve_module: ShaderModule,
     depth_copy_module: ShaderModule,
     depth_resolve_pipeline: Option<RenderPipeline>,
@@ -917,31 +931,21 @@ impl PostProcessCache {
     fn display_pipeline(
         &mut self,
         device: &Device,
-        samples: u32,
-        tone_map: bool,
+        entry: &'static str,
+        format: wgpu::TextureFormat,
     ) -> RenderPipeline {
-        let key = (samples, tone_map);
+        let key = (entry, format);
         if let Some(pipeline) = self.display_pipelines.get(&key) {
             return pipeline.clone();
         }
-        let module = self.display_module.clone();
-        let state = if tone_map {
-            PipelineState::GI_COMPOSITE
-        } else {
-            PipelineState::DISPLAY_LEGACY
-        };
         let pipeline = build_postprocess_pipeline_entry(
             device,
             &self.single_pipeline_layout,
-            &module,
-            if tone_map {
-                "fs_tone"
-            } else {
-                "fs_passthrough"
-            },
-            COLOR_FORMAT,
-            samples,
-            Some(depth_stencil_state(state)),
+            &self.display_module,
+            entry,
+            format,
+            1,
+            None,
         );
         self.display_pipelines.insert(key, pipeline.clone());
         pipeline
@@ -979,8 +983,7 @@ impl PostProcessCache {
         Ok(pipeline)
     }
 
-    /// Record the post-processing chain into `encoder`. If the chain is empty,
-    /// nothing is recorded and the output remains the scene color texture.
+    /// Record the post-processing chain into `encoder`.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn record(
         &mut self,
@@ -990,17 +993,12 @@ impl PostProcessCache {
         targets: &RenderTargets,
         effects: &[EffectDesc],
         frame_uniforms: &[u8],
-        overlay_batches: &[DrawBatch],
-        frame_bind_group: &BindGroup,
         mut temporal: Option<&mut TemporalHistory>,
     ) -> Result<(), String> {
-        if effects.is_empty() {
-            return Ok(());
-        }
         let width = targets.width;
         let height = targets.height;
-        let effect_count = effects.len();
-        let format = targets.format;
+        // Every effect with targets of its own works on linear light
+        let format = SCENE_FORMAT;
         // GI and RT denoise both read depth and the frame uniforms, so both
         // need the MSAA depth resolve before the effect chain runs.
         let has_depth_reader = effects.iter().any(EffectDesc::is_depth_reader);
@@ -1102,7 +1100,8 @@ impl PostProcessCache {
                 }
                 EffectDesc::Shader { .. }
                 | EffectDesc::RtAtrous { .. }
-                | EffectDesc::Display { .. } => {}
+                | EffectDesc::Display { .. }
+                | EffectDesc::StraightAlpha => {}
             }
             self.ensure_params(device, index);
         }
@@ -1113,9 +1112,9 @@ impl PostProcessCache {
                     .clone()
                     .unwrap_or_else(|| targets.color_view.clone())
             } else {
-                targets.post_output_view(index - 1, effect_count).clone()
+                targets.post_output_view(index - 1).clone()
             };
-            let output_view = targets.post_output_view(index, effect_count).clone();
+            let output_view = targets.post_output_view(index).clone();
             match effect {
                 EffectDesc::Bloom {
                     intensity,
@@ -1313,15 +1312,24 @@ impl PostProcessCache {
                         temporal.as_deref_mut(),
                     )?;
                 }
-                EffectDesc::Shader {
-                    wgsl_code,
-                    helper_functions,
-                    params,
-                } => {
-                    let pipeline =
-                        self.custom_pipeline(device, wgsl_code, helper_functions, format)?;
+                EffectDesc::Shader { .. } | EffectDesc::StraightAlpha => {
+                    let (pipeline, params) = if let EffectDesc::Shader {
+                        wgsl_code,
+                        helper_functions,
+                        params,
+                        linear,
+                    } = effect
+                    {
+                        let format = if *linear { SCENE_FORMAT } else { COLOR_FORMAT };
+                        let pipeline =
+                            self.custom_pipeline(device, wgsl_code, helper_functions, format)?;
+                        (pipeline, *params)
+                    } else {
+                        let pipeline = self.display_pipeline(device, "fs_straight", COLOR_FORMAT);
+                        (pipeline, [0.0; 4])
+                    };
                     let resources = &self.pass_resources[index];
-                    queue.write_buffer(&resources.params_buffer, 0, bytemuck::cast_slice(params));
+                    queue.write_buffer(&resources.params_buffer, 0, bytemuck::cast_slice(&params));
                     let cache = &mut self.pass_bind_groups[index];
                     if cache.shader.is_none() || cache.shader_generation != targets.generation {
                         let bind_group = device.create_bind_group(&BindGroupDescriptor {
@@ -1370,14 +1378,23 @@ impl PostProcessCache {
                     pass.set_bind_group(0, bind_group, &[]);
                     pass.draw(0..3, 0..1);
                 }
-                EffectDesc::Display { exposure } => {
-                    let tone_pipeline = self.display_pipeline(device, targets.samples, true);
-                    let legacy_pipeline = self.display_pipeline(device, targets.samples, false);
+                EffectDesc::Display {
+                    tone_mapping,
+                    exposure,
+                    transparent,
+                } => {
+                    let pipeline =
+                        self.display_pipeline(device, "fs_curve", targets.layout.curve_format());
                     let resources = &self.pass_resources[index];
                     queue.write_buffer(
                         &resources.params_buffer,
                         0,
-                        bytemuck::cast_slice(&[*exposure, 0.0, 0.0, 0.0]),
+                        bytemuck::cast_slice(&[
+                            *exposure,
+                            *tone_mapping as f32,
+                            f32::from(*transparent),
+                            0.0,
+                        ]),
                     );
                     let cache = &mut self.pass_bind_groups[index];
                     if cache.shader.is_none() || cache.shader_generation != targets.generation {
@@ -1407,58 +1424,25 @@ impl PostProcessCache {
                         cache.shader_generation = targets.generation;
                     }
                     let bind_group = cache.shader.as_ref().unwrap();
-                    let (color_view, resolve_target) = if targets.samples > 1 {
-                        (
-                            targets
-                                .display_msaa_view
-                                .as_ref()
-                                .ok_or("display MSAA target missing")?,
-                            Some(&targets.output_view),
-                        )
-                    } else {
-                        (&targets.output_view, None)
-                    };
                     let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                         label: Some("phanim display"),
                         color_attachments: &[Some(RenderPassColorAttachment {
-                            view: color_view,
+                            view: &targets.curve_view,
                             depth_slice: None,
-                            resolve_target,
+                            resolve_target: None,
                             ops: Operations {
                                 load: LoadOp::Clear(Color::TRANSPARENT),
                                 store: StoreOp::Store,
                             },
                         })],
-                        depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
-                            view: &targets.depth_view,
-                            depth_ops: Some(Operations {
-                                load: LoadOp::Load,
-                                store: StoreOp::Store,
-                            }),
-                            stencil_ops: Some(Operations {
-                                load: LoadOp::Load,
-                                store: StoreOp::Store,
-                            }),
-                        }),
+                        depth_stencil_attachment: None,
                         timestamp_writes: None,
                         occlusion_query_set: None,
                         multiview_mask: None,
                     });
-                    pass.set_stencil_reference(GI_MASK_BIT);
                     pass.set_bind_group(0, bind_group, &[]);
-                    // Non-PBR pixels are already display-referred.
-                    pass.set_pipeline(&legacy_pipeline);
+                    pass.set_pipeline(&pipeline);
                     pass.draw(0..3, 0..1);
-                    pass.set_pipeline(&tone_pipeline);
-                    pass.draw(0..3, 0..1);
-                    // Fixed-in-frame overlays are composited after tone
-                    // mapping, in display space, instead of blending against
-                    // linear radiance in the HDR scene pass. Their material
-                    // pipelines expect the frame bind group at group 0.
-                    if !overlay_batches.is_empty() {
-                        pass.set_bind_group(0, frame_bind_group, &[]);
-                        record_batches(&mut pass, overlay_batches, None);
-                    }
                 }
             }
         }
@@ -1506,9 +1490,9 @@ impl PostProcessCache {
             0,
             bytemuck::cast_slice(&params),
         );
-        let copy_pipeline = self.copy_pipeline(device, targets.samples, targets.format);
+        let copy_pipeline = self.copy_pipeline(device, targets.samples, SCENE_FORMAT);
         let composite_pipeline =
-            self.masked_composite_pipeline(device, targets.samples, targets.format);
+            self.masked_composite_pipeline(device, targets.samples, SCENE_FORMAT);
         let accumulate_pipeline = self.ensure_gi_accumulate_pipeline(device);
         let blur_pipeline = self.ensure_gi_blur_pipeline(device);
         let (slot_generation, slot_views) = {

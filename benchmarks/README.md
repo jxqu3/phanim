@@ -32,7 +32,8 @@ uv run python benchmarks/bench_import.py
 - `bench_timeline.py`: `SceneState` recording and timeline seek restore on a
   busy scene with 60 shapes, plus static-heavy snapshot payload bytes per frame.
 - `bench_renderer.py`: frame capture CPU time for a text-heavy scene and a
-  moving object. It records a `skipped` entry when no GPU adapter is available.
+  moving object, and the CPU and GPU time at 1080p with 4x MSAA of twelve lines of text and of
+  800 shapes. It records a `skipped` entry when no GPU adapter is available.
 - `bench_ssgi.py`: synchronized frame time (including readback) for SSGI at
   half and full resolution and for SSAO at half resolution on a PBR floor and
   sphere, recorded as skipped when no GPU adapter is available.

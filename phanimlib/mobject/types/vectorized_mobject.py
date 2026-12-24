@@ -27,9 +27,10 @@ from phanimlib.utils.bezier import find_intersection
 from phanimlib.utils.bezier import outer_interpolate
 from phanimlib.utils.bezier import partial_quadratic_bezier_points
 from phanimlib.utils.bezier import quadratic_bezier_points_for_arc
+from phanimlib.renderer.shader_source import color_function_code
 from phanimlib.utils.color import color_gradient
 from phanimlib.utils.color import color_to_rgb
-from phanimlib.utils.color import rgb_to_hex
+from phanimlib.utils.color import _rgb_to_hex_or_color
 from phanimlib.utils.iterables import index_within_group
 from phanimlib.utils.iterables import listify
 from phanimlib.utils.iterables import make_even
@@ -484,7 +485,7 @@ class VMobject(Mobject):
     def set_color_by_code(self, wgsl_code: str, code_target: str | None = None) -> Self:
         self.replace_shader_code(
             "///// INSERT COLOR FUNCTION HERE /////",
-            wgsl_code,
+            color_function_code(wgsl_code),
             code_target
         )
         return self
@@ -527,7 +528,7 @@ class VMobject(Mobject):
 
     def get_stroke_colors(self) -> list[str]:
         return [
-            rgb_to_hex(rgba[:3])
+            _rgb_to_hex_or_color(rgba[:3])
             for rgba in self.data['stroke_rgba']
         ]
 
@@ -540,17 +541,17 @@ class VMobject(Mobject):
     # TODO, it's weird for these to return the first of various lists
     # rather than the full information
     def get_fill_colors(self) -> list[str]:
-        return [rgb_to_hex(self.uniforms[name][:3]) for name in ["fill_rgba", "fill_rgba_end"]]
+        return [_rgb_to_hex_or_color(self.uniforms[name][:3]) for name in ["fill_rgba", "fill_rgba_end"]]
 
     def get_fill_color(self) -> str:
-        return rgb_to_hex(self.uniforms["fill_rgba"][:3])
+        return _rgb_to_hex_or_color(self.uniforms["fill_rgba"][:3])
 
     def get_fill_opacity(self) -> float:
         return float(self.uniforms["fill_rgba"][3])
 
     def get_stroke_color(self) -> str:
         data = self.data.rows_or_defaults
-        return rgb_to_hex(data["stroke_rgba"][0, :3])
+        return _rgb_to_hex_or_color(data["stroke_rgba"][0, :3])
 
     def get_stroke_width(self) -> float:
         data = self.data.rows_or_defaults

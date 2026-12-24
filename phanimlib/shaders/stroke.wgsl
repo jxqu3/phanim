@@ -411,12 +411,13 @@ fn vs_main(@builtin(vertex_index) vertex_index: u32) -> VertexOutput {
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     clip_test(in.clip_distances);
-    var color = in.color;
+    var color = written_to_light(in.color);
     let point = in.point;
     let normal = in.normal;
     ///// INSERT STROKE FRAGMENT COLOR HERE /////
     // A signed distance to the region around the curve which is to be colored
     let signed_dist_to_region = abs(in.dist_to_aaw) - in.half_width_to_aaw;
-    color.a *= 1.0 - smoothstep(-0.5, 0.5, signed_dist_to_region);
-    return color;
+    let coverage = 1.0 - smoothstep(-0.5, 0.5, signed_dist_to_region);
+    color.a *= display_coverage(coverage, color.rgb);
+    return bounded_light(color);
 }

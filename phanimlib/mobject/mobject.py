@@ -35,7 +35,8 @@ from phanimlib.utils.structured_array import StructuredArray
 from phanimlib.utils.color import color_gradient
 from phanimlib.utils.color import color_to_rgb
 from phanimlib.utils.color import get_colormap_list
-from phanimlib.utils.color import rgb_to_hex
+from phanimlib.utils.color import _rgb_to_hex_or_color
+from phanimlib.utils.color import _written_to_linear
 from phanimlib.utils.iterables import arrays_match
 from phanimlib.utils.iterables import list_update
 from phanimlib.utils.iterables import listify
@@ -46,6 +47,7 @@ from phanimlib.utils.iterables import keep_larger
 from phanimlib.utils.bezier import integer_interpolate
 from phanimlib.utils.bezier import interpolate
 from phanimlib.utils.paths import straight_path
+from phanimlib.renderer.shader_source import color_function_code
 from phanimlib.renderer.shader_source import get_colormap_code
 from phanimlib.utils.space_ops import angle_of_vector
 from phanimlib.utils.space_ops import get_norm
@@ -2497,7 +2499,7 @@ class Mobject(object):
         return self
 
     def get_color(self) -> str:
-        return rgb_to_hex(self.data["rgba"][0, :3])
+        return _rgb_to_hex_or_color(self.data["rgba"][0, :3])
 
     def get_opacity(self) -> float:
         return float(self.data["rgba"][0, 3])
@@ -2816,7 +2818,7 @@ class Mobject(object):
             if emission_rgb is not None or strength_value is not None:
                 values = mob.uniforms["pbr_emission"].copy()
                 if emission_rgb is not None:
-                    values[:3] = emission_rgb
+                    values[:3] = _written_to_linear(emission_rgb)
                 if strength_value is not None:
                     values[3] = strength_value
                 mob.set_uniform(pbr_emission=values, recurse=False)
@@ -3486,10 +3488,12 @@ class Mobject(object):
         variables: color: vec4f, point: vec3f, normal: vec3f. The code should assign to
         color, which being a vec4f has to be assigned to whole, WGSL having no way to
         write to part of one.
+
+        The color is linear light. Wrap one picked by eye in srgb_to_linear.
         """
         self.replace_shader_code(
             "///// INSERT COLOR FUNCTION HERE /////",
-            wgsl_code
+            color_function_code(wgsl_code)
         )
         return self
 
@@ -3510,7 +3514,7 @@ class Mobject(object):
             wgsl_snippet = wgsl_snippet.replace(char, "point." + char)
         rgb_list = get_colormap_list(colormap)
         self.set_color_by_code(
-            "color = vec4f(float_to_color({}, {}, {}, {}), color.a);".format(
+            "color = vec4f(written_to_linear(float_to_color({}, {}, {}, {})), color.a);".format(
                 wgsl_snippet,
                 float(min_value),
                 float(max_value),

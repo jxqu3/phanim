@@ -61,7 +61,8 @@ preview startup.
   `final_rust.json`, `rt_baseline.json`, `reference/` PNGs); see
   `benchmarks/README.md`.
 - `tests/` — `unittest` suite, goldens/fixtures, and manual checks (below).
-- `logo/` — logo generator (`logo.py`) and images. `LICENSE.md` — license.
+- `logo/` — logo generator (`logo.py`) and images. `LICENSE.md` — license,
+  `THIRD_PARTY_NOTICES.md` and `LICENSES/` — licenses of ported code.
   `.github/` — build/publish workflows and issue/PR templates.
 
 Local-only / ignored: `test.py` (preview test scenes for fonts/Typst/Tex, Neon
@@ -118,8 +119,9 @@ theme, glTF), `custom_config.yml`, `skybox.png`, `test.wav`, `downloads/`,
   `transform`, `transform_matching_parts`, `composition`, `indication`,
   `numbers`, `specialized`, `update`.
 - **`camera/`** — `camera.py` (`Camera`, `ThreeDCamera`, capture/readback,
-  `FrameStream`), `camera_frame.py` (`CameraFrame`), `keyframes.py`
-  (`CameraKeyframe`, `CameraKeyframeTrack`).
+  `FrameStream`), `render_state.py` (`RenderState`: lights, ambient, shadows,
+  tone mapping, exposure and background, with their snapshot), `camera_frame.py` (`CameraFrame`),
+  `keyframes.py` (`CameraKeyframe`, `CameraKeyframeTrack`).
 - **`renderer/`** — Python bridge/descriptors; GPU work is in `phanim-render`:
   - `rust_backend.py` (`RustEngineRenderer`: display lists, materials,
     textures, effects, readback), `drawing.py` (`Drawing`, `SurfaceDrawing`,
@@ -137,11 +139,12 @@ theme, glTF), `custom_config.yml`, `skybox.png`, `test.wav`, `downloads/`,
     `mandelbrot_fractal`, `wave_optics`.
   - Window/post: `present`, `upscale` (FSR, used by `phanim-window`), and
     `postprocess/*.wgsl` (bloom bright/blur/composite, copy, depth copy/resolve,
-    `display` HDR, `shader_postprocess`, `gi_common`, SSGI accumulate/blur/
+    `display` (exposure and tone curve), `shader_postprocess`, `gi_common`, SSGI accumulate/blur/
     composite, RT atrous/accumulate).
   - `inserts/` — `#INSERT` snippets: `NOTE.md`, `complex_functions`,
     `cie` (wavelength colors, shared by RT and wave optics),
-    `finalize_color`, `fill_color`, `pbr`, `pbr_rt`, `pbr_tonemap`, `clip_test`, `frame_units`,
+    `finalize_color`, `fill_color`, `pbr`, `pbr_rt`, `color_space` (sRGB and
+    linear light, limits), `tonemap` (operator choice; `tonemap_khronos` and `tonemap_agx` have their own licenses), `clip_test`, `frame_units`,
     `frame_uniforms`, `image_quad`, `mobject_uniforms`, `project_point`,
     `quad_corners`, `read_data`, `space_skybox`, `surface_mesh`.
 - **`utils/`** — shared helpers: math/color (`bezier`, `color`, `paths`,

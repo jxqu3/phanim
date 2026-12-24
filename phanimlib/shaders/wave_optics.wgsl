@@ -12,6 +12,7 @@ says what mob holds here.
 #INSERT project_point.wgsl
 #INSERT quad_corners.wgsl
 #INSERT clip_test.wgsl
+#INSERT color_space.wgsl
 #INSERT cie.wgsl
 
 const WAVE_PI: f32 = 3.14159265358979;
@@ -138,16 +139,10 @@ fn source_level(place: vec2f) -> f32 {
     return value;
 }
 
-fn srgb_encode(linear: vec3f) -> vec3f {
-    let low = linear * 12.92;
-    let high = 1.055 * pow(max(linear, vec3f(0.0)), vec3f(1.0 / 2.4)) - 0.055;
-    return select(high, low, linear <= vec3f(0.0031308));
-}
-
 /* The linear color of the light: the one asked for, or the wavelength's own */
 fn light_color() -> vec3f {
     if (mob.color.a > 0.5) {
-        return pow(mob.color.rgb, vec3f(2.2));
+        return written_to_linear(mob.color.rgb);
     }
     let rgb = max(cie_xyz_to_rgb(cie_xyz(mob.wavelength)), vec3f(0.0));
     return rgb / max(max(rgb.r, max(rgb.g, rgb.b)), 1e-4);
@@ -162,18 +157,19 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     var rgb: vec3f;
     if (mode == WAVE_SLITS) {
         let level = slit_intensity(in.place.x) * mob.brightness;
-        rgb = srgb_encode(color * clamp(level, 0.0, 1.0));
+        rgb = color * clamp(level, 0.0, 1.0);
     } else if (mode == WAVE_AIRY) {
         let level = airy_intensity(length(in.place)) * mob.brightness;
-        rgb = srgb_encode(color * clamp(level, 0.0, 1.0));
+        rgb = color * clamp(level, 0.0, 1.0);
     } else {
         let level = source_level(in.place);
         if (mob.intensity_display > 0.5) {
-            rgb = srgb_encode(color * clamp(level * mob.brightness, 0.0, 1.0));
+            rgb = color * clamp(level * mob.brightness, 0.0, 1.0);
         } else {
-            // Mid tone for the undisturbed field, bright for crests and dark for troughs
-            rgb = srgb_encode(color) * (0.5 + 0.5 * level);
+            // Mid tone for the undisturbed field, bright for crests and dark for troughs,
+            // by steps that look even
+            rgb = written_to_linear(linear_to_written(color) * (0.5 + 0.5 * level));
         }
     }
-    return vec4f(rgb, mob.opacity);
+    return bounded_light(vec4f(rgb, mob.opacity));
 }
