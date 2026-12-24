@@ -35,7 +35,7 @@ class PBRUniformTests(unittest.TestCase):
         )
         np.testing.assert_allclose(mob.uniforms["pbr_optics"], np.zeros(4))
         np.testing.assert_allclose(
-            mob.uniforms["pbr_optics_extra"], [1.5, 0.0, 0.0, 0.0]
+            mob.uniforms["pbr_optics_extra"], [1.5, 1.0, 0.0, 0.0]
         )
 
     def test_material_fields_enable_pbr_and_are_clamped(self):
@@ -76,6 +76,7 @@ class PBRUniformTests(unittest.TestCase):
             (dict(grating_efficiency=2.0), "pbr_optics", 2, 1.0),
             (dict(thin_film_thickness=300.0), "pbr_optics", 3, 300.0),
             (dict(thin_film_ior=1.375), "pbr_optics_extra", 0, 1.375),
+            (dict(grating_direction=(0, 0, 2)), "pbr_optics_extra", 3, 1.0),
         ]
         for keywords, uniform, index, expected in cases:
             with self.subTest(keywords=keywords, uniform=uniform):
@@ -91,7 +92,7 @@ class PBRUniformTests(unittest.TestCase):
             dict(rt_shadow_samples=nan), dict(rt_ao_samples=inf),
             dict(abbe=-1.0), dict(absorption=nan), dict(spectral_samples=inf),
             dict(grating_spacing=nan), dict(thin_film_thickness=-1.0),
-            dict(thin_film_ior=0.9),
+            dict(thin_film_ior=0.9), dict(grating_direction=(0, 0, 0)),
         ):
             with self.subTest(keywords=keywords), self.assertRaises(ValueError):
                 Circle().set_pbr(**keywords)

@@ -22,14 +22,18 @@ for entry in (TESTS, TESTS / "tools"):
 
 import parity  # noqa: E402
 from phanimlib import (  # noqa: E402
+    BLACK,
     BLUE,
     OUT,
+    RIGHT,
+    PI,
     RED,
     TEAL,
     WHITE,
     YELLOW,
     Camera,
     Circle,
+    GratingMaterial,
     ImageMobject,
     Light,
     Line,
@@ -1820,6 +1824,33 @@ class RayTracingShadingTests(unittest.TestCase):
         camera.capture(group)
         again = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
         np.testing.assert_array_equal(diffracted, again)
+
+    def test_grating_orders_are_colored_and_follow_the_direction(self):
+        def card(width, height, position, color=WHITE):
+            square = Square3D(side_length=1, resolution=(2, 2), color=color)
+            square.set_width(width, stretch=True)
+            square.set_height(height, stretch=True)
+            square.rotate(PI / 2, axis=RIGHT)
+            return square.move_to(position)
+
+        def colored_pixels(direction):
+            # A thin white bar on a black wall, seen through a grating
+            wall = card(20, 12, [0, 4.1, 0], BLACK)
+            bar = card(0.15, 6.0, [0, 4.0, 0])
+            bar.set_pbr(emission=WHITE, emission_strength=3.0)
+            grating = card(5.0, 3.0, [0, 0, 0])
+            grating.set_pbr_material(
+                GratingMaterial(spacing=2500, efficiency=0.7, direction=direction)
+            )
+            camera = Camera(resolution=(160, 90))
+            camera.frame.rotate(PI / 2, axis=RIGHT)
+            camera.capture(PBRGroup(wall, bar, grating, ray_tracing="on"))
+            image = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
+            return int((np.ptp(image, axis=2) > 40).sum())
+
+        self.assertGreater(colored_pixels(RIGHT), 100)
+        # Spread along the bar, every order lands back on it
+        self.assertLess(colored_pixels(OUT), 20)
 
     def test_one_spectral_band_matches_the_plain_refraction(self):
         plain, _, _ = self._render_secondary(

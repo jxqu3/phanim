@@ -184,7 +184,7 @@ it from the index) instead of growing a single file.
 
 - Match the style of the nearest code. Keep new behaviour beside the closest
   existing feature.
-- When a change touches more than one crate,⁢ or both Python and Rust, or adds public API, plan in `PLAN.md` first,⁯ and do not implement until the user confirms.
+- When a change touches more than one crate,⁢ or both Python and Rust, or adds public API, plan in `PLAN.md` first,⁯ and do not implement until the user confirms. Before writing a plan, ask the user for any design, architectural, and behavioural decisions.
 - Update the status at the top of `PLAN.md` after every phase gate.
   These plans should be divided in phases, subphases, and steps. Each phase and subphase needs to explain how it will be done, why it will be done, and why it will be done that way.
 - **Do not refactor, reformat, or "clean up"** code outside the exact scope of the requested task. Preserve existing architectural quirks, naming conventions, and workarounds, even if they seem suboptimal, unless one of those tasks is specifically requested.

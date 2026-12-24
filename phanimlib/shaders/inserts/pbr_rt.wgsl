@@ -663,32 +663,7 @@ fn pbr_rt_fresnel_dielectric(cos_i: f32, eta: f32) -> f32 {
     return clamp(0.5 * (rs * rs + rp * rp), 0.0, 1.0);
 }
 
-/* Multilobe Gaussian fit of the CIE 1931 color matching functions
-(Wyman, Sloan and Shirley, 2013). It is an approximation, but it avoids a
-lookup texture and is deterministic across adapters. */
-fn pbr_rt_cie_g(x: f32, mu: f32, s1: f32, s2: f32) -> f32 {
-    let t = (x - mu) / select(s2, s1, x < mu);
-    return exp(-0.5 * t * t);
-}
-
-fn pbr_rt_cie_xyz(lambda_nm: f32) -> vec3f {
-    let x = 1.056 * pbr_rt_cie_g(lambda_nm, 599.8, 37.9, 31.0)
-        + 0.362 * pbr_rt_cie_g(lambda_nm, 442.0, 16.0, 26.7)
-        - 0.065 * pbr_rt_cie_g(lambda_nm, 501.1, 20.4, 26.2);
-    let y = 0.821 * pbr_rt_cie_g(lambda_nm, 568.8, 46.9, 40.5)
-        + 0.286 * pbr_rt_cie_g(lambda_nm, 530.9, 16.3, 31.1);
-    let z = 1.217 * pbr_rt_cie_g(lambda_nm, 437.0, 11.8, 36.0)
-        + 0.681 * pbr_rt_cie_g(lambda_nm, 459.0, 26.0, 13.8);
-    return vec3f(x, y, z);
-}
-
-fn pbr_rt_xyz_to_rgb(xyz: vec3f) -> vec3f {
-    return vec3f(
-        3.2406 * xyz.x - 1.5372 * xyz.y - 0.4986 * xyz.z,
-        -0.9689 * xyz.x + 1.8758 * xyz.y + 0.0415 * xyz.z,
-        0.0557 * xyz.x - 0.2040 * xyz.y + 1.0570 * xyz.z,
-    );
-}
+#INSERT cie.wgsl
 
 /* Airy reflectance of one thin film between air and a substrate, at one
 wavelength. Thickness is in nanometres and cos_theta is the incidence cosine
@@ -748,7 +723,7 @@ fn pbr_rt_thin_film_color(
     for (var index: i32 = 0; index < bands; index = index + 1) {
         let fraction = (f32(index) + 0.5) / f32(bands);
         let lambda_nm = mix(PBR_RT_LAMBDA_MIN, PBR_RT_LAMBDA_MAX, fraction);
-        let cmf = pbr_rt_cie_xyz(lambda_nm);
+        let cmf = cie_xyz(lambda_nm);
         let reflectance = pbr_rt_thin_film_reflectance(
             lambda_nm, thickness_nm, film_ior, substrate_ior, cos_theta,
         );
@@ -757,8 +732,8 @@ fn pbr_rt_thin_film_color(
         y_total += cmf.y;
         reflectance_total += reflectance * cmf.y;
     }
-    let white = max(pbr_rt_xyz_to_rgb(cmf_total), vec3f(1e-4));
-    var tint = max(pbr_rt_xyz_to_rgb(xyz) / white, vec3f(0.0));
+    let white = max(cie_xyz_to_rgb(cmf_total), vec3f(1e-4));
+    var tint = max(cie_xyz_to_rgb(xyz) / white, vec3f(0.0));
     tint /= max(max(tint.r, tint.g), max(tint.b, 1e-4));
     return vec4f(tint, reflectance_total / max(y_total, 1e-4));
 }
@@ -949,9 +924,12 @@ fn pbr_rt_trace_transmitted(
 
 /* Diffracted transmission of a grating: one ray per (band, order). Order 0
 keeps the ordinary refracted direction and the other orders follow
-m * lambda = d * (sin(theta_i) - sin(theta_m)) in the plane of incidence.
-Efficiency moves light from order 0 to the diffracted orders evenly; orders
-which cannot propagate are dropped. Spacing and wavelengths are nanometres. */
+m * lambda = d * (sin(theta_i) - sin(theta_m)) across the grooves, which run
+perpendicular to `direction` projected onto the surface; the direction along the
+grooves is unchanged. Each band carries its wavelength's color, white balanced so
+that a uniform white view stays white. Efficiency moves light from order 0 to the
+diffracted orders evenly; orders which cannot propagate are dropped. Spacing and
+wavelengths are nanometres. */
 fn pbr_rt_grating_transmitted(
     point: vec3f,
     face_normal: vec3f,
@@ -962,6 +940,7 @@ fn pbr_rt_grating_transmitted(
     spacing_nm: f32,
     orders: i32,
     efficiency: f32,
+    direction_hint: vec3f,
     band_count: i32,
     seed: f32,
 ) -> vec3f {
@@ -972,22 +951,25 @@ fn pbr_rt_grating_transmitted(
     }
     let zero_order = normalize(refracted);
     let out_normal = -face_normal;
-    var tangent_raw = incident - face_normal * dot(incident, face_normal);
+    // Fixed by the material and the surface, never by where it is seen from
+    var tangent_raw = direction_hint - face_normal * dot(direction_hint, face_normal);
     if (dot(tangent_raw, tangent_raw) < 1e-8) {
         tangent_raw = pbr_rt_basis(face_normal)[0];
     }
     let tangent = normalize(tangent_raw);
+    let along_grooves = cross(out_normal, tangent);
     let sin_zero = dot(zero_order, tangent);
+    let sin_along = dot(zero_order, along_grooves);
     let bands = max(band_count, 4);
     let clamped_efficiency = clamp(efficiency, 0.0, 1.0);
     let zero_weight = 1.0 - clamped_efficiency;
     let order_weight = clamped_efficiency / f32(max(2 * orders, 1));
     var color_total = vec3f(0.0);
-    var weight_total = 0.0;
+    var weight_total = vec3f(0.0);
     for (var index: i32 = 0; index < bands; index = index + 1) {
         let fraction = (f32(index) + 0.5) / f32(bands);
         let lambda_nm = mix(PBR_RT_LAMBDA_MIN, PBR_RT_LAMBDA_MAX, fraction);
-        let y_weight = max(pbr_rt_cie_xyz(lambda_nm).y, 0.0);
+        let band_color = max(cie_xyz_to_rgb(cie_xyz(lambda_nm)), vec3f(0.0));
         for (var order: i32 = -orders; order <= orders; order = order + 1) {
             let weight = select(order_weight, zero_weight, order == 0);
             if (weight <= 1e-4) {
@@ -995,24 +977,27 @@ fn pbr_rt_grating_transmitted(
             }
             let sin_m = sin_zero + f32(order) * lambda_nm
                 / max(spacing_nm, 1e-3);
-            if (abs(sin_m) >= 0.999) {
+            let cos_squared = 1.0 - sin_m * sin_m - sin_along * sin_along;
+            if (cos_squared <= 0.002) {
                 continue;
             }
-            let cos_m = sqrt(max(1.0 - sin_m * sin_m, 0.0));
-            let direction = normalize(tangent * sin_m + out_normal * cos_m);
+            let direction = normalize(
+                tangent * sin_m + along_grooves * sin_along
+                    + out_normal * sqrt(cos_squared),
+            );
             color_total += pbr_rt_trace_outgoing(
                 point, face_normal, direction, roughness, absorption, ior,
                 seed + f32(index * (2 * orders + 1) + order + orders) * 1.37,
-            ) * y_weight * weight;
-            weight_total += y_weight * weight;
+            ) * band_color * weight;
+            weight_total += band_color * weight;
         }
     }
-    if (weight_total <= 1e-4) {
+    if (max(weight_total.r, max(weight_total.g, weight_total.b)) <= 1e-4) {
         return pbr_rt_trace_transmitted(
             point, face_normal, view_dir, ior, roughness, absorption, seed,
         );
     }
-    return color_total / weight_total;
+    return color_total / max(weight_total, vec3f(1e-4));
 }
 
 /* Average the transmitted radiance over the visible spectrum, weighted by the
@@ -1049,7 +1034,7 @@ fn pbr_rt_spectral_transmitted(
     for (var index: i32 = 0; index < bands; index = index + 1) {
         let fraction = (f32(index) + 0.5) / f32(bands);
         let lambda_nm = mix(PBR_RT_LAMBDA_MIN, PBR_RT_LAMBDA_MAX, fraction);
-        let cmf = pbr_rt_cie_xyz(lambda_nm);
+        let cmf = cie_xyz(lambda_nm);
         let weight = max(cmf.y, 0.0);
         let ior = pbr_rt_cauchy_ior(ior_d, abbe, lambda_nm);
         let radiance = pbr_rt_trace_transmitted(
@@ -1070,8 +1055,8 @@ fn pbr_rt_spectral_transmitted(
     let inverse_weight = 1.0 / max(weight_total, 1e-4);
     let average = radiance_total * inverse_weight;
     let average_luminance = max(luminance_total * inverse_weight, 1e-4);
-    var tint = pbr_rt_xyz_to_rgb(xyz_total) / max(
-        pbr_rt_xyz_to_rgb(cmf_total) * average_luminance,
+    var tint = cie_xyz_to_rgb(xyz_total) / max(
+        cie_xyz_to_rgb(cmf_total) * average_luminance,
         vec3f(1e-4),
     );
     let lowest = min(tint.r, min(tint.g, tint.b));
@@ -1567,6 +1552,7 @@ fn pbr_rt_lighting_ex(
                 grating_spacing,
                 i32(clamp(mob.pbr_optics.y, 0.0, max_orders)),
                 clamp(mob.pbr_optics.z, 0.0, 1.0),
+                mob.pbr_optics_extra.yzw,
                 band_count,
                 rotation,
             );

@@ -6968,9 +6968,11 @@
       "TypstStress",
       "UpdatersExample",
       "VertexShaderStyleExample",
+      "WaveOpticsShowcase",
       "ZonesAndSubzones"
     ],
     "public_names_used": [
+      "AiryPattern",
       "Arrow",
       "Axes",
       "BLACK",
@@ -7052,6 +7054,7 @@
       "Scene",
       "ShaderStyle",
       "ShowCreation",
+      "SlitPattern",
       "SpaceSkybox",
       "Sphere",
       "Square",
@@ -7083,6 +7086,7 @@
       "ValueTracker",
       "WHITE",
       "WaterShader",
+      "WaveSources",
       "Write",
       "YELLOW",
       "YELLOW_C",
@@ -8700,6 +8704,20 @@
         "vectorize"
       ]
     },
+    "phanimlib.mobject.wave_optics": {
+      "all": [
+        "AiryPattern",
+        "SlitPattern",
+        "WaveOpticsPattern",
+        "WaveSources"
+      ],
+      "names": [
+        "AiryPattern",
+        "SlitPattern",
+        "WaveOpticsPattern",
+        "WaveSources"
+      ]
+    },
     "phanimlib.renderer.postprocess": {
       "all": null,
       "names": [
@@ -9226,6 +9244,7 @@
       "ARROW_SYMBOLS",
       "ASPECT_RATIO",
       "AddTextWordByWord",
+      "AiryPattern",
       "AnimatedBoundary",
       "AnimatedStreamLines",
       "Animation",
@@ -9599,6 +9618,7 @@
       "ShrinkToCenter",
       "Skybox",
       "Slider",
+      "SlitPattern",
       "SmallDot",
       "SmoothedVectorizedHomotopy",
       "SpaceSkybox",
@@ -9709,6 +9729,8 @@
       "WHEEL_NOTCH",
       "WHITE",
       "WaterShader",
+      "WaveOpticsPattern",
+      "WaveSources",
       "WiggleOutThenIn",
       "Window",
       "Write",

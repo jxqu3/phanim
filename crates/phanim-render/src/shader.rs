@@ -487,6 +487,26 @@ mod tests {
             v
         };
         let fractal_u = layout(480, &fractal_uniforms);
+        let wave_optics_uniforms = {
+            let mut v = common_uniforms.to_vec();
+            v.push(("mode", 272, 4, &[1][..]));
+            v.push(("wavelength", 276, 4, &[1][..]));
+            v.push(("opacity", 280, 4, &[1][..]));
+            v.push(("brightness", 284, 4, &[1][..]));
+            v.push(("color", 288, 16, &[4][..]));
+            v.push(("slit_width", 304, 4, &[1][..]));
+            v.push(("separation", 308, 4, &[1][..]));
+            v.push(("n_slits", 312, 4, &[1][..]));
+            v.push(("distance", 316, 4, &[1][..]));
+            v.push(("field_width", 320, 4, &[1][..]));
+            v.push(("aperture", 324, 4, &[1][..]));
+            v.push(("phase", 328, 4, &[1][..]));
+            v.push(("n_sources", 332, 4, &[1][..]));
+            v.push(("intensity_display", 336, 4, &[1][..]));
+            v.push(("sources", 352, 256, &[16, 4][..]));
+            v
+        };
+        let wave_optics_u = layout(608, &wave_optics_uniforms);
         let newton_uniforms = {
             let mut v = common_uniforms.to_vec();
             v.push(("scale_factor", 272, 4, &[1][..]));
@@ -593,6 +613,14 @@ mod tests {
                 "mandelbrot_fractal.wgsl",
                 &fractal_layout,
                 &fractal_u,
+                &[],
+                &[],
+                &[],
+            ),
+            (
+                "wave_optics.wgsl",
+                &fractal_layout,
+                &wave_optics_u,
                 &[],
                 &[],
                 &[],

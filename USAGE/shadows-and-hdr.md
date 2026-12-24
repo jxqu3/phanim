@@ -26,8 +26,9 @@ half-angle in degrees (default 60), `shadow_distance` is the far plane in scene
 units (default 100), `shadow_bias` is extra compare bias in shadow-map depth
 units (default 0), and `shadow_target` is the point the light aims at (default
 `ORIGIN`). `radius` is the light's radius in scene units for ray-traced soft
-shadows (default 0, a hard point light). This raster shadow tier works on every
-GPU; in a `PBRGroup` with ray tracing enabled, ray-traced shadows replace the
+shadows (default 0, a hard point light). Raster shadows ignore it: their edge
+blur comes from `softness` and does not widen away from the caster. This raster shadow tier
+works on every GPU; in a `PBRGroup` with ray tracing enabled, ray-traced shadows replace the
 shadow-map lookup and shadow all three scene lights.
 
 ## HDR rendering

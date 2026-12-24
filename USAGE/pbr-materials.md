@@ -9,8 +9,10 @@ sphere.set_pbr(metallic=1.0, roughness=0.25)
 ```
 
 `set_pbr` takes `metallic`, `roughness`, `specular`, `enabled`, `emission`,
-`emission_strength`, `transmission` and `ior`. Values are clamped to their
-physical ranges; `ior` must be at least 1.0. Giving a material value turns PBR
+`emission_strength`, `transmission` and `ior`, plus the ray tracing and optics
+settings below. Values are clamped to their physical ranges; `ior` must be at
+least 1.0. `transmission` and `ior` only show in a ray-traced group; without one,
+glass stays opaque. Giving a material value turns PBR
 on; `set_pbr(enabled=False)` returns to the legacy path. `specular=0.5` is the
 usual dielectric reflectance, and metals take their reflectance from the
 surface color. Emission is added after the reflected light:
@@ -35,7 +37,9 @@ self.add(gallery)
 ```
 
 `PBRMaterial` takes `metallic`, `roughness`, `specular`, `emission`,
-`emission_strength`, `base_color`, `transmission` and `ior`. The group stores
+`emission_strength`, `base_color`, `transmission` and `ior`, and the dispersion,
+grating and thin-film fields described in
+[ray-tracing.md](ray-tracing.md#spectral-dispersion). The group stores
 this fallback in `group.default_material`. A material applies its values when
 passed to `PBRGroup` or `set_pbr_material`; if you change a field on the
 material later, call `group.set_material(...)` or `set_pbr_material(...)` again
@@ -59,7 +63,8 @@ faces, `TriangularPrism`, `ImplicitSurface`, `Planet` and `Star`).
 `TriangularPrism(width, height, depth)` is a real triangular prism (unlike the
 scaled-cube `Prism`) drawn as one triangle-list surface, so it takes glass,
 dispersion and ray-traced materials directly. 2D vector mobjects, text, images
-and videos keep the legacy lighting, so their appearance does not change. The
+and videos keep the legacy lighting, so their appearance does not change.
+`TexturedSurface` also keeps it unless you set `surface.pbr_eligible = True`. The
 path uses the scene's key/fill/rim lights from `camera.set_lighting(...)` plus
 ambient, and shades surfaces per fragment.
 

@@ -1,4 +1,4 @@
-"""Typst, LaTeX and SVG import benchmarks (cold and cached)."""
+"""Typst, LaTeX, SVG and glTF import benchmarks (cold and cached)."""
 
 from __future__ import annotations
 
@@ -55,6 +55,13 @@ SVG_SAMPLE = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
  fill="#336699" stroke="#ffffff" stroke-width="2"/>
 <circle cx="50" cy="50" r="20" fill="#ff8800"/>
 </g></svg>"""
+
+
+# The cube has two primitives; the helmet is one textured mesh and is not in git
+GLTF_SAMPLES = {
+    "cube": ROOT / "tests" / "fixtures" / "gltf_cube.glb",
+    "helmet": ROOT / "tests" / "assets" / "DamagedHelmet.glb",
+}
 
 
 def run() -> dict:
@@ -148,6 +155,30 @@ def run() -> dict:
             results["latex_error"] = str(error)
     else:
         results["latex_skipped"] = "latex or dvisvgm not found"
+
+    try:
+        from phanimlib._engine.import_gltf import clear_gltf_cache, gltf_scene
+        from phanimlib.mobject.types.three_d_model import GLTFModel
+
+        for name, path in GLTF_SAMPLES.items():
+            if not path.exists():
+                results[f"gltf_{name}_skipped"] = f"{path.name} not found"
+                continue
+            # The parse alone, then the whole model with its images and mobjects
+            results[f"gltf_{name}_parse_cold_ms"] = measure(
+                lambda: (clear_gltf_cache(), gltf_scene(path)), repeats=5, warmup=1
+            )
+            results[f"gltf_{name}_parse_cached_ms"] = measure(
+                lambda: gltf_scene(path), repeats=5, warmup=1
+            )
+            results[f"gltf_{name}_model_cold_ms"] = measure(
+                lambda: (clear_gltf_cache(), GLTFModel(str(path))), repeats=5, warmup=1
+            )
+            results[f"gltf_{name}_model_cached_ms"] = measure(
+                lambda: GLTFModel(str(path)), repeats=5, warmup=1
+            )
+    except Exception as error:
+        results["gltf_error"] = str(error)
 
     return results
 

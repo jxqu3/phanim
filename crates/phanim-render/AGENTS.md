@@ -37,7 +37,9 @@ together" tripwire is in the repository root `AGENTS.md`.
 - PBR is opt-in via `pbr_params.w`. A shader with its own `uniform_dtype` must
   build on `COMMON_UNIFORMS`; adding a common field shifts later offsets, so
   update `shader.rs`'s layout test. Shaders including `finalize_color.wgsl`
-  must not also include `pbr.wgsl`. Vector fill/stroke stay legacy-lit.
+  must not also include `pbr.wgsl`. PBR, RT and the GI mask are for 3D surfaces
+  only, decided by `pbr_eligible` (on for `Surface`, off for `TexturedSurface`);
+  vector fill/stroke stay legacy-lit.
 - Change the BRDF only in `pbr_brdf_terms` / `pbr_light_sum`.
 - `PBRGroup` keeps per-member binding stacks (not snapshotted; uniforms are),
   follows inner tree changes, and yields to `set_pbr_material` overrides. RT
@@ -51,8 +53,10 @@ together" tripwire is in the repository root `AGENTS.md`.
 - Ray query is enabled only if the adapter reports it (the one `unsafe` call);
   `ray_tracing_supported` reflects the device, which may be the window's.
 - RT covers depth-tested, non-fixed PBR surfaces (transparent included) under
-  the nearest RT-enabled `PBRGroup`. wgpu 31 cannot refit a BLAS, and a changed
-  BLAS forces a TLAS rebuild. Budget: 2M triangles / 128 MB.
+  the nearest RT-enabled `PBRGroup`. BLASes are cached per drawing by data version
+  and mesh shape: a uniform change (roughness, IOR) keeps them, but moving or
+  recoloring rewrites the records and rebuilds. wgpu 31 cannot refit a BLAS, and
+  a changed BLAS forces a TLAS rebuild. Budget: 2M triangles / 128 MB.
 - `pbr_rt.wgsl` is a material variant with bind group 3, spliced into
   `pbr.wgsl` at marker comments; keep its declarations out of the shadow module.
   No render bundles while RT is active. Guard storage lookups with

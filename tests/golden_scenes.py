@@ -61,6 +61,7 @@ GOLDEN_SCENES = (
     },
     {"name": "ShadowGolden", "requires": ()},
     {"name": "SSGIGolden", "requires": ()},
+    {"name": "WaveOpticsGolden", "requires": ()},
     {
         "name": "RayTracingGolden",
         "requires": ("ray_tracing",),
@@ -308,6 +309,16 @@ class SSGIGolden(ThreeDScene):
         sphere.set_pbr(metallic=0.0, roughness=0.7)
         self.add(floor, sphere)
         self.frame.reorient(20, 65)
+
+
+class WaveOpticsGolden(Scene):
+    def construct(self):
+        slits = SlitPattern(n_slits=5, wavelength=650).shift(2.6 * UP)
+        airy = AiryPattern(brightness=8, width=3.4, height=3.4)
+        airy.shift(3.5 * LEFT + 0.9 * DOWN)
+        field = WaveSources(width=6.0, height=3.6).set_phase(1.0)
+        field.shift(2.6 * RIGHT + 0.9 * DOWN)
+        self.add(slits, airy, field)
 
 
 class RayTracingGolden(ThreeDScene):

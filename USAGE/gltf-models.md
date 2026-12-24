@@ -30,13 +30,15 @@ only a shading scope for glTF surfaces: they keep their imported metallic,
 roughness, base color, and emission, so wrapping the model does not flatten
 its material. Use `material_override=PBRMaterial(...)` on `GLTFModel` or
 `surface.set_pbr_material(...)` to replace the imported material. Parsed files
-are cached by path and modification time and cleared on hot reload.
+are cached by path, size and modification time. Editing only an external `.bin`
+file is not noticed; save the `.gltf` again as well.
 
 Texture wrap modes (`REPEAT`, `MIRRORED_REPEAT`, `CLAMP_TO_EDGE`) are applied
 per material; all five slots share one sampler, so a material that mixes wrap
 modes uses its first used texture's wrap and logs a warning. glTF sampler
 min/magnification filters are not read; Phanim's linear filtering is used.
-Limitations in this version: `BLEND` alpha is drawn opaque, normal mapping
+A `MASK` cutout shows through in ray-traced shadows, but its raster shadow is
+solid. Limitations in this version: `BLEND` alpha is drawn opaque, normal mapping
 derives its tangent frame from screen-space derivatives (glTF tangents are
 ignored), and animation, skinning, morph targets and Draco compression are not
 supported.

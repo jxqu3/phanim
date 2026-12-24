@@ -43,7 +43,8 @@ COMMON_UNIFORMS = (
     # grating order (`y`), grating efficiency (`z`) and thin-film thickness
     # (`w`, nanometres).
     ("pbr_optics", 4),
-    # Thin-film index of refraction (`x`); the rest is reserved.
+    # Thin-film index of refraction (`x`) and the direction a grating spreads
+    # its orders in (`yzw`).
     ("pbr_optics_extra", 4),
     ("clip_plane0", 4),
     ("clip_plane1", 4),

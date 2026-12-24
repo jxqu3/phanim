@@ -38,6 +38,30 @@ median timings (milliseconds, lower is better):
 | Import LaTeX cold | 98.72 | 8.10 | 12.19x |
 | Import LaTeX cached | 3.41 | 2.39 | 1.43x |
 
+### What PBR and ray tracing cost
+
+GPU time for the scene pass at 1920x1080 with 4x MSAA on an RTX 4060 Laptop GPU, from
+`benchmarks/bench_pbr.py`. The first three rows are one small scene; the rest is a
+heavier ray-traced one with a single effect on at a time, at the given samples per pixel:
+
+| Setting | Time (ms) |
+| --- | ---: |
+| Legacy lighting | 0.15 |
+| PBR | 0.33 |
+| PBR with raster shadows | 0.50 |
+| Ray tracing, no sampled effects | 1.5 |
+| Ray-traced shadows, 4 / 16 / 32 samples | 9.2 / 18.1 / 21.0 |
+| Ray-traced AO, 4 / 16 / 32 samples | 4.2 / 13.6 / 26.7 |
+| Ray-traced reflections, 4 / 16 / 32 samples | 2.5 / 4.2 / 7.1 |
+
+The denoiser adds about 4 ms to every ray-traced frame at this size. To speed up a
+scene, lower `rt_ao_samples` first: its cost grows with every sample, while shadows
+stop early where their samples agree. A ray-traced surface that moves or changes
+color rebuilds its acceleration structure, about 1 ms for 20,000 triangles; a still
+one costs nothing extra.
+
+### Import times
+
 First-time Typst and SVG imports are slower than the old Python paths (12.66 vs
 5.42 ms for Typst cold, 2.81 vs 1.57 ms for SVG cold) because the Rust importer
 loads its embedded fonts and records on first use; cached imports are faster.

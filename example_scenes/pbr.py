@@ -224,64 +224,63 @@ class PBRGallery(ThreeDScene):
 
 class OpticsShowcase(ThreeDScene):
     """Showcase of optical effects: dispersion, diffraction grating, and thin
-    film interference."""
+    film interference.
+
+    The prism and the grating each look at a thin bright bar in front of a dark
+    wall, which is what makes the color split and the diffraction orders
+    visible."""
 
     def construct(self):
-        self.add(SpaceSkybox(star_density=0.6, nebula_strength=0.8, twinkle=0.2))
         self.camera.set_lighting(
             ambient_intensity=0.2,
             ambient_color="#fff4e6",
-            key=Light([-5, -2, 7], color="#ffd9b0", intensity=1.3, radius=0.35),
+            key=Light([-5, -6, 7], color="#ffd9b0", intensity=1.3, radius=0.35),
             fill=Light([6, -4, 3], color="#8fb8ff", intensity=0.5, radius=0.6),
             rim=Light([0, 4.5, 6], color="#ff8fd0", intensity=0.8, radius=0.5),
         )
         self.camera.enable_shadows(resolution=1024, softness=1.0)
         self.frame.set_height(8.0)
         self.camera_face(
-            np.array([0.0, 1.5, 0.0]),
-            direction=np.array([4.0, -12.0, 1.5]),
-            animate=False,
+            ORIGIN, direction=np.array([0.0, -12.0, 0.8]), animate=False
         )
         self.camera.enable_hdr(exposure=1.0)
 
-        floor = Square3D(side_length=30, resolution=(8, 8), color="#6f6a63")
-        floor.set_shading(0.2, 0.08, 0.3).move_to([0, 0, -2.001])
+        def panel(width, height, position, color):
+            card = Square3D(side_length=1, resolution=(2, 2), color=color)
+            card.set_width(width, stretch=True)
+            card.set_height(height, stretch=True)
+            card.rotate(PI / 2, axis=RIGHT)
+            return card.move_to(position)
 
-        wall = Square3D(side_length=1, resolution=(8, 8), color="#b9b1a5")
-        wall.set_width(30, stretch=True)
-        wall.set_height(14, stretch=True)
-        wall.rotate(PI / 2, axis=RIGHT)
-        wall.set_shading(0.2, 0.08, 0.3).move_to([0, 8, 4])
+        floor = Square3D(side_length=30, resolution=(8, 8), color="#161412")
+        floor.set_shading(0.2, 0.08, 0.3).move_to([0, 0, -7.0])
+        wall = panel(30, 18, [0, 6, 1], "#060608")
 
-        # A striped card behind the optical elements so the color split and the
-        # diffraction orders have edges to show against.
-        stripe_colors = ["#f2f2f2", "#0a0a0a"] * 8
-        stripes = []
-        for index, color in enumerate(stripe_colors):
-            stripe = Square3D(side_length=1, resolution=(2, 2), color=color)
-            stripe.set_width(1.0, stretch=True)
-            stripe.set_height(6.0, stretch=True)
-            stripe.rotate(PI / 2, axis=RIGHT)
-            # In front of the wall (y=8) and above the floor (z=-2), so no
-            # faces are coplanar or intersecting.
-            stripe.move_to([-7.5 + index * 1.0, 7.5, 1.1])
-            stripes.append(stripe)
+        # Out of view behind the camera, for the bubble to reflect
+        softbox = panel(14, 3, [6, -16, 5], WHITE)
+        softbox.set_pbr(emission=WHITE, emission_strength=1.0)
 
-        prism = TriangularPrism(width=1.6, height=2.2, depth=1.5)
-        prism.move_to([-2.0, 2.0, -0.9])
+        # A ray through the prism bends toward its base, so its bar sits low
+        prism_bar = panel(3.0, 0.12, [-5.3, 5.9, -2.2], WHITE)
+        grating_bar = panel(0.12, 4.6, [0.0, 5.9, 0.0], WHITE)
+        for bar in (prism_bar, grating_bar):
+            bar.set_pbr(emission=WHITE, emission_strength=3.0)
+
+        prism = TriangularPrism(width=1.4, height=2.6, depth=3.0)
+        prism.rotate(PI / 2, axis=OUT).move_to([-3.8, 0.0, 0.0])
         prism.set_pbr_material(
             DispersionMaterial(ior=1.5, abbe=8, spectral_samples=16)
         )
 
-        grating = Square3D(side_length=2.4, resolution=(2, 2))
-        grating.rotate(PI / 2, axis=RIGHT)
-        grating.move_to([0.0, 3.5, 1.0])
+        grating = panel(2.6, 2.6, [0.0, 0.0, 0.0], WHITE)
         grating.set_pbr_material(
-            GratingMaterial(spacing=900, orders=2, efficiency=0.7)
+            GratingMaterial(
+                spacing=3000, orders=1, efficiency=0.7, spectral_samples=16
+            )
         )
 
-        bubble = Sphere(radius=1.2, resolution=(48, 24), color="#cfd8ff")
-        bubble.move_to([2.8, 1.5, 0.1])
+        bubble = Sphere(radius=1.3, resolution=(48, 24), color="#cfd8ff")
+        bubble.move_to([3.9, 0.5, 0.0])
         bubble.set_pbr_material(
             ThinFilmMaterial(
                 thickness=450,
@@ -295,7 +294,9 @@ class OpticsShowcase(ThreeDScene):
         group = PBRGroup(
             floor,
             wall,
-            *stripes,
+            softbox,
+            prism_bar,
+            grating_bar,
             prism,
             grating,
             bubble,
@@ -317,6 +318,34 @@ class OpticsShowcase(ThreeDScene):
 
         self.frame.add_ambient_rotation(0.4 * DEG)
         self.wait(6)
+
+
+class WaveOpticsShowcase(Scene):
+    """Showcase of the illustrative wave-optics patterns: two interfering
+    sources, a double-slit screen, more slits and an Airy disk. These are
+    analytic formulas, not ray-tracing output or a wave simulation."""
+
+    def construct(self):
+        title = Text("Wave optics (illustrative)", font_size=36).to_edge(UP)
+        sources = WaveSources(
+            sources=[(-0.9, 0), (0.9, 0)], wavelength=0.6, width=6.4, height=3.8
+        ).shift(3.4 * LEFT + 0.8 * UP)
+        airy = AiryPattern(brightness=8, width=3.8, height=3.8)
+        airy.shift(3.4 * RIGHT + 0.8 * UP)
+        slits = SlitPattern(width=12, height=1.0).shift(2.6 * DOWN)
+        labels = VGroup(
+            Text("Two coherent sources", font_size=24).next_to(sources, DOWN, 0.15),
+            Text("Airy disk", font_size=24).next_to(airy, DOWN, 0.15),
+            Text("Slit screen", font_size=24).next_to(slits, DOWN, 0.15),
+        )
+        self.add(title, sources, airy, slits, labels)
+
+        sources.start_oscillating(frequency=0.8)
+        self.wait(3)
+        self.play(slits.animate.set_separation(160), run_time=2)
+        self.play(slits.animate.set_wavelength(650), run_time=2)
+        self.play(airy.animate.set_aperture(60), run_time=2)
+        self.wait(2)
 
 
 class RayTracingShowcase(ThreeDScene):
@@ -432,11 +461,11 @@ class RayTracingShowcase(ThreeDScene):
             0.6,
             (32, 20),
             [-3.9, 1.6, -1.0],
-            "#ffb347",
+            RED,
             metallic=0.0,
             roughness=0.4,
             base_color="#2a0f06",
-            emission="#ffb347",
+            emission=RED,
             emission_strength=1.4,
         )
 

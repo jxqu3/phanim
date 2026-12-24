@@ -127,6 +127,11 @@ the far side; AGENTS.md documents it.)
 - Normal mapping always derives its tangent frame from screen-space
   derivatives; glTF `TANGENT` accessors are ignored. **Fix:** read tangents and
   store them when mirror or degenerate UVs need the authored frame.
+- The parsed-file cache is keyed by the `.gltf`/`.glb` file's path, size and
+  modification time, and nothing clears it on hot reload. A change to only an
+  external `.bin` file keeps showing the old geometry until the main file is saved
+  again or phanim restarts. **Fix:** call `clear_gltf_cache()` on reload, or
+  include the external files in the key.
 - glTF animation, skinning, morph targets, Draco/KTX2 compression and
   non-triangle primitive modes are unsupported; non-triangle primitives are
   skipped with a warning.
@@ -134,8 +139,13 @@ the far side; AGENTS.md documents it.)
 
 ### 7.5 Rendering pipeline limitations (pre-Phase 8 revision)
 
+- Raster shadows come from the key light only, and their blur (`softness`) is a
+  fixed number of shadow-map texels: they do not widen with distance from the
+  caster and ignore `Light.radius`. Ray-traced shadows do both and cover all three lights. **Fix:**
+  a blocker search (PCSS) and more shadow maps, if the raster tier needs them.
 - RT refraction paths are bounded approximations: open surfaces (a single
-  `Square3D` pane) are one thin interface with no thickness, spectral
+  `Square3D` pane) are one thin interface with no thickness when hit by a
+  secondary ray (the directly viewed one is not, see B-77), spectral
   dispersion, gratings and thin films are evaluated on the primary surface
   only, and a path stops at 8 interfaces / 3 reflection bounces (4 / 1 in live
   preview). BLEND draw-order sorting is still not applied to glTF surfaces.
@@ -151,6 +161,9 @@ the far side; AGENTS.md documents it.)
   tune `RTDenoise` in Python. In a frame mixing RT and raster PBR groups the
   pass also filters the raster PBR pixels (non-PBR pixels are left untouched
   by the PBR stencil mask).
+- The wave-optics patterns use one wavelength each, so there are no white-light
+  fringes. `SlitPattern` and `AiryPattern` are far-field only (no Fresnel near
+  field), and `WaveSources` has no slit barriers.
 
 ## 8. Rendering pipeline review (2026-12-23)
 
@@ -294,6 +307,17 @@ a shape or a group, has no effect, so faded parts of an SVG import fully opaque.
 **Check:** Reproduced: shapes in `<g opacity="0.5">` import with fill opacity 1.
 **Fix:** multiply `opacity` into both values, and through nested groups.
 **Complexity:** S. | **Severity:** 3/10.
+
+#### B-88 — Flat glass faces show their triangle edges
+**File:** `phanimlib/shaders/inserts/pbr_rt.wgsl`, `pbr_rt_trace_path`
+**Problem:** a refracted path that lands on the shared diagonal of two coplanar triangles
+gets the wrong result, so a thin dark or colored dotted line crosses the glass.
+**Check:** Reproduced in the last frame of `RayTracingShowcase` at 1080p, on the
+`TriangularPrism`; `OpticsShowcase` shows none. The cause was not traced; a ray that hits
+the second triangle of the same face just after the first is the likely one.
+**Fix:** find the cause first. If it is the double hit, step past the face or ignore a
+second crossing at the same distance.
+**Complexity:** S to M. | **Severity:** 4/10.
 
 ### 8.2 Performance bottlenecks
 

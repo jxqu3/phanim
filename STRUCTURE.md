@@ -100,6 +100,7 @@ theme, glTF), `custom_config.yml`, `skybox.png`, `test.wav`, `downloads/`,
     `number_line.py`, `numbers.py`, `matrix.py`, `probability.py`,
     `physics.py` (`Particle`, `ThreeDParticle`, `BohrAtom`, `ThreeDAtom`),
     `vector_field.py` (`FieldLines`), `value_tracker.py`, `changing.py`,
+    `wave_optics.py` (`SlitPattern`, `AiryPattern`, `WaveSources`),
     `fractals.py`, `functions.py`, `implicit_surface.py` (`ImplicitSurface`),
     `boolean_ops.py`, `shape_matchers.py`.
   - `types/`: `vectorized_mobject.py` (`VMobject` paths/styling, `VGroup`),
@@ -133,12 +134,13 @@ theme, glTF), `custom_config.yml`, `skybox.png`, `test.wav`, `downloads/`,
   - Mobject shaders: `fill`, `stroke`, `true_dot`, `image`, `video`, `skybox`,
     `procedural_skybox`, `planet`, `star`, `surface`, `textured_surface`,
     `gltf_surface`, `shadow_surface`, `temporal_surface`, `newton_fractal`,
-    `mandelbrot_fractal`.
+    `mandelbrot_fractal`, `wave_optics`.
   - Window/post: `present`, `upscale` (FSR, used by `phanim-window`), and
     `postprocess/*.wgsl` (bloom bright/blur/composite, copy, depth copy/resolve,
     `display` HDR, `shader_postprocess`, `gi_common`, SSGI accumulate/blur/
     composite, RT atrous/accumulate).
   - `inserts/` — `#INSERT` snippets: `NOTE.md`, `complex_functions`,
+    `cie` (wavelength colors, shared by RT and wave optics),
     `finalize_color`, `fill_color`, `pbr`, `pbr_rt`, `pbr_tonemap`, `clip_test`, `frame_units`,
     `frame_uniforms`, `image_quad`, `mobject_uniforms`, `project_point`,
     `quad_corners`, `read_data`, `space_skybox`, `surface_mesh`.
@@ -167,6 +169,8 @@ theme, glTF), `custom_config.yml`, `skybox.png`, `test.wav`, `downloads/`,
 | Change zones | `phanimlib/scene/zone.py` | `scene/controllers.py` (`ZoneManager`), timeline restore |
 | Change audio | `phanimlib/utils/sounds.py` | `scene/scene_file_writer.py`, `scene/timeline.py` |
 | Change LaTeX/Typst | `utils/tex_file_writing.py`, `utils/typst_file_writing.py` | `crates/phanim-import/src/`, `mobject/svg/` |
+| Change PBR shading or materials | `shaders/inserts/pbr.wgsl`, `mobject/mobject.py` (`set_pbr`, `PBRMaterial`, `PBRGroup`) | `crates/phanim-render/AGENTS.md`; `renderer/uniform_block.py`; `tests/test_pbr.py` |
+| Change raster shadows | `shaders/shadow_surface.wgsl`, `renderer/lighting.py` | `pbr_shadow` in `shaders/inserts/pbr.wgsl`; `crates/phanim-render/src/renderer.rs`; `tests/test_shadows.py` |
 | Change glTF import | `mobject/types/three_d_model.py`, `crates/phanim-import/src/gltf.rs` | `shaders/gltf_surface.wgsl`, `tests/test_gltf.py` |
 | Change RT shadows/AO/refraction | `shaders/inserts/pbr_rt.wgsl`, `crates/phanim-render/src/acceleration.rs` | `crates/phanim-render/src/renderer.rs` TLAS eligibility; `tests/test_renderer_rust.py` (`RayTracingShadingTests`) |
 | Change reload behavior | `phanimlib/__main__.py`, `scene/scene.py` | `module_loader.py`, `window.py`, timeline state restore |
@@ -187,7 +191,8 @@ array/frame comparison plus `python_reference()` and `shared_renderer()`.
   `test_coordinate_systems.py`, `test_field_lines.py`,
   `test_implicit_surface.py`, `test_matrix.py`, `test_pbr.py`,
   `test_physics.py`, `test_planet.py`, `test_star.py`,
-  `test_style_postprocess_animation.py`, `test_typst.py`, `test_gltf.py`.
+  `test_style_postprocess_animation.py`, `test_typst.py`, `test_gltf.py`,
+  `test_wave_optics.py`.
 - **Scene/timeline/UI:** `test_timeline.py`, `test_timeline_rust.py`,
   `test_camera_frame.py`, `test_camera_keyframes.py`, `test_camera_follow.py`,
   `test_window_rust.py`, `test_sounds.py`.

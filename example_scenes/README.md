@@ -38,6 +38,7 @@ uv run phanim example_scenes.py OpeningManimExample
 
 - `PBRGallery`
 - `OpticsShowcase`
+- `WaveOpticsShowcase`
 - `RayTracingShowcase`
 
 ## `physics.py` - field lines and physics objects

@@ -19,6 +19,7 @@ uv run python benchmarks/bench_implicit_surface.py
 uv run python benchmarks/bench_timeline.py
 uv run python benchmarks/bench_renderer.py
 uv run python benchmarks/bench_ssgi.py
+uv run python benchmarks/bench_pbr.py
 uv run python benchmarks/bench_ray_tracing.py
 uv run python benchmarks/bench_rt_heavy.py
 uv run python benchmarks/bench_import.py
@@ -35,6 +36,10 @@ uv run python benchmarks/bench_import.py
 - `bench_ssgi.py`: synchronized frame time (including readback) for SSGI at
   half and full resolution and for SSAO at half resolution on a PBR floor and
   sphere, recorded as skipped when no GPU adapter is available.
+- `bench_pbr.py`: at 1080p, legacy lighting against PBR and raster shadows; the
+  acceleration structure build for a moving `Sphere(resolution=(101, 101))`; and
+  ray-traced shadows, AO and reflections at 1 to 32 samples per pixel. Shadows
+  trace up to that many rays for each of the three lights.
 - `bench_ray_tracing.py`: recorded and live-preview frame time for a
   ray-traced PBR scene with a mirror, glass sphere, glass prism and stacked
   glass panes, so multi-interface refraction and the preview path caps are
@@ -47,9 +52,10 @@ uv run python benchmarks/bench_import.py
   GPU times come from `camera.renderer.set_gpu_timing(True)`
   followed by `camera.renderer.gpu_timings()` after a capture (`accel`,
   `shadow`, `scene`, `post`).
-- `bench_import.py`: Typst, LaTeX and SVG import, cold and cached,
-  including glyph-heavy Typst and LaTeX inputs. Cold runs clear the import
-  caches. Missing external tools are recorded as skipped.
+- `bench_import.py`: Typst, LaTeX, SVG and glTF import, cold and cached,
+  including glyph-heavy Typst and LaTeX inputs. glTF is timed for the parse alone
+  and for the whole `GLTFModel`. Cold runs clear the import caches. Missing
+  external tools and the untracked `DamagedHelmet.glb` are recorded as skipped.
 
 The JSON file includes the machine description that was recorded for the
 baseline. The machine block in this file is updated by `run_benchmarks.py`.

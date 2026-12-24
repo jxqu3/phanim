@@ -72,6 +72,7 @@ from phanimlib.mobject.types.three_d_model import *
 from phanimlib.mobject.types.video_mobject import *
 from phanimlib.mobject.types.vectorized_mobject import *
 from phanimlib.mobject.value_tracker import *
+from phanimlib.mobject.wave_optics import *
 from phanimlib.mobject.vector_field import *
 
 from phanimlib.scene.interactive_scene import *

@@ -5,7 +5,7 @@ ray_tracing="auto")` accepts `"auto"`, `"on"` or `"off"`. `"auto"` uses
 hardware ray queries when the GPU supports them, `"on"` asks for them
 explicitly, and `"off"` stays raster-only. Asking for ray tracing on an
 unsupported GPU logs one warning and renders normally, so scenes stay
-portable. When enabled, eligible opaque 3D surfaces are gathered into GPU
+portable. When enabled, eligible 3D surfaces, transparent ones included, are gathered into GPU
 acceleration structures, cached by their data version and bounded by a
 triangle/memory budget.
 
@@ -77,8 +77,11 @@ front face and leaves it on a back face, and each medium attenuates by its
 absorption. A path crosses at most 8 interfaces (4 in live preview), takes at
 most 3 total-internal-reflection bounces (1 in preview), and stops after a
 fixed number of segments whatever the geometry. A flat open surface such as a
-`Square3D` pane is a thin interface: transmitted light keeps its direction and
-enters no medium. Objects seen in reflections and through glass use each
+`Square3D` pane is a thin interface when it is seen in a reflection or through
+other glass: transmitted light keeps its direction and enters no medium. Looked at
+directly, an open pane still bends and absorbs light as if it were solid glass
+(B-77 in `BUGS.md`), so give a window some thickness with a closed mesh such as a
+`Cube`. Objects seen in reflections and through glass use each
 surface's own vertex color, opacity, emission, thin-film coating, textures and
 normal maps from their full material record. Those hits sample the five glTF
 texture slots from a shared layered atlas at one mip level with a linear filter
@@ -148,12 +151,18 @@ their direct specular lobe) with the film's average reflectance.
 `GratingMaterial` turns transmitted light into diffraction orders: `spacing`
 is the groove spacing in nanometres (default 1000), `orders` the highest order per side
 (0..3) and `efficiency` the share of light moved out of the zero order (0..1).
+`direction` is the scene vector the orders spread along (default `RIGHT`), with
+the grooves running across it; it is projected onto the surface and does not
+turn when the object is rotated. Each order shows its wavelengths' colors, most
+clearly for a thin bright source against something dark. More `spectral_samples`
+(default 8, up to 16) give a smoother spectrum.
 Order `m` follows `m * lambda = d * (sin(theta_i) - sin(theta_m))`; orders
 which cannot propagate are dropped. The grating takes priority over Abbe
 dispersion on the same surface, and the grating and the film are applied to
 the surface being viewed, not to objects seen in its reflections. The same
 fields are available directly with `set_pbr(grating_spacing=...,
-grating_orders=..., grating_efficiency=..., thin_film_thickness=...,
+grating_orders=..., grating_efficiency=..., grating_direction=...,
+thin_film_thickness=...,
 thin_film_ior=...)`. These are approximations for illustration, not
 wave-optics simulations.
 

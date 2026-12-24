@@ -120,6 +120,14 @@ def _pbr_rgb(color) -> np.ndarray:
     return rgb
 
 
+def _pbr_direction(value) -> np.ndarray:
+    direction = np.array(value, dtype=float)
+    length = np.linalg.norm(direction) if direction.shape == (3,) else 0.0
+    if not (np.isfinite(length) and length > 0):
+        raise ValueError("PBR grating_direction must be a nonzero 3D vector")
+    return direction / length
+
+
 def _pbr_eligible(mob: Mobject) -> bool:
     """Whether a mobject takes part in PBR: a 3D surface, not fixed in frame."""
     eligible = getattr(mob, "pbr_eligible", None)
@@ -211,6 +219,7 @@ class PBRMaterial:
         grating_efficiency: float = 1.0,
         thin_film_thickness: float = 0.0,
         thin_film_ior: float = 1.5,
+        grating_direction: Vect3 = RIGHT,
     ):
         self.metallic = _pbr_unit(metallic, "metallic")
         self.roughness = _pbr_unit(roughness, "roughness")
@@ -238,6 +247,7 @@ class PBRMaterial:
             thin_film_thickness, "thin film thickness"
         )
         self.thin_film_ior = _pbr_ior(thin_film_ior)
+        self.grating_direction = _pbr_direction(grating_direction)
 
     def apply(self, mob: Mobject) -> Mobject:
         """Write this material into one mobject's uniforms."""
@@ -266,6 +276,7 @@ class PBRMaterial:
             grating_efficiency=self.grating_efficiency,
             thin_film_thickness=self.thin_film_thickness,
             thin_film_ior=self.thin_film_ior,
+            grating_direction=self.grating_direction,
             recurse=False,
         )
         return mob
@@ -289,6 +300,12 @@ class PBRMaterial:
             )
         else:
             base_color = self.base_color if alpha < 0.5 else other.base_color
+        direction = interpolate(
+            self.grating_direction, other.grating_direction, alpha
+        )
+        # Opposite directions meet at zero, and spread the orders alike
+        if np.linalg.norm(direction) < 1e-6:
+            direction = self.grating_direction
         return PBRMaterial(
             metallic=interpolate(self.metallic, other.metallic, alpha),
             roughness=interpolate(self.roughness, other.roughness, alpha),
@@ -321,6 +338,7 @@ class PBRMaterial:
             thin_film_ior=interpolate(
                 self.thin_film_ior, other.thin_film_ior, alpha
             ),
+            grating_direction=direction,
         )
 
     def __eq__(self, other) -> bool:
@@ -343,6 +361,7 @@ class PBRMaterial:
             and self.grating_efficiency == other.grating_efficiency
             and self.thin_film_thickness == other.thin_film_thickness
             and self.thin_film_ior == other.thin_film_ior
+            and np.array_equal(self.grating_direction, other.grating_direction)
         )
 
     def __repr__(self) -> str:
@@ -357,7 +376,8 @@ class PBRMaterial:
             f"grating_orders={self.grating_orders}, "
             f"grating_efficiency={self.grating_efficiency}, "
             f"thin_film_thickness={self.thin_film_thickness}, "
-            f"thin_film_ior={self.thin_film_ior})"
+            f"thin_film_ior={self.thin_film_ior}, "
+            f"grating_direction={self.grating_direction.tolist()})"
         )
 
 
@@ -417,7 +437,9 @@ class GratingMaterial(PBRMaterial):
     ``spacing`` is the groove spacing in nanometres (default 1000, the visible
     scale), ``orders`` the highest diffraction order per side (0..3) and
     ``efficiency`` how much light leaves the zero order for the diffracted
-    ones (0..1). Each propagating order
+    ones (0..1). The orders spread along ``direction``, a scene vector
+    projected onto the surface; the grooves run across it and do not turn
+    with the object. Each propagating order
     follows ``m * lambda = d * (sin(theta_i) - sin(theta_m))``; this is an
     approximation, not a wave simulation.
     """
@@ -427,6 +449,7 @@ class GratingMaterial(PBRMaterial):
         spacing: float = 1000.0,
         orders: int = 1,
         efficiency: float = 0.5,
+        direction: Vect3 = RIGHT,
         **kwargs,
     ):
         # Only transmitted orders are simulated, so a bare grating transmits.
@@ -435,6 +458,7 @@ class GratingMaterial(PBRMaterial):
             grating_spacing=spacing,
             grating_orders=orders,
             grating_efficiency=efficiency,
+            grating_direction=direction,
             **kwargs,
         )
 
@@ -872,7 +896,7 @@ class Mobject(object):
         # Zero spacing disables the grating and zero thickness the film.
         self.uniforms["pbr_optics"] = np.zeros(4)
         # (thin-film ior, reserved, reserved, reserved).
-        self.uniforms["pbr_optics_extra"] = np.array([1.5, 0.0, 0.0, 0.0])
+        self.uniforms["pbr_optics_extra"] = np.array([1.5, 1.0, 0.0, 0.0])
 
     def init_colors(self):
         self.set_color(self.color, self.opacity)
@@ -2538,6 +2562,7 @@ class Mobject(object):
         grating_efficiency: float | None = None,
         thin_film_thickness: float | None = None,
         thin_film_ior: float | None = None,
+        grating_direction: Vect3 | None = None,
     ) -> Self:
         """Set the PBR material fields used instead of the legacy lighting.
 
@@ -2571,7 +2596,8 @@ class Mobject(object):
         ``m * lambda = d * (sin(theta_i) - sin(theta_m))``, with
         ``grating_orders`` (clamped to 0..3) the highest order per side and
         ``grating_efficiency`` (0..1) the share of light moved out of the zero
-        order. ``thin_film_thickness`` (nanometres) and ``thin_film_ior`` add a
+        order, and ``grating_direction`` the scene vector the orders spread
+        along. ``thin_film_thickness`` (nanometres) and ``thin_film_ior`` add a
         thin-film interference coating to the surface reflection. All of these
         are inert without ray tracing; they are approximations, not wave
         optics.
@@ -2658,6 +2684,11 @@ class Mobject(object):
         thin_film_ior_value = (
             None if thin_film_ior is None else _pbr_ior(thin_film_ior)
         )
+        grating_direction_value = (
+            None
+            if grating_direction is None
+            else _pbr_direction(grating_direction)
+        )
         options_given = any(
             value is not None
             for value in (
@@ -2699,6 +2730,7 @@ class Mobject(object):
             or grating_efficiency_value is not None
             or thin_film_thickness_value is not None
             or thin_film_ior_value is not None
+            or grating_direction_value is not None
         )
         if enabled is None and not inert_options_given:
             enabled = material_given
@@ -2790,9 +2822,15 @@ class Mobject(object):
                 if thin_film_thickness_value is not None:
                     values[3] = thin_film_thickness_value
                 mob.set_uniform(pbr_optics=values, recurse=False)
-            if thin_film_ior_value is not None:
+            if (
+                thin_film_ior_value is not None
+                or grating_direction_value is not None
+            ):
                 values = mob.uniforms["pbr_optics_extra"].copy()
-                values[0] = thin_film_ior_value
+                if thin_film_ior_value is not None:
+                    values[0] = thin_film_ior_value
+                if grating_direction_value is not None:
+                    values[1:] = grating_direction_value
                 mob.set_uniform(pbr_optics_extra=values, recurse=False)
 
             if options_given:
