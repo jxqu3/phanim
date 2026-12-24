@@ -1,7 +1,7 @@
 # Plan: RT performance — upscaling and denoising
 
 Status: **P0 to P6 done (2026-12-24); P6b (texture loss in the
-denoiser): steps 1 and 2 done, step 3 not approved; P7 to P9 not started.** This
+denoiser) done, but its default filter is not decided; P7 to P9 not started.** This
 document expands the analysis of the RT upscaling/denoising question into a
 working plan.
 Per `AGENTS.md`, each further phase waits for the user's confirmation. The P0
@@ -1077,6 +1077,42 @@ above; cells are recorded / preview, "averaged" is after 30 preview frames:
 - Bilateral, filter-off and raster goldens are byte-identical to the build before.
   There is no golden of the helmet: its file is not in the repository and its license
   is non-commercial. A test on a generated texture holds the line instead.
+
+#### P6b step 3 result
+
+**Kept: it is better in every scene, most of all where texture lies in a soft shadow.**
+Same measures as step 2; cells are recorded / preview:
+
+| Scene | Error: no filter | Step 2 | Step 3 | Averaged: step 2, 3 | Detail now |
+| --- | --- | --- | --- | --- | --- |
+| heavy | 1.79 / 3.27 | 0.59 / 0.81 | 0.56 / 0.73 | 0.75, 0.67 | 98 / 97% |
+| heavy, checkered floor | 1.83 / 3.32 | 0.62 / 0.89 | 0.59 / 0.77 | 0.82, 0.71 | 99 / 98% |
+| heavy, HDR | 1.78 / 3.27 | 0.58 / 0.74 | 0.55 / 0.69 | 0.64, 0.59 | 97 / 96% |
+| helmet | 1.55 / 2.44 | 1.54 / 2.06 | 1.41 / 1.89 | 2.06, 1.89 | 99 / 98% |
+| textured shadow | 0.86 / 2.07 | 0.91 / 2.05 | 0.35 / 0.42 | 1.10, 0.34 | 100 / 100% |
+
+- **Few samples** are better than before P6b too. The heavy scene with 4: 1.26 before,
+  1.37 after step 2, now 1.01. With 2: 2.66, 3.24, now 1.96. Some grain is still left in
+  the dark contact shadows of `RTAtrousGolden`, which was looked at and re-recorded.
+- **GPU time** in the heavy benchmark at 1080p, step 2 and 3 in turns: 19.1 to 20.2 ms in
+  a preview, 16.1 to 17.2 ms with averaged frames, 33.6 to 35.0 ms recorded.
+- **The third target** has the scene's format. 10 bits per channel were no better than 8.
+- **The ratio** is taken in linear light, through the inverse of the tone map, which
+  the filter shares with the material (`pbr_tonemap.wgsl`). A simpler curve scored worse.
+  Differences are compared with a square root in place of the gamma, which is faster
+  and as good.
+- **Rough reflections** use the environment in the unshadowed color, single-ray mirrors
+  and glass what they really show.
+- **Emission is part of the unshadowed color**, unlike planned. Leaving it out needs one
+  more target. A floor with a strong glow in its texture is only as good as unfiltered
+  when recorded (0.56), and better in a preview (0.81 against 1.13).
+- **Edges**: an antialiased edge also holds the unshadowed color of the surface behind,
+  and got light outlines over dark shadows. Next to another surface the filter averages
+  plain colors, as in step 2.
+- **The firefly clamp** also compares neighbors through the ratio.
+- Also tried, all better than step 2 or equal: black and gray grain, textured metal,
+  dim light, glass, glowing balls, and the helmet on a bright red floor.
+- Bilateral, filter-off and raster goldens are byte-identical to the build before.
 
 ### P7 — Temporal upscale, preview only (L)
 

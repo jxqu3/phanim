@@ -27,7 +27,8 @@ struct AtrousParams {
     // Color differences up to about this many noise deviations are averaged.
     noise_sigma: f32,
     firefly_clamp: f32,
-    padding: f32,
+    // 1 if colors are linear light, 0 if they are tone mapped for the display.
+    linear_light: f32,
 }
 
 struct FramePrefix {
@@ -51,23 +52,28 @@ struct FramePrefix {
 @group(0) @binding(5) var<uniform> frame: FramePrefix;
 // The variance of this frame's colors as the ray tracing shader measured it.
 @group(0) @binding(6) var noise_texture: texture_2d<f32>;
+// This frame's colors with nothing in the way of the lights.
+@group(0) @binding(7) var unshadowed_texture: texture_2d<f32>;
 
 ///// INSERT GI COMMON /////
+#INSERT pbr_tonemap.wgsl
 
 /*
-Variance-guided à-trous denoiser for ray-traced PBR pixels. The steps are
+Variance-guided à-trous denoiser for ray-traced PBR pixels. It filters the light of
+a pixel divided by its unshadowed color, so that texture stays sharp where light and
+shadow are noisy. The steps are
 
     fs_mask      1 where the stencil marks a PBR pixel
     fs_guide     view-space normals and the mask
     fs_firefly   limit bright outliers to the range of their neighbors
     fs_detail    squared high-frequency response, a raw estimate of the noise
     fs_variance  that estimate averaged over the surface, and the measured noise
-                 if it is smaller
+                 if it is smaller; divides the light by the unshadowed color
     fs_atrous    one 5x5 level, repeated with steps of 1, 2, 4, ... pixels
-    fs_composite blend into the source by mask and strength
+    fs_composite undo that division, blend into the source by mask and strength
 
 Between fs_detail and fs_composite, alpha holds the noise variance summed over
-the color channels.
+the color channels. It is negative for pixels next to another surface.
 */
 
 const NORMAL_POWER: f32 = 32.0;
@@ -76,6 +82,9 @@ const COLOR_EPSILON: f32 = 0.002;
 const FIREFLY_DEVIATIONS: f32 = 4.0;
 const LUMINANCE: vec3f = vec3f(0.2126, 0.7152, 0.0722);
 const COLOR_LIMIT: f32 = 60000.0;
+// Added to what light is divided by. About three steps above black on a display:
+// more leaves texture in what is filtered, less only magnifies rounding.
+const DARKEST: f32 = 0.0003;
 
 struct Surface {
     point: vec3f,
@@ -132,6 +141,35 @@ fn surface_weight(center: Surface, pixel: vec2i, spread: f32) -> f32 {
         * exp(-plane * center.inv_plane / spread);
 }
 
+/* Colors as light and back. */
+fn to_light(color: vec3f) -> vec3f {
+    if (params.linear_light > 0.5) {
+        return color;
+    }
+    return pbr_aces_inverse(pow(clamp(color, vec3f(0.0), vec3f(1.0)), vec3f(2.2)));
+}
+
+fn to_color(light: vec3f) -> vec3f {
+    if (params.linear_light > 0.5) {
+        return light;
+    }
+    return pow(pbr_aces_tonemap(light), vec3f(1.0 / 2.2));
+}
+
+/* About to_color, for comparing: a square root is much faster than the power. */
+fn to_near_color(light: vec3f) -> vec3f {
+    if (params.linear_light > 0.5) {
+        return light;
+    }
+    return sqrt(pbr_aces_tonemap(light));
+}
+
+/* What the light of a pixel is divided by while it is filtered, which leaves its
+shadows and takes out its texture. */
+fn texture_at(pixel: vec2i) -> vec3f {
+    return to_light(textureLoad(unshadowed_texture, pixel, 0).rgb) + DARKEST;
+}
+
 @fragment
 fn fs_mask() -> @location(0) vec4f {
     return vec4f(1.0);
@@ -150,6 +188,10 @@ fn fs_guide(in: VertexOutput) -> @location(0) vec4f {
     return vec4f(gi_normal(uv, view_point(uv, depth), depth), mask);
 }
 
+fn unshadowed_luminance(pixel: vec2i) -> f32 {
+    return dot(textureLoad(unshadowed_texture, pixel, 0).rgb, LUMINANCE) + COLOR_EPSILON;
+}
+
 @fragment
 fn fs_firefly(in: VertexOutput) -> @location(0) vec4f {
     let center = pixel_of(in.uv);
@@ -158,6 +200,7 @@ fn fs_firefly(in: VertexOutput) -> @location(0) vec4f {
     if (!surface.valid || params.firefly_clamp <= 0.0) {
         return vec4f(color, 0.0);
     }
+    let unshadowed = unshadowed_luminance(center);
     // Limit outliers only: cutting every local maximum would darken the image.
     // The second brightest neighbor keeps lines one pixel wide.
     var first = 0.0;
@@ -171,7 +214,10 @@ fn fs_firefly(in: VertexOutput) -> @location(0) vec4f {
             if ((x == 0 && y == 0) || surface_weight(surface, pixel, 1.0) < 0.1) {
                 continue;
             }
-            let value = dot(textureLoad(input_texture, pixel, 0).rgb, LUMINANCE);
+            // As bright as it would be with the texture of the center. The ratio of
+            // colors stands in for that of light, which is close enough here.
+            let value = dot(textureLoad(input_texture, pixel, 0).rgb, LUMINANCE)
+                * unshadowed / unshadowed_luminance(pixel);
             second = max(second, min(first, value));
             first = max(first, value);
             sum += value;
@@ -254,7 +300,11 @@ fn fs_variance(in: VertexOutput) -> @location(0) vec4f {
         }
     }
     let noise = measured / max(weights, 1e-4);
-    return vec4f(color, select(noise, min(noise, sum / max(total, 1e-4)), total > 0.0));
+    let shade = min(to_light(color) / texture_at(center), vec3f(COLOR_LIMIT));
+    let variance = select(noise, min(noise, sum / max(total, 1e-4)), total > 0.0);
+    // Keep the mark that fs_detail leaves next to another surface
+    let beside_edge = textureLoad(input_texture, center, 0).a < 0.0;
+    return vec4f(shade, select(variance, -variance, beside_edge));
 }
 
 @fragment
@@ -265,14 +315,21 @@ fn fs_atrous(in: VertexOutput) -> @location(0) vec4f {
     if (!surface.valid) {
         return value;
     }
+    let unshadowed = texture_at(center);
+    let light = value.rgb * unshadowed;
+    let color = to_near_color(light);
+    // An antialiased edge has some of the other surface in its unshadowed color,
+    // which may be in shadow, so there neighbors keep their own texture.
+    let beside_edge = value.a < 0.0;
     let step = 1i << in.level;
     let sigma = params.noise_sigma;
-    let inv_color = 0.5 / (sigma * sigma * value.a + COLOR_EPSILON * COLOR_EPSILON);
+    let center_variance = abs(value.a);
+    let inv_color = 0.5 / (sigma * sigma * center_variance + COLOR_EPSILON * COLOR_EPSILON);
     var taps = array<f32, 3>(0.375, 0.25, 0.0625);
 
     let center_weight = taps[0] * taps[0];
-    var sum = value.rgb * center_weight;
-    var variance = value.a * center_weight * center_weight;
+    var sum = light * center_weight;
+    var variance = center_variance * center_weight * center_weight;
     var total = center_weight;
     for (var y = -2; y <= 2; y++) {
         for (var x = -2; x <= 2; x++) {
@@ -285,17 +342,22 @@ fn fs_atrous(in: VertexOutput) -> @location(0) vec4f {
                 continue;
             }
             let near = textureLoad(input_texture, pixel, 0);
-            let delta = near.rgb - value.rgb;
+            var near_light = near.rgb * unshadowed;
+            if (beside_edge) {
+                near_light = near.rgb * texture_at(pixel);
+            }
+            let delta = to_near_color(near_light) - color;
             let weight = taps[abs(x)] * taps[abs(y)] * guide
                 * exp(-dot(delta, delta) * inv_color);
-            sum += near.rgb * weight;
-            variance += near.a * weight * weight;
+            sum += near_light * weight;
+            variance += abs(near.a) * weight * weight;
             total += weight;
         }
     }
+    variance /= total * total;
     return vec4f(
-        clamp(sum / total, vec3f(0.0), vec3f(COLOR_LIMIT)),
-        variance / (total * total),
+        clamp(sum / (total * unshadowed), vec3f(0.0), vec3f(COLOR_LIMIT)),
+        select(variance, -variance, beside_edge),
     );
 }
 
@@ -304,6 +366,7 @@ fn fs_composite(in: VertexOutput) -> @location(0) vec4f {
     let pixel = pixel_of(in.uv);
     let source = textureLoad(source_texture, pixel, 0);
     let mask = textureLoad(guide_texture, pixel, 0).w;
-    let filtered = textureLoad(input_texture, pixel, 0).rgb;
+    let shade = textureLoad(input_texture, pixel, 0).rgb;
+    let filtered = to_color(shade * texture_at(pixel));
     return vec4f(mix(source.rgb, filtered, mask * params.strength), source.a);
 }

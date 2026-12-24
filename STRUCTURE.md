@@ -139,7 +139,7 @@ theme, glTF), `custom_config.yml`, `skybox.png`, `test.wav`, `downloads/`,
     `display` HDR, `shader_postprocess`, `gi_common`, SSGI accumulate/blur/
     composite, RT denoise/atrous/accumulate).
   - `inserts/` — `#INSERT` snippets: `NOTE.md`, `complex_functions`,
-    `finalize_color`, `fill_color`, `pbr`, `pbr_rt`, `clip_test`, `frame_units`,
+    `finalize_color`, `fill_color`, `pbr`, `pbr_rt`, `pbr_tonemap`, `clip_test`, `frame_units`,
     `frame_uniforms`, `image_quad`, `mobject_uniforms`, `project_point`,
     `quad_corners`, `read_data`, `space_skybox`, `surface_mesh`.
 - **`utils/`** — shared helpers: math/color (`bezier`, `color`, `paths`,

@@ -11,12 +11,20 @@ use crate::pipeline::{COLOR_FORMAT, DEPTH_STENCIL_FORMAT, NOISE_FORMAT};
 
 static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
 
-/// How noisy each pixel of a ray-traced scene is, for the à-trous denoiser.
-pub struct NoiseTargets {
+/// A color target next to the scene's own.
+pub struct ExtraTarget {
     /// One sample per pixel, also what a multisampled target resolves into.
     pub texture: Texture,
     pub view: TextureView,
     pub multisample_view: Option<TextureView>,
+}
+
+/// What the à-trous denoiser knows of a ray-traced scene besides its colors.
+pub struct NoiseTargets {
+    /// How noisy each pixel is, in `NOISE_FORMAT`.
+    pub noise: ExtraTarget,
+    /// Its color with nothing in the way of the lights, in the scene's format.
+    pub unshadowed: ExtraTarget,
 }
 
 pub struct RenderTargets {
@@ -133,12 +141,18 @@ impl RenderTargets {
             post_views.push(view);
         }
         let noise = noise.then(|| {
-            let make = |samples| make_target_texture(device, width, height, samples, NOISE_FORMAT);
-            let texture = make(1);
+            let extra = |format| {
+                let make = |samples| make_target_texture(device, width, height, samples, format);
+                let texture = make(1);
+                ExtraTarget {
+                    view: view(device, &texture),
+                    multisample_view: (samples > 1).then(|| view(device, &make(samples))),
+                    texture,
+                }
+            };
             NoiseTargets {
-                view: view(device, &texture),
-                multisample_view: (samples > 1).then(|| view(device, &make(samples))),
-                texture,
+                noise: extra(NOISE_FORMAT),
+                unshadowed: extra(format),
             }
         });
         let depth_texture = device.create_texture(&TextureDescriptor {

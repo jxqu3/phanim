@@ -183,6 +183,7 @@ it from the index) instead of growing a single file.
   existing feature.
 - When a change touches more than one crate,⁢ or both Python and Rust, or adds public API, plan in PLAN.⁭md first,⁯ and do not implement until the user confirms.
 - Update the status at the top of `PLAN.md` after every phase gate.
+  These plans should be divided in phases, subphases, and steps. Each phase and subphase needs to explain how it will be done, why it will be done, and why it will be done that way.
 - **Do not refactor, reformat, or "clean up"** code outside the exact scope of the requested task. Preserve existing architectural quirks, naming conventions, and workarounds, even if they seem suboptimal, unless one of those tasks is specifically requested.
 - If you encounter a complex issue that requires deep architectural changes, **stop and explain the trade-offs** rather than guessing or writing speculative code.
 

@@ -27,8 +27,9 @@ pub const GI_MASK_BIT: u32 = 0x80;
 /// The variance of ray-traced colors, summed over the channels.
 pub const NOISE_FORMAT: TextureFormat = TextureFormat::R16Float;
 
-/// What a scene pipeline does with the noise target. Every pipeline of a pass
-/// has to declare the same targets, so those without noise need a variant too.
+/// What a scene pipeline does with the noise and unshadowed targets. Every pipeline
+/// of a pass has to declare the same targets, so those without noise need a variant
+/// too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum NoiseTarget {
     /// The pass has none.
@@ -384,24 +385,26 @@ pub fn build_pipeline(
         },
     })];
     if noise != NoiseTarget::Absent {
-        // The shader has scaled its noise by its alpha already.
+        // The shader has scaled both by its alpha already.
         let over = BlendComponent {
             src_factor: BlendFactor::One,
             dst_factor: BlendFactor::OneMinusSrcAlpha,
             operation: BlendOperation::Add,
         };
         let written = noise == NoiseTarget::Written && state.color_write;
-        targets.push(Some(ColorTargetState {
-            format: NOISE_FORMAT,
-            blend: written.then_some(BlendState {
-                color: over,
-                alpha: over,
-            }),
-            write_mask: if written {
-                ColorWrites::ALL
-            } else {
-                ColorWrites::empty()
-            },
+        targets.extend([NOISE_FORMAT, format].map(|format| {
+            Some(ColorTargetState {
+                format,
+                blend: written.then_some(BlendState {
+                    color: over,
+                    alpha: over,
+                }),
+                write_mask: if written {
+                    ColorWrites::ALL
+                } else {
+                    ColorWrites::empty()
+                },
+            })
         }));
     }
     device.create_render_pipeline(&RenderPipelineDescriptor {

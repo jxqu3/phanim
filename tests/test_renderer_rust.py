@@ -2029,35 +2029,66 @@ class RayTracingShadingTests(unittest.TestCase):
         for mask in masks.values():
             np.testing.assert_allclose(filtered[mask], raw[mask], atol=1)
 
-    def test_atrous_keeps_fine_texture_under_soft_shadows(self):
-        camera, group = self._noisy_scene(rt_shadows=True, rt_ao=True)
+    def test_atrous_is_given_the_colors_without_shadows(self):
+        """They match a frame that traces nothing, whatever the samples."""
+        rays = {"rt_shadows": True, "rt_ao": True, "rt_reflections": True}
+        for samples in (1, 4):
+            with self.subTest(samples=samples):
+                camera, group = self._noisy_scene(samples, **rays)
+                camera.capture(group)
+                given = camera.renderer.temporal_buffer("unshadowed")
+                group.set_pbr(**dict.fromkeys(rays, False))
+                camera.capture(group)
+                plain = np.asarray(camera.get_image().convert("RGB"), dtype=float)
+                np.testing.assert_allclose(given[..., :3] * 255, plain, atol=1.5)
+
+    def test_atrous_smooths_soft_shadows_but_not_the_texture_in_them(self):
         # About one texel per pixel, as in a detailed model
         grain = np.random.default_rng(0).choice([90, 110, 130], size=(192, 192))
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "grain.png"
             Image.fromarray(grain.astype(np.uint8)).convert("RGB").save(path)
-            floor = TexturedSurface(Square3D(side_length=8, resolution=(2, 2)), str(path))
-            floor.pbr_eligible = True
-            group = PBRGroup(
-                floor, group.submobjects[1],
-                default_material=PBRMaterial(metallic=0.0, roughness=0.8),
-                ray_tracing="on",
+            for hdr in (False, True):
+                with self.subTest(hdr=hdr):
+                    self._check_texture_in_shadow(str(path), hdr)
+
+    def _check_texture_in_shadow(self, texture, hdr):
+        camera, group = self._noisy_scene()
+        if hdr:
+            camera.enable_hdr()
+        floor = TexturedSurface(Square3D(side_length=8, resolution=(2, 2)), texture)
+        floor.pbr_eligible = True
+        group = PBRGroup(
+            floor, group.submobjects[1],
+            default_material=PBRMaterial(metallic=0.0, roughness=0.8),
+            ray_tracing="on",
+        )
+
+        def capture(samples, seed=0.0):
+            group.set_pbr(
+                rt_shadows=True, rt_ao=True, sample_seed=seed,
+                rt_shadow_samples=samples, rt_ao_samples=samples,
             )
-            group.set_pbr(rt_shadows=True, rt_ao=True)
+            camera.capture(group)
+            return np.asarray(camera.get_image().convert("L"), dtype=float)
 
-            def fine_detail():
-                camera.capture(group)
-                light = np.asarray(camera.get_image().convert("L"), dtype=float)
-                around = sum(
-                    np.roll(light, step, axis) for step in (1, -1) for axis in (0, 1)
-                )
-                return light - around / 4
+        converged = np.mean([capture(32, float(seed)) for seed in range(12)], axis=0)
+        raw = capture(4)
+        camera.post_processing_effects[0].set_strength(1.0)
+        filtered = capture(4)
 
-            raw = fine_detail()
-            camera.post_processing_effects[0].set_strength(1.0)
-            kept = float((fine_detail() * raw).sum() / (raw * raw).sum())
-        # It was below 0.6 while the noise was guessed from the image
-        self.assertGreater(kept, 0.9)
+        def error(image):
+            return float(np.sqrt(((image - converged) ** 2).mean()))
+
+        def fine_detail(image):
+            steps = [(step, axis) for step in (1, -1) for axis in (0, 1)]
+            return image - sum(np.roll(image, *step) for step in steps) / 4
+
+        # Without the ratio to the unshadowed color it was no closer than the raw frame
+        self.assertLess(error(filtered), 0.5 * error(raw))
+        detail = fine_detail(converged)
+        kept = float((fine_detail(filtered) * detail).sum() / (detail * detail).sum())
+        self.assertGreater(kept, 0.95)
 
     def test_transparent_material_stays_opaque_without_rt(self):
         clear, camera0, _ = self._render_secondary(

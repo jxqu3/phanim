@@ -872,7 +872,7 @@ impl Renderer {
         }
         let effect_count = effects.len();
         let format = crate::pipeline::scene_format(frame.hdr);
-        // The à-trous denoiser reads how noisy the ray-traced colors are.
+        // The à-trous denoiser reads more than colors, see `NoiseTargets`.
         let noise = effects
             .iter()
             .any(|effect| matches!(effect, EffectDesc::RtAtrous { .. }));
@@ -1784,21 +1784,23 @@ impl Renderer {
                     store: StoreOp::Store,
                 },
             })];
-            if let Some(noise) = &self.targets.noise {
-                let multisampled = noise.multisample_view.as_ref();
-                attachments.push(Some(RenderPassColorAttachment {
-                    view: multisampled.unwrap_or(&noise.view),
-                    depth_slice: None,
-                    resolve_target: multisampled.map(|_| &noise.view),
-                    ops: Operations {
-                        load: LoadOp::Clear(Color::TRANSPARENT),
-                        store: if multisampled.is_some() {
-                            StoreOp::Discard
-                        } else {
-                            StoreOp::Store
+            if let Some(targets) = &self.targets.noise {
+                for target in [&targets.noise, &targets.unshadowed] {
+                    let multisampled = target.multisample_view.as_ref();
+                    attachments.push(Some(RenderPassColorAttachment {
+                        view: multisampled.unwrap_or(&target.view),
+                        depth_slice: None,
+                        resolve_target: multisampled.map(|_| &target.view),
+                        ops: Operations {
+                            load: LoadOp::Clear(Color::TRANSPARENT),
+                            store: if multisampled.is_some() {
+                                StoreOp::Discard
+                            } else {
+                                StoreOp::Store
+                            },
                         },
-                    },
-                }));
+                    }));
+                }
             }
             let depth = RenderPassDepthStencilAttachment {
                 view: &self.targets.depth_view,
@@ -2455,11 +2457,16 @@ impl Renderer {
 
     /// Read back a texture of the last frame's motion data or history, as its
     /// width, height and bytes. `None` if the frame had none.
-    /// `"noise"` is the variance of ray-traced colors, which needs no history.
-    /// Its rows are padded to four bytes.
+    /// `"noise"` and `"unshadowed"` (see `NoiseTargets`) need no history. The rows of
+    /// the first are padded to four bytes.
     pub fn temporal_buffer(&self, name: &str) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
         let texture = match (name, &self.temporal) {
-            ("noise", _) => self.targets.noise.as_ref().map(|noise| &noise.texture),
+            ("noise", _) => self.targets.noise.as_ref().map(|own| &own.noise.texture),
+            ("unshadowed", _) => self
+                .targets
+                .noise
+                .as_ref()
+                .map(|own| &own.unshadowed.texture),
             (_, Some(temporal)) => temporal.texture(name)?,
             _ => None,
         };

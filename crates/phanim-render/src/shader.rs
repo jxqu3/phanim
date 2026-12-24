@@ -215,12 +215,13 @@ pub fn texture_binding_code(names: &[String], kinds: &[String]) -> String {
     lines.join("\n")
 }
 
-/// A PBR surface shader that also writes how noisy its color is to a second
-/// target, for the à-trous denoiser: `pbr_rt_noise`, or 0 if the
-/// surface is not ray traced. `None` if `fs_main` does not return one color.
+/// A PBR surface shader that also writes to the targets of the à-trous denoiser:
+/// how noisy its color is (`pbr_rt_noise`), and that color with nothing in the way
+/// of its lights (`pbr_rt_unshadowed`). A surface that is not ray traced writes 0
+/// and its own color. `None` if `fs_main` does not return one color.
 ///
-/// `fs_main` becomes a plain function that the new entry point calls. The noise
-/// blends like the color, by the alpha in the last channel.
+/// `fs_main` becomes a plain function that the new entry point calls. Both blend
+/// like the color, by the alpha in the last channel.
 pub fn noise_variant(source: &str, hdr: bool) -> Option<String> {
     const ENTRY: &str = "fn fs_main(";
     const RESULT: &str = "-> @location(0) vec4f";
@@ -257,19 +258,28 @@ pub fn noise_variant(source: &str, hdr: bool) -> Option<String> {
         "{}fn fs_main_color({}) -> vec4f{}\n\n\
          struct NoisyColor {{\n    \
              @location(0) color: vec4f,\n    \
-             @location(1) noise: vec4f,\n\
+             @location(1) noise: vec4f,\n    \
+             @location(2) unshadowed: vec4f,\n\
          }}\n\n\
          @fragment\n\
          fn fs_main({parameters}) -> NoisyColor {{\n    \
              let color = fs_main_color({});\n    \
              let noise = {} * color.a * color.a;\n    \
-             return NoisyColor(color, vec4f(noise, 0.0, 0.0, color.a));\n\
+             let unshadowed = {} * color.a;\n    \
+             return NoisyColor(\n        \
+                 color, vec4f(noise, 0.0, 0.0, color.a), vec4f(unshadowed, color.a),\n    \
+             );\n\
          }}\n",
         &source[..attribute],
         plain.join(", "),
         &source[result + RESULT.len()..],
         arguments?.join(", "),
         if ray_traced { "pbr_rt_noise" } else { "0.0" },
+        if ray_traced {
+            "pbr_rt_unshadowed"
+        } else {
+            "color.rgb"
+        },
     );
     if ray_traced {
         variant = variant
@@ -280,9 +290,15 @@ pub fn noise_variant(source: &str, hdr: bool) -> Option<String> {
             .replace(
                 "///// INSERT PBR NOISE /////",
                 if hdr {
-                    "pbr_rt_noise = dot(pbr_rt_variance, vec3f(1.0));"
+                    "pbr_rt_noise = dot(pbr_rt_variance, vec3f(1.0));
+    pbr_rt_unshadowed = min(
+        pbr_rt_unshadowed + emission.rgb * max(emission.a, 0.0), vec3f(PBR_HDR_MAX),
+    );"
                 } else {
-                    "pbr_rt_noise = pbr_rt_display_noise(color);"
+                    "pbr_rt_noise = pbr_rt_display_noise(color);
+    pbr_rt_unshadowed = pbr_rt_display_color(
+        pbr_rt_unshadowed + emission.rgb * max(emission.a, 0.0),
+    );"
                 },
             );
     }

@@ -81,7 +81,10 @@ together" tripwire is in the repository root `AGENTS.md`.
   on a textured floor too: more smoothing looks cleaner but scores worse
   (`benchmarks/bench_rt_heavy.py --quality`).
 - A sampled effect added to `pbr_rt.wgsl` must add its variance to
-  `pbr_rt_variance`, or the à-trous filter treats its noise as texture.
+  `pbr_rt_variance`, or the à-trous filter treats its noise as texture. Its light
+  without that noise goes into `pbr_rt_unshadowed`, which must have none.
+- Look at outlines over dark shadows after a change to `rt_atrous.wgsl`: errors there
+  are easy to see but hardly count in the score.
 - Frame history (`temporal.rs`) is for live previews only: a recorded frame must
   never depend on the one before it, or rendering a sub-range changes it. Any new
   jump in time or view calls `Camera.reset_history()`; playback must not.

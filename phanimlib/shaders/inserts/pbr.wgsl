@@ -366,16 +366,7 @@ fn pbr_lighting(
     );
 }
 
-fn pbr_aces_tonemap(color_in: vec3f) -> vec3f {
-    let a = 2.51;
-    let b = 0.03;
-    let c = 2.43;
-    let d = 0.59;
-    let e = 0.14;
-    let mapped = (color_in * (a * color_in + b))
-        / (color_in * (c * color_in + d) + e);
-    return clamp(mapped, vec3f(0.0), vec3f(1.0));
-}
+#INSERT pbr_tonemap.wgsl
 
 /* Add emission, then tone map and gamma encode into the 8-bit unorm target.
 The HDR material variant replaces the marker with an early return of the

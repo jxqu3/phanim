@@ -14,10 +14,10 @@ use wgpu::{
 };
 
 use crate::pipeline::{
-    GI_MASK_BIT, GI_TARGET_FORMAT, PipelineState, build_postprocess_pipeline_entry,
-    depth_stencil_state,
+    GI_MASK_BIT, GI_TARGET_FORMAT, HDR_COLOR_FORMAT, PipelineState,
+    build_postprocess_pipeline_entry, depth_stencil_state,
 };
-use crate::targets::RenderTargets;
+use crate::targets::{NoiseTargets, RenderTargets};
 use crate::temporal::TemporalHistory;
 
 pub const MAX_ATROUS_LEVELS: u32 = 5;
@@ -85,6 +85,7 @@ impl AtrousDenoiser {
                 entry(4, uniform),
                 entry(5, uniform),
                 entry(6, color),
+                entry(7, color),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
@@ -140,7 +141,7 @@ impl AtrousDenoiser {
         guide: &TextureView,
         depth: &TextureView,
         frame_uniforms: &Buffer,
-        noise: &TextureView,
+        noise: &NoiseTargets,
     ) -> BindGroup {
         let view = |binding, view| BindGroupEntry {
             binding,
@@ -162,7 +163,8 @@ impl AtrousDenoiser {
                     binding: 5,
                     resource: frame_uniforms.as_entire_binding(),
                 },
-                view(6, noise),
+                view(6, &noise.noise.view),
+                view(7, &noise.unshadowed.view),
             ],
         })
     }
@@ -174,7 +176,7 @@ impl AtrousDenoiser {
         source: &TextureView,
         depth: &TextureView,
         frame_uniforms: &Buffer,
-        noise: &TextureView,
+        noise: &NoiseTargets,
     ) {
         if self.targets.as_ref().is_some_and(|current| {
             current.targets_generation == targets.generation && current.format == targets.format
@@ -247,14 +249,10 @@ impl AtrousDenoiser {
             settings.strength.clamp(0.0, 1.0),
             settings.noise_sigma.clamp(0.0, 16.0),
             f32::from(settings.firefly_clamp),
-            0.0,
+            f32::from(targets.format == HDR_COLOR_FORMAT),
         ];
         queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&params));
-        let noise = &targets
-            .noise
-            .as_ref()
-            .ok_or("rt noise target missing")?
-            .view;
+        let noise = targets.noise.as_ref().ok_or("rt noise targets missing")?;
         self.ensure_targets(device, targets, source, depth, frame_uniforms, noise);
 
         let samples = targets.samples.max(1);

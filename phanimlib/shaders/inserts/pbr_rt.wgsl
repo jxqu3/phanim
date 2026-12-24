@@ -107,7 +107,7 @@ const PBR_RT_LUMINANCE: vec3f = vec3f(0.2126, 0.7152, 0.0722);
 
 /* Whether to measure how noisy the sampled light is, for the à-trous denoiser.
 The renderer sets this in the variant of a surface shader that also writes
-pbr_rt_noise to a second target, see noise_variant in shader.rs. */
+pbr_rt_noise and pbr_rt_unshadowed, see noise_variant in shader.rs. */
 const PBR_RT_MEASURES_NOISE: bool = false;
 // The variance of the last average over samples, per color channel.
 var<private> pbr_rt_spread: vec3f = vec3f(0.0);
@@ -115,6 +115,9 @@ var<private> pbr_rt_spread: vec3f = vec3f(0.0);
 var<private> pbr_rt_variance: vec3f = vec3f(0.0);
 // The variance of the color it is drawn with, summed over the channels.
 var<private> pbr_rt_noise: f32 = 0.0;
+// The light with nothing in its way, and the environment for what rough
+// reflections meet. It has the texture of the pixel, but no sampling noise.
+var<private> pbr_rt_unshadowed: vec3f = vec3f(0.0);
 // The most a visibility between 0 and 1 can vary.
 const PBR_RT_MOST_SPREAD: f32 = 0.25;
 const PBR_RT_EVENNESS: f32 = 0.75;
@@ -146,6 +149,11 @@ fn pbr_rt_display_noise(color: vec3f) -> f32 {
     let low = pbr_aces_tonemap(max(color - deviation, vec3f(0.0)));
     let change = 0.5 * (pow(high, vec3f(1.0 / 2.2)) - pow(low, vec3f(1.0 / 2.2)));
     return dot(change, change);
+}
+
+/* As the end of pbr_finish. */
+fn pbr_rt_display_color(light: vec3f) -> vec3f {
+    return pow(pbr_aces_tonemap(light), vec3f(1.0 / 2.2));
 }
 
 struct PbrRtHit {
@@ -1395,6 +1403,7 @@ fn pbr_rt_lighting_ex(
 
     var color: vec3f;
     var variance = vec3f(0.0);
+    var unshadowed = vec3f(0.0);
     if (PBR_RT_MEASURES_NOISE) {
         // As pbr_light_sum, which cannot tell what each light's shadow scales
         let key = pbr_direct_light_coated(
@@ -1415,6 +1424,7 @@ fn pbr_rt_lighting_ex(
         color = key * key_visibility + fill * fill_visibility + rim * rim_visibility;
         variance = key * key * key_spread + fill * fill * fill_spread
             + rim * rim * rim_spread;
+        unshadowed = key + fill + rim;
     } else {
         color = pbr_light_sum(
             albedo, metallic, roughness, f0, point, normal, view_dir,
@@ -1435,6 +1445,7 @@ fn pbr_rt_lighting_ex(
     let reflection_dir = reflect(-view_dir, normal);
     let env_fallback = pbr_environment(reflection_dir, roughness);
     var reflected = env_fallback;
+    var clean_reflected = env_fallback;
     let should_trace_reflection = use_rt_reflections
         && (metallic > 0.01 || roughness < 0.4 || transmission > 0.01);
     if (should_trace_reflection) {
@@ -1490,27 +1501,30 @@ fn pbr_rt_lighting_ex(
         // raster path does; Fresnel scales it below.
         if (weight_total > 0.0) {
             reflected = accumulated / weight_total;
-            // A smooth surface has only one direction to trace, without noise
-            if (
-                PBR_RT_MEASURES_NOISE
-                && roughness > PBR_RT_ROUGH_REFLECTION_THRESHOLD
-            ) {
-                reflected_spread = pbr_rt_mean_variance(
-                    squares / weight_total, reflected, sample_count,
-                    reflected * reflected,
-                );
+            if (PBR_RT_MEASURES_NOISE) {
+                if (roughness > PBR_RT_ROUGH_REFLECTION_THRESHOLD) {
+                    reflected_spread = pbr_rt_mean_variance(
+                        squares / weight_total, reflected, sample_count,
+                        reflected * reflected,
+                    );
+                } else {
+                    // Only one direction to trace, without noise
+                    clean_reflected = reflected;
+                }
             }
         }
     }
     if (film_reflectance >= 0.0) {
         reflected *= film_color;
         reflected_spread *= film_color * film_color;
+        clean_reflected *= film_color;
     }
     if (PBR_RT_MEASURES_NOISE) {
         let indirect = (diffuse_ambient + fresnel * reflected) * ambient_scale;
         let mirrored = fresnel * ambient_scale * ambient_visibility;
         variance += indirect * indirect * ambient_spread
             + mirrored * mirrored * reflected_spread;
+        unshadowed += (diffuse_ambient + fresnel * clean_reflected) * ambient_scale;
     }
     color += (diffuse_ambient + fresnel * reflected)
         * ambient_scale * ambient_visibility;
@@ -1580,9 +1594,12 @@ fn pbr_rt_lighting_ex(
         let shared_part = transmission * glass_fresnel;
         variance = variance * (1.0 - transmission) * (1.0 - transmission)
             + shared_part * shared_part * reflected_spread;
+        let clean_glass = mix(transmitted * albedo, clean_reflected, glass_fresnel);
+        unshadowed = mix(unshadowed, clean_glass, transmission);
     }
     if (PBR_RT_MEASURES_NOISE) {
         pbr_rt_variance += variance;
+        pbr_rt_unshadowed += unshadowed;
     }
     return color;
 }

@@ -144,8 +144,10 @@ class RustEngineRenderer:
 
         ``name`` is ``"normal_depth"``, ``"velocity"`` or ``"average"``, or
         ``"previous_normal_depth"`` or ``"previous_average"`` for the frame before
-        it. ``"noise"``, which has one channel and needs no history, is the variance
-        of ray-traced colors that the à-trous denoiser was given. None if the frame kept no such buffer. See ``Camera.temporal_history``,
+        it. ``"noise"`` and ``"unshadowed"``, which need no history, are what the
+        à-trous denoiser was given: the variance of ray-traced colors (one channel),
+        and those colors with nothing in the way of the lights. None if the frame kept
+        no such buffer. See ``Camera.temporal_history``,
         and ``temporal_surface.wgsl`` and ``rt_accumulate.wgsl`` for the channels.
         """
         buffer = self.native.temporal_buffer(name)
@@ -155,6 +157,9 @@ class RustEngineRenderer:
         if name == "noise":
             pixels = np.frombuffer(data, dtype=np.float16).reshape(height, -1)
             return pixels[:, :width].astype(np.float32)
+        if len(data) == 4 * width * height:
+            pixels = np.frombuffer(data, dtype=np.uint8).reshape(height, width, 4)
+            return pixels.astype(np.float32) / 255
         wide = len(data) == 16 * width * height
         pixels = np.frombuffer(data, dtype=np.float32 if wide else np.float16)
         return pixels.reshape(height, width, 4).astype(np.float32)
