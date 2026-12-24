@@ -49,7 +49,9 @@ uv run python benchmarks/bench_import.py
   readback time, still and moving, at two resolutions and four render scales.
   `--write` saves `rt_baseline.json`; `--reference` renders the PNGs in
   `reference/`; `--quality` compares the denoisers with a converged frame, also on
-  a detailed glTF model and on fine texture in soft shadows (takes a few minutes).
+  a detailed glTF model, on fine texture in soft shadows and in rooms lit only by
+  emissive surfaces (takes about 7 minutes). `reference_error` is how far the
+  converged frame itself may be off; do not trust smaller differences.
   GPU times come from `camera.renderer.set_gpu_timing(True)`
   followed by `camera.renderer.gpu_timings()` after a capture (`accel`,
   `shadow`, `scene`, `post`).

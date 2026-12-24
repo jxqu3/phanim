@@ -13,7 +13,8 @@ after the GPU has finished, which the live preview does not pay.
 default settings and a converged one averaged over many sample seeds.
 ``--write`` saves the timings to ``benchmarks/rt_baseline.json``.
 ``--quality`` skips the timings and compares denoiser settings with a converged frame
-instead, also on a detailed glTF model and on fine texture under a soft shadow.
+instead, also on a detailed glTF model, on fine texture under a soft shadow and in
+rooms lit by emissive surfaces only.
 """
 
 from __future__ import annotations
@@ -54,6 +55,10 @@ from phanimlib.mobject.types.surface import TexturedSurface  # noqa: E402
 from phanimlib.mobject.types.three_d_model import GLTFModel  # noqa: E402
 from phanimlib.renderer.lighting import Light  # noqa: E402
 from phanimlib.renderer.postprocess import RTDenoise  # noqa: E402
+from phanimlib.renderer.shader_source import (  # noqa: E402
+    _shader_float_constant,
+    read_shader_file,
+)
 
 RESOLUTIONS = ((640, 360), (1920, 1080))
 RENDER_SCALES = (1.0, 0.75, 0.67, 0.5)
@@ -197,6 +202,23 @@ def make_helmet_scene():
     return camera, group, helmet
 
 
+def make_grain_floor(width, height, material):
+    """A floor with a faint random grain, crossed by thin lines."""
+    rng = np.random.default_rng(0)
+    texture = rng.choice([50, 58, 66], size=(720, 1280)).astype(np.uint8)
+    texture[::24] = 22
+    texture[:, ::24] = 120
+    path = Path(tempfile.gettempdir()) / "phanim_bench_grain.png"
+    Image.fromarray(texture).convert("RGB").save(path)
+    square = Square3D(side_length=1, resolution=(2, 2))
+    square.set_width(width, stretch=True)
+    square.set_height(height, stretch=True)
+    floor = TexturedSurface(square, str(path))
+    floor.pbr_eligible = True  # ray traced only if it says so
+    floor.set_pbr_material(material)
+    return floor
+
+
 def make_textured_shadow_scene():
     """Noise and texture in the same pixels: wide shadows on a pixel-wide pattern."""
     camera = Camera(
@@ -207,22 +229,10 @@ def make_textured_shadow_scene():
         key=Light([-4, -3, 6], color=WHITE, intensity=1.4, radius=1.2),
         fill=Light([4, -2, 5], color=BLUE, intensity=0.35, radius=0.8),
     )
-    # One texel per pixel: a faint random grain, crossed by thin lines
-    rng = np.random.default_rng(0)
-    texture = rng.choice([50, 58, 66], size=(720, 1280)).astype(np.uint8)
-    texture[::24] = 22
-    texture[:, ::24] = 120
-    path = Path(tempfile.gettempdir()) / "phanim_bench_grain.png"
-    Image.fromarray(texture).convert("RGB").save(path)
+    # One texel per pixel
     camera.frame.set_height(6.0)
-    width, height = camera.frame.get_shape()
-    square = Square3D(side_length=1, resolution=(2, 2))
-    square.set_width(width, stretch=True)
-    square.set_height(height, stretch=True)
-    floor = TexturedSurface(square, str(path))
-    floor.pbr_eligible = True  # ray traced only if it says so
     material = PBRMaterial(metallic=0.0, roughness=0.8)
-    floor.set_pbr_material(material)
+    floor = make_grain_floor(*camera.frame.get_shape(), material)
     balls = []
     for x, y in ((-2.0, 0.8), (0.2, -0.6), (2.0, 1.0)):
         ball = Sphere(radius=0.5, resolution=(32, 20), color="#cc4455")
@@ -231,6 +241,61 @@ def make_textured_shadow_scene():
     group = PBRGroup(floor, *balls, default_material=material, ray_tracing="on")
     group.set_pbr(rt_shadows=True, rt_ao=True, rt_reflections=True)
     return camera, group, floor
+
+
+def make_emissive_scene(lamp_count):
+    """Lamps on a textured floor and a long strip in front of the wall, which are
+    all the light there is. The lamps give the same light however many there are."""
+    camera = Camera(
+        resolution=(1280, 720), samples=MSAA_SAMPLES, tone_mapping="aces"
+    )
+    dark = Light([0, 0, 5], intensity=0.0)
+    camera.set_lighting(ambient_intensity=0.0, key=dark, fill=dark, rim=dark)
+    material = PBRMaterial(metallic=0.0, roughness=0.8)
+    floor = make_grain_floor(12.0, 8.0, material)
+    wall = Square3D(side_length=12, resolution=(2, 2), color="#c8c8c8")
+    wall.rotate(np.pi / 2, axis=np.array([1.0, 0.0, 0.0]))
+    wall.move_to([0.0, 2.5, 6.0])
+    balls = []
+    for x, y in ((-1.9, 0.6), (2.3, -0.7)):
+        ball = Sphere(radius=0.5, resolution=(32, 20), color="#c8c8c8")
+        balls.append(ball.move_to([x, y, 0.5]))
+
+    def glow(mob, color, strength):
+        return mob.set_pbr_material(
+            PBRMaterial(base_color="#000000", emission=color, emission_strength=strength)
+        )
+
+    strip = Square3D(side_length=7, resolution=(2, 2))
+    strip.set_height(0.06, stretch=True)
+    strip.rotate(np.pi / 2, axis=np.array([1.0, 0.0, 0.0])).move_to([0.0, 2.47, 1.6])
+    lamps = [glow(strip, "#80c0ff", 6.0)]
+    if lamp_count == 1:
+        places, radius = [(0.2, -0.4)], 0.35
+    else:
+        # Loosely spread over the floor, eight in a row
+        rng = np.random.default_rng(1)
+        places = [
+            (
+                -3.5 + index % 8 + rng.uniform(-0.3, 0.3),
+                -1.9 + index // 8 + rng.uniform(-0.2, 0.2),
+            )
+            for index in range(lamp_count)
+        ]
+        radius = 0.08
+    strength = 8.0 * 0.35 ** 2 / (len(places) * radius ** 2)
+    for index, (x, y) in enumerate(places):
+        lamp = Sphere(radius=radius, resolution=(24, 12)).move_to([x, y, radius])
+        color = ("#ffd0a0", "#ff8060", "#a0ffc0", "#a0a0ff")[index % 4]
+        lamps.append(glow(lamp, color, strength))
+    group = PBRGroup(
+        floor, wall, *balls, *lamps, default_material=material, ray_tracing="on"
+    )
+    group.set_pbr(rt_shadows=True)
+    camera.frame.set_height(5.0)
+    camera.frame.move_to([0.0, 0.3, 0.6])
+    camera.frame.increment_phi(np.deg2rad(55))
+    return camera, group, None
 
 
 def make_heavy_quality_scene():
@@ -243,6 +308,8 @@ QUALITY_SCENES = {
     "heavy": make_heavy_quality_scene,
     "helmet": make_helmet_scene,
     "textured_shadow": make_textured_shadow_scene,
+    "one_lamp": lambda: make_emissive_scene(1),
+    "many_lamps": lambda: make_emissive_scene(32),
 }
 QUALITY_FILTERS = {
     "none": {"enabled": False},
@@ -251,25 +318,68 @@ QUALITY_FILTERS = {
     "atrous, noise_sigma 1": {"noise_sigma": 1.0},
 }
 AVERAGED_FRAMES = 30
+# A frame holds light up to one over its exposure
+REFERENCE_EXPOSURES = (16.0, 4.0, 1.0, 1 / 4, 1 / 16, 1 / 64)
+REFERENCE_SEEDS = 32
+# The light next to a strip and under a ball takes this many to settle
+EMISSIVE_REFERENCE_SEEDS = 1024
 
 
 def rgb_pixels(camera, group) -> np.ndarray:
     return capture_pixels(camera, group)[..., :3]
 
 
-def reference_pixels(camera, group, seeds=32) -> np.ndarray:
-    """Unfiltered frames at the most samples, averaged over seeds."""
+def linear_pixels(camera, group) -> np.ndarray:
+    """The light of a frame, before exposure and curve. Each pixel comes from the
+    highest exposure that does not clip it, which keeps 8 bits precise enough."""
+    camera.set_tone_mapping("standard")
+    shown = np.arange(256) / 255
+    decoded = np.where(
+        shown <= 0.04045, shown / 12.92, ((shown + 0.055) / 1.055) ** 2.4
+    ).astype(np.float32)
+    light = None
+    for exposure in REFERENCE_EXPOSURES:
+        camera.set_exposure(exposure)
+        camera.capture(group)
+        image = np.asarray(camera.get_image())[..., :3]
+        if light is None:
+            light = decoded[image] / np.float32(exposure)
+        else:
+            light[clipped] = decoded[image[clipped]] / np.float32(exposure)
+        clipped = image == 255
+    return light
+
+
+def aces_pixels(light) -> np.ndarray:
+    """What the display pass shows of light with ``tone_mapping="aces"``."""
+    source = read_shader_file("inserts/tonemap.wgsl")
+    a, b, c, d, e = (
+        _shader_float_constant(source, f"PBR_ACES_{name}") for name in "ABCDE"
+    )
+    mapped = np.clip(light * (a * light + b) / (light * (c * light + d) + e), 0, 1)
+    return 255 * np.where(
+        mapped <= 0.0031308, 12.92 * mapped, 1.055 * mapped ** (1 / 2.4) - 0.055
+    )
+
+
+def reference_pixels(camera, group, seeds) -> tuple[np.ndarray, float]:
+    """Unfiltered frames at the most samples, averaged over seeds as light: averaged
+    after the curve, rare bright samples would count too little. Also gives the RMS
+    error left in them, from how far two halves of the seeds differ."""
     camera.add_post_processing_effect(RTDenoise(enabled=False))
-    total = 0.0
+    halves = [0.0, 0.0]
     for seed in range(seeds):
         group.set_pbr(
             sample_seed=float(seed),
             rt_shadow_samples=32,
             rt_ao_samples=32,
             rt_reflection_samples=32,
+            rt_emissive_samples=32,
         )
-        total = total + rgb_pixels(camera, group)
-    return total / seeds
+        halves[seed % 2] = halves[seed % 2] + linear_pixels(camera, group)
+    first, second = (aces_pixels(2 * half / seeds) for half in halves)
+    error = float(np.sqrt(((first - second) ** 2).mean())) / 2
+    return aces_pixels((halves[0] + halves[1]) / seeds), error
 
 
 def coverage(camera, group, part) -> np.ndarray:
@@ -315,8 +425,11 @@ def run_quality() -> dict:
             return {"skipped": "hardware ray queries not supported"}
         camera._is_interactive_preview = lambda: False
         mask = coverage(camera, group, part)
-        reference = reference_pixels(camera, group)
-        results[name] = {"pixels": int(mask.sum())}
+        seeds = EMISSIVE_REFERENCE_SEEDS if "lamp" in name else REFERENCE_SEEDS
+        reference, error = reference_pixels(camera, group, seeds)
+        results[name] = {
+            "pixels": int(mask.sum()), "reference_error": round(error, 2)
+        }
         for mode in ("recorded", "preview", "averaged"):
             entries = results[name][mode] = {}
             for label, settings in QUALITY_FILTERS.items():

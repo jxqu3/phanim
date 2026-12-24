@@ -2287,10 +2287,17 @@ class RayTracingShadingTests(unittest.TestCase):
 
     def test_atrous_is_given_the_noise_of_the_samples(self):
         """The shader's estimate of one frame against the spread over many seeds."""
-        for kind in ("rt_shadows", "rt_ao", "rt_reflections"):
+        for kind in ("rt_shadows", "rt_ao", "rt_reflections", "lamp"):
             for samples in (1, 4):
                 with self.subTest(kind=kind, samples=samples):
-                    camera, group = self._noisy_scene(samples, **{kind: True})
+                    if kind == "lamp":
+                        camera, group = self._noisy_scene(samples)
+                        lamp = Sphere(radius=0.4, resolution=(24, 12)).move_to([2, -1, 1.5])
+                        group.add(lamp.set_pbr_material(
+                            PBRMaterial(emission=WHITE, emission_strength=8.0)
+                        ))
+                    else:
+                        camera, group = self._noisy_scene(samples, **{kind: True})
                     images, noise = [], []
                     for seed in range(12):
                         group.set_pbr(sample_seed=float(seed))
@@ -2309,7 +2316,9 @@ class RayTracingShadingTests(unittest.TestCase):
                     spread, noise = blocks(spread), blocks(noise)
                     ratio = noise.sum() / spread.sum()
                     self.assertGreater(ratio, 0.5)
-                    self.assertLess(ratio, 2.5)
+                    # Light from a lamp in plain view is steadier than its samples tell.
+                    # Reporting less would leave the noise near lamps in the picture
+                    self.assertLess(ratio, 4.0 if kind == "lamp" else 2.5)
                     self.assertGreater(np.corrcoef(spread, noise)[0, 1], 0.7)
 
     def test_atrous_ignores_what_covers_a_noisy_surface(self):

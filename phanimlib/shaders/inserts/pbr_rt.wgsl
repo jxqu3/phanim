@@ -93,6 +93,8 @@ const PBR_RT_EMISSIVE_CLAMP: f32 = 16.0;
 // The sharpest highlight emitters leave where no reflection ray shows them. Few
 // samples meet a sharper one, so it would be bright specks.
 const PBR_RT_EMISSIVE_ROUGHNESS: f32 = 0.3;
+// How much of its area a closed emitter shows from one side, on average.
+const PBR_RT_SEEN_SHARE: f32 = 0.25;
 const PBR_RT_TAU: f32 = 6.28318530718;
 const PBR_RT_GOLDEN_RATIO: f32 = 0.61803399;
 // The step of a third sample coordinate, which must not follow the other two.
@@ -153,6 +155,8 @@ var<private> pbr_rt_noise: f32 = 0.0;
 // The light with nothing in its way, and the environment for what rough
 // reflections meet. It has the texture of the pixel, but no sampling noise.
 var<private> pbr_rt_unshadowed: vec3f = vec3f(0.0);
+// About the light of the emitters with nothing in its way and without noise.
+var<private> pbr_rt_emissive_clean: vec3f = vec3f(0.0);
 // The most a visibility between 0 and 1 can vary.
 const PBR_RT_MOST_SPREAD: f32 = 0.25;
 const PBR_RT_EVENNESS: f32 = 0.75;
@@ -1432,7 +1436,7 @@ fn pbr_rt_emitter_point(
 them. All emitters share the samples by weight, so more of them cost noise and
 not time. With with_specular off only diffuse light is added, for pixels whose
 reflection rays meet the emitters already. Without ray-traced shadows nothing
-blocks the light, as with the fill and rim lights. */
+blocks the light, as with the fill and rim lights. The noise goes to pbr_rt_spread. */
 fn pbr_rt_emissive_light(
     albedo: vec3f,
     metallic: f32,
@@ -1446,6 +1450,8 @@ fn pbr_rt_emissive_light(
     use_film_reflectance: bool,
     with_specular: bool,
 ) -> vec3f {
+    pbr_rt_spread = vec3f(0.0);
+    pbr_rt_emissive_clean = vec3f(0.0);
     let sample_count = i32(clamp(
         round(mob.pbr_light_options.z), 0.0, f32(PBR_RT_MAX_SAMPLES),
     ));
@@ -1454,15 +1460,28 @@ fn pbr_rt_emissive_light(
     }
     var emitter_count = 0u;
     var total = 0.0;
+    var clean = vec3f(0.0);
     for (; emitter_count < arrayLength(&rt_emitters); emitter_count = emitter_count + 1u) {
         let emitter = rt_emitters[emitter_count];
         if (emitter.triangle_count == 0u) {
             break;
         }
-        total += pbr_rt_emitter_weight(emitter, point, normal);
+        let weight = pbr_rt_emitter_weight(emitter, point, normal);
+        total += weight;
+        if (PBR_RT_MEASURES_NOISE) {
+            clean += weight * emitter.emission
+                / max(dot(emitter.emission, PBR_RT_LUMINANCE), 1e-12);
+        }
     }
     if (total <= 0.0) {
         return vec3f(0.0);
+    }
+    if (PBR_RT_MEASURES_NOISE) {
+        // The weights rather than pbr_rt_emissive_estimate, which is almost black on a
+        // wall right behind a strip and has a peak at its center
+        let surface = albedo * (1.0 - clamp(metallic, 0.0, 1.0));
+        pbr_rt_emissive_clean = clean * PBR_RT_SEEN_SHARE
+            * (surface + select(vec3f(0.0), f0, with_specular));
     }
 
     let jitter = pbr_rt_jitter(point, 5.0);
@@ -1470,6 +1489,7 @@ fn pbr_rt_emissive_light(
     let use_rt_shadows = mob.pbr_options.x > 0.5;
     let shiny = max(roughness, PBR_RT_EMISSIVE_ROUGHNESS);
     var light = vec3f(0.0);
+    var squares = vec3f(0.0);
     // The samples come in rising order, so one walk along the emitters serves all
     var index = 0u;
     var emitter = rt_emitters[0];
@@ -1532,9 +1552,20 @@ fn pbr_rt_emissive_light(
                 terms, film_color, film_reflectance, use_film_reflectance,
             );
         }
-        light += brdf * emitter.emission / luminance * share * visibility;
+        let sample = brdf * emitter.emission / luminance * share * visibility;
+        light += sample;
+        if (PBR_RT_MEASURES_NOISE) {
+            squares += sample * sample;
+        }
     }
-    return light * total / f32(sample_count);
+    let average = light * total / f32(sample_count);
+    if (PBR_RT_MEASURES_NOISE) {
+        pbr_rt_spread = pbr_rt_mean_variance(
+            squares * total * total / f32(sample_count), average, sample_count,
+            average * average,
+        );
+    }
+    return average;
 }
 
 /* The ray-traced replacement for the raster lighting sum. With
@@ -1684,6 +1715,10 @@ fn pbr_rt_lighting_ex(
         albedo, metallic, roughness, f0, point, normal, view_dir,
         film_color, film_reflectance, coated_reflectance, !should_trace_reflection,
     );
+    if (PBR_RT_MEASURES_NOISE) {
+        variance += pbr_rt_spread;
+        unshadowed += pbr_rt_emissive_clean;
+    }
     if (should_trace_reflection) {
         var requested_samples = i32(clamp(
             mob.pbr_transmission.z, 1.0, f32(PBR_RT_MAX_REFLECTION_SAMPLES),
