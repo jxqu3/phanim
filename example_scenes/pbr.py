@@ -503,7 +503,6 @@ class EmissiveLightsShowcase(ThreeDScene):
         # of them are off: whatever is lit here is lit by an emissive object.
         dark = Light(ORIGIN, intensity=0)
         self.camera.set_lighting(ambient_intensity=0, key=dark, fill=dark, rim=dark)
-
         # The camera has to stay inside the room while it turns
         size, height = 9.0, 4.5
         self.frame.set_height(4.2)

@@ -400,14 +400,14 @@ class Window(object):
         pixel_shape = np.array(self._logical_size())
         if min(pixel_shape) <= 0:
             return np.zeros(3)
-        # The frame follows the window's aspect, so the fixed-frame rectangle
-        # does too: x spans the frame width in canonical units, y stays at the
-        # canonical frame height.
+        # The whole view the window shows, in canonical units: the inverse of the
+        # frame_rescale_factors in Camera.refresh_uniforms.
+        camera = self.scene.camera
+        frame = camera.get_preview_frame()
         fixed_frame_shape = np.array([
-            FRAME_HEIGHT * pixel_shape[0] / pixel_shape[1],
+            frame.get_width() / frame.get_scale(),
             FRAME_HEIGHT,
-        ])
-        frame = self.scene.camera.get_preview_frame()
+        ]) * camera._get_view_expansion()
 
         coords = np.zeros(3)
         coords[:2] = (fixed_frame_shape / pixel_shape) * np.array([px, py])

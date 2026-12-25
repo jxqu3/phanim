@@ -1369,14 +1369,9 @@ class Scene(object):
                     self.timeline.seek(self.timeline.current_time + delta)
 
     def on_resize(self, width: int, height: int) -> None:
-        # Keep the camera frame's aspect equal to the drawable's so the preview
-        # is not stretched; the projection rescales x from the frame width.
-        if width <= 0 or height <= 0:
-            return
-        self.camera.resize_frame_shape(
-            fixed_dimension=True,
-            aspect_ratio=width / height,
-        )
+        # The camera fits its view to the window by itself, see
+        # Camera._get_view_expansion.
+        pass
 
     def on_show(self) -> None:
         pass

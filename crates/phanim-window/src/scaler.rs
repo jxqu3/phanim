@@ -422,6 +422,106 @@ mod tests {
     }
 
     #[test]
+    fn a_frame_of_the_window_size_is_shown_pixel_for_pixel() {
+        // 256 bytes a row, as a copy to a buffer needs, and an odd height
+        const SIZE: (u32, u32) = (64, 37);
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let Ok(adapter) =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+        else {
+            return;
+        };
+        let Ok((device, queue)) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+        else {
+            return;
+        };
+        let shaders = ScalerShaders {
+            present: include_str!("../../../phanimlib/shaders/present.wgsl").to_string(),
+            upscale: include_str!("../../../phanimlib/shaders/upscale.wgsl").to_string(),
+        };
+        let extent = Extent3d {
+            width: SIZE.0,
+            height: SIZE.1,
+            depth_or_array_layers: 1,
+        };
+        let layout = wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(4 * SIZE.0),
+            rows_per_image: Some(SIZE.1),
+        };
+        let texture = |usage| {
+            device.create_texture(&TextureDescriptor {
+                label: None,
+                size: extent,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format: STRETCHED_FORMAT,
+                usage,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            })
+        };
+        // Neighboring texels differ a lot, so any resampling would show
+        let pixels: Vec<u8> = (0..SIZE.0 * SIZE.1)
+            .flat_map(|i| {
+                [
+                    (i * 97 % 256) as u8,
+                    (i * 151 % 256) as u8,
+                    (i * 211 % 256) as u8,
+                    255,
+                ]
+            })
+            .collect();
+        let source = texture(TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST);
+        queue.write_texture(source.as_image_copy(), &pixels, layout, extent);
+        let target = texture(TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC);
+        let target_view = target.create_view(&Default::default());
+
+        for name in ["bilinear", "fsr"] {
+            let upscaler = Upscaler::from_settings(name, 1.0).unwrap();
+            let mut scaler = FrameScaler::new(&device, STRETCHED_FORMAT, &shaders, upscaler);
+            let frame = scaler.bind(&device, &source.create_view(&Default::default()));
+            let readback = device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: pixels.len() as u64,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let mut encoder = device.create_command_encoder(&Default::default());
+            scaler.prepare(&device, &mut encoder, &frame, SIZE, SIZE);
+            {
+                let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                    color_attachments: &[Some(RenderPassColorAttachment {
+                        view: &target_view,
+                        resolve_target: None,
+                        ops: Operations::default(),
+                        depth_slice: None,
+                    })],
+                    ..Default::default()
+                });
+                scaler.draw(&mut pass, &frame);
+            }
+            encoder.copy_texture_to_buffer(
+                target.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &readback,
+                    layout,
+                },
+                extent,
+            );
+            queue.submit([encoder.finish()]);
+            readback
+                .slice(..)
+                .map_async(wgpu::MapMode::Read, |result| result.unwrap());
+            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            let shown = readback.slice(..).get_mapped_range().unwrap().to_vec();
+            assert!(shown == pixels, "{name} changed the frame");
+        }
+    }
+
+    #[test]
     fn only_a_growing_frame_is_upscaled() {
         assert!(needs_upscaling((67, 50), (100, 75)));
         assert!(needs_upscaling((100, 50), (100, 75)));

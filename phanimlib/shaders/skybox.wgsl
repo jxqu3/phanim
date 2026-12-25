@@ -30,11 +30,11 @@ fn vs_main(@builtin(vertex_index) index: u32) -> VertexOutput {
     }
     let corner = quad_corner(index);
     let projection = project_point(read_vec3(corner, DATA_OFFSET_point));
-    out.position = projection.position;
-    // Keep the background at the far depth plane, so all scene geometry can draw over it.
-    out.position.z = out.position.w;
     out.clip_distances = projection.clip_distances;
     out.im_coords = read_vec2(corner, DATA_OFFSET_im_coords);
+    // Cover the whole view, which in a preview window can be larger than the camera frame.
+    // The far depth plane lets all scene geometry draw over the background.
+    out.position = vec4f(2.0 * out.im_coords.x - 1.0, 1.0 - 2.0 * out.im_coords.y, 1.0, 1.0);
     out.opacity = read_float(corner, DATA_OFFSET_opacity);
     return out;
 }

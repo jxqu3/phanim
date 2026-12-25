@@ -1895,9 +1895,10 @@ class RayTracingShadingTests(unittest.TestCase):
         np.testing.assert_array_equal(dark, again)
 
     def test_preview_caps_the_refractive_path(self):
-        recorded, _, _ = self._render_glass_path(panes=5, preview=False)
-        preview, camera, group = self._render_glass_path(panes=5, preview=True)
-        self.assertFalse(np.array_equal(recorded, preview))
+        # Fewer panes than PBR_RT_PREVIEW_MAX_PATH_SEGMENTS never reach the cap
+        recorded, _, _ = self._render_glass_path(panes=6, preview=False)
+        preview, camera, group = self._render_glass_path(panes=6, preview=True)
+        self.assertGreater(int(np.abs(recorded - preview).max()), 30)
         camera.capture(group)
         again = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
         np.testing.assert_array_equal(preview, again)

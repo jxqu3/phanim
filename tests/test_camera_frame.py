@@ -1,12 +1,18 @@
+import tempfile
 import unittest
+from types import SimpleNamespace
 
 import numpy as np
+from PIL import Image
 from scipy.spatial.transform import Rotation
 
 from phanimlib.camera.camera import Camera
 from phanimlib.camera.camera_frame import CameraFrame
-from phanimlib.constants import DEG
+from phanimlib.constants import DEG, FRAME_HEIGHT
+from phanimlib.mobject.geometry import Square
+from phanimlib.mobject.types.image_mobject import Skybox
 from phanimlib.scene.scene import Scene
+from phanimlib.window import Window
 
 
 def rotation_of(frame: CameraFrame) -> Rotation:
@@ -57,8 +63,28 @@ class CameraFrameInterpolationTests(unittest.TestCase):
 
 
 class CameraAspectTests(unittest.TestCase):
+    def test_frame_takes_the_resolution_aspect_at_creation(self):
+        for resolution in ((800, 1000), (1000, 800), (480, 270)):
+            with self.subTest(resolution=resolution):
+                camera = Camera(resolution=resolution)
+                aspect = resolution[0] / resolution[1]
+                self.assertAlmostEqual(camera.frame.get_aspect_ratio(), aspect, places=5)
+                self.assertAlmostEqual(camera.get_frame_height(), FRAME_HEIGHT, places=5)
+
+                # A copy resets to the same shape as the frame it came from
+                for frame in (camera.frame, camera.frame.copy()):
+                    frame.set_shape(3.0, 5.0)
+                    frame.to_default_state()
+                    self.assertAlmostEqual(frame.get_aspect_ratio(), aspect, places=5)
+                    self.assertAlmostEqual(frame.get_height(), FRAME_HEIGHT, places=5)
+
+    def test_an_explicit_frame_shape_wins_over_the_resolution(self):
+        camera = Camera(resolution=(800, 1000), frame_config={"frame_shape": (6.0, 4.0)})
+
+        np.testing.assert_allclose(camera.get_frame_shape(), (6.0, 4.0), atol=1e-5)
+
     def test_resize_frame_shape_keeps_height_and_matches_pixel_aspect(self):
-        camera = Camera(resolution=(1000, 800))
+        camera = Camera(resolution=(1000, 800), frame_config={"frame_shape": (16.0, 8.0)})
         height = camera.get_frame_height()
 
         camera.resize_frame_shape(fixed_dimension=True)
@@ -82,24 +108,129 @@ class CameraAspectTests(unittest.TestCase):
             self.assertAlmostEqual(float(factors[0]) * view_x, 1.0, places=6)
             self.assertAlmostEqual(float(factors[1]) * view_y, 1.0, places=6)
 
-    def test_scene_resize_updates_the_frame_aspect(self):
-        scene = Scene(
-            camera_config={"fps": 10},
+
+class WindowAspectTests(unittest.TestCase):
+    RESOLUTION = (480, 270)
+    # Wide, tall, the output's own aspect, and minimized
+    SIZES = ((700, 270), (300, 400), (960, 540), (0, 0))
+
+    def setUp(self):
+        self.scene = Scene(
+            camera_config={"fps": 10, "resolution": self.RESOLUTION},
             file_writer_config={"write_to_movie": False, "quiet": True},
         )
-        height = scene.frame.get_height()
+        self.camera = self.scene.camera
+        self.camera.window = SimpleNamespace(get_size=lambda: self.size)
+        self.camera.draw_at_window_size = True
+        self.size = self.RESOLUTION
 
-        scene.on_resize(1000, 800)
+    def resize(self, size):
+        self.size = size
+        self.camera.resize_target()
+        self.scene.on_resize(*size)
 
-        self.assertAlmostEqual(scene.frame.get_height(), height, places=6)
+    def clip_corner(self):
+        """Where the frame's upper right corner lands, from 0 to 1 at the window's edge."""
+        self.camera.refresh_uniforms()
+        frame = self.camera.frame
+        factors = self.camera.gpu.frame_uniforms["frame_rescale_factors"]
+        return 0.5 * np.array(frame.get_shape()) / frame.get_scale() * factors[:2]
+
+    def check_view(self):
+        corner = self.clip_corner()
+        # All of the video's frame is visible, and it touches two sides of the window
+        self.assertAlmostEqual(float(corner.max()), 1.0, places=5)
+        # A square is drawn square
+        drawn = corner * self.camera.get_pixel_shape()
         self.assertAlmostEqual(
-            scene.frame.get_width() / scene.frame.get_height(), 1.25, places=6,
+            drawn[0] / drawn[1], self.RESOLUTION[0] / self.RESOLUTION[1], places=4,
         )
-        # A minimized window reports zero and must not divide by zero.
-        scene.on_resize(0, 0)
         self.assertAlmostEqual(
-            scene.frame.get_width() / scene.frame.get_height(), 1.25, places=6,
+            self.camera.get_pixel_size() * drawn[0], self.camera.get_frame_width(), places=4,
         )
+
+    def test_a_resize_expands_the_view_and_leaves_the_frame_alone(self):
+        shape = self.scene.frame.get_shape()
+        state = self.scene.get_state()
+        for size in self.SIZES:
+            with self.subTest(size=size):
+                self.resize(size)
+                self.assertEqual(self.scene.frame.get_shape(), shape)
+                self.check_view()
+                # A state from before the resize does not bring the old window back
+                self.scene.restore_state(state)
+                self.check_view()
+
+    def test_the_skybox_field_of_view_follows_a_tall_window(self):
+        self.resize((300, 400))
+        corner = self.clip_corner()
+        half_angles = 0.5 * np.array([
+            self.camera.gpu.frame_uniforms["fovy"].item(), self.camera.frame.get_field_of_view(),
+        ])
+        seen, frame = np.tan(half_angles)
+        self.assertAlmostEqual(frame / seen, float(corner[1]), places=5)
+
+    def test_written_frames_ignore_the_window(self):
+        expected = self.clip_corner()
+        fovy = self.camera.gpu.frame_uniforms["fovy"].item()
+        self.resize((300, 400))
+        with self.camera.at_output_resolution():
+            np.testing.assert_array_equal(self.clip_corner(), expected)
+            self.assertEqual(self.camera.gpu.frame_uniforms["fovy"].item(), fovy)
+
+    def test_the_frame_inside_a_larger_view_is_the_written_picture(self):
+        def draw(size):
+            self.resize(size)
+            self.camera.capture(sky, square)
+            image = np.frombuffer(self.camera.get_frame_bytes(), np.uint8)
+            return image.reshape(size[1], size[0], 4)[..., :3].astype(int)
+
+        rows, columns = np.mgrid[0:128, 0:256]
+        panorama = np.stack([columns, 2 * rows, 255 - columns], axis=2).astype(np.uint8)
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+            path = f"{folder}/panorama.png"
+            Image.fromarray(panorama).save(path)
+            sky = Skybox(path)
+            square = Square(side_length=3, fill_color="#ffffff", fill_opacity=1)
+            self.camera.window.show = lambda frame_view: None
+            self.scene.frame.reorient(20, 70)
+            width, height = self.RESOLUTION
+            written = draw(self.RESOLUTION)
+            wide = draw((2 * width, height))
+            tall = draw((width, 2 * height))
+        for name, view, inside in (
+            ("wide", wide, wide[:, width // 2:-width // 2]),
+            ("tall", tall, tall[height // 2:-height // 2]),
+        ):
+            with self.subTest(name=name):
+                self.assertLessEqual(int(np.abs(inside - written).max()), 2)
+                # The sky, which is black nowhere, reaches every corner of the window
+                self.assertGreater(int(view[::view.shape[0] - 1, ::view.shape[1] - 1].max(2).min()), 40)
+
+    def test_the_pointer_matches_what_is_drawn(self):
+        window = object.__new__(Window)
+        window.scene = self.scene
+        # Half the physical size, as on a display scaled to 200%
+        window._rust = SimpleNamespace(
+            logical_size=lambda: (self.size[0] // 2, self.size[1] // 2)
+        )
+        self.scene.frame.set_height(5.0).move_to([1.0, 2.0, 0.0])
+        for size in self.SIZES[:3]:
+            with self.subTest(size=size):
+                self.resize(size)
+                logical = np.array(window._logical_size())
+                corner = self.clip_corner()
+                expected = self.scene.frame.get_corner([1, 1, 0])
+                position = 0.5 * logical * (1 + corner)
+                np.testing.assert_allclose(
+                    window.pixel_coords_to_space_coords(*position), expected, atol=1e-4,
+                )
+                # A drag from the center to there covers the same distance
+                np.testing.assert_allclose(
+                    window.pixel_coords_to_space_coords(*(position - logical / 2), relative=True),
+                    expected - self.scene.frame.get_center(),
+                    atol=1e-4,
+                )
 
 
 if __name__ == "__main__":

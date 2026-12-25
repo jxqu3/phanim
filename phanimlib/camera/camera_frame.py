@@ -82,6 +82,7 @@ class CameraFrame(Mobject):
         self.view_matrix = np.identity(4)
         self.id4x4 = np.identity(4)
         self.euler_axes = euler_axes
+        self.default_shape = tuple(frame_shape)
 
         self.set_points(np.array([ORIGIN, LEFT, RIGHT, DOWN, UP]))
         self.set_width(frame_shape[0], stretch=True)
@@ -118,7 +119,7 @@ class CameraFrame(Mobject):
         return self
 
     def to_default_state(self):
-        self.set_shape(*FRAME_SHAPE)
+        self.set_shape(*self.default_shape)
         self.center()
         self.set_orientation(self.default_orientation)
         return self

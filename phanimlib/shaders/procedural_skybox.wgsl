@@ -24,11 +24,10 @@ fn vs_main(@builtin(vertex_index) index: u32) -> VertexOutput {
     }
     let corner = quad_corner(index);
     let projection = project_point(read_vec3(corner, DATA_OFFSET_point));
-    out.position = projection.position;
-    // Keep the sky at the far depth plane, behind all scene geometry.
-    out.position.z = out.position.w;
     out.clip_distances = projection.clip_distances;
     out.im_coords = read_vec2(corner, DATA_OFFSET_im_coords);
+    // Cover the whole view at the far depth plane, as in skybox.wgsl
+    out.position = vec4f(2.0 * out.im_coords.x - 1.0, 1.0 - 2.0 * out.im_coords.y, 1.0, 1.0);
     return out;
 }
 

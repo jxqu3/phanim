@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from contextlib import contextmanager
 
 import numpy as np
@@ -8,6 +9,7 @@ from scipy.spatial.transform import Rotation
 
 from phanimlib.camera.camera_frame import CameraFrame
 from phanimlib.camera.render_state import RenderState as _RenderState
+from phanimlib.constants import ASPECT_RATIO as _ASPECT_RATIO
 from phanimlib.constants import BLACK
 from phanimlib.constants import DEFAULT_RESOLUTION
 from phanimlib.constants import FRAME_HEIGHT
@@ -161,7 +163,7 @@ class Camera(object):
         self,
         window: Optional[Presenter] = None,
         frame_config: dict = dict(),
-        # Note: frame height and width will be resized to match this resolution aspect ratio
+        # The frame takes this aspect ratio, unless frame_config has a frame_shape
         resolution=DEFAULT_RESOLUTION,
         fps: int = 30,
         background_color: ManimColor = BLACK,
@@ -226,14 +228,13 @@ class Camera(object):
         # Kept as a compatibility handle for callers that inspect the former bloom slot.
         self.bloom_effect: Bloom | None = None
         self.init_target()
-        if window is not None:
-            # A window of another aspect would stretch the preview, so match
-            # the frame to it from the start; later resizes arrive through
-            # Scene.on_resize.
-            self.resize_frame_shape(fixed_dimension=True)
         self.init_light_source()
 
     def init_frame(self, **config) -> None:
+        width, height = self.default_pixel_shape
+        # The default shape already has the default aspect, without any rounding
+        if "frame_shape" not in config and width / height != _ASPECT_RATIO:
+            config["frame_shape"] = (FRAME_HEIGHT * width / height, FRAME_HEIGHT)
         self.frame = CameraFrame(**config)
 
     def get_preview_frame(self) -> CameraFrame:
@@ -505,7 +506,8 @@ class Camera(object):
 
     # Getting camera attributes
     def get_pixel_size(self) -> float:
-        return self.get_preview_frame().get_width() / self.get_pixel_shape()[0]
+        width = self.get_preview_frame().get_width() * self._get_view_expansion()[0]
+        return width / self.get_pixel_shape()[0]
 
     def get_pixel_shape(self) -> tuple[int, int]:
         return self.pixel_shape
@@ -519,6 +521,22 @@ class Camera(object):
     def get_aspect_ratio(self):
         pw, ph = self.get_pixel_shape()
         return pw / ph
+
+    def _get_view_expansion(self) -> tuple[float, float]:
+        """
+        How many times wider and taller than the camera frame the drawn view is.
+
+        A preview window of another aspect than the output shows more of the scene
+        around the frame, rather than a stretched or cropped picture. This only ever
+        applies to the frame being drawn: writing it into the camera frame would let
+        a restored timeline state undo it.
+        """
+        if not self._is_interactive_preview():
+            return (1.0, 1.0)
+        width, height = self.pixel_shape
+        output_width, output_height = self.default_pixel_shape
+        ratio = (width * output_height) / (height * output_width)
+        return (max(ratio, 1.0), max(1.0 / ratio, 1.0))
 
     def get_frame_height(self) -> float:
         return self.frame.get_height()
@@ -666,6 +684,10 @@ class Camera(object):
         written into the block they all share.
         """
         frame = self.get_preview_frame()
+        expand_x, expand_y = self._get_view_expansion()
+        fovy = frame.get_field_of_view()
+        if expand_y > 1:
+            fovy = 2 * math.atan(expand_y * math.tan(0.5 * fovy))
         self.gpu.frame_uniforms.update(
             **self.render_state.get_uniforms(),
             view=frame.get_view_matrix().T.flatten(),
@@ -673,13 +695,13 @@ class Camera(object):
             frame_rescale_factors=(
                 # The frame width in canonical units, i.e. after the view
                 # matrix's scale, so x still fills the clip range at any zoom.
-                2.0 * frame.get_scale() / frame.get_width(),
-                2.0 / FRAME_HEIGHT,
+                2.0 * frame.get_scale() / (frame.get_width() * expand_x),
+                2.0 / (FRAME_HEIGHT * expand_y),
                 frame.get_scale() / frame.get_focal_distance(),
             ),
             pixel_size=self.get_pixel_size(),
             camera_position=frame.get_implied_camera_location(),
-            fovy=frame.get_field_of_view(),
+            fovy=fovy,
             time=self.animation_time,
             sample_frame=self._sample_frame if self._temporal_active() else 0,
             light_radii=(
