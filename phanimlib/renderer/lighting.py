@@ -24,7 +24,8 @@ class Light:
     shadow-map depth units (0 to 1, default 0). While ``shadow_angle`` and
     ``shadow_target`` have their default values, the cone is narrowed to what casts
     shadows. ``radius`` is the light's radius in scene units, which makes shadows
-    soft; 0 is a hard point light, and None, the default, is automatic.
+    soft; 0 is a hard point light. None, the default, is automatic: a small light, or
+    a hard one while ``Camera.set_pbr_quality`` is ``"off"``.
     """
 
     def __init__(
@@ -202,7 +203,8 @@ class _ShadowView(NamedTuple):
     """What the shadow map of one light is drawn and read with, see pbr_shadow."""
 
     matrix: np.ndarray
-    # The tangent of the cone's half-angle, the compare bias and the light's radius
+    # The tangent of the cone's half-angle, the compare bias, the light's radius, and the
+    # most taps to filter soft shadows with
     settings: tuple[float, float, float, float]
     # How the depth in the map follows from the distance along the light's axis:
     # the first of these minus the second divided by the distance
@@ -213,15 +215,26 @@ class _ShadowView(NamedTuple):
         return self.settings[2] > 0
 
 
-def _shadow_view(light: Light, position, corners: np.ndarray) -> _ShadowView:
-    """The shadow map of a light at a position, given the corners of what casts shadows."""
+def _shadow_view(
+    light: Light,
+    position,
+    corners: np.ndarray,
+    automatic_radius: float = 0.0,
+    taps: int = 128,
+) -> _ShadowView:
+    """
+    The shadow map of a light at a position, given the corners of what casts shadows.
+    A light that was given no radius has automatic_radius times the distance to its target.
+    """
     target, angle = _fitted_shadow_cone(light, position, corners)
     far = light.shadow_distance
     near = _near_plane(far)
     matrix = shadow_view_projection(position, target, angle, far)
+    radius = light.radius
+    if radius is None:
+        radius = automatic_radius * float(np.linalg.norm(np.subtract(target, position)))
     return _ShadowView(
         matrix,
-        # Only a radius that was set is soft
-        (np.tan(np.radians(angle)), light.shadow_bias, light.radius or 0.0, 0.0),
+        (np.tan(np.radians(angle)), light.shadow_bias, radius, float(taps)),
         (far / (far - near), near * far / (far - near), 0.0, 0.0),
     )

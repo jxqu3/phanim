@@ -15,8 +15,10 @@ import os
 import numpy as np
 
 from phanimlib._engine.layout import describe_layout
+from phanimlib.constants import FRAME_HEIGHT
 from phanimlib.renderer.drawing import SurfaceDrawing, VDrawing
 from phanimlib.renderer.lighting import _shadow_view
+from phanimlib.renderer.pbr_quality import AUTOMATIC_AO_RADIUS, AUTOMATIC_RADIUS, PBR_QUALITIES
 from phanimlib.renderer.shader_source import MAX_LIGHT
 from phanimlib.renderer.shader_source import read_shader_file
 from phanimlib.renderer.shader_source import tone_mapping_index
@@ -162,7 +164,8 @@ class RustEngineRenderer:
         it. The averages hold light divided by its unshadowed color.
         ``"noise"`` and ``"unshadowed"``, which need no history, are what the
         à-trous denoiser was given: the variance of ray-traced colors (one channel),
-        and those colors with nothing in the way of the lights. None if the frame kept
+        and those colors with nothing in the way of the lights. ``"visibility"`` is what
+        ambient occlusion lets through (one channel). None if the frame kept
         no such buffer. See ``Camera.temporal_history``,
         and ``temporal_surface.wgsl`` and ``rt_accumulate.wgsl`` for the channels.
         """
@@ -170,7 +173,7 @@ class RustEngineRenderer:
         if buffer is None:
             return None
         width, height, data = buffer
-        if name == "noise":
+        if name in ("noise", "visibility"):
             pixels = np.frombuffer(data, dtype=np.float16).reshape(height, -1)
             return pixels[:, :width].astype(np.float32)
         if len(data) == 4 * width * height:
@@ -676,12 +679,15 @@ class RustEngineRenderer:
         whether its shadows are soft.
         """
         camera = self.camera
+        quality = camera._shown_pbr_quality()
+        automatic_radius = 0.0 if quality == "off" else AUTOMATIC_RADIUS
+        taps = PBR_QUALITIES[quality].shadow_taps
         columns, settings, depth = np.zeros((3, 16)), np.zeros((3, 4)), np.zeros((3, 4))
-        lights = camera.render_state.shadow_lights()
+        lights = camera.render_state.shadow_lights(quality)
         corners = self._caster_corners(active) if lights else None
         inputs = []
         for layer, light, position in lights:
-            view = _shadow_view(light, position, corners)
+            view = _shadow_view(light, position, corners, automatic_radius, taps)
             columns[layer] = view.matrix.T.flatten()
             settings[layer], depth[layer] = view.settings, view.depth
             frame = camera.gpu.frame_uniforms.array.copy()
@@ -697,6 +703,26 @@ class RustEngineRenderer:
             shadow_depth=depth,
         )
         return inputs
+
+    # -- light on the screen -------------------------------------------------
+
+    def _screen_gi_input(self, reads_it: bool) -> tuple[bool, float, int, int] | None:
+        """
+        Set the uniforms of ambient occlusion, and describe it for the engine, if this frame
+        has any surface that reads it.
+        """
+        camera = self.camera
+        state = camera.render_state
+        quality = PBR_QUALITIES[camera._shown_pbr_quality()]
+        strength = state.ao if reads_it and quality.ao_slices > 0 else 0.0
+        camera.gpu.lighting_uniforms["ao_strength"] = strength
+        if strength <= 0:
+            return None
+        # In the units of the view matrix, where every frame has the same height
+        radius = AUTOMATIC_AO_RADIUS * FRAME_HEIGHT
+        if state.ao_radius is not None:
+            radius = state.ao_radius / float(camera.gpu.frame_uniforms["frame_scale"])
+        return (quality.full_size, float(radius), quality.ao_slices, quality.ao_steps)
 
     def draw(self, mobjects: Iterable[Mobject], attachments: Any = None) -> None:
         camera = self.camera
@@ -725,6 +751,7 @@ class RustEngineRenderer:
         infos = self._infos
         pending_ray_tracing_active = False
         pending_ray_tracing_wanted = False
+        reads_screen_gi = False
         ray_tracing_allowed = camera._preview_allows("ray_tracing_enabled")
         from phanimlib.mobject.mobject import _pbr_eligible
         for mob, drawing_class, uid, _ in active:
@@ -735,6 +762,8 @@ class RustEngineRenderer:
             if ray_tracing:
                 pending_ray_tracing_active = True
             gi_mask = bool(_pbr_eligible(mob))
+            if gi_mask and not ray_tracing and mob.uniforms["pbr_params"][3] > 0.5:
+                reads_screen_gi = True
             cached = materials_by_uid.get(uid)
             if (
                 cached is not None
@@ -792,6 +821,7 @@ class RustEngineRenderer:
 
         width, height = camera.pixel_shape
         shadow_lights = self._shadow_inputs(active)
+        screen_gi = self._screen_gi_input(reads_screen_gi)
         frame_uniforms = camera.gpu.frame_uniforms.bytes
         evicted_textures = self.native.render_frame(
             int(width),
@@ -808,7 +838,8 @@ class RustEngineRenderer:
             bool(camera.bundle_draws),
             bool(camera.draw_together),
             shadow_lights,
-            int(camera.shadow_resolution),
+            int(camera.render_state.shadow_size(camera._shown_pbr_quality())),
+            screen_gi,
             tone_mapping_index(camera._shown_tone_mapping()),
             float(camera.exposure),
             camera.history_epoch

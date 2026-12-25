@@ -30,6 +30,7 @@ use crate::pipeline::{
 use crate::postprocess::{EffectDesc, PostProcessCache};
 use crate::readback::{ReadbackRing, ReadbackScratch, padded_row, read_output_rgba};
 use crate::resources::{ResourceStore, RtAtlas, TextureKind, TextureUpload};
+use crate::screen_gi::{ScreenGi, ScreenGiInput};
 use crate::shadow_mips::{ShadowMips, create_nearest_depths, level_view};
 use crate::shared_buffer::SharedBuffer;
 use crate::surface::{SurfaceOrder, order_surface};
@@ -149,6 +150,8 @@ pub struct FrameInput<'a> {
     /// The lights that cast shadows. No light of a frame is listed twice.
     pub shadow_lights: Vec<ShadowLight<'a>>,
     pub shadow_resolution: u32,
+    /// What to find out on the screen before the scene is drawn, if anything.
+    pub screen_gi: Option<ScreenGiInput>,
     /// The tone curve, a `TONE_MAPPING_*` constant of tonemap.wgsl.
     pub tone_mapping: u32,
     /// What light is multiplied by before the tone curve.
@@ -273,7 +276,8 @@ struct PassDraw {
     stencil_reference: u32,
 }
 
-struct ShadowDraw {
+/// A surface in one of the passes ahead of the scene, the shadow maps and the prepass.
+struct SurfaceDraw {
     pipeline: RenderPipeline,
     uniform_bg: BindGroup,
     uniform_offset: DynamicOffset,
@@ -361,6 +365,7 @@ fn create_frame_bind_group(
     brdf_table: &BrdfTable,
     lighting_buffer: &Buffer,
     environment: &Environment,
+    screen_gi: &ScreenGi,
 ) -> BindGroup {
     device.create_bind_group(&BindGroupDescriptor {
         label: Some("phanim frame bind group"),
@@ -414,6 +419,14 @@ fn create_frame_bind_group(
                         ..Default::default()
                     },
                 )),
+            },
+            BindGroupEntry {
+                binding: 10,
+                resource: BindingResource::TextureView(screen_gi.visibility()),
+            },
+            BindGroupEntry {
+                binding: 11,
+                resource: BindingResource::TextureView(screen_gi.normals()),
             },
         ],
     })
@@ -497,7 +510,8 @@ pub struct Renderer {
     shadow_view: TextureView,
     shadow_size: u32,
     shadow_layers: [ShadowLayer; SHADOW_LAYERS],
-    shadow_batches: Vec<ShadowDraw>,
+    shadow_batches: Vec<SurfaceDraw>,
+    screen_gi: ScreenGi,
     mobject_layout: BindGroupLayout,
     ray_tracing_layout: Option<BindGroupLayout>,
     ray_tracing_bind_group: Option<BindGroup>,
@@ -634,6 +648,26 @@ impl Renderer {
                     },
                     count: None,
                 },
+                BindGroupLayoutEntry {
+                    binding: 10,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 11,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let frame_buffer = create_frame_buffer(&device);
@@ -686,6 +720,7 @@ impl Renderer {
         });
         let brdf_table = BrdfTable::new(&device, &queue, &shader_dir)?;
         let environment = Environment::new(&device, &shader_dir)?;
+        let screen_gi = ScreenGi::new(&device);
         // Takes its real size with the first frame
         let lighting_buffer = create_lighting_buffer(&device, 16);
         let frame_bind_group = create_frame_bind_group(
@@ -698,6 +733,7 @@ impl Renderer {
             &brdf_table,
             &lighting_buffer,
             &environment,
+            &screen_gi,
         );
         let mobject_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("phanim mobject layout"),
@@ -804,6 +840,7 @@ impl Renderer {
             shadow_size: 1,
             shadow_layers,
             shadow_batches: Vec::new(),
+            screen_gi,
             mobject_layout,
             ray_tracing_layout,
             ray_tracing_bind_group: None,
@@ -852,6 +889,7 @@ impl Renderer {
             acceleration.clear();
         }
         self.environment.reload(&self.shader_dir)?;
+        self.screen_gi.reload(&self.shader_dir)?;
         self.brdf_table
             .reload(&self.device, &self.queue, &self.shader_dir)
     }
@@ -882,7 +920,8 @@ impl Renderer {
     }
 
     /// Wait for the last frame and return `(section, milliseconds)` pairs:
-    /// `accel`, `shadow`, `sky` (on frames that draw it again), `scene`, `temporal`
+    /// `accel`, `shadow`, `sky` (on frames that draw it again), `prepass` and `ao` (on
+    /// frames with ambient occlusion), `scene`, `temporal`
     /// (on frames with a history) and `post` (which holds the RT denoise).
     /// Empty while timing is off.
     pub fn gpu_timings(&self) -> Result<Vec<(&'static str, f64)>, String> {
@@ -1005,6 +1044,7 @@ impl Renderer {
             &self.brdf_table,
             &self.lighting_buffer,
             &self.environment,
+            &self.screen_gi,
         );
         self.bundling.invalidate();
     }
@@ -1125,6 +1165,19 @@ impl Renderer {
         }
 
         self.write_lighting_uniforms(frame.lighting_uniforms);
+
+        let new_views = self.screen_gi.prepare(
+            &self.device,
+            &self.queue,
+            &self.shader_dir,
+            &mut self.caches,
+            &self.frame_buffer,
+            frame.screen_gi.as_ref(),
+            (width, height),
+        )?;
+        if new_views {
+            self.rebind_frame();
+        }
 
         if let Some(epoch) = frame.history_epoch {
             if self.temporal.is_none() {
@@ -1681,10 +1734,14 @@ impl Renderer {
             self.ensure_shadow_levels(&redrawn_shadows)?;
         }
         if !redrawn_shadows.is_empty() {
-            let mut shadow_batches = std::mem::take(&mut self.shadow_batches);
-            shadow_batches.clear();
-            self.build_shadow_batches(frame, &order, &mut shadow_batches);
-            self.shadow_batches = shadow_batches;
+            self.shadow_batches = self.build_surface_draws(frame, &order, shadow_pipeline);
+        }
+        let mut prepass_draws = Vec::new();
+        if self.screen_gi.is_active() {
+            self.ensure_prepass_pipelines(frame)?;
+            prepass_draws = self.build_surface_draws(frame, &order, |material, _| {
+                material.prepass_pipeline.as_ref()
+            });
         }
 
         // Hardware ray tracing only sees depth-tested, non-fixed 3D surfaces
@@ -2001,12 +2058,7 @@ impl Renderer {
                 multiview_mask: None,
             });
             pass.set_bind_group(0, &layer.bind_group, &[]);
-            for draw in &self.shadow_batches {
-                pass.set_pipeline(&draw.pipeline);
-                pass.set_bind_group(1, &draw.uniform_bg, &[draw.uniform_offset]);
-                pass.set_bind_group(2, &draw.resource_bg, &[draw.data_offset]);
-                pass.draw(0..draw.vertices, 0..1);
-            }
+            record_surface_draws(&mut pass, &self.shadow_batches);
             drop(pass);
             if let (true, Some(mips), Some(passes)) = (soft, &self.shadow_mips, &layer.level_passes)
             {
@@ -2021,6 +2073,19 @@ impl Renderer {
             .encode(&mut encoder, &self.shadow_frame_bind_group);
         if let Some(timer) = self.timer.as_mut().filter(|_| drew_sky) {
             timer.mark(&mut encoder, "sky");
+        }
+        if self.screen_gi.is_active() {
+            self.screen_gi.encode_prepass(&mut encoder, |pass| {
+                pass.set_bind_group(0, &self.shadow_frame_bind_group, &[]);
+                record_surface_draws(pass, &prepass_draws);
+            });
+            if let Some(timer) = &mut self.timer {
+                timer.mark(&mut encoder, "prepass");
+            }
+            self.screen_gi.encode_visibility(&mut encoder);
+            if let Some(timer) = &mut self.timer {
+                timer.mark(&mut encoder, "ao");
+            }
         }
         {
             let mut attachments = vec![Some(RenderPassColorAttachment {
@@ -2521,15 +2586,32 @@ impl Renderer {
         Ok(())
     }
 
-    /// Fill the draw list of the depth-only shadow passes: every opaque,
-    /// depth-tested, non-fixed-in-frame surface, with no sorting (depth order
-    /// does not matter).
-    fn build_shadow_batches(
+    fn ensure_prepass_pipelines(&mut self, frame: &FrameInput) -> Result<(), String> {
+        for input in frame.draws.iter().filter(|input| input.depth_test) {
+            let material = self.materials.get_mut(input.material_key);
+            if let Some(material) = material.filter(|m| m.desc.kind == DrawingKind::Surface) {
+                material.ensure_prepass_pipeline(
+                    &self.device,
+                    &self.shader_dir,
+                    &mut self.caches,
+                    &self.shadow_frame_layout,
+                    &self.mobject_layout,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// List what a pass ahead of the scene draws: every opaque, depth-tested,
+    /// non-fixed-in-frame surface which `pipeline` has one for, with no sorting (depth
+    /// order does not matter).
+    fn build_surface_draws(
         &self,
         frame: &FrameInput,
         order: &[usize],
-        shadow_draws: &mut Vec<ShadowDraw>,
-    ) {
+        pipeline: impl for<'a> Fn(&'a Material, &[u8]) -> Option<&'a RenderPipeline>,
+    ) -> Vec<SurfaceDraw> {
+        let mut draws = Vec::new();
         for &index in order {
             let input = &frame.draws[index];
             if !input.depth_test {
@@ -2544,7 +2626,7 @@ impl Renderer {
             let Some(state) = self.draws.get(&input.id) else {
                 continue;
             };
-            let Some(pipeline) = material.shadow_pipeline_for(&state.uniforms).cloned() else {
+            let Some(pipeline) = pipeline(material, &state.uniforms).cloned() else {
                 continue;
             };
             let record_size = material.desc.record_size as usize;
@@ -2552,7 +2634,7 @@ impl Renderer {
                 continue;
             }
             let records = state.data.len() / record_size;
-            if records == 0 || !material.is_opaque(&state.data, record_size) {
+            if records == 0 || !state.surface_order.opaque() {
                 continue;
             }
             if let Some(field) = material.uniform_layout.field("is_fixed_in_frame") {
@@ -2560,16 +2642,6 @@ impl Renderer {
                 if at + 4 <= state.uniforms.len() {
                     let fixed = f32::from_le_bytes(state.uniforms[at..at + 4].try_into().unwrap());
                     if fixed > 0.5 {
-                        continue;
-                    }
-                }
-            }
-            if let Some(field) = material.uniform_layout.field("pbr_light_options") {
-                // The second component is cast_shadows
-                let at = field.offset + 4;
-                if at + 4 <= state.uniforms.len() {
-                    let casts = f32::from_le_bytes(state.uniforms[at..at + 4].try_into().unwrap());
-                    if casts <= 0.5 {
                         continue;
                     }
                 }
@@ -2594,7 +2666,7 @@ impl Renderer {
                     None => continue,
                 }
             };
-            shadow_draws.push(ShadowDraw {
+            draws.push(SurfaceDraw {
                 pipeline,
                 uniform_bg,
                 uniform_offset: state.uniform_offset as DynamicOffset,
@@ -2603,6 +2675,7 @@ impl Renderer {
                 vertices: material.desc.vertex_count(records as u32),
             });
         }
+        draws
     }
 
     fn ensure_temporal_pipelines(
@@ -2724,8 +2797,9 @@ impl Renderer {
 
     /// Read back a texture of the last frame's motion data or history, as its
     /// width, height and bytes. `None` if the frame had none.
-    /// `"noise"` and `"unshadowed"` (see `NoiseTargets`) need no history. The rows of
-    /// the first are padded to four bytes.
+    /// `"noise"` and `"unshadowed"` (see `NoiseTargets`) and `"visibility"` (see
+    /// `screen_gi.rs`) need no history. The rows of those with one channel are padded to
+    /// four bytes.
     pub fn temporal_buffer(&self, name: &str) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
         let texture = match (name, &self.temporal) {
             ("noise", _) => self.targets.noise.as_ref().map(|own| &own.noise.texture),
@@ -2734,6 +2808,10 @@ impl Renderer {
                 .noise
                 .as_ref()
                 .map(|own| &own.unshadowed.texture),
+            ("visibility", _) => self
+                .screen_gi
+                .is_active()
+                .then(|| self.screen_gi.visibility().texture()),
             (_, Some(temporal)) => temporal.texture(name)?,
             _ => None,
         };
@@ -2931,6 +3009,26 @@ fn record_batches<R: Recorder>(
             }
         }
     }
+}
+
+fn record_surface_draws(pass: &mut RenderPass<'_>, draws: &[SurfaceDraw]) {
+    for draw in draws {
+        pass.set_pipeline(&draw.pipeline);
+        pass.set_bind_group(1, &draw.uniform_bg, &[draw.uniform_offset]);
+        pass.set_bind_group(2, &draw.resource_bg, &[draw.data_offset]);
+        pass.draw(0..draw.vertices, 0..1);
+    }
+}
+
+/// What a surface casts its shadow with, unless it was told not to.
+fn shadow_pipeline<'a>(material: &'a Material, uniforms: &[u8]) -> Option<&'a RenderPipeline> {
+    let casts = material
+        .uniform_layout
+        .field("pbr_light_options")
+        // The second component is cast_shadows
+        .and_then(|field| uniforms.get(field.offset + 4..field.offset + 8))
+        .is_none_or(|bytes| f32::from_le_bytes(bytes.try_into().unwrap()) > 0.5);
+    material.shadow_pipeline_for(uniforms).filter(|_| casts)
 }
 
 fn camera_position(frame_uniforms: &[u8]) -> [f32; 3] {

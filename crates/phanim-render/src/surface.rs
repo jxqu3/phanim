@@ -31,6 +31,11 @@ impl SurfaceOrder {
         }
     }
 
+    /// Whether the surface was opaque when it was last ordered.
+    pub fn opaque(&self) -> bool {
+        self.opaque
+    }
+
     pub fn clear_cache(&mut self) {
         self.version = u64::MAX;
         self.ordered = false;

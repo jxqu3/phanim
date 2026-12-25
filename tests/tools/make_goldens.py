@@ -14,6 +14,7 @@ import importlib.util
 import shutil
 import sys
 import tempfile
+from functools import cache
 from pathlib import Path
 
 TESTS = Path(__file__).resolve().parent.parent
@@ -35,6 +36,7 @@ GOLDENS = TESTS / "goldens"
 SCENES_FILE = TESTS / "golden_scenes.py"
 
 
+@cache
 def requirement_available(name: str) -> bool:
     if name == "ray_tracing":
         try:

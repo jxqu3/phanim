@@ -106,11 +106,14 @@ pub struct Material {
     pub styled_vertices: bool,
     /// Built by `ensure_temporal_pipeline` when a frame first needs it.
     pub temporal_pipeline: Option<RenderPipeline>,
+    /// Built by `ensure_prepass_pipeline` when a frame first needs it.
+    pub prepass_pipeline: Option<RenderPipeline>,
 }
 
-/// The textures of the frame bind group, the shadow map with its nearest depths, the BRDF table and
-/// the sky, which count against the same limit as a material's own. Ray tracing adds its atlas.
-const FRAME_TEXTURES: u32 = 4;
+/// The textures of the frame bind group, the shadow map with its nearest depths, the BRDF table,
+/// the sky, and the visibility of the screen with its normals, which count against the same limit
+/// as a material's own. Ray tracing adds its atlas.
+const FRAME_TEXTURES: u32 = 6;
 
 /// The main module of a PBR surface, writing to the noise target too. Only made
 /// for frames that have one, see `ensure_noise_module`.
@@ -121,8 +124,15 @@ const TEMPORAL_MODULE: &str = "temporal";
 /// The modules of the shadow pass, see `Material::ensure_shadow_pipelines`.
 const SHADOW_MODULE: &str = "shadow";
 const SHADOW_CUTOUT_MODULE: &str = "shadow_cutout";
+/// The module of the prepass, see `screen_gi.rs`.
+const PREPASS_MODULE: &str = "prepass";
 /// Most frames never draw these, so they are not compiled with the others.
-const LATE_MODULES: [&str; 3] = [TEMPORAL_MODULE, SHADOW_MODULE, SHADOW_CUTOUT_MODULE];
+const LATE_MODULES: [&str; 4] = [
+    TEMPORAL_MODULE,
+    SHADOW_MODULE,
+    SHADOW_CUTOUT_MODULE,
+    PREPASS_MODULE,
+];
 
 impl Material {
     #[allow(clippy::too_many_arguments)]
@@ -285,6 +295,7 @@ impl Material {
             shadow_reads_frame: false,
             styled_vertices,
             temporal_pipeline: None,
+            prepass_pipeline: None,
         })
     }
 
@@ -433,6 +444,35 @@ impl Material {
         Ok(())
     }
 
+    /// Build the pipeline of the prepass if this material has one to build.
+    pub fn ensure_prepass_pipeline(
+        &mut self,
+        device: &Device,
+        shader_dir: &Path,
+        caches: &mut ShaderCaches,
+        frame_layout: &BindGroupLayout,
+        mobject_layout: &BindGroupLayout,
+    ) -> Result<(), String> {
+        if self.prepass_pipeline.is_some() {
+            return Ok(());
+        }
+        let Some(module) = self.late_module(device, shader_dir, caches, PREPASS_MODULE, &[])?
+        else {
+            return Ok(());
+        };
+        let layout = crate::pipeline::pipeline_layout(
+            device,
+            frame_layout,
+            mobject_layout,
+            &self.resource_layout,
+            None,
+        );
+        self.prepass_pipeline = Some(crate::pipeline::build_prepass_pipeline(
+            device, &layout, &module,
+        ));
+        Ok(())
+    }
+
     /// Build the hit-shading material record for one RT instance.
     pub fn rt_material(&self, uniforms: &[u8]) -> RtInstanceMaterial {
         let field_offset = |name: &str| self.uniform_layout.field(name).map(|field| field.offset);
@@ -542,6 +582,28 @@ mod tests {
         assert_eq!(caches.program_id(&[], "a"), first);
         assert_ne!(caches.program_id(&[], "b"), first);
         assert_ne!(caches.program_id(&[TextureKind::default()], "a"), first);
+    }
+
+    #[test]
+    fn the_textures_of_a_frame_are_counted_and_leave_room() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../phanimlib/shaders");
+        let source = std::fs::read_to_string(dir.join("inserts/pbr.wgsl")).unwrap();
+        let declared = source
+            .lines()
+            .filter(|line| line.starts_with("@group(0)") && line.contains(": texture_"))
+            .count();
+        assert_eq!(declared as u32, FRAME_TEXTURES);
+        // A glTF model has the most textures of its own, and ray tracing adds one. 16 is what
+        // every WebGPU device has.
+        let gltf = std::fs::read_to_string(dir.join("gltf_surface.wgsl")).unwrap();
+        let mut names: Vec<_> = gltf
+            .split(|character: char| !character.is_alphanumeric())
+            .filter(|word| word.len() > 7 && word.ends_with("Texture"))
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), 5, "{names:?}");
+        assert!(names.len() as u32 + FRAME_TEXTURES < 16);
     }
 
     #[test]

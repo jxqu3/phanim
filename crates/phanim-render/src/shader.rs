@@ -397,6 +397,7 @@ mod tests {
         (
             "// LIGHTING_UNIFORMS".to_string(),
             "    sky_light: f32,\n    sky_cover: f32,\n    ambient_share: f32,\n    \
+             ao_strength: f32,\n    \
              shadow_columns: array<vec4f, 12>,\n    shadow_settings: array<vec4f, 3>,\n    \
              shadow_depth: array<vec4f, 3>,"
                 .to_string(),
@@ -612,6 +613,22 @@ mod tests {
                 &[],
             ),
             (
+                "prepass_surface.wgsl",
+                &surface_layout,
+                &surface_u,
+                &[],
+                &[],
+                &[],
+            ),
+            (
+                "prepass_gltf.wgsl",
+                &gltf_surface_layout,
+                &gltf_u,
+                &["BaseColorTexture"],
+                &["2d"],
+                &[],
+            ),
+            (
                 "textured_surface.wgsl",
                 &textured_surface_layout,
                 &textured_u,
@@ -695,6 +712,14 @@ mod tests {
                 &[],
             ),
             ("upscale.wgsl", &empty_data, &plain_uniforms, &[], &[], &[]),
+            (
+                "ambient_occlusion.wgsl",
+                &empty_data,
+                &plain_uniforms,
+                &[],
+                &[],
+                &[],
+            ),
         ];
         for (file, data, uniforms, textures, kinds, replacements) in shaders {
             let names: Vec<String> = textures.iter().map(|s| s.to_string()).collect();
@@ -704,7 +729,14 @@ mod tests {
                 .map(|(a, b)| (a.to_string(), b.to_string()))
                 .chain([lighting_block()])
                 .collect();
-            if ["present.wgsl", "shadow_mips.wgsl", "upscale.wgsl"].contains(file) {
+            if [
+                "present.wgsl",
+                "shadow_mips.wgsl",
+                "upscale.wgsl",
+                "ambient_occlusion.wgsl",
+            ]
+            .contains(file)
+            {
                 // These are standalone texture shaders, not mobject shaders.
                 validate_wgsl(&read_shader_file(file, &dir).unwrap()).unwrap();
                 continue;

@@ -46,6 +46,9 @@ picture to the display, so the class of the scene matters:
 - `Scene` uses `standard`, which cuts everything above white off. Use `ThreeDScene` for PBR, or
   set `tone_mapping` on your scene class.
 
+`pbr_quality = "medium"` on the scene class adds soft shadows and darkens corners, see
+[PBR quality](shadows-and-hdr.md#pbr-quality).
+
 If a whole scene is too dark or too bright, change the exposure with
 `self.camera.set_exposure(...)` before the lights.
 

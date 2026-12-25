@@ -10,6 +10,7 @@ use phanim_render::renderer::{
     DrawInput, FrameInput, Renderer as InnerRenderer, ShadowLight, TextureInput,
 };
 use phanim_render::resources::TextureKind;
+use phanim_render::screen_gi::ScreenGiInput;
 use phanim_window::scaler::{FrameScaler, ScalerShaders, Upscaler};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -464,6 +465,7 @@ impl RustRenderer {
         width, height, samples, background, frame_uniforms, lighting_uniforms,
         environment, effects, draws,
         bundle=true, together=true, shadow_lights=Vec::new(), shadow_resolution=2048,
+        screen_gi=None,
         tone_mapping=0, exposure=1.0, history_epoch=None
     ))]
     #[allow(clippy::type_complexity)]
@@ -482,6 +484,7 @@ impl RustRenderer {
         together: bool,
         shadow_lights: Vec<(usize, Vec<u8>, u64, bool)>,
         shadow_resolution: u32,
+        screen_gi: Option<(bool, f32, u32, u32)>,
         tone_mapping: u32,
         exposure: f32,
         history_epoch: Option<u64>,
@@ -543,6 +546,12 @@ impl RustRenderer {
                 })
                 .collect(),
             shadow_resolution,
+            screen_gi: screen_gi.map(|(full_size, radius, slices, steps)| ScreenGiInput {
+                full_size,
+                radius,
+                slices,
+                steps,
+            }),
             tone_mapping,
             exposure,
             history_epoch,

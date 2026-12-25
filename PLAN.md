@@ -2,15 +2,15 @@
 Primarily adding reflections, improved GI, adding transmissive materials and refraction.
 Also fixing some of the bugs in BUGS.md
 
-**Status:** Phases 0 to 3 are done. The pictures of phase 3 wait for the user at gate 3. Phase 4A is next.
+**Status:** Phases 0 to 4A are done. The pictures of phase 4A wait for the user at gate 4A. Phase 4B is next.
 
 | Phase | Size | Status |
 | --- | --- | --- |
 | 0. Baseline, references, shared device setup | M | done |
 | 1. Better BRDF and specular antialiasing | M | done |
 | 2. Environment lighting from the skybox | L | done |
-| 3. Shadows for all three lights | M | done, at the gate |
-| 4A. Quality presets, prepass and GTAO | M | not started |
+| 3. Shadows for all three lights | M | done |
+| 4A. Quality presets, prepass and GTAO | M | done, at the gate |
 | 4B. Voxel prototype: go or no-go on leaks and speed | M | not started |
 | 4C. Full voxel GI; SSGI and SSAO removed | L | not started |
 | 5. Reflections (screen, voxels, sky) | L | not started |
@@ -421,6 +421,28 @@ Recorded on 2026-12-25 with `benchmarks/bench_raster_pbr.py`. All numbers are in
 - GTAO has a lower error than SSAO against ray-traced AO, and no halos at the edges of objects.
 - One call gives soft shadows and AO. A radius of 0 stays hard, and scenes with quality off do not change.
 - Settings survive seeking. Within budget on the integrated GPU.
+
+### Results of phase 4A
+
+- **Error against ray-traced AO,** under ambient light alone (RMS of 255, against 32 rays times 12 seeds with a reach of 1.5):
+
+  | Scene | No AO | SSAO, radius 0.8 | Low | Medium | High | Medium, radius 1.5 |
+  | --- | --- | --- | --- | --- | --- | --- |
+  | `shadows` | 11.4 | 9.3 | 8.6 | 8.4 | 8.4 | 6.2 |
+  | `cornell` | 41.2 | 33.9 | 32.5 | 31.2 | 31.3 | 21.9 |
+  | `helmet` | 11.0 | 8.9 | 7.4 | 7.2 | 7.2 | 6.3 |
+
+  SSAO at a radius of 1.5 has 7.0, 27.5 and 7.7. All of them are too light, since the screen does not show everything that is in the way.
+- **No halos** in enlarged pictures with more contrast, on any level, and an open floor stays at 1 within 0.001. Low shows slight blotches where things touch.
+- **Error of whole pictures, medium against plain:** `helmet` 11.4 to 7.6. `shadows` 0.9 to 1.35, since its reference has no AO. The others move by less than 0.6: they wait for GI and reflections.
+- **Cost on the RTX 4060, 1080p:** prepass and GTAO take 0.2 to 0.5 ms on medium and 1.8 to 2.8 ms on high in most scenes, of the 1.1 ms that medium has together with the cones. Reading the result and the shadows adds about 0.35 ms to the scene pass where it was cheap. The GPU changed its clock during some runs, which then show up to three times as much.
+- **Cost on the integrated GPU, low:** whole frames take 2.4 to 13 ms, so all scenes stay under 16.7 ms. GTAO takes 0.5 to 2.2 ms. The scene pass of `shadows` went from 8 to 5.5 ms, still far over its target. Its maps still take 4.4 ms with something moving, so the smaller map did not help.
+- **Compile time:** an edit of a vertex style takes 0.9 s without shadows, 1.1 to 1.3 s with them, and 1.1 to 1.45 s on medium.
+- **Levels:** low has shadow maps of 1024 pixels, 32 taps, and one slice with 4 steps to each side; medium 2048, 64, and two with 6; high 2048, 128, and three with 6. The default AO radius is 15% of the frame's height. 4C will shorten it.
+- **Changed from the plan, prepass:** it writes the depth a second time in 32 bits, since 16 are too coarse for GTAO. Surfaces with a vertex style get the flat normal of their triangles, since the styled one is slow to compile.
+- **Changed from the plan, GTAO:** the blur covers 5x5 texels with half the weight at the ends, which is one period of the pattern, centered. A slice only takes off what is hidden, instead of adding up what is open, or edges get dark specks. Where none of the four nearest texels fits, the ring around them is read.
+- **Precedence:** once `enable_shadows` was called, it decides about shadows and the size of their maps, not the level.
+- **Tests:** `tests/test_pbr_quality.py`, `PBRQualityGolden`, seeking in `tests/test_shadows.py`, and a cargo test which counts textures. No other golden changed. A frame binds two more textures, so a material has 10 of its own left on the smallest devices, instead of 12. On the integrated GPU `PlanetStarGolden` and `SkyboxGolden` still differ, as before.
 
 ## Phase 4B: Voxel prototype
 

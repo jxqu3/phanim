@@ -17,6 +17,7 @@ from phanimlib.mobject.mobject import Mobject
 from phanimlib.mobject.mobject import Point
 from phanimlib._presenter import FrameView as _FrameView
 from phanimlib.renderer.lighting import Light, shadow_view_projection  # noqa: F401 (public)
+from phanimlib.renderer.pbr_quality import check_pbr_quality
 from phanimlib.renderer.postprocess import Bloom, PostProcessingEffect
 from phanimlib.renderer.shader_source import tone_mapping_index
 from phanimlib.renderer.uniform_block import Uniforms, uniform_block_dtype
@@ -70,6 +71,8 @@ LIGHTING_UNIFORMS = (
     ("sky_cover", 1),
     # What the ambient light is multiplied by
     ("ambient_share", 1),
+    # How much ambient occlusion darkens, 0 on frames without it
+    ("ao_strength", 1),
     # The shadow maps of the key, fill and rim light: the columns of their matrices, and
     # the settings and depth of lighting._ShadowView. The first setting is 0 without a map.
     ("shadow_columns", 4, 12),
@@ -172,6 +175,22 @@ def _ambient_setting(name: str) -> property:
     return property(_render_setting(name).fget, set_ambient)
 
 
+def _shadow_setting(name: str, in_effect: str) -> property:
+    """A render setting which, once set, is no longer decided by the PBR quality."""
+    def get_shadows(self):
+        return getattr(self.render_state, in_effect)()
+
+    def set_shadows(self, value):
+        state = self.render_state
+        # What the quality had decided about the other settings stays
+        shown = (state.shadows_on(), state.shadow_size())
+        state.shadows_enabled, state.shadow_resolution = shown
+        setattr(state, name, value)
+        state.use_default_shadows = False
+
+    return property(get_shadows, set_shadows)
+
+
 class Camera(object):
     light_source = _render_setting("light_source")
     key_light = _render_setting("key_light")
@@ -181,9 +200,10 @@ class Camera(object):
     ambient_color = _ambient_setting("ambient_color")
     ambient_intensity = _ambient_setting("ambient_intensity")
     environment = _render_setting("environment")
-    shadows_enabled = _render_setting("shadows_enabled")
-    shadow_resolution = _render_setting("shadow_resolution")
+    shadows_enabled = _shadow_setting("shadows_enabled", "shadows_on")
+    shadow_resolution = _shadow_setting("shadow_resolution", "shadow_size")
     shadow_softness = _render_setting("shadow_softness")
+    pbr_quality = _render_setting("pbr_quality")
     tone_mapping = _render_setting("tone_mapping")
     exposure = _render_setting("exposure")
     _use_legacy_key_position = _render_setting("use_legacy_key_position")
@@ -207,6 +227,7 @@ class Camera(object):
         render_scale: float = 1.0,
         tone_mapping: str = "standard",
         exposure: float = 1.0,
+        pbr_quality: str = "off",
     ):
         self.window = window
         scale = float(render_scale)
@@ -227,6 +248,7 @@ class Camera(object):
         )
         self.set_tone_mapping(tone_mapping)
         self.set_exposure(exposure)
+        self.set_pbr_quality(pbr_quality)
         self.animation_time = 0.0
         # Whether ray-traced preview frames vary their noise and are averaged with the
         # ones before them, which lets them trace fewer samples. Written frames never do.
@@ -490,6 +512,38 @@ class Camera(object):
         self.environment = skybox
         return self
 
+    def set_pbr_quality(
+        self,
+        level: str,
+        *,
+        ao: bool | float = True,
+        ao_radius: float | None = None,
+    ) -> Camera:
+        """Choose how much to spend on realistic light on PBR surfaces.
+
+        ``"low"``, ``"medium"`` and ``"high"`` turn on soft shadows from the key, fill and
+        rim light, and ambient occlusion, which darkens corners and the places where things
+        touch. ``"off"`` is the default. Ray-traced surfaces have their own settings.
+
+        ``ao`` turns ambient occlusion off, or scales it by a number from 0 to 1.
+        ``ao_radius`` is how far away things darken a place, in scene units, and 15% of
+        the frame's height by default. Every call sets all of these.
+
+        ``enable_shadows`` takes precedence over the shadows chosen here, and so does a
+        light's own ``radius``, also if it is 0.
+        """
+        check_pbr_quality(level)
+        strength = float(ao)
+        if not 0 <= strength <= 1:
+            raise ValueError("Ambient occlusion must be True, False or between 0 and 1")
+        if ao_radius is not None:
+            ao_radius = float(ao_radius)
+            if not np.isfinite(ao_radius) or ao_radius <= 0:
+                raise ValueError("The radius of ambient occlusion must be positive")
+        state = self.render_state
+        state.pbr_quality, state.ao, state.ao_radius = level, strength, ao_radius
+        return self
+
     def enable_shadows(
         self,
         enabled: bool = True,
@@ -499,11 +553,12 @@ class Camera(object):
     ) -> Camera:
         """Turn raster shadows from the key, fill and rim light on or off.
 
-        Off by default, so scenes without shadows render as before. Each
-        light's ``shadow_angle``, ``shadow_distance``, ``shadow_bias`` and
+        Off by default, unless ``set_pbr_quality`` turns them on. Calling this
+        decides about shadows whatever the quality is. Each light's
+        ``shadow_angle``, ``shadow_distance``, ``shadow_bias`` and
         ``shadow_target`` shape its shadow map. ``resolution`` is the square
         shadow map size in pixels, and ``softness`` widens the PCF kernel of
-        lights without a ``radius``.
+        lights with hard shadows.
         """
         resolution = int(resolution)
         if resolution < 1:
@@ -717,6 +772,10 @@ class Camera(object):
         chosen = getattr(self.window, "preview_tone_mapping", None)
         return chosen if chosen and self._is_interactive_preview() else self.tone_mapping
 
+    def _shown_pbr_quality(self) -> str:
+        """The PBR quality of this frame, which the window's effects toggle turns off."""
+        return self.pbr_quality if self._preview_allows("effects_enabled") else "off"
+
     def _preview_allows(self, toggle: str) -> bool:
         """
         Whether a render toggle of the window's HUD, "ray_tracing_enabled" or
@@ -735,7 +794,7 @@ class Camera(object):
         if expand_y > 1:
             fovy = 2 * math.atan(expand_y * math.tan(0.5 * fovy))
         self.gpu.frame_uniforms.update(
-            **self.render_state.get_uniforms(),
+            **self.render_state.get_uniforms(self._shown_pbr_quality()),
             view=frame.get_view_matrix().T.flatten(),
             frame_scale=frame.get_scale(),
             frame_rescale_factors=(

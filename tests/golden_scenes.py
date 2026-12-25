@@ -61,6 +61,7 @@ GOLDEN_SCENES = (
         },
     },
     {"name": "ShadowGolden", "requires": ()},
+    {"name": "PBRQualityGolden", "requires": ()},
     {"name": "SSGIGolden", "requires": ()},
     {"name": "WaveOpticsGolden", "requires": ()},
     {
@@ -309,6 +310,22 @@ class ShadowGolden(ThreeDScene):
         sphere.move_to([0, 0, 1.2])
         sphere.set_pbr(metallic=0.0, roughness=0.5)
         self.add(floor, sphere)
+        self.frame.reorient(20, 65)
+
+
+class PBRQualityGolden(ThreeDScene):
+    pbr_quality = "medium"
+
+    def construct(self):
+        self.camera.set_lighting(ambient_intensity=0.6)
+        floor = Square3D(side_length=8, resolution=(4, 4), color="#9a9a9a")
+        floor.set_pbr(metallic=0.0, roughness=0.9)
+        wall = Square3D(side_length=4, resolution=(4, 4), color="#c0c0c0")
+        wall.rotate(np.pi / 2, axis=RIGHT).move_to([0, 2, 2])
+        wall.set_pbr(metallic=0.0, roughness=0.9)
+        sphere = Sphere(radius=1.0, resolution=(32, 20), color="#e0e0e0").move_to([0.8, 0, 1])
+        sphere.set_pbr(metallic=0.0, roughness=0.5)
+        self.add(floor, wall, sphere)
         self.frame.reorient(20, 65)
 
 

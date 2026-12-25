@@ -8,6 +8,7 @@ import numpy as np
 
 from phanimlib.mobject.mobject import Mobject, Point
 from phanimlib.renderer.lighting import Light, shadow_view_projection
+from phanimlib.renderer.pbr_quality import PBR_QUALITIES
 
 from typing import TYPE_CHECKING
 
@@ -88,6 +89,14 @@ class RenderState:
     shadows_enabled: bool = False
     shadow_resolution: int = 2048
     shadow_softness: float = 1.0
+    # Whether nothing was said about shadows, so that pbr_quality decides about them
+    use_default_shadows: bool = True
+    # One of renderer.pbr_quality.PBR_QUALITIES
+    pbr_quality: str = "off"
+    # How much ambient occlusion darkens, from 0 to 1, with any quality but "off"
+    ao: float = 1.0
+    # How far away things darken a place, in scene units. None is a share of the frame.
+    ao_radius: float | None = None
     # The curve from light to display colors, one of renderer.shader_source.TONE_MAPPINGS
     tone_mapping: str = "standard"
     # What light is multiplied by before that curve
@@ -118,9 +127,21 @@ class RenderState:
             return self.light_source.get_location()
         return self.key_light.position
 
-    def shadow_lights(self) -> list[tuple[int, Light, np.ndarray]]:
+    def shadows_on(self, quality: str | None = None) -> bool:
+        """Whether there are raster shadows, for a frame of this quality or of the set one."""
+        if self.use_default_shadows:
+            return (quality or self.pbr_quality) != "off"
+        return self.shadows_enabled
+
+    def shadow_size(self, quality: str | None = None) -> int:
+        """How many pixels wide each shadow map is."""
+        if self.use_default_shadows:
+            return PBR_QUALITIES[quality or self.pbr_quality].shadow_resolution
+        return self.shadow_resolution
+
+    def shadow_lights(self, quality: str | None = None) -> list[tuple[int, Light, np.ndarray]]:
         """Each light which casts raster shadows, with its layer of the map and its position."""
-        if not self.shadows_enabled:
+        if not self.shadows_on(quality):
             return []
         lights = (
             (self.key_light, self.key_position()),
@@ -136,11 +157,11 @@ class RenderState:
     def shadows_active(self) -> bool:
         return bool(self.shadow_lights())
 
-    def get_uniforms(self) -> dict[str, Any]:
+    def get_uniforms(self, quality: str | None = None) -> dict[str, Any]:
         """The part of the frame uniforms that these settings decide."""
         key, fill, rim = self.key_light, self.fill_light, self.rim_light
         key_position = self.key_position()
-        shadows_active = bool(self.shadows_enabled and key.shadow)
+        shadows_active = bool(self.shadows_on(quality) and key.shadow)
         shadow_matrix = (
             shadow_view_projection(
                 key_position,

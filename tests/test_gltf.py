@@ -500,6 +500,10 @@ class GLTFSnapshotTests(unittest.TestCase):
 
 @unittest.skipUnless(parity.gpu_available(), "no GPU adapter available")
 class GLTFRenderTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.enterClassContext(parity.shared_renderer())
+
     def test_cube_renders_two_material_primitives(self):
         camera = Camera(resolution=(128, 128))
         model = GLTFModel(CUBE, height=2)

@@ -13,6 +13,7 @@ from phanimlib.mobject.geometry import Square
 from phanimlib.mobject.types.image_mobject import Skybox
 from phanimlib.scene.scene import Scene
 from phanimlib.window import Window
+from tests.parity import shared_renderer
 
 
 def rotation_of(frame: CameraFrame) -> Rotation:
@@ -63,6 +64,10 @@ class CameraFrameInterpolationTests(unittest.TestCase):
 
 
 class CameraAspectTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.enterClassContext(shared_renderer())
+
     def test_frame_takes_the_resolution_aspect_at_creation(self):
         for resolution in ((800, 1000), (1000, 800), (480, 270)):
             with self.subTest(resolution=resolution):
@@ -113,6 +118,10 @@ class WindowAspectTests(unittest.TestCase):
     RESOLUTION = (480, 270)
     # Wide, tall, the output's own aspect, and minimized
     SIZES = ((700, 270), (300, 400), (960, 540), (0, 0))
+
+    @classmethod
+    def setUpClass(cls):
+        cls.enterClassContext(shared_renderer())
 
     def setUp(self):
         self.scene = Scene(

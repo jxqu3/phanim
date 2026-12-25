@@ -319,6 +319,10 @@ class Sink:
 
 @unittest.skipUnless(HAS_GPU, "no GPU adapter available")
 class RustRendererTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.enterClassContext(parity.shared_renderer())
+
     def test_bundling_and_merging_match_plain_drawing(self):
         def render_scene(bundle: bool, together: bool) -> np.ndarray:
             camera = Camera(
@@ -539,7 +543,8 @@ class RustRendererTests(unittest.TestCase):
         lines[1].apply_depth_test()
         camera.capture(wall, *lines)
         changed = np.asarray(camera.get_image(), dtype=np.int16)
-        fresh_camera = Camera(resolution=(160, 90))
+        with parity.fresh_renderer():
+            fresh_camera = Camera(resolution=(160, 90))
         fresh_camera.capture(wall, *lines)
         fresh = np.asarray(fresh_camera.get_image(), dtype=np.int16)
         self.assertGreater(int(np.abs(before - fresh).max()), 50)
@@ -620,7 +625,9 @@ class RustRendererTests(unittest.TestCase):
         fresh_style = ShaderStyle(code, stage="fragment", target="fill")
         fresh_style.apply(fresh_left)
         fresh_style.apply(fresh_right)
-        fresh = frame(Camera(resolution=(48, 48)), fresh_left, fresh_right)
+        with parity.fresh_renderer():
+            fresh_camera = Camera(resolution=(48, 48))
+        fresh = frame(fresh_camera, fresh_left, fresh_right)
         np.testing.assert_array_equal(after, fresh)
 
     def test_too_many_textures_are_refused_by_name(self):
@@ -634,7 +641,7 @@ class RustRendererTests(unittest.TestCase):
             }
             with patch.dict(os.environ, PHANIM_GPU_TIER="minimum"):
                 camera = Camera(resolution=(16, 9))
-            with self.assertRaisesRegex(Exception, "20 textures.*Extra18.*allows 12"):
+            with self.assertRaisesRegex(Exception, "20 textures.*Extra18.*allows 10"):
                 camera.capture(picture)
             picture.image.close()
 
@@ -853,6 +860,10 @@ class RustRendererTests(unittest.TestCase):
 
 @unittest.skipUnless(HAS_GPU, "no GPU adapter available")
 class RayTracingAccelerationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.enterClassContext(parity.shared_renderer())
+
     def setUp(self):
         self.camera = Camera(resolution=(32, 32))
         if not self.camera.renderer.ray_tracing_supported:

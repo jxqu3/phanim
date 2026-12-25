@@ -13,6 +13,7 @@ the lights are written and converted here.
 #INSERT color_space.wgsl
 #INSERT lighting_uniforms.wgsl
 #INSERT sky_filter.wgsl
+#INSERT screen_surface.wgsl
 
 const PBR_PI: f32 = 3.14159265359;
 // World-space offset along the normal where a ray starts, which keeps a
@@ -21,7 +22,6 @@ const PBR_SHADOW_NORMAL_OFFSET: f32 = 0.02;
 // The key, fill and rim light, which have a layer of the shadow map each
 const PBR_LIGHTS: u32 = 3u;
 const PBR_SHADOW_SEARCH_TAPS: i32 = 16;
-const PBR_SHADOW_FILTER_TAPS: i32 = 128;
 // How often the search for them is narrowed down first
 const PBR_SHADOW_NARROWINGS: i32 = 4;
 // Half-shadows are not wider than those of something at this share of the distance
@@ -41,6 +41,10 @@ const PBR_MOST_WIDENING: f32 = 0.18;
 @group(0) @binding(8) var shadow_soft_sampler: sampler_comparison;
 // The nearest depth of 2 by 2 texels of the shadow map, then of 4 by 4 and so on
 @group(0) @binding(9) var shadow_nearest: texture_2d_array<f32>;
+// What ambient_occlusion.wgsl has found, and the normals and depths it belongs to, see
+// prepass.wgsl. They hold nothing while lighting.ao_strength is 0.
+@group(0) @binding(10) var screen_visibility: texture_2d<f32>;
+@group(0) @binding(11) var screen_normals: texture_2d<f32>;
 
 // The normal before normal mapping, for shaders that have one. See pbr_horizon.
 var<private> pbr_surface_normal: vec3f = vec3f(0.0);
@@ -372,10 +376,64 @@ fn pbr_ambient(
         * pbr_horizon(reflection);
 }
 
+/* How much of the light from all around reaches a point, which nearby things on the screen may
+block. Only texels of the prepass that show the same surface count, or there would be halos
+around whatever is in front. */
+fn pbr_ambient_visibility(point: vec3f, normal_in: vec3f) -> f32 {
+    if (lighting.ao_strength <= 0.0 || mob.is_fixed_in_frame > 0.0) {
+        return 1.0;
+    }
+    let mapped = all(pbr_surface_normal == vec3f(0.0));
+    let normal = select(pbr_surface_normal, normal_in, mapped);
+    let scaled = (frame.view * vec4f(point, 1.0)).xyz * frame.frame_rescale_factors;
+    let w = 1.0 - scaled.z;
+    if (w <= 1e-4) {
+        return 1.0;
+    }
+    let uv = vec2f(0.5 + 0.5 * scaled.x / w, 0.5 - 0.5 * scaled.y / w);
+    let size = vec2i(textureDimensions(screen_visibility));
+    let place = screen_place(uv, w);
+    let view_normal = pbr_safe_normal((frame.view * vec4f(normal, 0.0)).xyz, vec3f(0.0, 0.0, 1.0));
+    let texel_size = screen_texel_size(w, f32(size.y));
+    let grid = uv * vec2f(size) - 0.5;
+    let first = vec2i(floor(grid));
+
+    // The four nearest texels, and the ones around them if none of these fits, as in a corner
+    // between two other surfaces
+    for (var ring = 0; ring < 2; ring++) {
+        var sum = 0.0;
+        var weights = 0.0;
+        for (var y = -ring; y <= 1 + ring; y++) {
+            for (var x = -ring; x <= 1 + ring; x++) {
+                let texel = first + vec2i(x, y);
+                if (any(texel < vec2i(0)) || any(texel >= size)) {
+                    continue;
+                }
+                let found = textureLoad(screen_normals, texel, 0);
+                if (found.w <= 0.0) {
+                    continue;
+                }
+                let other = screen_place((vec2f(texel) + 0.5) / vec2f(size), found.w);
+                let near = max(1.0 + f32(ring) - abs(grid - vec2f(texel)), vec2f(0.0));
+                let facing = max(dot(found.xyz, normal), 0.0);
+                let weight = near.x * near.y * (0.05 + facing * facing * facing * facing)
+                    * screen_same_surface(place, view_normal, other, texel_size);
+                sum += weight * textureLoad(screen_visibility, texel, 0).r;
+                weights += weight;
+            }
+        }
+        if (weights > 1e-3) {
+            return mix(1.0, sum / weights, lighting.ao_strength);
+        }
+    }
+    return 1.0;
+}
+
 /* How much of a light reaches a point, from the light's raster shadow map. The normal has
 to face the light. Points outside the map are lit. */
 fn pbr_shadow(light: u32, point: vec3f, normal_in: vec3f, light_position: vec3f) -> f32 {
-    // The tangent of the cone's half-angle, the bias and the radius of the light
+    // The tangent of the cone's half-angle, the bias, the radius of the light and the most
+    // taps of the filter for soft shadows
     let settings = lighting.shadow_settings[light];
     if (settings.x <= 0.0) {
         return 1.0;
@@ -520,7 +578,7 @@ fn pbr_soft_shadow(
     }
 
     // Each tap blends across two texels. With more space between them there would be bands.
-    let taps = i32(clamp(3.0 * width * size, 8.0, f32(PBR_SHADOW_FILTER_TAPS)));
+    let taps = i32(clamp(3.0 * width * size, 8.0, max(settings.w, 8.0)));
     direction = vec2f(1.0, 0.0);
     var visibility = 0.0;
     for (var i = 0; i < taps; i++) {
@@ -585,7 +643,8 @@ fn pbr_lighting_ex(
     let color = pbr_light_sum(
         albedo, metallic, pbr_highlight_roughness(normal, roughness), f0, point, normal, view_dir,
         vec3f(visibility.x), vec3f(visibility.y), vec3f(visibility.z), vec3f(1.0), 0.0, false,
-    ) + pbr_ambient(albedo, metallic, roughness, f0, normal, view_dir) * ambient_scale;
+    ) + pbr_ambient(albedo, metallic, roughness, f0, normal, view_dir)
+        * ambient_scale * pbr_ambient_visibility(point, normal);
     return color;
 }
 

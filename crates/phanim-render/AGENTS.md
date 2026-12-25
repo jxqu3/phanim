@@ -36,6 +36,9 @@ together" tripwire is in the repository root `AGENTS.md`.
 - Do not draw the small levels of a depth texture from each other: the integrated AMD GPU then
   reads wrong depths. `shadow_nearest` is a color texture for that reason. Run
   `tests.test_shadows` with `PHANIM_GPU_ADAPTER=amd` after changing it.
+- `ambient_occlusion.wgsl` must leave an open surface at exactly 1, or whole floors change their
+  color with the quality. Compare changes with ray-traced AO (`rt_ao`) at the same radius, as the
+  bias alone can look like an improvement.
 - A style's vertex code is slow to compile, and each pass that uses it adds to every hot reload.
   Leave out the styled normal where it is not needed (`NEEDS_STYLED_NORMAL`).
 - The sky's opacity and `light_strength` are applied while shading, never drawn into its cube map,

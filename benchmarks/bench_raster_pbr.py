@@ -1,15 +1,16 @@
 """What a PBR frame without ray tracing costs, and how far it is from the right picture.
 
 Every scene is timed at 1080p, still and with one object moving, as GPU milliseconds per
-section, and compared at a small size with a reference in ``reference/raster/``. Two
-settings are measured: ``plain``, and ``ssgi`` with the effects of ``PBRGallery``.
+section, and compared at a small size with a reference in ``reference/raster/``. The
+settings are ``plain``, ``ssgi`` with the effects of ``PBRGallery``, and the qualities of
+``Camera.set_pbr_quality``.
 
 The references do not depend on the raster code. Shadows, mirrors, glass and the helmet
 come from the ray tracer, averaged over many seeds. Bounced light and reflections of the
 sky, which it does not have, come from ``path_tracer.py``.
 
 ``--reference [scene ...]`` renders the references (needs ray tracing, takes minutes).
-``--write [plain | ssgi]`` saves the results for this GPU and tier to
+``--write [setting ...]`` saves the results for this GPU and tier to
 ``raster_pbr_baseline.json``, and ``--pictures`` the frames next to the references.
 ``PHANIM_GPU_TIER`` and ``PHANIM_GPU_ADAPTER`` choose the device, see ``crates/phanim-render/src/device.rs``.
 """
@@ -320,17 +321,25 @@ SCENES: dict[str, Callable] = {
 }
 
 
-def gallery_effects():
+def add_gallery_effects(camera) -> None:
     settings = dict(
         sample_count=16, radius=0.8, intensity=1.0, half_resolution=False, denoise_steps=3
     )
-    return [SSGI(**settings), SSAO(**settings)]
+    camera.add_post_processing_effect(SSGI(**settings))
+    camera.add_post_processing_effect(SSAO(**settings))
 
 
-SETTINGS: dict[str, Callable] = {"plain": list, "ssgi": gallery_effects}
+# What each setting does to the camera
+SETTINGS: dict[str, Callable] = {
+    "plain": lambda camera: None,
+    "ssgi": add_gallery_effects,
+    "low": lambda camera: camera.set_pbr_quality("low"),
+    "medium": lambda camera: camera.set_pbr_quality("medium"),
+    "high": lambda camera: camera.set_pbr_quality("high"),
+}
 
 
-def build(name, size, ray_traced=False, effects=()):
+def build(name, size, ray_traced=False, setting="plain"):
     """The scene and all of it as one mobject to draw, or None if a file is missing."""
     scene = SCENES[name](size)
     if scene is None:
@@ -342,8 +351,7 @@ def build(name, size, ray_traced=False, effects=()):
     )
     if ray_traced:
         scene.group.set_pbr(**scene.ray_traced)
-    for effect in effects:
-        scene.camera.add_post_processing_effect(effect)
+    SETTINGS[setting](scene.camera)
     return scene, Group(*sky, scene.group)
 
 
@@ -392,7 +400,7 @@ def error(name, setting, picture_name=None) -> dict | None:
     path = REFERENCES / f"{name}.png"
     if not path.exists():
         return None
-    scene, drawn = build(name, COMPARED_SIZE, effects=SETTINGS[setting]())
+    scene, drawn = build(name, COMPARED_SIZE, setting=setting)
     pixels = shown(linear_pixels(scene.camera, drawn), scene.exposure)
     if picture_name:
         save(pixels, picture_name)
@@ -401,7 +409,7 @@ def error(name, setting, picture_name=None) -> dict | None:
 
 
 def timings(name, setting) -> dict:
-    scene, drawn = build(name, TIMED_SIZE, effects=SETTINGS[setting]())
+    scene, drawn = build(name, TIMED_SIZE, setting=setting)
     renderer = scene.camera.renderer
     if not renderer.set_gpu_timing(True):
         return {"skipped": "the GPU cannot time its work"}

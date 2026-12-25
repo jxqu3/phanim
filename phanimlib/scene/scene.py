@@ -97,6 +97,8 @@ class Scene(object):
     samples = 4
     # See Camera.set_tone_mapping. A camera configuration which names one wins.
     tone_mapping = "standard"
+    # See Camera.set_pbr_quality. Likewise.
+    pbr_quality = "off"
     # Euler angles, in degrees
     default_frame_orientation = (0, 0)
 
@@ -152,7 +154,11 @@ class Scene(object):
         self.camera: Camera = Camera(
             window=self.window,
             samples=self.samples,
-            **{"tone_mapping": self.tone_mapping, **self.camera_config}
+            **{
+                "tone_mapping": self.tone_mapping,
+                "pbr_quality": self.pbr_quality,
+                **self.camera_config,
+            }
         )
         self.frame: CameraFrame = self.camera.frame
         self.frame.reorient(*self.default_frame_orientation)

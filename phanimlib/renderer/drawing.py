@@ -59,6 +59,8 @@ class SurfaceDrawing(Drawing):
         "///// INSERT FILL VERTEX POSITION HERE /////",
         "const HAS_SURFACE_VERTEX_STYLE: bool = false;",
     )
+    # What a mesh that stores normals replaces, see TriangleMeshSurface
+    normal_code = "///// INSERT TRIANGLE NORMAL OVERRIDE /////"
 
     @classmethod
     def moves_vertices(cls, mobject: Mobject) -> bool:
@@ -84,9 +86,24 @@ class SurfaceDrawing(Drawing):
             *super().module_specs(mobject),
             ("shadow", shadow_file, moved),
             *(cutout if "BaseColorTexture" in mobject.textures else ()),
+            cls._prepass_spec(mobject, moved),
             # With the replacements, since these can move vertices and normals
             ("temporal", "temporal_surface.wgsl", mobject.shader_code_replacements),
         ]
+
+
+    @classmethod
+    def _prepass_spec(
+        cls, mobject: Mobject, moved: dict[str, str]
+    ) -> tuple[str, str, dict[str, str]]:
+        # As for shadows, and which way the surface faces
+        own_normal = {
+            old: new for old, new in mobject.shader_code_replacements.items()
+            if old == cls.normal_code
+        }
+        is_gltf = "BaseColorTexture" in mobject.textures
+        shader_file = "prepass_gltf.wgsl" if is_gltf else "prepass_surface.wgsl"
+        return ("prepass", shader_file, {**moved, **own_normal})
 
 
 class VDrawing(Drawing):

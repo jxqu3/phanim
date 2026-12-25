@@ -7,9 +7,11 @@ skip when no adapter is available.
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from contextlib import contextmanager
+from functools import cache
 from pathlib import Path
 from unittest.mock import patch
 
@@ -135,6 +137,7 @@ def load_image(path) -> np.ndarray:
     return np.asarray(Image.open(path).convert("RGB"), dtype=np.uint8)
 
 
+@cache
 def gpu_available() -> bool:
     """Best-effort check for a usable renderer, without creating a window."""
     try:
@@ -223,25 +226,38 @@ def python_reference():
 
 @contextmanager
 def shared_renderer():
-    """Give every new camera the same native renderer, reset for each one.
+    """Give new cameras the same native renderer, reset for each one.
 
     Compiling pipelines takes most of a second per camera, and scenes in a
     preview window share a renderer the same way. Only the newest camera may
     capture, because creating the next one resets the renderer's drawing state.
-    Do not use it for tests that compare against a freshly built renderer.
+    Cameras whose renderer is built differently (``bundle_draws``, the window or
+    ``PHANIM_GPU_TIER``) do not share one. Build a camera inside
+    ``fresh_renderer`` to compare against a newly built renderer.
     """
     from phanimlib import _phanim
 
     create = _phanim.RustRenderer
-    native = None
+    natives = {}
 
     def reuse(*args):
-        nonlocal native
-        if native is None:
-            native = create(*args)
+        key = (args, os.environ.get("PHANIM_GPU_TIER"))
+        if key in natives:
+            natives[key].new_generation()
         else:
-            native.new_generation()
-        return native
+            natives[key] = create(*args)
+        return natives[key]
 
+    reuse.create = create
     with patch.object(_phanim, "RustRenderer", reuse):
+        yield
+
+
+@contextmanager
+def fresh_renderer():
+    """Give new cameras a renderer of their own inside ``shared_renderer``."""
+    from phanimlib import _phanim
+
+    create = getattr(_phanim.RustRenderer, "create", _phanim.RustRenderer)
+    with patch.object(_phanim, "RustRenderer", create):
         yield

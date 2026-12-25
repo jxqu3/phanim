@@ -1,9 +1,52 @@
-# Shadows, tone mapping and exposure
+# Realistic light, shadows, tone mapping and exposure
+
+## PBR quality
+
+One setting gives surfaces with `set_pbr` soft shadows and ambient occlusion, without ray tracing
+and on every GPU:
+
+```python
+class MyScene(ThreeDScene):
+    pbr_quality = "medium"
+
+# or, at any time
+self.camera.set_pbr_quality("medium")
+```
+
+| Level | Shadow maps | Ambient occlusion | For |
+| --- | --- | --- | --- |
+| `off` | only with `enable_shadows()` | none | The default |
+| `low` | 1024 pixels | half resolution, coarse | Integrated GPUs |
+| `medium` | 2048 pixels | half resolution | Most scenes |
+| `high` | 2048 pixels, smoothest edges | full resolution | Final renders |
+
+Ambient occlusion darkens corners and the places where things touch. It only takes away ambient
+light and light from the sky; the key, fill and rim light have their shadows. It knows only what
+the picture shows, so something behind the camera or hidden by another object darkens nothing.
+
+```python
+self.camera.set_pbr_quality("high", ao_radius=0.5)  # how far things darken, in scene units
+self.camera.set_pbr_quality("high", ao=0.5)         # half as dark; False turns it off
+```
+
+The default `ao_radius` is 15% of the frame's height. Every call sets all of these again.
+
+- With any level but `off`, a light without a `radius` gets one of 2% of its distance to its
+  target, so its shadows are soft. `radius=0` keeps them sharp.
+- After `enable_shadows(...)`, also `enable_shadows(False)`, that call decides about shadows and
+  the size of their maps, not the level.
+- See-through surfaces neither darken other things nor count as something in front of them.
+- Do not add `SSAO` or `SSGI` as well: corners would be darkened twice.
+- Ray-traced surfaces have their own shadows and occlusion, see [ray-tracing.md](ray-tracing.md).
+
+At 1080p on an RTX 4060 Laptop GPU, ambient occlusion takes about 0.4 ms per frame on `medium` and
+2 to 3 ms on `high`.
 
 ## Shadows
 
 PBR surfaces can receive raster shadows from the key, fill and rim light. They work on every GPU.
-Shadows are off by default, so existing scenes do not change. Turn them on at the camera:
+Shadows are off by default, so existing scenes do not change. `pbr_quality` turns them on, or do so
+on their own at the camera:
 
 ```python
 self.camera.set_lighting(key=Light([-5, -2, 7], color=WHITE, intensity=1.3, radius=0.4))
@@ -20,9 +63,10 @@ again.
 lamp gives softer shadows. They are sharp where an object touches the ground and widen away from
 it, as ray-traced ones do.
 
-A light without a radius, or with radius 0, has shadows with a small, even blur. `softness` sets
+A light with radius 0, or without a radius while `pbr_quality` is `off`, has shadows with a small,
+even blur. `softness` sets
 that blur (default 1.0; 0 gives none, and it grows up to a kernel of 9x9 texels at 4). It does
-nothing for lights with a radius.
+nothing for soft shadows.
 
 Each light with a radius costs about 0.4 ms per frame at 1080p on an RTX 4060 Laptop GPU.
 

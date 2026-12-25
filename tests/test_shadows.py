@@ -18,6 +18,7 @@ from phanimlib import _phanim
 from phanimlib.camera.camera import FRAME_DTYPE
 from phanimlib.mobject.types.three_d_model import TriangleMeshSurface, neutral_texture_path
 from phanimlib.renderer.lighting import _fitted_shadow_cone, shadow_view_projection
+from phanimlib.renderer.pbr_quality import PBR_QUALITIES
 from phanimlib.renderer.shader_source import TONE_MAPPINGS
 from phanimlib.renderer.texture import ImageFile
 
@@ -93,6 +94,10 @@ class LightShadowTests(unittest.TestCase):
 
 
 class CameraShadowTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.enterClassContext(parity.shared_renderer())
+
     def test_enable_shadows_sets_state_and_uniforms(self):
         camera = Camera(resolution=(32, 32))
         uniforms = camera.gpu.frame_uniforms
@@ -163,7 +168,7 @@ class LightingSeekScene(Scene):
         camera = self.camera
         self.first_key = camera.key_light
         self.first_background = list(camera.background_rgba)
-        camera.enable_shadows(True, resolution=256, softness=0.0)
+        camera.set_pbr_quality("low")
         self.wait(0.5)
 
         # In place, as a script holding the light would
@@ -171,11 +176,12 @@ class LightingSeekScene(Scene):
         camera.key_light.set_color(RED).set_intensity(0.3).set_radius(1.5)
         camera.key_light.shadow_target[1] = 2.0
         camera.light_source.move_to([1.0, 2.0, 3.0])
-        camera.enable_shadows(False)
+        camera.enable_shadows(False, resolution=256, softness=0.0)
         camera.set_tone_mapping("agx").set_exposure(2.0)
         self.set_background_color(BLUE, 0.5)
         self.sky = StudioSkybox(light_strength=0.5)
         camera.set_environment(self.sky)
+        camera.set_pbr_quality("high", ao=0.5, ao_radius=2.0)
         self.wait(0.5)
 
         self.sky.set_light_strength(2.0)
@@ -209,7 +215,10 @@ class LightingTimelineTests(unittest.TestCase):
             values["other"] = np.array([
                 0.0 if sky is None else sky.get_light_strength(),
                 camera.render_state.use_default_ambient,
+                camera.render_state.use_default_shadows,
                 camera.shadow_resolution,
+                list(PBR_QUALITIES).index(camera.pbr_quality),
+                camera.render_state.ao, camera.render_state.ao_radius or 0.0,
                 TONE_MAPPINGS[camera.tone_mapping], camera.exposure,
                 *camera.background_rgba,
             ])
@@ -263,6 +272,10 @@ def _shadow_scene(shadows, key_shadow=True, from_below=False):
 
 @unittest.skipUnless(parity.gpu_available(), "no GPU adapter available")
 class ShadowRenderTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.enterClassContext(parity.shared_renderer())
+
     def test_shadows_darken_the_floor_under_the_sphere(self):
         plain = _shadow_scene(None)
         shadowed = _shadow_scene(True)

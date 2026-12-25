@@ -72,6 +72,11 @@
             "default": "1.0",
             "kind": "POSITIONAL_OR_KEYWORD",
             "name": "exposure"
+          },
+          {
+            "default": "'off'",
+            "kind": "POSITIONAL_OR_KEYWORD",
+            "name": "pbr_quality"
           }
         ]
       },
@@ -110,6 +115,7 @@
         "init_target": "function",
         "key_light": "property",
         "light_source": "property",
+        "pbr_quality": "property",
         "refresh_uniforms": "function",
         "remove_post_processing_effect": "function",
         "reset_history": "function",
@@ -121,6 +127,7 @@
         "set_environment": "function",
         "set_exposure": "function",
         "set_lighting": "function",
+        "set_pbr_quality": "function",
         "set_preview_view_offset": "function",
         "set_tone_mapping": "function",
         "shadow_resolution": "property",
@@ -269,6 +276,7 @@
         "init_target": "function",
         "key_light": "property",
         "light_source": "property",
+        "pbr_quality": "property",
         "refresh_uniforms": "function",
         "remove_post_processing_effect": "function",
         "reset_history": "function",
@@ -280,6 +288,7 @@
         "set_environment": "function",
         "set_exposure": "function",
         "set_lighting": "function",
+        "set_pbr_quality": "function",
         "set_preview_view_offset": "function",
         "set_tone_mapping": "function",
         "shadow_resolution": "property",
@@ -7475,6 +7484,7 @@
         "ThreeDCamera",
         "Uniforms",
         "annotations",
+        "check_pbr_quality",
         "color_to_rgba",
         "contextmanager",
         "shadow_view_projection",
@@ -9834,6 +9844,7 @@
       "cdist",
       "center_of_mass",
       "char_to_cached_mob",
+      "check_pbr_quality",
       "check_texture_filter",
       "choose",
       "clear_cache",

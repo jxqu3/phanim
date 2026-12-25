@@ -29,7 +29,7 @@ class GoldenRenderTests(unittest.TestCase):
     def test_golden_scenes_match(self):
         with (
             tempfile.TemporaryDirectory() as temporary,
-            ThreadPoolExecutor(max_workers=4) as pool,
+            ThreadPoolExecutor(max_workers=8) as pool,
         ):
             # Most scenes render in a CLI process of their own, so they can run
             # side by side; seek scenes render in this process, one at a time.

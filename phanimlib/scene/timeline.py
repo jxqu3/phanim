@@ -618,7 +618,7 @@ class SceneTimeline:
             "render_scale": camera._preview_render_scale() if camera is not None else 1.0,
             "tone_mapping": getattr(camera, "tone_mapping", None),
             "ray_tracing_available": bool(getattr(renderer, "ray_tracing_wanted", False)),
-            "effects_available": any(
+            "effects_available": getattr(camera, "pbr_quality", "off") != "off" or any(
                 not isinstance(effect, RTDenoise)
                 for effect in getattr(camera, "post_processing_effects", ())
             ),

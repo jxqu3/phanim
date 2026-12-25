@@ -23,6 +23,8 @@ pub const GI_TARGET_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 pub const GI_DEPTH_FORMAT: TextureFormat = TextureFormat::Depth24Plus;
 /// Normals with depth, and velocity, see `temporal.rs`.
 pub const TEMPORAL_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
+/// Depths of the prepass, which has its normals in `TEMPORAL_FORMAT`, see `screen_gi.rs`.
+pub const PREPASS_DEPTH_FORMAT: TextureFormat = TextureFormat::R32Float;
 
 /// Stencil bit written by PBR surfaces and tested by the SSGI/SSAO composite.
 pub const GI_MASK_BIT: u32 = 0x80;
@@ -616,13 +618,36 @@ pub fn build_temporal_pipeline(
     layout: &PipelineLayout,
     module: &ShaderModule,
 ) -> RenderPipeline {
-    let target = Some(ColorTargetState {
-        format: TEMPORAL_FORMAT,
-        blend: None,
-        write_mask: ColorWrites::ALL,
+    let formats = [TEMPORAL_FORMAT; 2];
+    build_surface_data_pipeline(device, layout, module, "phanim temporal pipeline", formats)
+}
+
+/// The prepass, see `inserts/prepass.wgsl`: likewise with two targets and its own depth.
+pub fn build_prepass_pipeline(
+    device: &Device,
+    layout: &PipelineLayout,
+    module: &ShaderModule,
+) -> RenderPipeline {
+    let formats = [TEMPORAL_FORMAT, PREPASS_DEPTH_FORMAT];
+    build_surface_data_pipeline(device, layout, module, "phanim prepass pipeline", formats)
+}
+
+fn build_surface_data_pipeline(
+    device: &Device,
+    layout: &PipelineLayout,
+    module: &ShaderModule,
+    label: &str,
+    formats: [TextureFormat; 2],
+) -> RenderPipeline {
+    let targets = formats.map(|format| {
+        Some(ColorTargetState {
+            format,
+            blend: None,
+            write_mask: ColorWrites::ALL,
+        })
     });
     device.create_render_pipeline(&RenderPipelineDescriptor {
-        label: Some("phanim temporal pipeline"),
+        label: Some(label),
         layout: Some(layout),
         vertex: VertexState {
             module,
@@ -646,7 +671,7 @@ pub fn build_temporal_pipeline(
             module,
             entry_point: Some("fs_main"),
             compilation_options: Default::default(),
-            targets: &[target.clone(), target],
+            targets: &targets,
         }),
         multiview_mask: None,
         cache: None,
