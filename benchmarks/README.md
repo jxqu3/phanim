@@ -40,7 +40,8 @@ uv run python benchmarks/bench_import.py
 - `bench_pbr.py`: at 1080p, legacy lighting against PBR and raster shadows; the
   acceleration structure build for a moving `Sphere(resolution=(101, 101))`; and
   ray-traced shadows, AO and reflections at 1 to 32 samples per pixel. Shadows
-  trace up to that many rays for each of the three lights.
+  trace up to that many rays for each of the three lights. `emissive` lights a room
+  with one lamp at 0 to 32 samples and with 32 lamps, each time next to a glowing strip.
 - `bench_ray_tracing.py`: recorded and live-preview frame time for a
   ray-traced PBR scene with a mirror, glass sphere, glass prism and stacked
   glass panes, so multi-interface refraction and the preview path caps are

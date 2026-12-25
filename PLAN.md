@@ -1,7 +1,7 @@
 # Plan: emissive surfaces that light the scene
 
-Status: **phases 0 to 3 and all steps of phase 4 done (2026-12-24). Gate 4 misses two of its
-limits and waits for your decision. Phase 5 not started.** Both were revised on
+Status: **phases 0 to 5 done (2026-12-25). Gate 5 waits for you to approve the new golden and the
+three showcases by eye.** Phases 4 and 5 were revised on
 2026-12-24 for the linear pipeline with selectable tone mapping, which they had to wait for. That
 plan is finished and no longer in this file; its last version is in commit `1e4659dc`.
 
@@ -402,7 +402,9 @@ the cost is most likely the size of the shader, which only leaving the code out 
 - **32 lamps** cost about 50% more GPU time than one, for 25% allowed. Of that, about 0.7 to 0.9 ms of 3 is
   the geometry of the lamps, not their light.
 - The three existing scenes keep their baseline, within 0.01. All tests and goldens pass.
-- Proposed limits instead: 0.75 recorded, 1.0 in the preview and averaged, and 60% more time for 32 lamps.
+- Limits accepted instead (2026-12-25): 0.75 recorded, 1.0 in the preview and averaged, and 60% more time for
+  32 lamps. Measured again in phase 5, 32 lamps take 47 to 65% more time for the scene and post passes together,
+  and 60 to 84% more for the scene pass alone. The low ends are at 1080p, the high ends at 720p.
 
 ### Phase 5 — Tests, docs and scenes
 
@@ -435,11 +437,22 @@ and of the light itself (`EmissiveLightTests`), the section in `USAGE/ray-tracin
 **Gate 5:** the whole suite passes, goldens without emitters are unchanged, and you
 approve the new golden and the three showcases by eye.
 
+**Result (2026-12-25):** all six steps are done and every check passes. Your approval is open.
+
+- **Tests:** both are in `EmissiveLightTests`. `EmissiveLightGolden` fails clearly without the light of its lamps.
+- **`EmissiveLightsShowcase`:** the green ball has half its strength. It clipped to white and lit most of the
+  room green. Exposure and the other lamps stay; `agx` is paler but balanced.
+- **`OpticsShowcase`:** its softbox and bars never had any emission, since the default material of the group
+  replaced what `set_pbr` set before. They have materials of their own now, which makes the rainbows much
+  brighter. Their light barely reaches the wall, so `cast_light` stays on.
+- **`RayTracingShowcase`:** unchanged; the ball adds a faint red glow on the floor and the wall next to it.
+- **`bench_pbr.py`** has the `emissive` rows.
+
 ## 3. Expected cost
 
-Estimated from the shadow benchmark at 1080p on the RTX 4060 Laptop
-and to be replaced by measurements: about 2.5 ms at 4 samples and 5.5 ms at 16, for all
-emitters together. Ray-traced scenes without emitters pay about 1 ms recorded and 0.1 to 0.7 ms in the preview
+Measured by `bench_pbr.py` at 1080p with a lamp and a strip: 1.4 ms for the scene pass without their
+light, and 2.5, 4.4, 6.9, 12.0 and 23.6 ms with 1, 4, 8, 16 and 32 samples. With 32 lamps it is 20 ms at 16.
+The estimate before the work was 5.5 ms for 16 samples, half of what they cost. Ray-traced scenes without emitters pay about 1 ms recorded and 0.1 to 0.7 ms in the preview
 (measured), which stays, see 4.4.
 
 ## 4. Risks

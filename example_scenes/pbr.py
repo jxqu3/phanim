@@ -257,13 +257,18 @@ class OpticsShowcase(ThreeDScene):
 
         # Out of view behind the camera, for the bubble to reflect
         softbox = panel(14, 3, [6, -16, 5], WHITE)
-        softbox.set_pbr(emission=WHITE, emission_strength=1.0)
+        # Materials of their own, which the group's default material does not replace
+        softbox.set_pbr_material(
+            PBRMaterial(roughness=0.85, emission=WHITE, emission_strength=1.0)
+        )
 
         # A ray through the prism bends toward its base, so its bar sits low
         prism_bar = panel(3.0, 0.12, [-5.3, 5.9, -2.2], WHITE)
         grating_bar = panel(0.12, 4.6, [0.0, 5.9, 0.0], WHITE)
         for bar in (prism_bar, grating_bar):
-            bar.set_pbr(emission=WHITE, emission_strength=3.0)
+            bar.set_pbr_material(
+                PBRMaterial(roughness=0.85, emission=WHITE, emission_strength=3.0)
+            )
 
         prism = TriangularPrism(width=1.4, height=2.6, depth=3.0)
         prism.rotate(PI / 2, axis=OUT).move_to([-3.8, 0.0, 0.0])
@@ -509,6 +514,8 @@ class EmissiveLightsShowcase(ThreeDScene):
             animate=False,
         )
 
+        self.add_bloom()
+
         # Separate tiles keep the edges of the checker pattern sharp
         count = 10
         side = size / count
@@ -570,17 +577,18 @@ class EmissiveLightsShowcase(ThreeDScene):
                 roughness=0.6,
                 base_color=color,
                 emission=color,
-                emission_strength=3.0,
+                emission_strength=strength,
             )
-            for color, radius, position in (
+            for color, strength, radius, position in (
                 # Nearly pure colors, since tone mapping pales bright mixed ones
-                ("#ff0000", 0.45, [-1.9, -0.6, 0.45]),
-                ("#ff2000", 0.30, [-0.7, -1.2, 0.30]),
-                ("#ffff00", 0.35, [2.9, 2.8, 0.35]),
-                (rgb_to_color([1,3,0.2]), 0.40, [1.7, -0.5, 0.40]),
-                ("#00a0ff", 0.30, [-3.1, 2.9, 2.60]),
-                ("#0004ff", 0.50, [0.9, 2.2, 0.50]),
-                ("#c000ff", 0.40, [-1.5, 2.0, 0.40]),
+                ("#ff0000", 3.0, 0.45, [-1.9, -0.6, 0.45]),
+                ("#ff2000", 3.0, 0.30, [-0.7, -1.2, 0.30]),
+                ("#ffff00", 3.0, 0.35, [2.9, 2.8, 0.35]),
+                # Green looks brightest, so it takes less to keep up
+                (rgb_to_color([1,3,0.2]), 1.5, 0.40, [1.7, -0.5, 0.40]),
+                ("#00a0ff", 3.0, 0.30, [-3.1, 2.9, 2.60]),
+                ("#0004ff", 3.0, 0.50, [0.9, 2.2, 0.50]),
+                ("#c000ff", 3.0, 0.40, [-1.5, 2.0, 0.40]),
             )
         ]
 

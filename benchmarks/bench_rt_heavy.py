@@ -243,11 +243,11 @@ def make_textured_shadow_scene():
     return camera, group, floor
 
 
-def make_emissive_scene(lamp_count):
+def make_emissive_scene(lamp_count, resolution=(1280, 720)):
     """Lamps on a textured floor and a long strip in front of the wall, which are
     all the light there is. The lamps give the same light however many there are."""
     camera = Camera(
-        resolution=(1280, 720), samples=MSAA_SAMPLES, tone_mapping="aces"
+        resolution=resolution, samples=MSAA_SAMPLES, tone_mapping="aces"
     )
     dark = Light([0, 0, 5], intensity=0.0)
     camera.set_lighting(ambient_intensity=0.0, key=dark, fill=dark, rim=dark)

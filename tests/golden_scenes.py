@@ -81,6 +81,15 @@ GOLDEN_SCENES = (
         },
     },
     {
+        "name": "EmissiveLightGolden",
+        "requires": ("ray_tracing",),
+        "tolerances": {
+            "mean_tolerance": 8 / 255.0,
+            "max_tolerance": 48 / 255.0,
+            "bad_fraction": 0.04,
+        },
+    },
+    {
         "name": "RTAtrousGolden",
         "requires": ("ray_tracing",),
         "tolerances": {
@@ -408,6 +417,38 @@ class GlassPathGolden(ThreeDScene):
             rt_reflection_samples=1,
         )
         self.add(group)
+
+
+class EmissiveLightGolden(ThreeDScene):
+    """A ball and a panel light a floor, a blocker and a mirror. No other light."""
+
+    def construct(self):
+        dark = Light(ORIGIN, intensity=0)
+        self.camera.set_lighting(ambient_intensity=0, key=dark, fill=dark, rim=dark)
+        floor = Square3D(side_length=10, resolution=(5, 5), color="#b0b0b0")
+        lamp = Sphere(radius=0.4, resolution=(32, 20))
+        lamp.move_to([-1.5, -1.2, 0.9])
+        lamp.set_pbr_material(PBRMaterial(emission="#ff8030", emission_strength=6))
+        panel = Square3D(side_length=2.0, resolution=(2, 2))
+        panel.rotate(np.pi / 2, axis=UP).move_to([2.8, 0.2, 1.2])
+        panel.set_pbr_material(PBRMaterial(emission="#3070ff", emission_strength=3))
+        blocker = Square3D(side_length=1.2, resolution=(2, 2), color=WHITE)
+        blocker.rotate(np.pi / 2, axis=UP).move_to([0.6, -1.6, 0.6])
+        mirror = Sphere(radius=1.1, resolution=(32, 20), color=WHITE)
+        mirror.move_to([0.2, 1.6, 1.1])
+        mirror.set_pbr_material(PBRMaterial(metallic=1.0, roughness=0.02))
+        group = PBRGroup(
+            floor,
+            lamp,
+            panel,
+            blocker,
+            mirror,
+            default_material=PBRMaterial(metallic=0.0, roughness=0.8),
+            ray_tracing="on",
+        )
+        group.set_pbr(rt_shadows=True, rt_reflections=True)
+        self.add(group)
+        self.frame.reorient(15, 60)
 
 
 class RTAtrousGolden(ThreeDScene):

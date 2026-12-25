@@ -1014,6 +1014,26 @@ class EmissiveLightTests(unittest.TestCase):
                 measured = light[row, 82:110].mean()
                 self.assertAlmostEqual(measured / expected, 1.0, delta=0.1)
 
+    def test_exposure_scales_a_lamp_and_its_light_alike(self):
+        lamp = self.lamp(strength=0.8)
+        group = self.scene(lamp)
+        plain = self.light(group, seeds=2)
+        self.camera.set_exposure(2.0)
+        lamp.set_pbr(emission_strength=0.4)
+        np.testing.assert_allclose(self.light(group, seeds=2), plain, atol=0.01)
+
+    def test_denoising_brings_a_lamp_lit_frame_closer_to_a_converged_one(self):
+        blocker = Square3D(side_length=1.0, resolution=(2, 2), color=WHITE)
+        blocker.move_to([0.75, 0.0, 1.0])
+        group = self.scene(self.lamp(), blocker)
+        reference = self.light(group, seeds=32)
+        group.set_pbr(rt_emissive_samples=4)
+        noisy = self.seeded(group, 100)
+        self.camera.post_processing_effects[0].set_enabled(True)
+        denoised = self.seeded(group, 100)
+        errors = [np.sqrt(np.mean((x - reference) ** 2)) for x in (denoised, noisy)]
+        self.assertLess(errors[0], 0.7 * errors[1])
+
     def test_one_frame_is_almost_free_of_noise_next_to_a_lamp(self):
         ball = Sphere(radius=0.5, resolution=(48, 24), color="#000000")
         ball.move_to([0.0, 0.0, 0.5])

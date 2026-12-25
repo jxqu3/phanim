@@ -55,7 +55,10 @@ replaces what `set_pbr` set before.
 
 `rt_emissive_samples` (0 to 32, default 16) is how many rays each pixel of a
 surface spends on all lamps together. More lamps therefore cost noise rather than
-time. At most 64 lamps light a frame, the strongest ones. With
+time, though many lamps are not free: a frame with 32 takes about 1.5 times as long as with one. The live preview
+uses at most 8 rays, so written frames look smoother. Lamps of many colors in a dark room
+show the most noise. The denoiser removes most of it; raise the count if soft blotches
+remain. At most 64 lamps light a frame, the strongest ones. With
 `rt_shadows=False` their light passes through everything. In mirrors and behind
 glass their light has no shadows. glTF surfaces with an emissive texture and the
 glow of `Star` light nothing.

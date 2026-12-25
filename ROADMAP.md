@@ -45,6 +45,6 @@ This would involve a big restructure and a system to convert python expressions 
 
 ## ToDo
 - [ ] Improve the visual quality of the non-raytraced renderer (better reflections and emission)
-- [ ] Fix emmisive objects not emitting light in RT scenes
+- [x] Fix emmisive objects not emitting light in RT scenes
 - [ ] Improve the performance of the timeline snapshotting (faster playback and hot reloading)
 - [ ] Further improve cold start times

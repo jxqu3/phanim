@@ -21,6 +21,11 @@ surface color. Emission is added after the reflected light:
 lamp.set_pbr(emission=ORANGE, emission_strength=1.0)
 ```
 
+In a ray-traced group the surface also lights the others, see
+[light from emissive surfaces](ray-tracing.md#light-from-emissive-surfaces).
+Elsewhere it only looks bright. The default material of a `PBRGroup` replaces an emission
+set this way before the surface joined. `set_pbr_material(PBRMaterial(emission=...))` keeps it.
+
 Colors may be brighter than one: `rgb_to_color([3, 0, 0])` is a red three times
 as bright as `"#ff0000"`. For an emission it is multiplied by
 `emission_strength`. Every curve turns anything bright in all three channels

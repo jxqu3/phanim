@@ -5,7 +5,8 @@ the raster shadow map. ``acceleration`` draws one ``Sphere(resolution=(101, 101)
 still and moving, with ray tracing off and on, so the cost of building its
 acceleration structures can be told apart from the cost of uploading a moved mesh.
 ``ray_count`` turns on one ray-traced effect at a time in the heavy ray-traced
-scene and raises its sample count.
+scene and raises its sample count. ``emissive`` does the same with one lamp, and with
+32 at the default count.
 
 ``cpu_ms`` is ``Camera.capture`` (prepare, encode and submit); the ``gpu_*`` values
 come from timestamp queries and are missing where the device has none.
@@ -27,7 +28,10 @@ if str(TESTS) not in sys.path:
 
 import numpy as np  # noqa: E402
 import parity  # noqa: E402
-from bench_rt_heavy import make_scene as make_heavy_scene  # noqa: E402
+from bench_rt_heavy import (  # noqa: E402
+    make_emissive_scene,
+    make_scene as make_heavy_scene,
+)
 from phanimlib.camera.camera import Camera  # noqa: E402
 from phanimlib.constants import WHITE  # noqa: E402
 from phanimlib.mobject.mobject import Group, PBRGroup, PBRMaterial  # noqa: E402
@@ -128,6 +132,17 @@ def run_ray_count() -> dict:
     return results
 
 
+def run_emissive() -> dict:
+    results: dict = {}
+    camera, room, _ = make_emissive_scene(1, RESOLUTION)
+    for samples in (0, *SAMPLE_COUNTS):
+        room.set_pbr(rt_emissive_samples=samples)
+        results[f"one_lamp_{samples}"] = time_frames(camera, room)
+    camera, room, _ = make_emissive_scene(32, RESOLUTION)
+    results["many_lamps_16"] = time_frames(camera, room)
+    return results
+
+
 def run() -> dict:
     if not parity.gpu_available():
         return {"skipped": "no GPU adapter available"}
@@ -138,9 +153,11 @@ def run() -> dict:
     }
     if not make_camera().renderer.ray_tracing_supported:
         skipped = {"skipped": "hardware ray queries not supported"}
-        return {**results, "acceleration": skipped, "ray_count": skipped}
+        return {**results, "acceleration": skipped, "ray_count": skipped,
+                "emissive": skipped}
     results["acceleration"] = run_acceleration()
     results["ray_count"] = run_ray_count()
+    results["emissive"] = run_emissive()
     return results
 
 

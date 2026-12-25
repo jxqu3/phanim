@@ -75,6 +75,10 @@ together" tripwire is in the repository root `AGENTS.md`.
   reflection rays gets only its diffuse part, since those rays meet the emitter;
   adding specular there counts the lamp twice. On hits, `pbr_rt_emissive_estimate`
   must stay free of noise.
+- Judge the noise of lamps on `EmissiveLightsShowcase` in an averaged preview too: few samples of
+  many colors make `rt_accumulate.wgsl` restart its average and leave ripples that the
+  benchmark rooms hardly show. A converged reference must average linear light, not
+  tone-mapped pixels.
 - RT samples are a lattice shifted by a per-pixel screen-space pattern
   (`pbr_rt_jitter`). Neighbors are spread on purpose so the denoiser cancels
   their error: judge a sampling change on denoised frames, not raw ones.
