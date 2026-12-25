@@ -308,6 +308,23 @@ ray tracing budget, and all but the 64 strongest emitters. They keep looking emi
 and read the texture at the sampled point.
 **Complexity:** M. | **Severity:** 3/10.
 
+#### B-90 — An integrated AMD GPU loses its device with SSGI and ray tracing
+**Files:** unknown; seen through `phanimlib/renderer/postprocess.py` (`SSGI`) and ray-traced scenes
+**Problem:** Vulkan reports the device as lost, and every later call fails with "buffer map
+failed". Neither Windows nor wgpu gives a reason.
+**Check:** on "AMD Radeon(TM) Graphics" (driver 24.10.38), `PHANIM_GPU_ADAPTER=amd`:
+`bench_raster_pbr.py` with SSGI and SSAO fails in most runs, and the ray tracing tests fail
+after a while. Frames without either were never affected. Not seen on the RTX 4060.
+**Fix:** try a newer driver and the DX12 backend first. SSGI goes away with the plan in `PLAN.md`.
+**Complexity:** ?. | **Severity:** 5/10.
+
+#### B-91 — A glTF cargo test fails now and then
+**File:** `crates/phanim-import/src/gltf.rs`, `loads_a_glb_with_hierarchy_material_and_image`
+**Problem:** it compares the size of the parsed-file cache, which other tests fill at the same time.
+**Check:** Seen in 2 of about 9 runs of `cargo test --workspace`.
+**Fix:** check only the entry of the test's own file, or run the cache tests one after another.
+**Complexity:** S. | **Severity:** 2/10.
+
 ### 8.2 Performance bottlenecks
 
 #### P-26 — Moving a rigid object rebuilds its mesh and BLAS
@@ -400,11 +417,10 @@ reads the camera position from a hardcoded offset.
 **Fix:** generate the WGSL and the offsets from `FRAME_DTYPE`, as mobject uniforms already do.
 **Complexity:** M. | **Severity:** 4/10.
 
-#### S-30 — Duplicated GPU setup and shader code
-**Files:** `crates/phanim-render/src/renderer.rs`, `crates/phanim-window/src/presenter.rs`; `phanimlib/shaders/postprocess/*.wgsl`
-**Problem:** adapter, limits and ray-query setup exist twice, although the renderer often
-uses the window's device. Eleven post-processing shaders repeat the full-screen vertex stage.
-**Fix:** a shared device-request helper, and an `#INSERT` file for the vertex stage.
+#### S-30 — Duplicated shader code
+**Files:** `phanimlib/shaders/postprocess/*.wgsl`
+**Problem:** eleven post-processing shaders repeat the full-screen vertex stage.
+**Fix:** an `#INSERT` file for the vertex stage.
 **Complexity:** S. | **Severity:** 3/10.
 
 #### S-31 — Calls to the window thread wait forever

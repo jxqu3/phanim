@@ -112,6 +112,11 @@ class RustEngineRenderer:
         """Whether the GPU device has hardware ray queries enabled."""
         return bool(self.native.ray_tracing_supported())
 
+    @property
+    def adapter_name(self) -> str:
+        """The name of the GPU frames are drawn with."""
+        return str(self.native.adapter_name())
+
     def set_gpu_timing(self, enabled: bool = True) -> bool:
         """Time each frame's GPU sections; False if the device cannot."""
         return bool(self.native.set_gpu_timing(enabled))

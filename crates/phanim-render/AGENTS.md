@@ -42,7 +42,10 @@ together" tripwire is in the repository root `AGENTS.md`.
   must not also include `pbr.wgsl`. PBR, RT and the GI mask are for 3D surfaces
   only, decided by `pbr_eligible` (on for `Surface`, off for `TexturedSurface`);
   vector fill/stroke stay legacy-lit.
-- Change the BRDF only in `pbr_brdf_terms` / `pbr_light_sum`.
+- Change the BRDF only in `pbr_brdf_terms` / `pbr_light_sum` and `ggx.wgsl`, which the BRDF table
+  shares. Weigh indirect specular with `pbr_reflectance`, not with a Fresnel term.
+- Highlights of smooth surfaces are thousands of times brighter than white. Pixels widen them
+  (`pbr_highlight_roughness`) and ray hits use `PBR_RT_HIT_ROUGHNESS`; without that they sparkle.
 - `PBRGroup` keeps per-member binding stacks (not snapshotted; uniforms are),
   follows inner tree changes, and yields to `set_pbr_material` overrides. RT
   settings bind separately (`_rt_stack`), and a member's explicit RT fields win

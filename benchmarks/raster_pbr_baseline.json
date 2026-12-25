@@ -1,0 +1,1163 @@
+{
+  "machine": {
+    "platform": "Windows-11-10.0.26100-SP0",
+    "system": "Windows",
+    "machine": "AMD64",
+    "processor": "AMD64 Family 25 Model 68 Stepping 1, AuthenticAMD",
+    "cpu_count": 16,
+    "python": "3.12.14",
+    "python_implementation": "CPython"
+  },
+  "results": {
+    "NVIDIA GeForce RTX 4060 Laptop GPU, full": {
+      "gpu": "NVIDIA GeForce RTX 4060 Laptop GPU",
+      "cornell": {
+        "plain": {
+          "error": {
+            "rms": 30.88,
+            "detail": 0.985
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.001,
+              "shadow": 0.001,
+              "scene": 0.409,
+              "post": 0.026,
+              "total": 0.436
+            },
+            "moving": {
+              "accel": 0.002,
+              "shadow": 0.045,
+              "scene": 0.419,
+              "post": 0.026,
+              "total": 0.492
+            }
+          }
+        },
+        "ssgi": {
+          "error": {
+            "rms": 32.57,
+            "detail": 0.907
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.002,
+              "shadow": 0.001,
+              "scene": 0.388,
+              "post": 16.005,
+              "total": 16.391
+            },
+            "moving": {
+              "accel": 0.002,
+              "shadow": 0.041,
+              "scene": 0.393,
+              "post": 15.857,
+              "total": 16.323
+            }
+          }
+        }
+      },
+      "lamps": {
+        "plain": {
+          "error": {
+            "rms": 112.37,
+            "detail": 0.347
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.001,
+              "shadow": 0.001,
+              "scene": 0.259,
+              "post": 0.023,
+              "total": 0.283
+            },
+            "moving": {
+              "accel": 0.001,
+              "shadow": 0.047,
+              "scene": 0.27,
+              "post": 0.023,
+              "total": 0.34
+            }
+          }
+        },
+        "ssgi": {
+          "error": {
+            "rms": 112.38,
+            "detail": 0.346
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.002,
+              "shadow": 0.001,
+              "scene": 0.26,
+              "post": 23.929,
+              "total": 24.193
+            },
+            "moving": {
+              "accel": 0.002,
+              "shadow": 0.048,
+              "scene": 0.274,
+              "post": 24.209,
+              "total": 24.531
+            }
+          }
+        }
+      },
+      "metals": {
+        "plain": {
+          "error": {
+            "rms": 23.92,
+            "detail": 0.644
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.001,
+              "shadow": 0.001,
+              "scene": 0.315,
+              "post": 0.024,
+              "total": 0.341
+            },
+            "moving": {
+              "accel": 0.002,
+              "shadow": 0.028,
+              "scene": 0.328,
+              "post": 0.024,
+              "total": 0.381
+            }
+          }
+        },
+        "ssgi": {
+          "error": {
+            "rms": 24.04,
+            "detail": 0.643
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.002,
+              "shadow": 0.001,
+              "scene": 0.541,
+              "post": 14.799,
+              "total": 15.337
+            },
+            "moving": {
+              "accel": 0.001,
+              "shadow": 0.029,
+              "scene": 0.328,
+              "post": 8.216,
+              "total": 8.573
+            }
+          }
+        }
+      },
+      "shadows": {
+        "plain": {
+          "error": {
+            "rms": 4.3,
+            "detail": 0.994
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.001,
+              "shadow": 0.001,
+              "scene": 0.461,
+              "post": 0.024,
+              "total": 0.485
+            },
+            "moving": {
+              "accel": 0.002,
+              "shadow": 0.045,
+              "scene": 0.469,
+              "post": 0.024,
+              "total": 0.539
+            }
+          }
+        },
+        "ssgi": {
+          "error": {
+            "rms": 3.9,
+            "detail": 0.992
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.002,
+              "shadow": 0.001,
+              "scene": 0.462,
+              "post": 18.202,
+              "total": 18.662
+            },
+            "moving": {
+              "accel": 0.002,
+              "shadow": 0.045,
+              "scene": 0.478,
+              "post": 18.201,
+              "total": 18.724
+            }
+          }
+        }
+      },
+      "mirrors": {
+        "plain": {
+          "error": {
+            "rms": 23.94,
+            "detail": 0.414
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.001,
+              "shadow": 0.001,
+              "scene": 0.479,
+              "post": 0.023,
+              "total": 0.504
+            },
+            "moving": {
+              "accel": 0.002,
+              "shadow": 0.046,
+              "scene": 0.493,
+              "post": 0.023,
+              "total": 0.564
+            }
+          }
+        },
+        "ssgi": {
+          "error": {
+            "rms": 24.41,
+            "detail": 0.395
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.002,
+              "shadow": 0.001,
+              "scene": 0.493,
+              "post": 22.2,
+              "total": 22.692
+            },
+            "moving": {
+              "accel": 0.002,
+              "shadow": 0.048,
+              "scene": 0.51,
+              "post": 22.238,
+              "total": 22.795
+            }
+          }
+        }
+      },
+      "glass": {
+        "plain": {
+          "error": {
+            "rms": 21.22,
+            "detail": 0.93
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.001,
+              "shadow": 0.001,
+              "scene": 0.459,
+              "post": 0.023,
+              "total": 0.483
+            },
+            "moving": {
+              "accel": 0.002,
+              "shadow": 0.033,
+              "scene": 0.506,
+              "post": 0.024,
+              "total": 0.564
+            }
+          }
+        },
+        "ssgi": {
+          "error": {
+            "rms": 21.7,
+            "detail": 0.915
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.001,
+              "shadow": 0.001,
+              "scene": 0.469,
+              "post": 22.686,
+              "total": 23.157
+            },
+            "moving": {
+              "accel": 0.002,
+              "shadow": 0.033,
+              "scene": 0.52,
+              "post": 23.003,
+              "total": 23.563
+            }
+          }
+        }
+      },
+      "helmet": {
+        "plain": {
+          "error": {
+            "rms": 11.43,
+            "detail": 0.975
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.001,
+              "shadow": 0.001,
+              "scene": 0.539,
+              "post": 0.025,
+              "total": 0.564
+            },
+            "moving": {
+              "accel": 0.001,
+              "shadow": 0.063,
+              "scene": 0.594,
+              "post": 0.025,
+              "total": 0.683
+            }
+          }
+        },
+        "ssgi": {
+          "error": {
+            "rms": 9.64,
+            "detail": 0.946
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.001,
+              "shadow": 0.001,
+              "scene": 0.553,
+              "post": 17.611,
+              "total": 18.17
+            },
+            "moving": {
+              "accel": 0.001,
+              "shadow": 0.063,
+              "scene": 0.602,
+              "post": 17.327,
+              "total": 17.994
+            }
+          }
+        }
+      },
+      "tier": "full"
+    },
+    "NVIDIA GeForce RTX 4060 Laptop GPU, raster": {
+      "gpu": "NVIDIA GeForce RTX 4060 Laptop GPU",
+      "cornell": {
+        "plain": {
+          "error": {
+            "rms": 30.88,
+            "detail": 0.985
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.001,
+              "shadow": 0.001,
+              "scene": 0.406,
+              "post": 0.026,
+              "total": 0.433
+            },
+            "moving": {
+              "accel": 0.002,
+              "shadow": 0.045,
+              "scene": 0.419,
+              "post": 0.027,
+              "total": 0.492
+            }
+          }
+        },
+        "ssgi": {
+          "error": {
+            "rms": 32.57,
+            "detail": 0.907
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.002,
+              "shadow": 0.001,
+              "scene": 0.391,
+              "post": 17.526,
+              "total": 17.936
+            },
+            "moving": {
+              "accel": 0.002,
+              "shadow": 0.041,
+              "scene": 0.397,
+              "post": 17.598,
+              "total": 18.039
+            }
+          }
+        }
+      },
+      "lamps": {
+        "plain": {
+          "error": {
+            "rms": 112.37,
+            "detail": 0.347
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.001,
+              "shadow": 0.001,
+              "scene": 0.259,
+              "post": 0.023,
+              "total": 0.284
+            },
+            "moving": {
+              "accel": 0.001,
+              "shadow": 0.047,
+              "scene": 0.27,
+              "post": 0.023,
+              "total": 0.341
+            }
+          }
+        },
+        "ssgi": {
+          "error": {
+            "rms": 112.38,
+            "detail": 0.346
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.002,
+              "shadow": 0.001,
+              "scene": 0.263,
+              "post": 25.372,
+              "total": 25.636
+            },
+            "moving": {
+              "accel": 0.002,
+              "shadow": 0.049,
+              "scene": 0.281,
+              "post": 25.426,
+              "total": 25.755
+            }
+          }
+        }
+      },
+      "metals": {
+        "plain": {
+          "error": {
+            "rms": 23.92,
+            "detail": 0.644
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.001,
+              "shadow": 0.001,
+              "scene": 0.315,
+              "post": 0.024,
+              "total": 0.34
+            },
+            "moving": {
+              "accel": 0.001,
+              "shadow": 0.029,
+              "scene": 0.329,
+              "post": 0.024,
+              "total": 0.382
+            }
+          }
+        },
+        "ssgi": {
+          "error": {
+            "rms": 24.04,
+            "detail": 0.643
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.001,
+              "shadow": 0.001,
+              "scene": 0.34,
+              "post": 9.538,
+              "total": 9.862
+            },
+            "moving": {
+              "accel": 0.002,
+              "shadow": 0.028,
+              "scene": 0.331,
+              "post": 8.813,
+              "total": 9.212
+            }
+          }
+        }
+      },
+      "shadows": {
+        "plain": {
+          "error": {
+            "rms": 4.3,
+            "detail": 0.994
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.001,
+              "shadow": 0.001,
+              "scene": 0.461,
+              "post": 0.024,
+              "total": 0.486
+            },
+            "moving": {
+              "accel": 0.002,
+              "shadow": 0.045,
+              "scene": 0.471,
+              "post": 0.023,
+              "total": 0.541
+            }
+          }
+        },
+        "ssgi": {
+          "error": {
+            "rms": 3.9,
+            "detail": 0.992
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.002,
+              "shadow": 0.001,
+              "scene": 0.468,
+              "post": 17.731,
+              "total": 18.208
+            },
+            "moving": {
+              "accel": 0.001,
+              "shadow": 0.046,
+              "scene": 0.482,
+              "post": 18.008,
+              "total": 18.56
+            }
+          }
+        }
+      },
+      "mirrors": {
+        "plain": {
+          "error": {
+            "rms": 23.94,
+            "detail": 0.414
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.001,
+              "shadow": 0.001,
+              "scene": 0.483,
+              "post": 0.025,
+              "total": 0.51
+            },
+            "moving": {
+              "accel": 0.001,
+              "shadow": 0.049,
+              "scene": 0.493,
+              "post": 0.025,
+              "total": 0.567
+            }
+          }
+        },
+        "ssgi": {
+          "error": {
+            "rms": 24.41,
+            "detail": 0.395
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.001,
+              "shadow": 0.001,
+              "scene": 0.497,
+              "post": 21.204,
+              "total": 21.703
+            },
+            "moving": {
+              "accel": 0.001,
+              "shadow": 0.052,
+              "scene": 0.512,
+              "post": 20.349,
+              "total": 20.923
+            }
+          }
+        }
+      },
+      "glass": {
+        "plain": {
+          "error": {
+            "rms": 21.22,
+            "detail": 0.93
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.001,
+              "shadow": 0.001,
+              "scene": 0.461,
+              "post": 0.025,
+              "total": 0.487
+            },
+            "moving": {
+              "accel": 0.001,
+              "shadow": 0.036,
+              "scene": 0.632,
+              "post": 0.025,
+              "total": 0.692
+            }
+          }
+        },
+        "ssgi": {
+          "error": {
+            "rms": 21.7,
+            "detail": 0.915
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.001,
+              "shadow": 0.001,
+              "scene": 0.475,
+              "post": 21.332,
+              "total": 21.81
+            },
+            "moving": {
+              "accel": 0.002,
+              "shadow": 0.034,
+              "scene": 0.655,
+              "post": 21.367,
+              "total": 22.05
+            }
+          }
+        }
+      },
+      "helmet": {
+        "plain": {
+          "error": {
+            "rms": 11.43,
+            "detail": 0.975
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.001,
+              "shadow": 0.001,
+              "scene": 0.527,
+              "post": 0.024,
+              "total": 0.553
+            },
+            "moving": {
+              "accel": 0.002,
+              "shadow": 0.061,
+              "scene": 0.732,
+              "post": 0.024,
+              "total": 0.817
+            }
+          }
+        },
+        "ssgi": {
+          "error": {
+            "rms": 9.64,
+            "detail": 0.946
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.002,
+              "shadow": 0.002,
+              "scene": 0.541,
+              "post": 16.739,
+              "total": 17.292
+            },
+            "moving": {
+              "accel": 0.002,
+              "shadow": 0.061,
+              "scene": 0.739,
+              "post": 16.586,
+              "total": 17.458
+            }
+          }
+        }
+      },
+      "tier": "raster"
+    },
+    "NVIDIA GeForce RTX 4060 Laptop GPU, minimum": {
+      "gpu": "NVIDIA GeForce RTX 4060 Laptop GPU",
+      "cornell": {
+        "plain": {
+          "error": {
+            "rms": 30.88,
+            "detail": 0.985
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.001,
+              "shadow": 0.001,
+              "scene": 0.407,
+              "post": 0.026,
+              "total": 0.434
+            },
+            "moving": {
+              "accel": 0.002,
+              "shadow": 0.045,
+              "scene": 0.418,
+              "post": 0.026,
+              "total": 0.49
+            }
+          }
+        },
+        "ssgi": {
+          "error": {
+            "rms": 32.57,
+            "detail": 0.907
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.002,
+              "shadow": 0.001,
+              "scene": 0.402,
+              "post": 17.184,
+              "total": 17.609
+            },
+            "moving": {
+              "accel": 0.002,
+              "shadow": 0.042,
+              "scene": 0.397,
+              "post": 16.962,
+              "total": 17.4
+            }
+          }
+        }
+      },
+      "lamps": {
+        "plain": {
+          "error": {
+            "rms": 112.37,
+            "detail": 0.347
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.001,
+              "shadow": 0.001,
+              "scene": 0.258,
+              "post": 0.023,
+              "total": 0.283
+            },
+            "moving": {
+              "accel": 0.002,
+              "shadow": 0.047,
+              "scene": 0.269,
+              "post": 0.023,
+              "total": 0.341
+            }
+          }
+        },
+        "ssgi": {
+          "error": {
+            "rms": 112.38,
+            "detail": 0.346
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.002,
+              "shadow": 0.001,
+              "scene": 0.265,
+              "post": 25.028,
+              "total": 25.296
+            },
+            "moving": {
+              "accel": 0.002,
+              "shadow": 0.049,
+              "scene": 0.279,
+              "post": 25.106,
+              "total": 25.433
+            }
+          }
+        }
+      },
+      "metals": {
+        "plain": {
+          "error": {
+            "rms": 23.92,
+            "detail": 0.644
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.001,
+              "shadow": 0.001,
+              "scene": 0.315,
+              "post": 0.023,
+              "total": 0.34
+            },
+            "moving": {
+              "accel": 0.002,
+              "shadow": 0.028,
+              "scene": 0.329,
+              "post": 0.024,
+              "total": 0.382
+            }
+          }
+        },
+        "ssgi": {
+          "error": {
+            "rms": 24.04,
+            "detail": 0.643
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.002,
+              "shadow": 0.001,
+              "scene": 0.478,
+              "post": 13.696,
+              "total": 14.192
+            },
+            "moving": {
+              "accel": 0.002,
+              "shadow": 0.029,
+              "scene": 0.333,
+              "post": 8.487,
+              "total": 8.848
+            }
+          }
+        }
+      },
+      "shadows": {
+        "plain": {
+          "error": {
+            "rms": 4.3,
+            "detail": 0.994
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.001,
+              "shadow": 0.001,
+              "scene": 0.465,
+              "post": 0.023,
+              "total": 0.489
+            },
+            "moving": {
+              "accel": 0.002,
+              "shadow": 0.045,
+              "scene": 0.471,
+              "post": 0.023,
+              "total": 0.54
+            }
+          }
+        },
+        "ssgi": {
+          "error": {
+            "rms": 3.9,
+            "detail": 0.992
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.002,
+              "shadow": 0.001,
+              "scene": 0.472,
+              "post": 18.728,
+              "total": 19.209
+            },
+            "moving": {
+              "accel": 0.002,
+              "shadow": 0.046,
+              "scene": 0.482,
+              "post": 20.005,
+              "total": 20.536
+            }
+          }
+        }
+      },
+      "mirrors": {
+        "plain": {
+          "error": {
+            "rms": 23.94,
+            "detail": 0.414
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.001,
+              "shadow": 0.001,
+              "scene": 0.486,
+              "post": 0.027,
+              "total": 0.515
+            },
+            "moving": {
+              "accel": 0.001,
+              "shadow": 0.05,
+              "scene": 0.494,
+              "post": 0.026,
+              "total": 0.57
+            }
+          }
+        },
+        "ssgi": {
+          "error": {
+            "rms": 24.41,
+            "detail": 0.395
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.001,
+              "shadow": 0.001,
+              "scene": 0.499,
+              "post": 23.184,
+              "total": 23.68
+            },
+            "moving": {
+              "accel": 0.001,
+              "shadow": 0.051,
+              "scene": 0.508,
+              "post": 23.487,
+              "total": 24.046
+            }
+          }
+        }
+      },
+      "glass": {
+        "plain": {
+          "error": {
+            "rms": 21.22,
+            "detail": 0.93
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.001,
+              "shadow": 0.001,
+              "scene": 0.469,
+              "post": 0.025,
+              "total": 0.496
+            },
+            "moving": {
+              "accel": 0.001,
+              "shadow": 0.036,
+              "scene": 0.477,
+              "post": 0.026,
+              "total": 0.539
+            }
+          }
+        },
+        "ssgi": {
+          "error": {
+            "rms": 21.7,
+            "detail": 0.915
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.001,
+              "shadow": 0.001,
+              "scene": 0.475,
+              "post": 23.46,
+              "total": 23.934
+            },
+            "moving": {
+              "accel": 0.002,
+              "shadow": 0.034,
+              "scene": 0.494,
+              "post": 23.325,
+              "total": 23.863
+            }
+          }
+        }
+      },
+      "helmet": {
+        "plain": {
+          "error": {
+            "rms": 11.43,
+            "detail": 0.975
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.001,
+              "shadow": 0.001,
+              "scene": 0.535,
+              "post": 0.025,
+              "total": 0.562
+            },
+            "moving": {
+              "accel": 0.002,
+              "shadow": 0.061,
+              "scene": 0.538,
+              "post": 0.025,
+              "total": 0.627
+            }
+          }
+        },
+        "ssgi": {
+          "error": {
+            "rms": 9.64,
+            "detail": 0.946
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.001,
+              "shadow": 0.002,
+              "scene": 0.543,
+              "post": 18.388,
+              "total": 18.932
+            },
+            "moving": {
+              "accel": 0.001,
+              "shadow": 0.063,
+              "scene": 0.544,
+              "post": 18.145,
+              "total": 18.755
+            }
+          }
+        }
+      },
+      "tier": "minimum"
+    },
+    "AMD Radeon(TM) Graphics, raster": {
+      "gpu": "AMD Radeon(TM) Graphics",
+      "cornell": {
+        "plain": {
+          "error": {
+            "rms": 30.88,
+            "detail": 0.985
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.002,
+              "shadow": 0.002,
+              "scene": 1.481,
+              "post": 0.178,
+              "total": 1.66
+            },
+            "moving": {
+              "accel": 0.002,
+              "shadow": 0.164,
+              "scene": 1.525,
+              "post": 0.182,
+              "total": 1.873
+            }
+          }
+        }
+      },
+      "lamps": {
+        "plain": {
+          "error": {
+            "rms": 112.37,
+            "detail": 0.347
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.002,
+              "shadow": 0.002,
+              "scene": 0.733,
+              "post": 0.1,
+              "total": 0.847
+            },
+            "moving": {
+              "accel": 0.002,
+              "shadow": 0.194,
+              "scene": 0.715,
+              "post": 0.101,
+              "total": 1.008
+            }
+          }
+        }
+      },
+      "metals": {
+        "plain": {
+          "error": {
+            "rms": 23.92,
+            "detail": 0.644
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.002,
+              "shadow": 0.002,
+              "scene": 2.186,
+              "post": 0.185,
+              "total": 2.375
+            },
+            "moving": {
+              "accel": 0.002,
+              "shadow": 0.074,
+              "scene": 2.279,
+              "post": 0.185,
+              "total": 2.561
+            }
+          }
+        }
+      },
+      "shadows": {
+        "plain": {
+          "error": {
+            "rms": 4.3,
+            "detail": 0.994
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.002,
+              "shadow": 0.002,
+              "scene": 1.832,
+              "post": 0.162,
+              "total": 2.008
+            },
+            "moving": {
+              "accel": 0.002,
+              "shadow": 0.164,
+              "scene": 1.835,
+              "post": 0.149,
+              "total": 2.149
+            }
+          }
+        }
+      },
+      "mirrors": {
+        "plain": {
+          "error": {
+            "rms": 23.94,
+            "detail": 0.414
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.002,
+              "shadow": 0.002,
+              "scene": 1.848,
+              "post": 0.166,
+              "total": 2.017
+            },
+            "moving": {
+              "accel": 0.002,
+              "shadow": 0.185,
+              "scene": 1.81,
+              "post": 0.158,
+              "total": 2.149
+            }
+          }
+        }
+      },
+      "glass": {
+        "plain": {
+          "error": {
+            "rms": 21.22,
+            "detail": 0.93
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.002,
+              "shadow": 0.002,
+              "scene": 1.879,
+              "post": 0.166,
+              "total": 2.056
+            },
+            "moving": {
+              "accel": 0.002,
+              "shadow": 0.287,
+              "scene": 3.379,
+              "post": 0.17,
+              "total": 3.892
+            }
+          }
+        }
+      },
+      "helmet": {
+        "plain": {
+          "error": {
+            "rms": 11.46,
+            "detail": 0.972
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.006,
+              "shadow": 0.006,
+              "scene": 4.94,
+              "post": 0.24,
+              "total": 5.213
+            },
+            "moving": {
+              "accel": 0.008,
+              "shadow": 0.802,
+              "scene": 4.383,
+              "post": 0.224,
+              "total": 5.445
+            }
+          }
+        }
+      },
+      "tier": "raster"
+    }
+  }
+}

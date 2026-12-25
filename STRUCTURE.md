@@ -49,7 +49,7 @@ preview startup.
   - `phanim-expr` — expression IR evaluator (general and flat-bytecode
     vector-field paths).
   - `phanim-import` — Typst, LaTeX, SVG, and glTF/GLB import.
-  - `phanim-render` — wgpu engine: `renderer`, `material`, `pipeline`,
+  - `phanim-render` — wgpu engine: `device` (GPU choice, also for the window), `renderer`, `material`, `pipeline`,
     `shader`, `resources`, `shared_buffer`, `surface`, `targets`,
     `postprocess`, `readback`, `acceleration`, `emitters`, `temporal`, `rt_atrous`,
     `timing`.
@@ -58,7 +58,7 @@ preview startup.
   - `phanim-python` — PyO3 bindings for `phanimlib._phanim`; `bridge.rs` holds
     shared NumPy/error/panic helpers.
 - `benchmarks/` — benchmark scripts and results (`baseline_python.json`,
-  `final_rust.json`, `rt_baseline.json`, `reference/` PNGs); see
+  `final_rust.json`, `rt_baseline.json`, `raster_pbr_baseline.json`, `reference/` PNGs); see
   `benchmarks/README.md`.
 - `tests/` — `unittest` suite, goldens/fixtures, and manual checks (below).
 - `logo/` — logo generator (`logo.py`) and images. `LICENSE.md` — license,
@@ -135,7 +135,7 @@ theme, glTF), `custom_config.yml`, `skybox.png`, `test.wav`, `downloads/`,
 - **`shaders/`** — WGSL loaded at runtime:
   - Mobject shaders: `fill`, `stroke`, `true_dot`, `image`, `video`, `skybox`,
     `procedural_skybox`, `planet`, `star`, `surface`, `textured_surface`,
-    `gltf_surface`, `shadow_surface`, `temporal_surface`, `newton_fractal`,
+    `brdf_table` (what a GGX surface reflects, drawn once by `brdf_table.rs`), `gltf_surface`, `shadow_surface`, `temporal_surface`, `newton_fractal`,
     `mandelbrot_fractal`, `wave_optics`.
   - Window/post: `present`, `upscale` (FSR, used by `phanim-window`), and
     `postprocess/*.wgsl` (bloom, copy, depth copy/resolve,
@@ -143,7 +143,7 @@ theme, glTF), `custom_config.yml`, `skybox.png`, `test.wav`, `downloads/`,
     composite, RT atrous/accumulate).
   - `inserts/` — `#INSERT` snippets: `NOTE.md`, `complex_functions`,
     `cie` (wavelength colors, shared by RT and wave optics),
-    `finalize_color`, `fill_color`, `pbr`, `pbr_rt`, `color_space` (sRGB and
+    `finalize_color`, `fill_color`, `ggx`, `pbr`, `pbr_rt`, `color_space` (sRGB and
     linear light, limits), `tonemap` (operator choice; `tonemap_khronos` and `tonemap_agx` have their own licenses), `clip_test`, `frame_units`,
     `frame_uniforms`, `image_quad`, `mobject_uniforms`, `project_point`,
     `quad_corners`, `read_data`, `space_skybox`, `surface_mesh`.

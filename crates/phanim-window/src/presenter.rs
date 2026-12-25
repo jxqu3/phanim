@@ -14,14 +14,12 @@ use crate::math::select_surface_format;
 use crate::overlay::{FsrStatus, InteractiveOverlay, OverlayAction, OverlayState, Toggle};
 use crate::scaler::{FrameScaler, ScalerShaders, Upscaler, needs_upscaling};
 
-/// The explicit opt-in wgpu requires before a device may request an
-/// experimental feature such as `EXPERIMENTAL_RAY_QUERY`.
-#[allow(unsafe_code)]
-fn experimental_features() -> wgpu::ExperimentalFeatures {
-    // SAFETY: this only acknowledges wgpu's experimental-feature contract.
-    // The feature itself is requested solely when the adapter reports it.
-    unsafe { wgpu::ExperimentalFeatures::enabled() }
-}
+/// Opens the device to draw with, for a given surface. The renderer draws with it too and
+/// knows what it needs, but this crate does not depend on the renderer's.
+pub type OpenDevice = fn(
+    &wgpu::Instance,
+    Option<&Surface<'_>>,
+) -> Result<(wgpu::Adapter, Device, wgpu::Queue), String>;
 
 /// Owns only the present pass and surface target. Creation, focus and size live
 /// in the window host.
@@ -48,6 +46,7 @@ impl WgpuPresenter {
         window: Arc<Window>,
         shaders: &ScalerShaders,
         upscaler: Upscaler,
+        open_device: OpenDevice,
     ) -> Result<Self, String> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(
             Box::new(window.clone()),
@@ -55,45 +54,7 @@ impl WgpuPresenter {
         let surface = instance
             .create_surface(window.clone())
             .map_err(|e| format!("failed to create window surface: {e}"))?;
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: Some(&surface),
-            force_fallback_adapter: false,
-            ..Default::default()
-        }))
-        .map_err(|e| format!("failed to request window adapter: {e}"))?;
-        // The renderer shares this device, so request hardware ray queries
-        // here too when the adapter reports them (an experimental wgpu feature
-        // needs the explicit opt-in token).
-        let ray_query = adapter
-            .features()
-            .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("phanim window"),
-            // Timestamp queries are for the renderer's opt-in GPU timing.
-            required_features: (adapter.features()
-                & (wgpu::Features::TIMESTAMP_QUERY
-                    | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS))
-                | if ray_query {
-                    wgpu::Features::EXPERIMENTAL_RAY_QUERY
-                } else {
-                    wgpu::Features::empty()
-                },
-            // The default limits leave the acceleration structure counts at
-            // zero, so ray tracing has to ask for the adapter's own limits.
-            required_limits: if ray_query {
-                adapter.limits()
-            } else {
-                wgpu::Limits::default()
-            },
-            experimental_features: if ray_query {
-                experimental_features()
-            } else {
-                wgpu::ExperimentalFeatures::disabled()
-            },
-            ..Default::default()
-        }))
-        .map_err(|e| format!("failed to request window device: {e}"))?;
+        let (adapter, device, queue) = open_device(&instance, Some(&surface))?;
         let caps = surface.get_capabilities(&adapter);
         let format = select_surface_format(&caps.formats)
             .ok_or_else(|| "window surface has no supported format".to_string())?;

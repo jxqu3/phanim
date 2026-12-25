@@ -127,6 +127,7 @@ impl RustWindow {
             },
             upscaler: Upscaler::from_settings(upscaler, upscale_sharpness)
                 .map_err(PyValueError::new_err)?,
+            open_device: phanim_render::open_device,
         };
         let host = catch_string(|| {
             if wait {

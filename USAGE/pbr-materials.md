@@ -15,7 +15,9 @@ least 1.0. `transmission` and `ior` only show in a ray-traced group; without one
 glass stays opaque. Giving a material value turns PBR
 on; `set_pbr(enabled=False)` returns to the legacy path. `specular=0.5` is the
 usual dielectric reflectance, and metals take their reflectance from the
-surface color. Emission is added after the reflected light:
+surface color. The rougher a surface, the wider and dimmer its highlights, but it reflects as much
+light in total. Highlights on fine detail are widened to the size of a pixel, so they do not
+sparkle in motion. Emission is added after the reflected light:
 
 ```python
 lamp.set_pbr(emission=ORANGE, emission_strength=1.0)

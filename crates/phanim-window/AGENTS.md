@@ -5,6 +5,9 @@ or `phanimlib/window.py`.
 
 - The preview window is Windows-only (Rust winit host). Presenting never
   resizes the swapchain. Wheel: positive `dy` scrolls down.
+- The window opens its device with `WindowOptions.open_device`, which is `phanim_render::open_device`
+  (`crates/phanim-render/src/device.rs`). The renderer shares that device, so ask for features and
+  limits only there.
 - The preview HUD is egui in `phanim-window` (custom mesh renderer; do not add
   `egui-wgpu` unless its wgpu version matches). Widgets send `OverlayAction`s;
   playback stays in `SceneTimeline`, the ray tracing, effects, render scale

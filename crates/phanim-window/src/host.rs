@@ -20,7 +20,7 @@ use crate::math::{
     MonitorArea, clamp_monitor_index, default_size, monitor_containing, position_from_string,
 };
 use crate::overlay::OverlayState;
-use crate::presenter::{Presenter, WgpuPresenter};
+use crate::presenter::{OpenDevice, Presenter, WgpuPresenter};
 use crate::scaler::{ScalerShaders, Upscaler};
 
 const DEFAULT_ASPECT_RATIO: f64 = 16.0 / 9.0;
@@ -35,21 +35,7 @@ pub struct WindowOptions {
     pub position: Option<(i32, i32)>,
     pub shaders: ScalerShaders,
     pub upscaler: Upscaler,
-}
-
-impl Default for WindowOptions {
-    fn default() -> Self {
-        Self {
-            title: "Phanim".to_string(),
-            position_string: "OO".to_string(),
-            monitor_index: 0,
-            full_screen: false,
-            size: None,
-            position: None,
-            shaders: ScalerShaders::default(),
-            upscaler: Upscaler::default(),
-        }
-    }
+    pub open_device: OpenDevice,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -358,6 +344,7 @@ impl App {
             shared_window.clone(),
             &self.options.shaders,
             self.options.upscaler,
+            self.options.open_device,
         )?;
         self.window = Some(shared_window);
         self.presenter = Some(presenter);

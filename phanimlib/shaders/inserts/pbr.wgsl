@@ -5,23 +5,28 @@ A mobject selects this instead of the legacy lighting by setting the last
 component of mob.pbr_params. The material fields are metallic, roughness and a
 dielectric specular scale; emission is added after the reflected light. The
 three scene lights and the ambient term come from the same frame block the
-legacy path reads, so no new binding is needed.
+legacy path reads.
 
 Material colors are linear light, so callers convert written ones. The colors of
 the lights are written and converted here.
 */
 #INSERT color_space.wgsl
+#INSERT ggx.wgsl
 
 const PBR_PI: f32 = 3.14159265359;
-// Below this, the GGX denominator gets too small to trust and a mirror would
-// turn into a firefly.
+// Below this, a mirror's highlight would turn into a firefly.
 const PBR_MIN_ROUGHNESS: f32 = 0.035;
 // World-space offset along the normal before the shadow lookup, which keeps a
 // surface from shadowing itself on grazing faces.
 const PBR_SHADOW_NORMAL_OFFSET: f32 = 0.02;
+// The most that normals varying within a pixel add to alpha squared.
+const PBR_MOST_WIDENING: f32 = 0.18;
 
 @group(0) @binding(1) var shadow_sampler: sampler_comparison;
 @group(0) @binding(2) var shadow_map: texture_depth_2d;
+// See brdf_table.wgsl
+@group(0) @binding(3) var brdf_table: texture_2d<f32>;
+@group(0) @binding(4) var brdf_sampler: sampler;
 
 ///// INSERT PBR RAY TRACING /////
 
@@ -56,27 +61,46 @@ fn pbr_f0(albedo: vec3f, metallic: f32, specular: f32) -> vec3f {
     return mix(dielectric, albedo, clamp(metallic, 0.0, 1.0));
 }
 
-fn pbr_distribution_ggx(n_dot_h: f32, roughness: f32) -> f32 {
-    let a = roughness * roughness;
-    let a2 = a * a;
-    let d = n_dot_h * n_dot_h * (a2 - 1.0) + 1.0;
-    return a2 / max(PBR_PI * d * d, 1e-6);
-}
-
-fn pbr_geometry_schlick_ggx(n_dot_x: f32, roughness: f32) -> f32 {
-    let r = roughness + 1.0;
-    let k = (r * r) / 8.0;
-    return n_dot_x / max(n_dot_x * (1.0 - k) + k, 1e-6);
-}
-
-fn pbr_geometry_smith(n_dot_v: f32, n_dot_l: f32, roughness: f32) -> f32 {
-    return pbr_geometry_schlick_ggx(n_dot_v, roughness)
-        * pbr_geometry_schlick_ggx(n_dot_l, roughness);
-}
-
 fn pbr_fresnel_schlick(cos_theta: f32, f0: vec3f) -> vec3f {
     let f = pow(clamp(1.0 - cos_theta, 0.0, 1.0), 5.0);
     return f0 + (vec3f(1.0) - f0) * f;
+}
+
+fn pbr_table(n_dot_v: f32, roughness: f32) -> vec2f {
+    // The first and the last texel hold the values of 0 and 1 at their centers
+    let size = vec2f(textureDimensions(brdf_table));
+    let place = clamp(vec2f(n_dot_v, roughness), vec2f(0.0), vec2f(1.0));
+    return textureSampleLevel(
+        brdf_table, brdf_sampler, (place * (size - 1.0) + 0.5) / size, 0.0,
+    ).rg;
+}
+
+/* What light that bounces more than once between the microfacets adds to the
+specular term, as a factor (Turquin, 2019). Without it rough metals are dark. */
+fn pbr_compensation(f0: vec3f, table: vec2f) -> vec3f {
+    return 1.0 + f0 * (1.0 / max(table.x + table.y, 1e-3) - 1.0);
+}
+
+/* The share of even light from everywhere that the specular term reflects toward
+the viewer. The rest is left to the diffuse term. */
+fn pbr_reflectance(f0: vec3f, n_dot_v: f32, roughness: f32) -> vec3f {
+    let table = pbr_table(n_dot_v, roughness);
+    return (f0 * table.x + table.y) * pbr_compensation(f0, table);
+}
+
+/* The roughness for the highlights of the lights, widened by how much the normal
+varies within the pixel (Kaplanyan and others, 2016), or they would sparkle on
+fine detail. MSAA only smooths edges. Reflections keep the material's roughness,
+which would blur every curved mirror. Takes screen derivatives, so call it
+where all pixels do. */
+fn pbr_highlight_roughness(normal: vec3f, roughness: f32) -> f32 {
+    let across = dpdx(normal);
+    let down = dpdy(normal);
+    let variance = 0.25 * (dot(across, across) + dot(down, down));
+    let alpha = roughness * roughness;
+    return sqrt(sqrt(min(
+        alpha * alpha + min(2.0 * variance, PBR_MOST_WIDENING), 1.0,
+    )));
 }
 
 /* The shared direct-light BRDF for one light whose direction reaches the
@@ -85,9 +109,9 @@ specular term without changing the diffuse term. */
 struct PbrBrdfTerms {
     diffuse: vec3f,
     specular: vec3f,
-    ndf_geometry: f32,
+    // The specular term without its Fresnel weight
+    lobe: vec3f,
     fresnel: vec3f,
-    denominator: f32,
 };
 
 fn pbr_brdf_terms(
@@ -101,20 +125,22 @@ fn pbr_brdf_terms(
     n_dot_l: f32,
 ) -> PbrBrdfTerms {
     let half_dir = pbr_safe_normal(light_dir + view_dir, normal);
-    let n_dot_v = max(dot(normal, view_dir), 1e-4);
+    let n_dot_v = max(dot(normal, view_dir), 1e-3);
     let n_dot_h = max(dot(normal, half_dir), 0.0);
     let v_dot_h = max(dot(view_dir, half_dir), 0.0);
+    let sine = cross(normal, half_dir);
+    let alpha = roughness * roughness;
 
-    let ndf = pbr_distribution_ggx(n_dot_h, roughness);
-    let geometry = pbr_geometry_smith(n_dot_v, n_dot_l, roughness);
-    let fresnel = pbr_fresnel_schlick(v_dot_h, f0);
+    let table = pbr_table(n_dot_v, roughness);
+    let compensation = pbr_compensation(f0, table);
+    let reflectance = (f0 * table.x + table.y) * compensation;
     var terms: PbrBrdfTerms;
-    terms.diffuse = (vec3f(1.0) - fresnel)
+    terms.diffuse = (vec3f(1.0) - reflectance)
         * (1.0 - clamp(metallic, 0.0, 1.0)) * albedo / PBR_PI;
-    terms.ndf_geometry = ndf * geometry;
-    terms.fresnel = fresnel;
-    terms.denominator = max(4.0 * n_dot_v * n_dot_l, 1e-4);
-    terms.specular = (terms.ndf_geometry * terms.fresnel) / terms.denominator;
+    terms.fresnel = pbr_fresnel_schlick(v_dot_h, f0);
+    terms.lobe = ggx_distribution(n_dot_h, dot(sine, sine), alpha)
+        * ggx_visibility(n_dot_v, n_dot_l, alpha) * compensation;
+    terms.specular = terms.lobe * terms.fresnel;
     return terms;
 }
 
@@ -161,7 +187,7 @@ fn pbr_coated_specular(
         vec3f(clamp(film_reflectance, 0.0, 1.0)),
         use_film_reflectance,
     );
-    return (terms.ndf_geometry * (weight * film_color)) / terms.denominator;
+    return terms.lobe * weight * film_color;
 }
 
 /* A direct light on a thin-film coated surface. The film leaves diffuse light
@@ -279,10 +305,11 @@ fn pbr_ambient(
 ) -> vec3f {
     let ambient = pbr_ambient_light();
     let n_dot_v = max(dot(normal, view_dir), 0.0);
-    let fresnel = pbr_fresnel_schlick(n_dot_v, f0);
-    let diffuse = albedo * ambient * (1.0 - clamp(metallic, 0.0, 1.0));
+    let reflectance = pbr_reflectance(f0, n_dot_v, roughness);
+    let diffuse = albedo * ambient * (1.0 - clamp(metallic, 0.0, 1.0))
+        * (vec3f(1.0) - reflectance);
     let reflection = reflect(-view_dir, normal);
-    return diffuse + fresnel * pbr_environment(reflection, roughness);
+    return diffuse + reflectance * pbr_environment(reflection, roughness);
 }
 
 /* Visibility of a point from the key light, from the raster shadow map. The
@@ -356,7 +383,7 @@ fn pbr_lighting_ex(
         key_visibility = pbr_shadow(point, normal, key_n_dot_l);
     }
     let color = pbr_light_sum(
-        albedo, metallic, roughness, f0, point, normal, view_dir,
+        albedo, metallic, pbr_highlight_roughness(normal, roughness), f0, point, normal, view_dir,
         vec3f(key_visibility), vec3f(1.0), vec3f(1.0), vec3f(1.0), 0.0, false,
     ) + pbr_ambient(albedo, metallic, roughness, f0, normal, view_dir) * ambient_scale;
     return color;

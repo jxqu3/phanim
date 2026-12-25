@@ -302,13 +302,20 @@ impl RustRenderer {
         self.inner.frame_fits(width, height)
     }
 
-    fn new_generation(&mut self) {
-        self.inner.new_generation();
+    fn new_generation(&mut self) -> PyResult<()> {
+        self.inner
+            .new_generation()
+            .map_err(pyo3::exceptions::PyRuntimeError::new_err)
     }
 
     /// Whether the GPU device has hardware ray queries enabled.
     fn ray_tracing_supported(&self) -> bool {
         self.inner.ray_tracing_supported()
+    }
+
+    /// The name of the GPU this renderer draws with.
+    fn adapter_name(&self) -> String {
+        self.inner.adapter_name()
     }
 
     /// Switch per-section GPU timing on or off; returns whether it is on.

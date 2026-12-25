@@ -1,6 +1,8 @@
 //! Rust renderer for phanim, built on wgpu.
 
 pub mod acceleration;
+mod brdf_table;
+pub mod device;
 mod emitters;
 pub mod material;
 pub mod pipeline;
@@ -17,6 +19,7 @@ mod temporal;
 pub mod timing;
 
 pub use acceleration::*;
+pub use device::{GpuTier, open_device};
 pub use material::*;
 pub use pipeline::*;
 pub use postprocess::*;

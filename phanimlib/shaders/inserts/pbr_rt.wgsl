@@ -97,6 +97,9 @@ const PBR_RT_EMISSIVE_CLAMP: f32 = 16.0;
 // The sharpest highlight emitters leave where no reflection ray shows them. Few
 // samples meet a sharper one, so it would be bright specks.
 const PBR_RT_EMISSIVE_ROUGHNESS: f32 = 0.3;
+// The least roughness of the highlights that rays find on other surfaces. Sharper ones are
+// smaller than a pixel there, and nothing smooths them.
+const PBR_RT_HIT_ROUGHNESS: f32 = 0.15;
 // The squared longest edge of a triangle times the nearness of its emitter from which on
 // it is sampled by direction.
 const PBR_RT_LARGE_TRIANGLE: f32 = 1.0;
@@ -586,13 +589,13 @@ fn pbr_rt_trace_path(
         let transmission = clamp(material.params.w, 0.0, 1.0);
         if (pbr_rt_hit_clipped(material, base.a) || transmission <= PBR_RT_EPSILON) {
             // Opaque (or cut-out) hit: shade it and end the path.
-            radiance += pbr_rt_shade_hit(hit, -direction) * throughput;
+            radiance += pbr_rt_shade_hit(hit, -direction, roughness) * throughput;
             break;
         }
         if (interface_count >= max_interfaces) {
             // Out of interface budget: shade the last surface instead of
             // leaving the pixel black, so a capped preview still reads.
-            radiance += pbr_rt_shade_hit(hit, -direction) * throughput;
+            radiance += pbr_rt_shade_hit(hit, -direction, roughness) * throughput;
             break;
         }
         interface_count += 1;
@@ -671,7 +674,7 @@ fn pbr_rt_trace_path(
 }
 
 /* One reflected direction off a rough surface, from the GGX normals visible to
-the viewer (Dupuy and Benyoub, 2023), and in w the share of it that is not
+the viewer, and in w the share of it that is not
 masked on the way out. A direction that leaves through the surface has w = 0. */
 fn pbr_rt_reflection_sample(
     view_dir: vec3f,
@@ -684,21 +687,11 @@ fn pbr_rt_reflection_sample(
     var view = view_dir * basis;
     view.z = max(view.z, 1e-3);
     view = normalize(view);
-    let stretched = normalize(vec3f(view.xy * alpha, view.z));
-    let z = (1.0 - square.x) * (1.0 + stretched.z) - stretched.z;
-    let radial = sqrt(clamp(1.0 - z * z, 0.0, 1.0));
-    let angle = square.y * PBR_RT_TAU;
-    let cap = vec3f(cos(angle) * radial, sin(angle) * radial, z) + stretched;
-    let half_dir = normalize(vec3f(cap.xy * alpha, max(cap.z, 1e-5)));
-    let direction = reflect(-view, half_dir);
+    let direction = reflect(-view, ggx_visible_normal(view, alpha, square));
     if (direction.z <= 1e-3) {
         return vec4f(0.0);
     }
-    let cos2 = direction.z * direction.z;
-    let masking = 2.0 / (
-        1.0 + sqrt(1.0 + alpha * alpha * (1.0 - cos2) / cos2)
-    );
-    return vec4f(basis * direction, masking);
+    return vec4f(basis * direction, ggx_sample_weight(view.z, direction.z, alpha));
 }
 
 fn pbr_rt_dielectric_f0(ior: f32) -> f32 {
@@ -882,8 +875,9 @@ fn pbr_rt_emissive_estimate(
 /* Opaque shading of one hit: per-vertex color, the full material record's
 texture slots, normal map with stored tangents, direct terms (including film
 coating), the studio ambient fallback and emission, with no extra shadow rays
-yet. */
-fn pbr_rt_shade_hit(hit: PbrRtHit, view_dir_in: vec3f) -> vec3f {
+yet. ray_roughness is that of the surface the ray left: it widens the highlights
+here, which few of a rough surface's rays would hit, as bright specks. */
+fn pbr_rt_shade_hit(hit: PbrRtHit, view_dir_in: vec3f, ray_roughness: f32) -> vec3f {
     let material = rt_instances[hit.instance];
     var albedo = pbr_rt_hit_base_color(hit, material).rgb;
     var metallic = material.params.x;
@@ -939,8 +933,11 @@ fn pbr_rt_shade_hit(hit: PbrRtHit, view_dir_in: vec3f) -> vec3f {
         film_reflectance = clamp(film.a, 0.0, 1.0);
     }
     let coated_reflectance = transmission > PBR_RT_EPSILON;
+    let highlight_roughness = sqrt(sqrt(min(
+        pow(max(roughness, PBR_RT_HIT_ROUGHNESS), 4.0) + pow(ray_roughness, 4.0), 1.0,
+    )));
     var color = pbr_light_sum(
-        albedo, metallic, roughness, f0, hit.point, normal, view_dir,
+        albedo, metallic, highlight_roughness, f0, hit.point, normal, view_dir,
         vec3f(1.0), vec3f(1.0), vec3f(1.0),
         film_color, film_reflectance, coated_reflectance,
     );
@@ -957,14 +954,14 @@ fn pbr_rt_shade_hit(hit: PbrRtHit, view_dir_in: vec3f) -> vec3f {
         occlusion = mix(1.0, clamp(texel.r, 0.0, 1.0), occlusion_strength);
     }
     let ambient = pbr_ambient_light();
-    let diffuse_ambient = albedo * ambient * (1.0 - metallic);
+    let reflectance = pbr_reflectance(f0, n_dot_v, roughness);
+    let diffuse_ambient = albedo * ambient * (1.0 - metallic) * (vec3f(1.0) - reflectance);
     let reflection_dir = reflect(-view_dir, normal);
     var env = pbr_environment(reflection_dir, roughness);
     if (film_reflectance >= 0.0) {
         env *= film_color;
     }
-    let fresnel = pbr_fresnel_schlick(n_dot_v, f0);
-    color += (diffuse_ambient + fresnel * env) * occlusion;
+    color += (diffuse_ambient + reflectance * env) * occlusion;
     var emission_rgb = material.emission.rgb;
     let emissive_slot = material.textures[3];
     if (emissive_slot.flags.x > 0.5) {
@@ -1590,9 +1587,10 @@ fn pbr_rt_emissive_light(
     if (PBR_RT_MEASURES_NOISE) {
         // The weights rather than pbr_rt_emissive_estimate, which is almost black on a
         // wall right behind a strip and has a peak at its center
-        let surface = albedo * (1.0 - clamp(metallic, 0.0, 1.0));
+        let reflectance = pbr_reflectance(f0, max(dot(normal, view_dir), 0.0), roughness);
+        let surface = albedo * (1.0 - clamp(metallic, 0.0, 1.0)) * (vec3f(1.0) - reflectance);
         pbr_rt_emissive_clean = clean * PBR_RT_SEEN_SHARE
-            * (surface + select(vec3f(0.0), f0, with_specular));
+            * (surface + select(vec3f(0.0), reflectance, with_specular));
     }
 
     let jitter = pbr_rt_jitter(point, 5.0);
@@ -1764,7 +1762,8 @@ fn pbr_rt_lighting_ex(
     }
 
     let n_dot_v = max(dot(normal, view_dir), 0.0);
-    let fresnel = pbr_fresnel_schlick(n_dot_v, f0);
+    let reflectance = pbr_reflectance(f0, n_dot_v, roughness);
+    let highlight_roughness = pbr_highlight_roughness(normal, roughness);
     // A thin film tints the reflected light by its interference color and, on
     // transmissive dielectrics, replaces the plain Fresnel reflectance with
     // its Airy average. Direct highlights take the same coating.
@@ -1786,17 +1785,17 @@ fn pbr_rt_lighting_ex(
     if (PBR_RT_MEASURES_NOISE) {
         // As pbr_light_sum, which cannot tell what each light's shadow scales
         let key = pbr_direct_light_coated(
-            albedo, metallic, roughness, f0, point, normal, view_dir,
+            albedo, metallic, highlight_roughness, f0, point, normal, view_dir,
             frame.light_position, written_to_linear(frame.key_color.rgb), frame.key_color.a,
             film_color, film_reflectance, coated_reflectance,
         );
         let fill = pbr_direct_light_coated(
-            albedo, metallic, roughness, f0, point, normal, view_dir,
+            albedo, metallic, highlight_roughness, f0, point, normal, view_dir,
             frame.fill_position, written_to_linear(frame.fill_color.rgb), frame.fill_intensity,
             film_color, film_reflectance, coated_reflectance,
         );
         let rim = pbr_direct_light_coated(
-            albedo, metallic, roughness, f0, point, normal, view_dir,
+            albedo, metallic, highlight_roughness, f0, point, normal, view_dir,
             frame.rim_position, written_to_linear(frame.rim_color.rgb), frame.rim_intensity,
             film_color, film_reflectance, coated_reflectance,
         );
@@ -1806,7 +1805,7 @@ fn pbr_rt_lighting_ex(
         unshadowed = key + fill + rim;
     } else {
         color = pbr_light_sum(
-            albedo, metallic, roughness, f0, point, normal, view_dir,
+            albedo, metallic, highlight_roughness, f0, point, normal, view_dir,
             key_visibility, fill_visibility, rim_visibility,
             film_color, film_reflectance, coated_reflectance,
         );
@@ -1820,7 +1819,8 @@ fn pbr_rt_lighting_ex(
         ambient_spread = pbr_rt_spread;
     }
     let ambient = pbr_ambient_light();
-    let diffuse_ambient = albedo * ambient * (1.0 - clamp(metallic, 0.0, 1.0));
+    let diffuse_ambient = albedo * ambient * (1.0 - clamp(metallic, 0.0, 1.0))
+        * (vec3f(1.0) - reflectance);
     let reflection_dir = reflect(-view_dir, normal);
     let env_fallback = pbr_environment(reflection_dir, roughness);
     var reflected = env_fallback;
@@ -1885,7 +1885,7 @@ fn pbr_rt_lighting_ex(
             }
         }
         // Dividing by the weights keeps the lobe's average brightness, as the
-        // raster path does; Fresnel scales it below.
+        // raster path does; the reflectance scales it below.
         if (weight_total > 0.0) {
             reflected = accumulated / weight_total;
             if (PBR_RT_MEASURES_NOISE) {
@@ -1907,13 +1907,13 @@ fn pbr_rt_lighting_ex(
         clean_reflected *= film_color;
     }
     if (PBR_RT_MEASURES_NOISE) {
-        let indirect = (diffuse_ambient + fresnel * reflected) * ambient_scale;
-        let mirrored = fresnel * ambient_scale * ambient_visibility;
+        let indirect = (diffuse_ambient + reflectance * reflected) * ambient_scale;
+        let mirrored = reflectance * ambient_scale * ambient_visibility;
         variance += indirect * indirect * ambient_spread
             + mirrored * mirrored * reflected_spread;
-        unshadowed += (diffuse_ambient + fresnel * clean_reflected) * ambient_scale;
+        unshadowed += (diffuse_ambient + reflectance * clean_reflected) * ambient_scale;
     }
-    color += (diffuse_ambient + fresnel * reflected)
+    color += (diffuse_ambient + reflectance * reflected)
         * ambient_scale * ambient_visibility;
 
     if (transmission > PBR_RT_EPSILON) {

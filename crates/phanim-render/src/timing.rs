@@ -9,7 +9,7 @@ use wgpu::{
     QuerySetDescriptor, QueryType,
 };
 
-const MAX_MARKS: u32 = 8;
+const MAX_MARKS: u32 = 24;
 const BUFFER_SIZE: u64 = MAX_MARKS as u64 * wgpu::QUERY_SIZE as u64;
 
 /// The features a device needs for [`GpuTimer`].
@@ -61,6 +61,10 @@ impl GpuTimer {
     /// End the section called `label`.
     pub(crate) fn mark(&mut self, encoder: &mut CommandEncoder, label: &'static str) {
         let index = self.labels.len() as u32;
+        debug_assert!(
+            index < MAX_MARKS,
+            "no room to time '{label}', raise MAX_MARKS"
+        );
         if index < MAX_MARKS {
             encoder.write_timestamp(&self.queries, index);
             self.labels.push(label);

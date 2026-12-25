@@ -20,6 +20,7 @@ use crate::acceleration::{
     AccelerationBudget, AccelerationStats, AccelerationStructures, RT_TEXTURE_SLOTS, RtTextureSlot,
     SurfaceSource,
 };
+use crate::brdf_table::BrdfTable;
 use crate::material::{DrawingKind, Material, MaterialDesc, ShaderCaches, make_ray_tracing_layout};
 use crate::pipeline::{
     DEPTH_STENCIL_FORMAT, FRAME_UNIFORM_SIZE, GI_MASK_BIT, PipelineState, SCENE_FORMAT,
@@ -37,15 +38,6 @@ use crate::timing::GpuTimer;
 const FRAMES_BEFORE_BUNDLING: u32 = 2;
 const DEFAULT_UNIFORM_BLOCKS: u64 = 256;
 const DEFAULT_RECORDS: u64 = 4096;
-
-/// The explicit opt-in wgpu requires before a device may request an
-/// experimental feature such as `EXPERIMENTAL_RAY_QUERY`.
-#[allow(unsafe_code)]
-fn experimental_features() -> wgpu::ExperimentalFeatures {
-    // SAFETY: this only acknowledges wgpu's experimental-feature contract.
-    // The feature itself is requested solely when the adapter reports it.
-    unsafe { wgpu::ExperimentalFeatures::enabled() }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum BufferKey {
@@ -278,6 +270,46 @@ fn create_shadow_target(device: &wgpu::Device, size: u32) -> (Texture, TextureVi
     (texture, view)
 }
 
+fn create_frame_bind_group(
+    device: &wgpu::Device,
+    layout: &BindGroupLayout,
+    frame_buffer: &Buffer,
+    shadow_sampler: &Sampler,
+    shadow_view: &TextureView,
+    brdf_table: &BrdfTable,
+) -> BindGroup {
+    device.create_bind_group(&BindGroupDescriptor {
+        label: Some("phanim frame bind group"),
+        layout,
+        entries: &[
+            BindGroupEntry {
+                binding: 0,
+                resource: BindingResource::Buffer(BufferBinding {
+                    buffer: frame_buffer,
+                    offset: 0,
+                    size: None,
+                }),
+            },
+            BindGroupEntry {
+                binding: 1,
+                resource: BindingResource::Sampler(shadow_sampler),
+            },
+            BindGroupEntry {
+                binding: 2,
+                resource: BindingResource::TextureView(shadow_view),
+            },
+            BindGroupEntry {
+                binding: 3,
+                resource: BindingResource::TextureView(&brdf_table.view),
+            },
+            BindGroupEntry {
+                binding: 4,
+                resource: BindingResource::Sampler(&brdf_table.sampler),
+            },
+        ],
+    })
+}
+
 pub(crate) trait Recorder {
     fn set_pipeline(&mut self, pipeline: &RenderPipeline);
     fn set_bind_group(&mut self, index: u32, bind_group: &BindGroup, offsets: &[DynamicOffset]);
@@ -343,6 +375,7 @@ pub struct Renderer {
     frame_bind_group: BindGroup,
     shadow_frame_bind_group: BindGroup,
     frame_uniforms: Vec<u8>,
+    brdf_table: BrdfTable,
     shadow_sampler: Sampler,
     _shadow_texture: Texture,
     shadow_view: TextureView,
@@ -385,39 +418,7 @@ pub struct Renderer {
 impl Renderer {
     pub fn new(shader_dir: PathBuf, bundle: bool) -> Result<Self, String> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            ..Default::default()
-        }))
-        .map_err(|e| format!("failed to request GPU adapter: {e}"))?;
-        // Hardware ray queries are an experimental wgpu feature: the adapter
-        // must report them, and the device descriptor needs the explicit
-        // opt-in token. Without support everything falls back to raster.
-        let features = adapter.features();
-        let ray_query = features.contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("phanim"),
-            required_features: (features & crate::timing::TIMING_FEATURES)
-                | if ray_query {
-                    wgpu::Features::EXPERIMENTAL_RAY_QUERY
-                } else {
-                    wgpu::Features::empty()
-                },
-            // The default limits leave the acceleration structure counts at
-            // zero, so ray tracing has to ask for the adapter's own limits.
-            required_limits: if ray_query {
-                adapter.limits()
-            } else {
-                wgpu::Limits::default()
-            },
-            experimental_features: if ray_query {
-                experimental_features()
-            } else {
-                wgpu::ExperimentalFeatures::disabled()
-            },
-            ..Default::default()
-        }))
-        .map_err(|e| format!("failed to request GPU device: {e}"))?;
+        let (_, device, queue) = crate::device::open_device(&instance, None)?;
         Self::with_device(shader_dir, bundle, device, queue)
     }
 
@@ -461,6 +462,22 @@ impl Renderer {
                         view_dimension: wgpu::TextureViewDimension::D2,
                         multisampled: false,
                     },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
             ],
@@ -511,28 +528,15 @@ impl Renderer {
             }],
         });
         let (shadow_texture, shadow_view) = create_shadow_target(&device, 1);
-        let frame_bind_group = device.create_bind_group(&BindGroupDescriptor {
-            label: Some("phanim frame bind group"),
-            layout: &frame_layout,
-            entries: &[
-                BindGroupEntry {
-                    binding: 0,
-                    resource: BindingResource::Buffer(BufferBinding {
-                        buffer: &frame_buffer,
-                        offset: 0,
-                        size: None,
-                    }),
-                },
-                BindGroupEntry {
-                    binding: 1,
-                    resource: BindingResource::Sampler(&shadow_sampler),
-                },
-                BindGroupEntry {
-                    binding: 2,
-                    resource: BindingResource::TextureView(&shadow_view),
-                },
-            ],
-        });
+        let brdf_table = BrdfTable::new(&device, &queue, &shader_dir)?;
+        let frame_bind_group = create_frame_bind_group(
+            &device,
+            &frame_layout,
+            &frame_buffer,
+            &shadow_sampler,
+            &shadow_view,
+            &brdf_table,
+        );
         let mobject_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("phanim mobject layout"),
             entries: &[BindGroupLayoutEntry {
@@ -627,6 +631,7 @@ impl Renderer {
             frame_bind_group,
             shadow_frame_bind_group,
             frame_uniforms: vec![0u8; FRAME_UNIFORM_SIZE],
+            brdf_table,
             shadow_sampler,
             _shadow_texture: shadow_texture,
             shadow_view,
@@ -666,7 +671,7 @@ impl Renderer {
         })
     }
 
-    pub fn new_generation(&mut self) {
+    pub fn new_generation(&mut self) -> Result<(), String> {
         self.caches.new_generation();
         // Material keys are regenerated by the Python bridge after a reload, so
         // keeping the old entries would leak their pipelines and shader modules.
@@ -679,11 +684,18 @@ impl Renderer {
         if let Some(acceleration) = &mut self.acceleration {
             acceleration.clear();
         }
+        self.brdf_table
+            .reload(&self.device, &self.queue, &self.shader_dir)
     }
 
     /// Whether this renderer's device has hardware ray queries enabled.
     pub fn ray_tracing_supported(&self) -> bool {
         self.ray_tracing_supported
+    }
+
+    /// The name of the GPU this renderer draws with.
+    pub fn adapter_name(&self) -> String {
+        self.device.adapter_info().name
     }
 
     /// Time the GPU sections of each following frame. Returns whether timing is
@@ -799,29 +811,14 @@ impl Renderer {
         // casters are unchanged (for example when shadows are turned off and on
         // again).
         self.shadow_signature = u64::MAX;
-        let bind_group = self.device.create_bind_group(&BindGroupDescriptor {
-            label: Some("phanim frame bind group"),
-            layout: &self.frame_layout,
-            entries: &[
-                BindGroupEntry {
-                    binding: 0,
-                    resource: BindingResource::Buffer(BufferBinding {
-                        buffer: &self.frame_buffer,
-                        offset: 0,
-                        size: None,
-                    }),
-                },
-                BindGroupEntry {
-                    binding: 1,
-                    resource: BindingResource::Sampler(&self.shadow_sampler),
-                },
-                BindGroupEntry {
-                    binding: 2,
-                    resource: BindingResource::TextureView(&self.shadow_view),
-                },
-            ],
-        });
-        self.frame_bind_group = bind_group;
+        self.frame_bind_group = create_frame_bind_group(
+            &self.device,
+            &self.frame_layout,
+            &self.frame_buffer,
+            &self.shadow_sampler,
+            &self.shadow_view,
+            &self.brdf_table,
+        );
         self.bundling.invalidate();
         Ok(())
     }

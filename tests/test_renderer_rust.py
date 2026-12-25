@@ -11,6 +11,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import numpy as np
 from PIL import Image
@@ -117,6 +118,60 @@ fn vs_main(@builtin(vertex_index) index: u32) -> VertexOutput {
 fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     clip_test(in.clip_distances);
     return written_to_light(in.color);
+}
+"""
+
+# Adds up the light a surface reflects when light of strength 1 comes from everywhere: red for a
+# white metal and green for a white dielectric. n_dot_v goes from left to right and the roughness
+# from top to bottom. The sampling does not use the shader's own distribution, so that is tested
+# too. Blue is the roughness of a flat surface's highlights over its own.
+FURNACE_SHADER = """
+#INSERT mobject_uniforms.wgsl
+#INSERT frame_uniforms.wgsl
+#INSERT read_data.wgsl
+#INSERT pbr.wgsl
+
+@vertex
+fn vs_main(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
+    var corners = array<vec2f, 3>(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));
+    return vec4f(corners[min(index, 2u)], 0.0, 1.0);
+}
+
+@fragment
+fn fs_main(@builtin(position) position: vec4f) -> @location(0) vec4f {
+    let place = position.xy / 32.0;
+    let normal = vec3f(0.0, 0.0, 1.0);
+    let roughness = max(place.y, PBR_MIN_ROUGHNESS);
+    let cosine = mix(0.1, 1.0, place.x);
+    let view = vec3f(sqrt(1.0 - cosine * cosine), 0.0, cosine);
+    let a2 = pow(roughness, 4.0);
+    var metal = 0.0;
+    var glossy = 0.0;
+    for (var i = 0u; i < 4096u; i++) {
+        let u = (f32(i) + 0.5) / 4096.0;
+        let angle = f32(reverseBits(i)) * 2.3283064365e-10 * 6.28318531;
+        let below = 1.0 + (a2 - 1.0) * u;
+        let cos2 = (1.0 - u) / below;
+        let sin2 = a2 * u / below;
+        let half_dir = vec3f(vec2f(cos(angle), sin(angle)) * sqrt(sin2), sqrt(cos2));
+        let v_dot_h = dot(view, half_dir);
+        let light = reflect(-view, half_dir);
+        if (v_dot_h <= 0.0 || light.z <= 0.0) { continue; }
+        let spread = cos2 * a2 + sin2;
+        let density = a2 / (PBR_PI * spread * spread) * half_dir.z / (4.0 * v_dot_h);
+        let share = light.z / density / 4096.0;
+        metal += share * pbr_brdf_terms(
+            vec3f(1.0), 1.0, roughness, vec3f(1.0), normal, view, light, light.z,
+        ).specular.r;
+        glossy += share * pbr_brdf_terms(
+            vec3f(1.0), 0.0, roughness, vec3f(0.04), normal, view, light, light.z,
+        ).specular.r;
+    }
+    let diffuse = pbr_brdf_terms(
+        vec3f(1.0), 0.0, roughness, vec3f(0.04), normal, view, normal, 1.0,
+    ).diffuse.r * PBR_PI;
+    let widened = pbr_highlight_roughness(normal, roughness) / roughness;
+    return vec4f(0.5 * vec3f(metal, glossy + diffuse, widened), 1.0);
 }
 """
 
@@ -394,6 +449,36 @@ class RustRendererTests(unittest.TestCase):
         self.assertLess(int(center[2]), 100)
         self.assertEqual(image[0, 0].tolist(), [0, 0, 0])
 
+    def test_white_surfaces_reflect_all_light(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            shader_path = Path(temporary) / "furnace.wgsl"
+            shader_path.write_text(FURNACE_SHADER, encoding="utf-8")
+            quad = CustomQuad()
+            quad.shader_file = str(shader_path)
+            image = frame(Camera(resolution=(32, 32), tone_mapping="standard"), quad)
+        reflected = 2.0 * srgb_to_linear(np.asarray(image)[..., :3] / 255.0)
+        for channel, name in enumerate(("metal", "dielectric", "flat")):
+            with self.subTest(name):
+                np.testing.assert_allclose(reflected[..., channel], 1.0, atol=0.02)
+
+    def test_a_highlight_does_not_show_through_an_opaque_ball(self):
+        camera = Camera(resolution=(400, 400))
+        camera.frame.set_height(2.2)
+        camera.frame.reorient(18, 65)
+        camera.set_lighting(
+            ambient_intensity=0.0,
+            key=Light([-4, -3, 7], color=WHITE, intensity=1.2),
+            fill=Light([5, -2, 3], color=WHITE, intensity=0.0),
+            rim=Light([0, 4, 5], color=WHITE, intensity=0.0),
+        )
+        ball = Sphere(radius=0.8, resolution=(24, 16), color=WHITE)
+        ball.set_pbr(metallic=1.0, roughness=0.08)
+        image = np.asarray(frame(camera, ball)).astype(int)[..., :3].max(axis=2)
+        self.assertGreater(int(image.max()), 250)
+        # Opposite to the highlight, where the far wall has one on its inside
+        opposite = image[230:262, 222:254]
+        self.assertLess(int(opposite.max()) - int(np.median(opposite)), 12)
+
     def test_plane_fractal_renders_with_total_vertex_count(self):
         from phanimlib import ComplexPlane, MandelbrotFractal
 
@@ -532,6 +617,21 @@ class RustRendererTests(unittest.TestCase):
         fresh_style.apply(fresh_right)
         fresh = frame(Camera(resolution=(48, 48)), fresh_left, fresh_right)
         np.testing.assert_array_equal(after, fresh)
+
+    def test_too_many_textures_are_refused_by_name(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temporary:
+            path = Path(temporary) / "plain.png"
+            Image.new("RGB", (4, 4), "white").save(path)
+            picture = ImageMobject(str(path))
+            source = picture.textures["Texture"]
+            picture.textures = {
+                "Texture": source, **{f"Extra{i}": source for i in range(19)}
+            }
+            with patch.dict(os.environ, PHANIM_GPU_TIER="minimum"):
+                camera = Camera(resolution=(16, 9))
+            with self.assertRaisesRegex(Exception, "20 textures.*Extra18.*allows 14"):
+                camera.capture(picture)
+            picture.image.close()
 
     def test_image_and_video_textures(self):
         try:
@@ -1109,9 +1209,9 @@ class RayTracingFallbackTests(unittest.TestCase):
             with self.assertLogs(log, level="WARNING"):
                 image = frame(self.camera, group)
             self.assertEqual(image.shape[:2], (32, 32))
-            self.assertEqual(
-                self.camera.renderer.acceleration_info["instances"], 0
-            )
+            # None on a device that really has no support
+            info = self.camera.renderer.acceleration_info or {"instances": 0}
+            self.assertEqual(info["instances"], 0)
             self.assertFalse(self.camera.renderer.ray_tracing_active)
         finally:
             if previous is None:
@@ -1516,7 +1616,7 @@ class RayTracingShadingTests(unittest.TestCase):
                         b = a + nu + 1
                         c = a + 1
                         d = b + 1
-                        triangles.extend([a, c, b, c, d, b])
+                        triangles.extend([a, b, c, c, b, d])
                 ids = np.asarray(triangles, dtype=np.int64)
                 textures = {
                     "BaseColorTexture": ImageFile(target_texture),

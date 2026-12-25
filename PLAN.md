@@ -1,19 +1,23 @@
-# Plan: EEVEE-level look for the non-RT PBR renderer
+# Plan: EEVEE-like features for the non-RT PBR renderer
+Primarily adding reflections, improved GI, adding transmissive materials and refraction.
+Also fixing some of the bugs in BUGS.md
 
-**Status:** Waiting for confirmation. Nothing is implemented.
+**Status:** Phases 0 and 1 are done. The pictures of phase 1 wait for the user at gate 1. Phase 2 is next.
 
 | Phase | Size | Status |
 | --- | --- | --- |
-| 0. Baseline, references and a non-RT test device | S | not started |
-| 1. Better BRDF and specular antialiasing | M | not started |
+| 0. Baseline, references, shared device setup | M | done |
+| 1. Better BRDF and specular antialiasing | M | done, at the gate |
 | 2. Environment lighting from the skybox | L | not started |
 | 3. Shadows for all three lights | M | not started |
-| 4. Voxel GI, GTAO and quality presets; SSGI and SSAO removed | XL | not started |
+| 4A. Quality presets, prepass and GTAO | M | not started |
+| 4B. Voxel prototype: go or no-go on leaks and speed | M | not started |
+| 4C. Full voxel GI; SSGI and SSAO removed | L | not started |
 | 5. Reflections (screen, voxels, sky) | L | not started |
 | 6. Glass with refraction | L | not started |
 | 7. Showcase, documentation and final checks | S | not started |
 
-Phases land one at a time, and each is an improvement by itself. After 2 the largest visual gap is closed; 4 is the largest piece of work. Work stops at every gate for the user to look at the pictures.
+Phases land one at a time, and each is an improvement by itself. After 2 the largest visual gap is closed; 4A to 4C are the largest piece of work. Work stops at every gate for the user to look at the pictures.
 
 This replaces the plan for the expanded preview view, which is in git history (`b1abb925`). Its checks in a real window are still open, see the end of this file.
 
@@ -30,7 +34,7 @@ This replaces the plan for the expanded preview view, which is in git history (`
 | Shadows have the same blur everywhere, and two lights cast none | One shadow map, with a fixed blur in texels |
 | Rough metals are too dark | The BRDF loses the light that bounces more than once between microfacets |
 
-SSGI costs 0.5 ms of GPU time at its defaults and 1.8 ms at the gallery's settings (16 samples, full resolution). Measured at 1080p with 4x MSAA on the development GPU (RTX 4060 Laptop), in the small scene of `bench_ssgi.py`, whose scene pass takes 0.13 ms. It can therefore cost far more than drawing the scene.
+SSGI and SSAO at the gallery's settings (16 samples, full resolution) cost 10 to 23 ms of GPU time together, about half each, where drawing the scene costs 0.2 to 0.5 ms. Measured in phase 0 at 1080p with 4x MSAA on the development GPU (RTX 4060 Laptop). An earlier figure of 1.8 ms for SSGI came from a scene which fills little of the picture.
 
 ## Goal
 
@@ -53,6 +57,12 @@ Chosen by the user:
 | Extras | Better shadows, better BRDF, specular antialiasing. No fog |
 | Ray-traced scenes | Use the same sky for reflections and ambient light |
 | Target | Older discrete GPU at 60 fps on medium |
+| Soft shadows without a set radius | `Light.radius` defaults to automatic: soft when quality is on, as today otherwise. A set radius, also 0, always wins |
+| Sky and ambient light | The sky replaces the built-in ambient of 0.12 on PBR surfaces. An ambient light the scene sets is added to the sky's |
+| Order of phase 4 | Split in three, with an early test of light leaks |
+| Texture limit | Ask the GPU for more than the default 16, and keep 16 working |
+| Colors in GI | Voxels run each material's own shader, so textures and styles count |
+| Displaced surfaces | Cast displaced shadows |
 
 Defaults proposed here, to be confirmed with the plan:
 
@@ -60,7 +70,7 @@ Defaults proposed here, to be confirmed with the plan:
 | --- | --- | --- |
 | The one call | `self.camera.set_pbr_quality("medium")`, or `pbr_quality = "medium"` on the scene class. `"off"` is the default | Works like `set_tone_mapping` and `tone_mapping` |
 | Shadows and that call | Any quality but `"off"` turns shadows on, unless `enable_shadows(...)` was called | Voxel light without shadows is wrong, and it would be a second call everybody needs |
-| Sky as diffuse light | Added to the ambient light, scaled by `Skybox(light_strength=1.0)`, which also scales its reflections | A sky that is only reflected, but lights nothing, looks wrong |
+| Strength of the sky's light | `Skybox(light_strength=1.0)` scales its diffuse light and its reflections | One control for how much a sky lights |
 | Light from a sky that is not shown | `camera.set_environment(skybox)`, and a ready-made `StudioSkybox` | Many scenes have a plain background, and metals need something to reflect |
 | Scene without any sky | Keeps today's gray gradient | Existing scenes do not change more than needed |
 | Fill and rim shadows | Follow `Light.shadow`, whose default is `True` | Ray-traced shadows do this already |
@@ -70,7 +80,7 @@ Defaults proposed here, to be confirmed with the plan:
 
 | Method | Verdict |
 | --- | --- |
-| **Voxel cone tracing** | **Chosen.** Wide cones read prefiltered light, so one frame is free of noise. Sees off-screen light, handles deforming meshes by voxelizing again, and also serves rough reflections and glowing objects. Leaks some light through thin walls, see 4.3 |
+| **Voxel cone tracing** | **Chosen.** Wide cones read prefiltered light, so one frame is free of noise. Sees off-screen light, handles deforming meshes by voxelizing again, and also serves rough reflections and glowing objects. Leaks some light through thin walls, see 4B.3 |
 | Horizon-based SSGI | Clean and cheap, but light vanishes with its source at the screen's edge. Its AO half is used here as GTAO |
 | Probes with traced rays (DDGI) | Needs ray tracing, and many frames to settle |
 | Lumen-style surface cache | Needs many frames and a very large amount of code |
@@ -85,7 +95,7 @@ Frames with quality off and no glass keep today's single scene pass.
 1. Shadow maps, when their signature changed.
 2. Environment map, when the sky changed.
 3. Voxels: draw, light, filter; when their signature changed.
-4. Prepass: depth and normals at half resolution. From it, GTAO and the diffuse cones.
+4. Prepass: depth and normals, at half resolution on low and medium. From it, GTAO and the diffuse cones.
 5. Opaque scene pass with MSAA, as today. PBR shaders read the results of 4 and also write what reflections need.
 6. Reflections, added to the scene color.
 7. Glass, from far to near.
@@ -96,23 +106,26 @@ Frames with quality off and no glass keep today's single scene pass.
 
 ### Rules for all phases
 
-- **Default limits.** Devices without ray tracing get `wgpu::Limits::default()`: 16 sampled textures, 8 storage buffers and 4 storage textures per stage, 4 bind groups, 32 color bytes per sample. A glTF glass fragment is the worst case:
+- **Limits.** Devices without ray tracing get `wgpu::Limits::default()` today, with 16 sampled textures per stage. That is our request, not what the hardware can do. 0.1 asks for up to 48, as far as the adapter has them. Everything else stays within the defaults: 8 storage buffers and 4 storage textures per stage, 4 bind groups, 32 color bytes per sample.
 
-  | Textures | Count |
-  | --- | --- |
-  | glTF material | 5 |
-  | Shadow maps, tinted glass shadows | 2 |
-  | Environment cube, DFG table | 2 |
-  | Voxels: base and directional atlas | 2 |
-  | Screen GI: light, visibility | 2 |
-  | Glass: scene color, scene depth, far side | 3 |
-  | Total | 16 of 16 |
+  The built-in materials must still fit into 16. The opaque and the glass pass therefore have a frame layout each:
 
-  Nothing is left over, so a cargo test counts them.
-- **Bindings.** Group 3 belongs to ray tracing, so everything new goes into group 0. Unused slots hold 1x1 textures.
-- **New uniforms** go into a block of their own, `LightingUniforms`, whose WGSL is generated from a Python dtype as mobject uniforms are. `FrameUniforms` is kept by hand in four places (S-29) and does not grow.
+  | Textures | Opaque | Glass |
+  | --- | --- | --- |
+  | glTF material | 5 | 5 |
+  | Shadow maps, tinted glass shadows | 2 | 2 |
+  | Environment cube, DFG table | 2 | 2 |
+  | Voxels: base and directional atlas | 2 | 2 |
+  | Screen GI: light, visibility, and the depth and normals to compare with | 3 | none, glass traces its own cones |
+  | Scene color, scene depth, far side | none | 3 |
+  | Total | 14 | 14 |
+
+  A cargo test counts them. User shaders keep at least 7 textures on a 16-texture device, against 15 today, and 39 on others. A material which does not fit is refused with an error that names it and the limit, not with a wgpu panic.
+- **Bindings.** Group 3 belongs to ray tracing, so everything new goes into group 0. Unused slots hold 1x1 textures. A pass which writes a texture uses a layout without it, as the shadow pass does today.
+- **New uniforms** go into a block of their own, `LightingUniforms`, whose WGSL is generated from a Python dtype as mobject uniforms are. `FrameUniforms` is kept by hand in four places (S-29) and does not change. Its shadow fields keep describing the key light.
 - **New code goes into new modules** (`environment.rs`, `voxels.rs`, `screen_gi.rs`, `reflections.rs`, `glass.rs`). `render_frame` only calls them. It is not refactored here (S-26).
 - **Bundles:** the scene pass may be split, so there is one bundle per part. Replacing a texture in group 0 marks them stale.
+- **Hot reload:** the new passes are rebuilt when their WGSL changes, which the built-in post passes do not do today (B-84).
 - **RT surfaces** keep their own shadows, reflections and glass. They share only the BRDF and the sky.
 - **Missing GPU support:** the renderer warns once, and that feature falls back to the next cheaper one.
 
@@ -131,31 +144,56 @@ Targets on the development GPU at 1080p, medium. They are guesses to be replaced
 | Glass, two layers | 0.8 | 0.8 |
 | Total | 5.5 | 3.6 |
 
-## Phase 0: Baseline, references and a non-RT test device
+## Phase 0: Baseline, references, shared device setup
 
 **Why:** "looks better" has to be checked against something, and the development GPU hides mistakes, because it supports ray tracing and therefore gets higher limits.
 
 ### 0.1 A device like the users have
 
 **How**
-1. Add the environment variable `PHANIM_GPU_TIER=raster`, read where the device is made, in the renderer and in the window's presenter. It leaves out ray queries and asks for default limits only.
-2. Add `PHANIM_GPU_ADAPTER=<part of a name>`, to choose the integrated GPU.
-3. Run the renderer tests once with each.
+1. Move the choice of features and limits into one function in `phanim-render`, for the renderer and the window's presenter, which hold a copy each (first half of S-30). `phanim-window` does not depend on `phanim-render`, so `phanim-python`, which knows both, hands it the function.
+2. Devices without ray tracing ask for `min(adapter, 48)` sampled textures. See "Limits" above.
+3. Add the environment variable `PHANIM_GPU_TIER`. `raster` leaves out ray queries. `minimum` also asks for the default limits only.
+4. Add `PHANIM_GPU_ADAPTER=<part of a name>`, to choose the integrated GPU.
+5. Run the renderer tests once with each.
 
 **Why:** the people this plan is for have such devices.
 
-**Why this way:** environment variables need no public API, and reach the tests, benchmarks and the preview alike.
+**Why this way:** environment variables need no public API, and reach the tests, benchmarks and the preview alike. With one shared function, preview and written frames cannot end up with different limits.
 
 ### 0.2 Test scenes and references
 
 **How**
 1. Add `benchmarks/bench_raster_pbr.py` with GPU time per section and an image error against references. Scenes: a Cornell box with colored walls, a room lit only by lamps, metals over a detailed sky, glass objects over a pattern, `DamagedHelmet`, and one moving object in each kind.
-2. References for shadows, mirrors and glass: the existing ray tracer, averaged over many seeds.
-3. Reference for bounced light: a small path tracer in NumPy, for boxes and spheres only, kept in `benchmarks/`. Its pictures are stored, not rendered in tests.
+2. References for shadows, mirrors, glass and the helmet: the existing ray tracer, averaged over many seeds.
+3. Raise `MAX_MARKS` in `timing.rs` from 8 to 24. A frame uses 6 marks today and would need about 12. Marks beyond the limit are dropped without a word, which must become an error in debug builds.
+4. Reference for bounced light, and for metals under a sky, which the ray tracer does not reflect: a small path tracer in NumPy, for quads and spheres only, kept in `benchmarks/`. Its pictures are stored, not rendered in tests.
 
 **Why this way:** the ray tracer has no diffuse bounce, so it cannot judge GI. Rendering the scenes in Blender would add a dependency and differences in materials and lights.
 
-**Gate 0:** baseline numbers and pictures are recorded here, for both device tiers and the integrated GPU.
+**Gate 0:** baseline numbers and pictures are recorded here, for all device tiers and the integrated GPU. No golden changes.
+
+### Results of phase 0
+
+Recorded on 2026-12-25 with `benchmarks/bench_raster_pbr.py`. All numbers are in `benchmarks/raster_pbr_baseline.json`, the pictures in `benchmarks/reference/raster/`. The error is the RMS difference to the reference out of 255, and the times are GPU milliseconds of a still 1080p frame.
+
+| Scene | Judges | Error, plain | Error, SSGI + SSAO | RTX 4060, plain | RTX 4060, SSGI + SSAO | Integrated, plain |
+| --- | --- | --- | --- | --- | --- | --- |
+| `cornell` | bounced light | 30.8 | 32.4 | 0.39 | 16.5 | 1.4 |
+| `lamps` | glowing objects | 112.4 | 112.4 | 0.26 | 23.1 | 0.7 |
+| `metals` | sky, rough metals | 22.9 | 23.0 | 0.32 | 10.4 | 2.1 |
+| `shadows` | soft shadows, three lights | 4.3 | 3.9 | 0.41 | 17.6 | 1.6 |
+| `mirrors` | reflections | 23.2 | 23.7 | 0.45 | 20.7 | 1.7 |
+| `glass` | refraction | 21.1 | 21.6 | 0.43 | 21.4 | 1.9 |
+| `helmet` | AO, a detailed model | 13.8 | 11.5 | 0.51 | 16.7 | 3.3 |
+
+- SSGI adds almost no bounced light. Together with SSAO it is slightly worse than nothing in the Cornell box, and leaves the room with lamps black.
+- The tiers `full`, `raster` and `minimum` give the same errors, and the same times without effects.
+- The integrated GPU (AMD Radeon, Ryzen 6000 class) is 3 to 7 times slower. With SSGI and SSAO it takes 25 to 58 ms, measured once by hand, since it often loses its device then (B-90). The budget of low has to be set with this in mind.
+- `metals` differs from the others in that the sky covers most of the picture, so its error counts only the spheres' share. Compare a scene with itself, not with others.
+- The table holds the results of phase 0. The ray-traced references were rendered again after phase 1, which changed their BRDF too. `cornell`, `lamps` and `metals` do not depend on the engine.
+- Tests: the whole suite passes on the development GPU, and the renderer tests on the tiers without ray tracing. On the integrated GPU without ray tracing three tests fail: `PlanetStarGolden` and `SkyboxGolden` in less than 0.1% of the pixels, and `test_bundled_gi_frames_match_direct_recording`, which goes away with SSGI.
+- Not checked: a visible preview window. A hidden one gets the right device on each tier.
 
 ## Phase 1: Better BRDF and specular antialiasing
 
@@ -193,6 +231,17 @@ Targets on the development GPU at 1080p, medium. They are guesses to be replaced
 - Flat, smooth surfaces are not blurred by 1.2.
 - PBR and RT goldens are looked at and re-recorded; the others do not change.
 
+### Results of phase 1
+
+- **Furnace test:** a white metal and a white dielectric reflect all light within 0.6%, the rounding of the picture, at every roughness and for `n_dot_v` from 0.1 to 1. Flat surfaces keep their roughness.
+- **Highlights were cut off below a roughness of about 0.15** by a limit in the old distribution. They are now as bright as they should be, which is the most visible change.
+- **Errors, plain:** `helmet` 13.8 to 11.4. The others moved by 1 or less, some of them up (`metals` 22.9 to 23.9), since what they miss is the sky, reflections and bounced light. The false light at grazing angles used to hide a little of that.
+- **Cost:** 0.02 to 0.07 ms per still 1080p frame on the RTX 4060, up to 0.4 ms on the integrated GPU, where the helmet scene varied too much to tell. A ray-traced scene costs the same as before.
+- **Changed from the plan:** only the highlights of lights are widened, not reflections, which would blur every curved mirror and make ray-traced ones noisy. Phase 2 has to choose the mip level of the sky from the reflection's own derivatives.
+- **Added:** highlights that rays find on other surfaces have a least roughness and widen with that of the reflecting surface, or rough reflections show specks.
+- **Fixed on the way:** a bright highlight on the far side of an opaque ball showed through, since an interpolated opacity ended just below 1.
+- **Goldens:** the six with PBR that changed were recorded again, `EmissiveLightGolden` and `RayTracingGolden` stayed within their tolerance, and no others changed.
+
 ## Phase 2: Environment lighting from the skybox
 
 **Why:** this is the largest gap. Metals and glass are made of what they reflect.
@@ -223,9 +272,11 @@ Targets on the development GPU at 1080p, medium. They are guesses to be replaced
 
 **How**
 1. Replace the body of `pbr_environment(direction, roughness)` with a read of the cube, and keep the gray gradient when there is no sky.
-2. Add the sky's diffuse light in `pbr_ambient`.
-3. Fade reflections which point below the surface when a normal map tilts the normal.
-4. Ray tracing gets it through the same function, for rays that miss and for ambient light. Check the interplay with B-80: AO must not darken a traced reflection twice.
+2. Add the sky's diffuse light in `pbr_ambient`. It takes the place of the built-in ambient light: that one is scaled by `1 - min(1, opacity * light_strength)`, so fading a sky in goes smoothly from one to the other.
+3. Remember in `RenderState` whether `ambient_intensity` or `ambient_color` was set, as `use_legacy_key_position` does for the key light. If one was, the ambient light is added in full. Surfaces with legacy lighting keep the ambient light as it is.
+4. Fade reflections which point below the surface when a normal map tilts the normal.
+5. Ray tracing gets it through the same function, for rays that miss and for ambient light.
+6. Fix B-80 in the same change: AO scales the diffuse part, and the reflection only where it is the untraced fallback. A bright sky would make that error much easier to see.
 
 **Why this way:** every raster and RT path calls these functions already, so both tiers match without further work.
 
@@ -241,18 +292,20 @@ Targets on the development GPU at 1080p, medium. They are guesses to be replaced
 
 **Gate 2**
 - A mirror sphere shows the sky within a small error of the ray-traced one.
+- Fading a sky in and out has no jump in brightness. A scene which sets its ambient light keeps it.
+- The mirror of B-80 does not darken beside another object. B-80 is removed from `BUGS.md`.
 - An animated `SpaceSkybox` is within budget, and its reflections do not flicker.
 - Pictures without PBR surfaces do not change. RT and PBR goldens with a sky are re-recorded.
 - `USAGE/skyboxes.md` and `USAGE/pbr-materials.md` are updated.
 
 ## Phase 3: Shadows for all three lights
 
-**Why now:** the voxels of phase 4 are lit through these maps, and light that ignores walls would make GI leak badly.
+**Why now:** the voxels of phase 4B are lit through these maps, and light that ignores walls would make GI leak badly.
 
 ### 3.1 Three shadow maps
 
 **How**
-1. Turn the shadow map into an array with one layer per light, and move the matrices into `LightingUniforms`.
+1. Turn the shadow map into an array with one layer per light, and put a matrix, bias and radius per light into `LightingUniforms`.
 2. Draw a layer only if its light is on and casts, each with its own signature.
 3. Keep the meaning of `shadow_angle`, `shadow_distance`, `shadow_bias` and `shadow_target` for each light.
 4. When a light's cone was left at its defaults, narrow it to the bounds of the casters, in coarse steps computed from the present frame only.
@@ -266,10 +319,11 @@ Targets on the development GPU at 1080p, medium. They are guesses to be replaced
 **How**
 1. Search the map for blockers, estimate the penumbra from their distance and `Light.radius`, and filter with that width (PCSS), up to 16 + 32 taps on medium.
 2. A light with radius 0 keeps the present filter, and `softness` keeps its meaning there.
-3. Stop early when the search finds no blocker, or nothing but blockers.
-4. Make the normal offset follow the size of a shadow texel at that distance instead of the fixed 0.02. This settles the raster half of B-83.
+3. `Light.radius` becomes `None` by default, for automatic. With quality off, and for ray-traced surfaces, it means 0 as today. With quality on, it is a fixed share of the light's distance to its shadow target, 2% to begin with. The switch comes with the presets in 4A; until then only a set radius is soft.
+4. Stop early when the search finds no blocker, or nothing but blockers.
+5. Make the normal offset follow the size of a shadow texel at that distance instead of the fixed 0.02. This settles the raster half of B-83.
 
-**Why this way:** it uses the radius ray-traced shadows use, so both tiers look alike. Variance shadow maps blur more cheaply but leak light, which shows on simple scenes.
+**Why this way:** it uses the radius ray-traced shadows use, so both tiers look alike when it is set. A share of the distance gives the same softness in an atom and in a solar system. Resolving `None` in one place keeps the shaders and the RT path unaware of it. Variance shadow maps blur more cheaply but leak light, which shows on simple scenes.
 
 **Watch for:** rotating the taps per pixel leaves grain, and there is no history to hide it. Use a fixed pattern with enough taps, and judge it on a plain white floor.
 
@@ -277,22 +331,101 @@ Targets on the development GPU at 1080p, medium. They are guesses to be replaced
 
 **How:** a second shadow pipeline for glTF MASK materials which reads the texture and the cutoff, as proposed for B-81. All others keep the present one.
 
-**Gate 3**
-- Error against ray-traced soft shadows is lower than today for all three lights.
-- `ShadowGolden` is re-recorded; its key shadow stays in place.
-- B-81 and the shadow entry in 7.5 of `BUGS.md` are removed.
-
-## Phase 4: Voxel GI, GTAO and quality presets
-
-### 4.1 Voxelize the scene
+### 3.4 Shadows of displaced surfaces
 
 **How**
-1. Each eligible surface material gets a `voxel` module, made like the `temporal` one, so vertex styles are included.
-2. Draw every opaque, depth-tested, world-space 3D surface three times, once along each axis. The fragment shader keeps a triangle only in the view it faces most.
-3. Draw into a small multisampled dummy target of twice the volume's resolution, so thin and small triangles are not missed.
-4. In the fragment shader, compute diffuse light from the three lights with shadows, add emission, and add it all up with integer `atomicAdd` in a storage buffer.
-5. A compute pass averages the sums into a `Rgba16Float` 3D texture, with coverage as alpha.
-6. Skip everything while the signature (surfaces, lights, shadows, volume) is unchanged, as the shadow pass does.
+1. Give the shadow module the vertex part of a `ShaderStyle`, as the `temporal` module gets it.
+2. If that code reads `frame.time`, the time joins the shadow signature, so the map is drawn again while time runs. Move the check from `ensure_temporal_pipeline` to one place that the shadow, sky and voxel passes share.
+
+**Why:** a displaced surface casts the shadow of its undisplaced shape (listed in `BUGS.md`). The voxels will hold the displaced one, and GI and shadows would then disagree.
+
+**Why this way:** the vertex code is the same text in both modules, so they cannot drift apart. Ray tracing keeps the undisplaced shape, since its geometry is built on the CPU.
+
+**Watch for:** style vertex code is slow to compile. Measure cold start and reload with a styled surface, and build this module only when shadows are on.
+
+**Gate 3**
+- A surface moved by a style, also one which reads time, casts the shadow of what is seen.
+- Error against ray-traced soft shadows is lower than today for all three lights.
+- `ShadowGolden` is re-recorded; its key shadow stays in place.
+- B-81 and the shadow entry in 7.5 of `BUGS.md` are removed, and the entry on displaced surfaces is reduced to ray tracing and sorting.
+
+## Phase 4A: Quality presets, prepass and GTAO
+
+**Why first:** the presets, the prepass and the upscale are needed by GI in any case, and GTAO is an improvement without it. None of this depends on whether voxels work out.
+
+### 4A.1 Quality presets
+
+**How**
+1. Add `Camera.set_pbr_quality(level, **overrides)` and `Scene.pbr_quality`, stored in `RenderState`, so seeking restores them.
+
+   | | low | medium | high | From |
+   | --- | --- | --- | --- | --- |
+   | Shadows, automatic radius | on | on | on | 4A |
+   | Screen pass | half | half | full | 4A |
+   | Voxels per side, cubes | 64, 2 | 128, 2 | 128, 3 | 4C |
+   | Voxel memory, about | 12 MB | 96 MB | 160 MB | 4C |
+   | Bounces | 1 | 1 | 2 | 4C |
+   | Reflections | voxels and sky | half resolution | full resolution | 5 |
+   | Glass layers | 1 | 2 | 4 | 6 |
+
+2. Overrides: `gi`, `gi_intensity`, `gi_bounds`, `ao`, `ao_radius`, `reflections`, `glass_layers`. Each is added in the phase that makes it work.
+3. The effects toggle in the preview's HUD turns the quality features off too.
+
+**Why this way:** three words cover most scenes, and every part can be changed. It belongs to the camera, not the effect list, because it has to run before the scene is drawn.
+
+### 4A.2 Prepass
+
+**How:** draw depth and normals of opaque 3D surfaces at half resolution (full on high), with a `temporal`-like module without velocities. glTF MASK materials read their texture and cutoff, as in 3.3.
+
+**Why this way:** both GTAO and the cones need to know the surface before the scene pass colors it.
+
+**Watch for:** the prepass uses the geometric normal, not the normal map.
+
+### 4A.3 GTAO
+
+**How**
+1. Compute short-range visibility from the prepass, with a fixed 4x4 pattern and one depth-aware 4x4 blur.
+2. In `pbr_lighting_ex`, read the four nearest texels, weighed by depth and normal.
+3. Multiply ambient and sky light by it. Direct light is left alone.
+
+**Why this way:** direct light has real shadows. The upscale compares with the pixel's own depth and normal, which avoids today's halos at edges.
+
+**Gate 4A**
+- GTAO has a lower error than SSAO against ray-traced AO, and no halos at the edges of objects.
+- One call gives soft shadows and AO. A radius of 0 stays hard, and scenes with quality off do not change.
+- Settings survive seeking. Within budget on the integrated GPU.
+
+## Phase 4B: Voxel prototype
+
+**Why:** light leaking through walls without thickness is the largest risk of the plan. `Square3D` walls are such walls, and most rooms are made of them. This phase builds just enough to judge it, and all of it is kept if it passes.
+
+**Left out on purpose:** nested cubes, moving volumes, see-through surfaces, second bounce, public API. One fixed cube around the test room, switched on by an internal flag.
+
+### 4B.1 The voxel shader of a material
+
+**How**
+1. Derive it from the material's main module, as `noise_variant` in `shader.rs` does: `fs_main` becomes a plain function, called by a new entry point which stores the color instead of returning it.
+2. `vs_main` is wrapped likewise. Its position is replaced by one along the voxel axis, from the `point` that every surface shader hands on. This includes vertex styles.
+3. In this variant `pbr_lighting_ex` returns only diffuse light from the three lights with shadows. Emission and custom fragment code are added by the shader as always.
+4. A shader without a single returned color or without `point` falls back to its vertex colors, with one warning.
+
+**Why:** a module like `temporal` reads neither textures nor custom fragment code. A textured helmet, a planet and a styled surface would all bounce the wrong color.
+
+**Why this way:** the material's own code decides its color, so present and future styles take part without extra work.
+
+**Watch for**
+- `front_facing` means nothing when seen along a voxel axis, and single-sided glTF would vanish. The entry point passes the side itself, and shades both sides of double-sided surfaces.
+- The legacy lighting, planets and stars read `frame.camera_position`. This pass gets a frame block of its own, whose camera is placed relative to the volume. Otherwise stored light would depend on earlier frames.
+- It is one more large module per material. Build it only when GI is on, and measure cold start and reload.
+
+### 4B.2 Voxelize the scene
+
+**How**
+1. Draw every opaque, depth-tested, world-space 3D surface three times, once along each axis. The fragment shader keeps a triangle only in the view it faces most.
+2. Draw into a small multisampled dummy target of twice the volume's resolution, so thin and small triangles are not missed.
+3. Add color and count up with integer `atomicAdd` in a storage buffer. The colors are fixed-point numbers: choose the step and the largest value so that the most fragments a voxel can get do not overflow 32 bits, and limit brighter light by scaling all channels alike.
+4. A compute pass averages the sums into a `Rgba16Float` 3D texture, with coverage as alpha.
+5. Skip everything while the signature (surfaces, textures, lights, shadows, volume, and time if a style reads it) is unchanged, as the shadow pass does.
 
 **Why:** cones need the scene's light in a form that can be blurred in advance.
 
@@ -303,7 +436,28 @@ Targets on the development GPU at 1080p, medium. They are guesses to be replaced
 
 **Watch for:** writing storage from fragment shaders needs the `FRAGMENT_WRITABLE_STORAGE` downlevel flag. Without it GI stays off with a warning.
 
-### 4.2 Place the volume
+### 4B.3 Filter by direction, and trace
+
+**How**
+1. Build the blurred levels six times, once per axis direction, in one atlas texture.
+2. Trace six cones over the hemisphere of each prepass pixel. They read the three directions they face, and start off the surface by one voxel along the normal.
+3. Use the result in place of the ambient and sky light, through the upscale of 4A.3.
+
+**Why:** a wall lit on one side must not glow on the other. Averaging both sides is the main cause of leaks.
+
+**Why this way:** six directions cost less memory than one finer level, and help more with thin walls.
+
+**Watch for:** the finest level holds one color per voxel, so both sides of a thin wall still meet there. Compare it with storing two opposite sides, and record what each costs in memory and saves in leaks.
+
+**Gate 4B: go or no-go.** Decided by the user, with pictures and numbers.
+- A black room behind a lit `Square3D` wall stays dark, within a limit set from the path-traced reference. Tested with walls along the axes and turned by 30 degrees.
+- Cornell box: lower error than SSGI.
+- The voxel passes with everything moving are within twice their budget, on medium on the development GPU and on low on the integrated one.
+- **If it fails:** stop, and choose between two-sided voxels, a finer volume, GI only inside a given `gi_bounds`, and doing without voxels. Without them, 4C shrinks to replacing SSAO, SSGI stays, and 5.3 falls back to the sky.
+
+## Phase 4C: Full voxel GI
+
+### 4C.1 Place the volume
 
 **How**
 1. Use nested cubes, each twice as wide as the one before, around the camera frame's center. The finest is a power of two wide, chosen from the frame's height.
@@ -315,35 +469,18 @@ Targets on the development GPU at 1080p, medium. They are guesses to be replaced
 
 **Why this way:** the frame's center and height say where the subject is. Everything is computed from the present frame, so no frame depends on another, and whole steps keep the light from swimming.
 
-### 4.3 Filter by direction
+### 4C.2 Complete the screen pass
 
 **How**
-1. Build the blurred levels six times, once per axis direction, in one atlas texture.
-2. Cones read the three directions they face.
-3. Start cones off the surface by one voxel along the normal.
+1. Where a cone leaves the volume, add the sky from phase 2, scaled by what the cone has not hit yet.
+2. GTAO now darkens what the voxels are too coarse to see. Shorten its radius to about a voxel, so nothing is darkened twice.
+3. Glass and other see-through surfaces trace their own few cones in the fragment shader, since they are not in the prepass.
 
-**Why:** a wall lit on one side must not glow on the other. Averaging both sides is the main cause of leaks.
+**Why this way:** bounced light is smooth, so half resolution is enough, and each material still applies its own albedo at full resolution.
 
-**Why this way:** six directions cost less memory than one finer level, and help more with thin walls. `Square3D` walls have no thickness at all, so this is the most important check of the phase.
+**Watch for:** if `DamagedHelmet` looks flat in indirect light, since the cones ignore its normal map, store the light as first-order harmonics; decide with pictures. That takes more textures, so check the table under "Limits".
 
-### 4.4 Screen pass: diffuse light and GTAO
-
-**How**
-1. Prepass: depth and normals of opaque 3D surfaces at half resolution (full on high), with a `temporal`-like module without velocities.
-2. Trace six cones over the hemisphere of each pixel. Where a cone leaves the volume, add the sky from phase 2, scaled by what the cone has not hit yet.
-3. GTAO in the same pass. Its short-range visibility darkens what the voxels are too coarse to see.
-4. Smooth GTAO's fixed 4x4 pattern with one depth-aware 4x4 blur. The cones need none.
-5. In `pbr_lighting_ex`, read the four nearest texels, weighed by depth and normal, and use the result in place of the sky's unblocked diffuse light.
-6. Glass and other see-through surfaces trace their own few cones in the fragment shader, since they are not in the prepass.
-
-**Why this way**
-- Bounced light is smooth, so half resolution is enough, and each material still applies its own albedo at full resolution.
-- GTAO multiplies indirect light only. Direct light has real shadows.
-- The upscale compares with the pixel's own depth and normal, which avoids today's halos at edges.
-
-**Watch for:** the prepass uses the geometric normal, not the normal map. If `DamagedHelmet` looks flat in indirect light, store the light as first-order harmonics; decide with pictures.
-
-### 4.5 Second bounce
+### 4C.3 Second bounce
 
 **How:** on high, a compute pass traces from each filled voxel through the lit volume, multiplies by the voxel's stored albedo, and filters again.
 
@@ -351,26 +488,7 @@ Targets on the development GPU at 1080p, medium. They are guesses to be replaced
 
 **Why this way:** both bounces happen within one frame. The usual trick, reading the last frame's result, is not allowed here.
 
-### 4.6 Quality presets
-
-**How**
-1. Add `Camera.set_pbr_quality(level, **overrides)` and `Scene.pbr_quality`, stored in `RenderState`, so seeking restores them.
-
-   | | low | medium | high |
-   | --- | --- | --- | --- |
-   | Voxels per side, cubes | 64, 2 | 128, 2 | 128, 3 |
-   | Voxel memory, about | 12 MB | 96 MB | 160 MB |
-   | Bounces | 1 | 1 | 2 |
-   | Screen pass | half | half | full |
-   | Reflections (phase 5) | voxels and sky | half resolution | full resolution |
-   | Glass layers (phase 6) | 1 | 2 | 4 |
-
-2. Overrides: `gi`, `gi_intensity`, `gi_bounds`, `ao`, `ao_radius`, `reflections`, `glass_layers`.
-3. The effects toggle in the preview's HUD turns the quality features off too.
-
-**Why this way:** three words cover most scenes, and every part can be changed. It belongs to the camera, not the effect list, because it has to run before the scene is drawn.
-
-### 4.7 Remove SSGI and SSAO
+### 4C.4 Remove SSGI and SSAO
 
 **How**
 1. Delete both effects, their shaders, their code in `postprocess.rs`, `bench_ssgi.py`, `test_ssgi.py` and `SSGIGolden`.
@@ -380,13 +498,13 @@ Targets on the development GPU at 1080p, medium. They are guesses to be replaced
 
 **Why this way:** without the two names, old scenes would fail with a bare `NameError`.
 
-**Gate 4**
-- Cornell box: lower error than SSGI against the path-traced reference, and colored light from walls outside the picture.
+**Gate 4C**
+- Colored light arrives from walls outside the picture.
 - A lamp lights the room without specks.
-- A black room behind a lit `Square3D` wall stays dark, within a limit set from the reference.
+- The leak test of gate 4B still passes with nested cubes.
 - Moving and zooming scenes do not flicker or pop.
 - A frame rendered alone equals the same frame in a full render, byte for byte.
-- Within budget on both tiers; low is measured on the integrated GPU.
+- Within budget on all tiers; low is measured on the integrated GPU.
 
 ## Phase 5: Reflections
 
@@ -485,24 +603,24 @@ Targets on the development GPU at 1080p, medium. They are guesses to be replaced
 
 **Why:** the automatic parts need no reading, but the one call has to be easy to find.
 
-**Gate 7:** all checks in `AGENTS.md` pass, on both device tiers.
+**Gate 7:** all checks in `AGENTS.md` pass, on all device tiers.
 
 ## Tests
 
-- **cargo:** WGSL validation of every new module, texture count of the largest material, volume placement, layout of the new uniform block.
-- **Python:** settings survive seeking, removed names raise a helpful error, validation of arguments, a frame alone equals the frame in sequence.
+- **cargo:** WGSL validation of every new module, the voxel variant of every surface shader, texture count of the largest material in both layouts, range of the voxel sums, volume placement, layout of the new uniform block.
+- **Python:** settings survive seeking (also an automatic radius and an untouched ambient light), removed names raise a helpful error, validation of arguments, a frame alone equals the frame in sequence.
 - **Goldens:** one each for sky reflections, soft shadows, GI, screen reflections and glass. `SSGIGolden` goes away. Each one is looked at before it is recorded, and no tolerance is loosened.
 
 ## Risks
 
 | Risk | Handling |
 | --- | --- |
-| Light leaks through walls without thickness | Directional voxels, offset cones, GTAO, `gi_bounds`. Checked at gate 4 with a scene made for it |
+| Light leaks through walls without thickness | Directional voxels, offset cones, GTAO, `gi_bounds`. Judged at gate 4B, before most of the work is done |
 | Voxels are too slow for scenes where everything moves | Signature per scene part first. If that is not enough, voxelize the coarser cubes at lower resolution. Never spread the work over frames |
 | Light pops when the volume moves or changes size | Whole steps and blending between cubes, tested with a zoom |
-| No texture slots are left for glTF glass | The cargo test. If more are needed, pack roughness and occlusion on import |
-| Shader compile time grows, and hot reload with it | New modules are built only when their feature is on. Cold start and reload are measured at each gate |
-| Existing PBR scenes change look | Intended for phases 1, 2, 3 and 6. Listed in `USAGE/migration-notes.md` |
+| Too few texture slots | More are requested from the GPU, separate layouts for opaque and glass, the cargo test. If more are needed, pack roughness and occlusion on import |
+| Shader compile time grows, and hot reload with it | New modules are built only when their feature is on. The voxel variant and styled shadows are the largest. Cold start and reload are measured at each gate |
+| Existing PBR scenes change look | Intended for phases 1, 2, 3 and 6. Scenes under a dark sky get darker shadows, as the sky replaces the ambient light. Listed in `USAGE/migration-notes.md` |
 | Integrated GPUs miss the target | Low has no screen-space reflections and 64 voxels per side. Measured from phase 0 on |
 
 ## Known limits

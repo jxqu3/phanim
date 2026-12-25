@@ -103,6 +103,10 @@ pub struct Material {
     pub temporal_pipeline: Option<RenderPipeline>,
 }
 
+/// The textures of the frame bind group, the shadow map and the BRDF table, which count against
+/// the same limit as a material's own. Ray tracing adds its atlas.
+const FRAME_TEXTURES: u32 = 2;
+
 /// The main module of a PBR surface, writing to the noise target too. Only made
 /// for frames that have one, see `ensure_noise_module`.
 const NOISE_MODULE: &str = "main_noise";
@@ -137,6 +141,16 @@ impl Material {
         let mut texture_kinds = Vec::with_capacity(desc.texture_kinds.len());
         for kind in &desc.texture_kinds {
             texture_kinds.push(TextureKind::parse(kind)?);
+        }
+        let frame_textures = FRAME_TEXTURES + u32::from(desc.ray_tracing);
+        let limit = device.limits().max_sampled_textures_per_shader_stage;
+        if texture_kinds.len() as u32 + frame_textures > limit {
+            return Err(format!(
+                "a shader has {} textures ({}), but this GPU allows {}",
+                texture_kinds.len(),
+                desc.texture_names.join(", "),
+                limit.saturating_sub(frame_textures),
+            ));
         }
         let material_rt_layout = if desc.ray_tracing {
             ray_tracing_layout

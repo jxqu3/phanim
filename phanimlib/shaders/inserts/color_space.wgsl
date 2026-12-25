@@ -38,8 +38,11 @@ fn linear_to_written(light: vec3f) -> vec3f {
 /* What every shader returns its color through. NaN never equals itself, and becomes black. */
 fn bounded_light(color: vec4f) -> vec4f {
     let light = select(color.rgb, vec3f(0.0), any(color.rgb != color.rgb));
-    // A float target does not limit alpha before blending with it, as an 8-bit one does
-    return vec4f(clamp(light, vec3f(0.0), vec3f(MAX_LIGHT)), clamp(color.a, 0.0, 1.0));
+    // A float target does not limit alpha before blending with it, as an 8-bit one does. An
+    // interpolated alpha can also end just below 1, and the GPU may round that down further:
+    // enough for a highlight on the far side of a ball to show through the near one.
+    let alpha = select(clamp(color.a, 0.0, 1.0), 1.0, color.a > 0.9999);
+    return vec4f(clamp(light, vec3f(0.0), vec3f(MAX_LIGHT)), alpha);
 }
 
 // The same for a color as it was written.

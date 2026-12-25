@@ -20,6 +20,7 @@ uv run python benchmarks/bench_timeline.py
 uv run python benchmarks/bench_renderer.py
 uv run python benchmarks/bench_ssgi.py
 uv run python benchmarks/bench_pbr.py
+uv run python benchmarks/bench_raster_pbr.py
 uv run python benchmarks/bench_ray_tracing.py
 uv run python benchmarks/bench_rt_heavy.py
 uv run python benchmarks/bench_import.py
@@ -42,6 +43,14 @@ uv run python benchmarks/bench_import.py
   ray-traced shadows, AO and reflections at 1 to 32 samples per pixel. Shadows
   trace up to that many rays for each of the three lights. `emissive` lights a room
   with one lamp at 0 to 32 samples and with 32 lamps, each time next to a glowing strip.
+- `bench_raster_pbr.py`: PBR without ray tracing, plain and with SSGI and SSAO, in seven
+  scenes: bounced light, glowing lamps, metals under a sky, soft shadows, mirrors, glass and
+  a glTF model. Gives the GPU time at 1080p per section, still and moving, and the RMS error
+  (out of 255) against the references in `reference/raster/`. `--write [plain | ssgi]` saves the
+  results for this GPU and tier to `raster_pbr_baseline.json`, `--pictures` the frames. `--reference [scene ...]`
+  renders the references again (about half an hour for all, needs ray tracing). Do so when
+  the BRDF or the ray tracer changes; those of `cornell`, `lamps` and `metals` come from
+  `path_tracer.py` and do not depend on the engine.
 - `bench_ray_tracing.py`: recorded and live-preview frame time for a
   ray-traced PBR scene with a mirror, glass sphere, glass prism and stacked
   glass panes, so multi-interface refraction and the preview path caps are
@@ -60,6 +69,12 @@ uv run python benchmarks/bench_import.py
   including glyph-heavy Typst and LaTeX inputs. glTF is timed for the parse alone
   and for the whole `GLTFModel`. Cold runs clear the import caches. Missing
   external tools and the untracked `DamagedHelmet.glb` are recorded as skipped.
+
+Two environment variables choose the GPU, for benchmarks, tests and the preview alike:
+
+- `PHANIM_GPU_TIER`: `full` (the default), `raster` (no ray tracing) or `minimum` (also no
+  more than WebGPU's default limits).
+- `PHANIM_GPU_ADAPTER`: a part of the GPU's name, for example `amd` for an integrated one.
 
 The JSON file includes the machine description that was recorded for the
 baseline. The machine block in this file is updated by `run_benchmarks.py`.
