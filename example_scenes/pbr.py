@@ -62,8 +62,7 @@ class PBRGallery(ThreeDScene):
             fill=Light([6, -4, 3], color="#8fb8ff", intensity=0.5, radius=0.6),
             rim=Light([0, 4.5, 6], color="#ff8fd0", intensity=0.8, radius=0.5),
         )
-        self.camera.enable_shadows(resolution=1024, softness=1.0)
-
+        self.camera.set_pbr_quality("medium")
         # Look into the room from the front-right, above the floor.
         self.frame.set_height(8.5)
         self.camera_face(
