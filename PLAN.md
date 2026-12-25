@@ -1,12 +1,12 @@
 # Plan: expand the preview's view to fill the window
 
-**Status:** Phase 2 is implemented and its automated checks pass. The check in a real window is still to do. Phase 3 is next.
+**Status:** Phases 2 and 3 are implemented and their automated checks pass. The checks in a real window are still to do. Phase 4 is next.
 
 | Phase | Status |
 | --- | --- |
 | 1. Camera frame aspect at creation | done |
 | 2. Expanded preview view | implemented, real window check pending |
-| 3. Video outline in the HUD | not started |
+| 3. Video outline in the HUD | implemented, real window check pending |
 | 4. Documentation and final checks | not started |
 
 ## Problem

@@ -501,6 +501,8 @@ class Scene(object):
         mobjects = self.mobjects
         if self.window:
             mobjects = list(self.mobjects)
+            # The overlay outlines the video's part of the view, which a resize changes
+            self.camera.resize_target()
             self.window.set_overlay_state(self.timeline.overlay_state())
         self.camera.animation_time = self.time
         self.camera.capture(*mobjects)

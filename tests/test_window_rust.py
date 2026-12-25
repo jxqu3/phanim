@@ -59,6 +59,7 @@ class WindowRustTests(unittest.TestCase):
             "frame_count": 9,
             "ray_tracing": True,
             "scene_title": "Demo",
+            "video_extent": (0.75, 1.0),
         })
         self.assertTrue(calls[0]["visible"])
         self.assertTrue(calls[0]["playing"])
@@ -66,6 +67,7 @@ class WindowRustTests(unittest.TestCase):
         self.assertEqual(calls[0]["slides"], [0.75])
         self.assertTrue(calls[0]["ray_tracing"])
         self.assertEqual(calls[0]["scene_title"], "Demo")
+        self.assertEqual(calls[0]["video_extent"], (0.75, 1.0))
 
         window.set_overlay_state(None)
         self.assertFalse(calls[1]["visible"])

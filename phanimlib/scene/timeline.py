@@ -589,6 +589,9 @@ class SceneTimeline:
         camera = getattr(self.scene, "camera", None)
         renderer = getattr(camera, "renderer", None)
         ray_tracing = bool(getattr(renderer, "ray_tracing_active", False))
+        expand_x, expand_y = (
+            camera._get_view_expansion() if camera is not None else (1.0, 1.0)
+        )
         return {
             "visible": self.should_show_overlay(),
             "playing": self.is_playing,
@@ -611,6 +614,7 @@ class SceneTimeline:
             "scene_title": type(self.scene).__name__,
             # Unlike the transport bar, these also serve a scene of one still frame
             "toggles_visible": self.enabled and self.show_overlay,
+            "video_extent": (1.0 / expand_x, 1.0 / expand_y),
             "render_scale": camera._preview_render_scale() if camera is not None else 1.0,
             "tone_mapping": getattr(camera, "tone_mapping", None),
             "ray_tracing_available": bool(getattr(renderer, "ray_tracing_wanted", False)),

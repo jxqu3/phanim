@@ -41,7 +41,7 @@ pub struct OverlayState {
     /// Whether the last presented scene frame used a ray-traced PBR material.
     pub ray_tracing: bool,
     pub scene_title: String,
-    /// Whether the render toggles are shown.
+    /// Whether the render toggles and the video outline are shown.
     pub toggles_visible: bool,
     pub ray_tracing_toggle: Toggle,
     pub effects_toggle: Toggle,
@@ -50,6 +50,9 @@ pub struct OverlayState {
     /// The tone curves to choose from, and which of them is in use. Python names them.
     pub tone_mappings: Vec<String>,
     pub tone_mapping: usize,
+    /// The part of the window's width and height that the video covers, around the center.
+    /// The rest shows more of the scene than is written.
+    pub video_extent: (f64, f64),
 }
 
 /// A render feature the HUD can switch.

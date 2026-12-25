@@ -161,6 +161,22 @@ class WindowAspectTests(unittest.TestCase):
                 self.scene.restore_state(state)
                 self.check_view()
 
+    def test_the_outline_is_sent_for_the_size_being_drawn(self):
+        states = []
+        window = self.camera.window
+        window.set_overlay_state = states.append
+        window.poll_events = window.show = lambda *args: None
+        window.has_undrawn_event = lambda: True
+        window.is_closing = False
+        self.scene.window = window
+        self.scene.virtual_animation_start_time = self.scene.real_animation_start_time = 0.0
+        for size, extent in (
+            ((960, 270), (0.5, 1.0)), ((480, 540), (1.0, 0.5)), ((960, 540), (1.0, 1.0)),
+        ):
+            self.size = size
+            self.scene.draw_frame()
+            np.testing.assert_allclose(states[-1]["video_extent"], extent)
+
     def test_the_skybox_field_of_view_follows_a_tall_window(self):
         self.resize((300, 400))
         corner = self.clip_corner()

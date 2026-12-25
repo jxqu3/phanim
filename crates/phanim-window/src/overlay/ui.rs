@@ -1,5 +1,5 @@
-//! Widgets of the interactive overlay: transport bar, render toggles, FPS counter
-//! and debug panel.
+//! Widgets of the interactive overlay: transport bar, render toggles, video outline,
+//! FPS counter and debug panel.
 
 use egui::{Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Shape, Stroke, pos2, vec2};
 
@@ -34,6 +34,7 @@ pub(super) fn draw(
         panel_rects.push(transport(ctx, state, actions));
     }
     if state.toggles_visible {
+        video_outline(ctx, state.video_extent);
         panel_rects.extend(render_toggles(ctx, state, fsr, actions));
     }
     if fps_visible {
@@ -50,6 +51,50 @@ pub(super) fn draw(
         ));
     }
     panel_rects
+}
+
+/// Mark where the video ends in a window that shows more of the scene. The lines lie just
+/// outside of the video, and an edge at the window's border gets none.
+fn video_outline(ctx: &egui::Context, (width, height): (f64, f64)) {
+    let window = ctx.viewport_rect();
+    let pixel = 1.0 / ctx.pixels_per_point();
+    let painter = ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Background,
+        egui::Id::unique("phanim_video_outline"),
+    ));
+    let line = |min: Pos2, max: Pos2| {
+        painter.rect_filled(
+            Rect::from_min_max(min, max),
+            0.0,
+            // Visible on black and on white
+            Color32::from_rgba_unmultiplied(128, 128, 128, 190),
+        );
+    };
+    // The space beside the video, in whole physical pixels
+    let margin = |extent: f64, size: f32| {
+        let hidden = (0.5 * (1.0 - extent) * f64::from(size / pixel)).round() as f32;
+        (extent > 0.0 && hidden >= 1.0).then_some(hidden * pixel)
+    };
+    if let Some(x) = margin(width, window.width()) {
+        line(
+            pos2(window.left() + x - pixel, window.top()),
+            pos2(window.left() + x, window.bottom()),
+        );
+        line(
+            pos2(window.right() - x, window.top()),
+            pos2(window.right() - x + pixel, window.bottom()),
+        );
+    }
+    if let Some(y) = margin(height, window.height()) {
+        line(
+            pos2(window.left(), window.top() + y - pixel),
+            pos2(window.right(), window.top() + y),
+        );
+        line(
+            pos2(window.left(), window.bottom() - y),
+            pos2(window.right(), window.bottom() - y + pixel),
+        );
+    }
 }
 
 fn render_toggles(
@@ -801,6 +846,61 @@ mod tests {
         state.ray_tracing_toggle.available = false;
         state.effects_toggle.available = false;
         assert_eq!(sweep_toggles(&state, FsrStatus::default()), []);
+    }
+
+    #[test]
+    fn the_video_outline_comes_and_goes_with_the_toggles() {
+        let ctx = egui::Context::default();
+        // The window is 1280x720, and a line one pixel wide
+        let outline = |toggles_visible, video_extent| {
+            let state = OverlayState {
+                toggles_visible,
+                video_extent,
+                ..Default::default()
+            };
+            // The panel of toggles fades in, and then the window can idle
+            let mut frames = 0;
+            while super::super::wants_repaint(
+                &run_hud(&ctx, &state, FsrStatus::default(), vec![]).2,
+            ) {
+                frames += 1;
+                assert!(frames < 60, "the overlay never stops asking for frames");
+            }
+            let (rects, actions, output) = run_hud(&ctx, &state, FsrStatus::default(), vec![]);
+            let lines: Vec<Rect> = output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    Shape::Rect(shape) if shape.rect.width().min(shape.rect.height()) == 1.0 => {
+                        Some(shape.rect)
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert!(actions.is_empty());
+            // Only the panel of toggles claims clicks
+            assert_eq!(rects.len(), usize::from(toggles_visible));
+            lines
+        };
+        let line = |x0, y0, x1, y1| Rect::from_min_max(pos2(x0, y0), pos2(x1, y1));
+        assert_eq!(
+            outline(true, (0.75, 1.0)),
+            [
+                line(159.0, 0.0, 160.0, 720.0),
+                line(1120.0, 0.0, 1121.0, 720.0),
+            ]
+        );
+        assert_eq!(
+            outline(true, (1.0, 0.5)),
+            [
+                line(0.0, 179.0, 1280.0, 180.0),
+                line(0.0, 540.0, 1280.0, 541.0),
+            ]
+        );
+        assert_eq!(outline(false, (0.75, 1.0)), []);
+        // The video's own aspect, exactly and with a rounded window size
+        assert_eq!(outline(true, (1.0, 1.0)), []);
+        assert_eq!(outline(true, (0.9995, 1.0)), []);
     }
 
     #[test]
