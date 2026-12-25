@@ -53,6 +53,12 @@ def project(view, points):
     return 0.5 + 0.5 * scaled[..., :2] / w[..., None] * [1, -1], w
 
 
+def soft_error(error):
+    """RMS of an error averaged over 5x5 pixels, which leaves blotches but no grain."""
+    areas = np.lib.stride_tricks.sliding_window_view(error, (5, 5), axis=(0, 1))
+    return np.sqrt(np.mean(areas.mean(axis=(-2, -1)) ** 2))
+
+
 @unittest.skipUnless(parity.gpu_available(), "no GPU adapter available")
 class TemporalHistoryTests(unittest.TestCase):
     @classmethod
@@ -326,6 +332,38 @@ class TemporalHistoryTests(unittest.TestCase):
             images.append(self.image())
         wrong = np.abs(images[0] - images[1]).max(axis=-1) > 40
         self.assertLess(int(wrong.sum()), 20)
+
+    def test_lamps_of_many_colors_leave_no_ripples(self):
+        dark = Light([0, 0, 8], intensity=0.0)
+        colors = ("#ff0000", "#00ff00", "#0000ff", "#ffff00", "#00ffff", "#ff00ff") * 2
+        lamps = []
+        for index, color in enumerate(colors):
+            lamp = Sphere(radius=0.25, resolution=(16, 10), color=color)
+            angle = 2 * np.pi * index / len(colors)
+            lamp.move_to([4.5 * np.cos(angle), 4.5 * np.sin(angle), 2.0])
+            lamp.set_pbr_material(PBRMaterial(emission=color, emission_strength=6.0))
+            lamps.append(lamp)
+        self.group = self.make_group(self.floor, *lamps)
+
+        def lit(preview):
+            self.camera = self.make_camera(preview=preview)
+            self.camera.set_lighting(ambient_intensity=0.0, key=dark, fill=dark, rim=dark)
+            self.camera.add_post_processing_effect(RTDenoise())
+
+        lit(preview=False)
+        reference = []
+        for seed in range(24):
+            self.group.set_pbr(sample_seed=1000.0 + seed, rt_emissive_samples=32)
+            self.capture()
+            reference.append(self.image())
+        self.group.set_pbr(sample_seed=0.0, rt_emissive_samples=16)
+        lit(preview=True)
+        for _ in range(24):
+            self.capture()
+        # The middle holds only floor
+        error = (self.image() - np.mean(reference, axis=0))[40:80, 50:110]
+        # 2.3 with two samples of the lamps per frame
+        self.assertLess(soft_error(error), 1.9)
 
     def test_a_dark_scene_follows_a_dimmed_light(self):
         light = Light([-3, -2, 8], intensity=0.06, radius=0.8)

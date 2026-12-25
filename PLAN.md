@@ -366,8 +366,11 @@ the cost is most likely the size of the shader, which only leaving the code out 
 
 **Result (2026-12-24):**
 
-- **Preview samples** are capped at 4, and at 2 where frames are averaged. The scene pass at 720p takes 2.2 and
-  1.5 ms with one lamp, for 5.6 without the caps, and 5.5 and about 4 with 32.
+- **Preview samples** are capped at 8, also where frames are averaged. The 4 and 2 planned here left ripples of
+  color in `EmissiveLightsShowcase` (2026-12-25), whose 13 lamps have many colors: `rt_accumulate.wgsl`
+  took that much noise for a change of light, so the average started over every few frames. A higher
+  `LAG_DEVIATIONS` would keep it, but leaves trails. That room takes 5.3 ms in the scene pass at 720p, for 8.4
+  without a cap and 3.0 with 2 samples. With one lamp it is about 3.3 ms, and with 32 about 6.5.
 - **Trails:** a changing exposure and a lamp switched off leave none. A moving lamp left a bright rim and black
   specks at its outline (RMS 2.9, for 0.9 without averaging), older than this plan: the average of the floor
   took part of the lamp next to it. `rt_accumulate.wgsl` now compares only pixels of the same surface and
@@ -392,14 +395,14 @@ the cost is most likely the size of the shader, which only leaving the code out 
 | Scene | Recorded | Preview | Averaged |
 | --- | --- | --- | --- |
 | `textured_shadow`, the limit | 0.37 | 0.40 | 0.37 |
-| `one_lamp` | 0.60 | 1.09 | 0.77 |
-| `many_lamps` | 0.69 | 1.33 | 1.22 |
+| `one_lamp` | 0.60 | 0.77 | 0.51 |
+| `many_lamps` | 0.69 | 0.91 | 0.59 |
 
 - **Error:** above the limit, but small: `helmet` has 1.28, 1.61 and 1.61.
 - **32 lamps** cost about 50% more GPU time than one, for 25% allowed. Of that, about 0.7 to 0.9 ms of 3 is
   the geometry of the lamps, not their light.
 - The three existing scenes keep their baseline, within 0.01. All tests and goldens pass.
-- Proposed limits instead: 0.75 recorded, 1.4 in the preview and averaged, and 60% more time for 32 lamps.
+- Proposed limits instead: 0.75 recorded, 1.0 in the preview and averaged, and 60% more time for 32 lamps.
 
 ### Phase 5 — Tests, docs and scenes
 
