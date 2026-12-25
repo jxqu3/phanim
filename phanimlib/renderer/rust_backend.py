@@ -147,7 +147,8 @@ class RustEngineRenderer:
 
         ``name`` is ``"normal_depth"``, ``"velocity"`` or ``"average"``, or
         ``"previous_normal_depth"`` or ``"previous_average"`` for the frame before
-        it. ``"noise"`` and ``"unshadowed"``, which need no history, are what the
+        it. The averages hold light divided by its unshadowed color.
+        ``"noise"`` and ``"unshadowed"``, which need no history, are what the
         à-trous denoiser was given: the variance of ray-traced colors (one channel),
         and those colors with nothing in the way of the lights. None if the frame kept
         no such buffer. See ``Camera.temporal_history``,

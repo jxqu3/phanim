@@ -66,12 +66,15 @@ measures the noise on the same scale. The steps are
 
     fs_mask      1 where the stencil marks a PBR pixel
     fs_guide     view-space normals and the mask
-    fs_firefly   limit bright outliers to the range of their neighbors
+    fs_firefly   limit bright outliers to the range of their neighbors; divides
+                 the light by the unshadowed color
     fs_detail    squared high-frequency response, a raw estimate of the noise
     fs_variance  that estimate averaged over the surface, and the measured noise
-                 if it is smaller; divides the light by the unshadowed color
+                 if it is smaller
     fs_atrous    one 5x5 level, repeated with steps of 1, 2, 4, ... pixels
     fs_composite undo that division, blend into the source by mask and strength
+
+In a live preview rt_accumulate.wgsl averages frames after fs_firefly.
 
 Between fs_detail and fs_composite, alpha holds the noise variance of compared_light
 summed over the color channels. It is negative for pixels next to another surface.
@@ -171,6 +174,10 @@ fn fs_guide(in: VertexOutput) -> @location(0) vec4f {
     return vec4f(gi_normal(uv, view_point(uv, depth), depth), mask);
 }
 
+fn shade_of(light: vec3f, pixel: vec2i) -> vec4f {
+    return vec4f(min(light / texture_at(pixel), vec3f(COLOR_LIMIT)), 0.0);
+}
+
 fn unshadowed_luminance(pixel: vec2i) -> f32 {
     return dot(texture_at(pixel), LUMINANCE);
 }
@@ -181,7 +188,7 @@ fn fs_firefly(in: VertexOutput) -> @location(0) vec4f {
     let color = textureLoad(input_texture, center, 0).rgb;
     let surface = surface_at(center);
     if (!surface.valid || params.firefly_clamp <= 0.0) {
-        return vec4f(color, 0.0);
+        return shade_of(color, center);
     }
     let unshadowed = unshadowed_luminance(center);
     // Limit outliers only: cutting every local maximum would darken the image.
@@ -210,7 +217,7 @@ fn fs_firefly(in: VertexOutput) -> @location(0) vec4f {
         }
     }
     if (count < 3.0) {
-        return vec4f(color, 0.0);
+        return shade_of(color, center);
     }
     let mean = sum / count;
     let deviation = sqrt(max(squares / count - mean * mean, vec2f(0.0)));
@@ -218,12 +225,12 @@ fn fs_firefly(in: VertexOutput) -> @location(0) vec4f {
     let luminance = dot(color, LUMINANCE);
     let excess = compared(vec3f(luminance)).x - limit.y - COLOR_EPSILON;
     if (excess <= 0.0 || luminance <= limit.x) {
-        return vec4f(color, 0.0);
+        return shade_of(color, center);
     }
     // What the pixel's own noise cannot explain is a highlight or texture
     let noise = sqrt(textureLoad(noise_texture, center, 0).r);
     let explained = min(FIREFLY_DEVIATIONS * noise / excess, 1.0);
-    return vec4f(color * mix(1.0, limit.x / luminance, explained), 0.0);
+    return shade_of(color * mix(1.0, limit.x / luminance, explained), center);
 }
 
 // The kernel is a second difference along both axes: it ignores gradients and
@@ -231,33 +238,34 @@ fn fs_firefly(in: VertexOutput) -> @location(0) vec4f {
 @fragment
 fn fs_detail(in: VertexOutput) -> @location(0) vec4f {
     let center = pixel_of(in.uv);
-    let color = textureLoad(input_texture, center, 0).rgb;
+    let shade = textureLoad(input_texture, center, 0).rgb;
     let surface = surface_at(center);
     if (!surface.valid) {
-        return vec4f(color, -1.0);
+        return vec4f(shade, -1.0);
     }
     var response = vec3f(0.0);
     for (var y = -1; y <= 1; y++) {
         for (var x = -1; x <= 1; x++) {
             let pixel = center + vec2i(x, y);
             if (surface_weight(surface, pixel, 1.0) < 0.1) {
-                return vec4f(color, -1.0);
+                return vec4f(shade, -1.0);
             }
             let weight = f32((2 - 3 * abs(x)) * (2 - 3 * abs(y)));
-            response += weight * compared(textureLoad(input_texture, pixel, 0).rgb);
+            let light = textureLoad(input_texture, pixel, 0).rgb * texture_at(pixel);
+            response += weight * compared(light);
         }
     }
     response /= 6.0;
-    return vec4f(color, dot(response, response));
+    return vec4f(shade, dot(response, response));
 }
 
 @fragment
 fn fs_variance(in: VertexOutput) -> @location(0) vec4f {
     let center = pixel_of(in.uv);
-    let color = textureLoad(input_texture, center, 0).rgb;
+    let shade = textureLoad(input_texture, center, 0).rgb;
     let surface = surface_at(center);
     if (!surface.valid) {
-        return vec4f(color, 0.0);
+        return vec4f(shade, 0.0);
     }
     // The estimate takes fine texture for noise, so it only serves as a limit where
     // too few samples were traced to measure any.
@@ -286,7 +294,6 @@ fn fs_variance(in: VertexOutput) -> @location(0) vec4f {
         }
     }
     let noise = measured / max(weights, 1e-4);
-    let shade = min(color / texture_at(center), vec3f(COLOR_LIMIT));
     let variance = select(noise, min(noise, sum / max(total, 1e-4)), total > 0.0);
     // Keep the mark that fs_detail leaves next to another surface
     let beside_edge = textureLoad(input_texture, center, 0).a < 0.0;

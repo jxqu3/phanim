@@ -918,6 +918,23 @@ frame); all three columns use the à-trous filter:
   the clipping holds back. A new surface starts at half samples, so it is noisier
   for a few frames. Only the first frame after a reset gets full samples.
 
+#### P6 correction (2026-12-25)
+
+Averaging blurred fine texture while the camera moved: fetching the average from between
+pixels loses a little detail each frame, and it added up. The average now holds light
+divided by P6b's unshadowed color, which has no texture. `fs_firefly` does that division,
+so only shaders changed. RMS error out of 255 of averaged previews at 1920x1080:
+
+| Scene | Before | After | Without averaging |
+| --- | --- | --- | --- |
+| Textured shadow, still | 0.41 | 0.36 | 0.41 |
+| Textured shadow, slow pan | 3.40 | 0.43 | 0.41 |
+| Textured shadow, light dims | 0.75 | 0.40 | 0.40 |
+| Many lamps, slow pan | 1.31 | 0.68 | 0.83 |
+| Heavy, slow pan | 0.65 | 0.65 | 0.61 |
+| Heavy, moving ball | 0.73 | 0.74 | 0.62 |
+| Heavy, light dims | 0.66 | 0.69 | 0.59 |
+
 ### P6b — Keep fine texture in the denoiser (M/L)
 
 **Problem.** The à-trous filter guesses each pixel's noise from how much its

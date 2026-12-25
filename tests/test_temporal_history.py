@@ -1,11 +1,13 @@
 """Motion data and frame history of ray-traced previews, against CPU references."""
 
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+from PIL import Image
 
 TESTS = Path(__file__).parent
 if str(TESTS) not in sys.path:
@@ -15,6 +17,7 @@ import parity
 
 from phanimlib import (
     Camera, Light, PBRGroup, PBRMaterial, RTDenoise, ShaderStyle, Sphere, Square3D,
+    TexturedSurface,
 )
 from phanimlib.scene.scene import Scene
 
@@ -305,6 +308,24 @@ class TemporalHistoryTests(unittest.TestCase):
             for history in (True, False)
         ]
         self.assertLess(errors[0], errors[1])
+
+    def test_a_moving_camera_keeps_fine_texture_sharp(self):
+        texture = np.random.default_rng(0).choice([50, 90, 130], size=(300, 300))
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "grain.png"
+            Image.fromarray(texture.astype(np.uint8)).convert("RGB").save(path)
+            floor = TexturedSurface(self.floor, str(path))
+            floor.pbr_eligible = True
+            self.group = self.make_group(floor, self.ball)
+
+            def pan(index):
+                self.camera.frame.move_to([0.02 * index, 0.0, 0.0])
+
+            averaged, _ = self.denoised(True, move=pan)
+            single, _ = self.denoised(False, move=pan)
+        self.assertGreater(np.std(single), 10.0)
+        # 8.3 when the average held the texture too, and 0.5 without it
+        self.assertLess(np.sqrt(np.mean((averaged - single) ** 2)), 2.0)
 
     def test_a_moving_shadow_leaves_no_trail(self):
         start = self.ball.get_center().copy()

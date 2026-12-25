@@ -7,6 +7,9 @@ A pixel starts over where its surface was hidden, off the screen or has no known
 velocity. Elsewhere the average is first corrected by what changed around the pixel,
 so a shadow or a light that moves does not leave a trail. All of this is linear light, without
 exposure or tone mapping, so changing those does not disturb the average.
+
+The light comes divided by its unshadowed color, see rt_atrous.wgsl. Fetching the average from
+between pixels blurs it a little every frame, which would add up in texture.
 */
 
 // The frame before left an average to use. temporal.rs reads this value.
