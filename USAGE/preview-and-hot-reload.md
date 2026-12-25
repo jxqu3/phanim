@@ -28,6 +28,14 @@ The preview timeline supports:
 
 The transport bar at the bottom of the window is clickable and scrubbable; `tab` shows or hides it, `F11` toggles the FPS counter, and `F12` opens the debug panel. The debug panel shows whether the current scene frame uses ray tracing (`ray tracing  on/off`), which confirms when `PBRGroup(ray_tracing="auto")` is active. Audio added with `self.add_sound(...)` follows timeline playback and seeking.
 
+### Window size and the video's edges
+
+You can give the window any shape. The preview fills it without stretching or cropping: a window wider than the video shows more of the scene at the sides, and a taller one shows more above and below. At a render scale of 100%, every rendered pixel is one pixel of the window.
+
+A thin gray outline marks the video's edges, and only what is inside it is written to a file. `tab` shows or hides it together with the render toggles. There is no outline when the window has the same shape as the video.
+
+Objects that wait outside the video's frame are visible beyond the outline. A background made to fill the frame, such as an image, ends at the outline, while [skyboxes](skyboxes.md) fill the window.
+
 ### Comparing tone curves
 
 The `tone curve` list in the `F12` panel shows the preview through another [tone curve](shadows-and-hdr.md) straight away. The choice stays across hot reloads until you close the window, and never changes written frames. The first entry, `Scene (...)`, goes back to the scene's own curve. To keep a curve you like, set it in the scene with `self.set_tone_mapping("agx")`.
@@ -46,4 +54,4 @@ Hover over the FSR icon for a render scale slider, from 25% to 100%. A lower sca
 
 The slider below it sets how much FSR sharpens, and works while FSR is on. It starts at `upscale_sharpness` from your config; lower it if ray-tracing noise stands out.
 
-`tab` hides them together with the transport bar.
+`tab` hides them together with the transport bar and the outline of the video.
