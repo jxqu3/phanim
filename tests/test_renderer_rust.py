@@ -634,7 +634,7 @@ class RustRendererTests(unittest.TestCase):
             }
             with patch.dict(os.environ, PHANIM_GPU_TIER="minimum"):
                 camera = Camera(resolution=(16, 9))
-            with self.assertRaisesRegex(Exception, "20 textures.*Extra18.*allows 13"):
+            with self.assertRaisesRegex(Exception, "20 textures.*Extra18.*allows 12"):
                 camera.capture(picture)
             picture.image.close()
 

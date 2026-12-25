@@ -54,11 +54,36 @@ class Drawing(object):
 class SurfaceDrawing(Drawing):
     """An opaque or sorted triangle surface."""
 
+    # What a shader style that moves vertices replaces, see ShaderStyle
+    vertex_code = (
+        "///// INSERT FILL VERTEX POSITION HERE /////",
+        "const HAS_SURFACE_VERTEX_STYLE: bool = false;",
+    )
+
+    @classmethod
+    def moves_vertices(cls, mobject: Mobject) -> bool:
+        """Whether a shader style draws this surface away from its points."""
+        return cls.vertex_code[0] in mobject.shader_code_replacements
+
     @classmethod
     def module_specs(cls, mobject: Mobject) -> list[tuple[str, str, dict[str, str]]]:
+        # Shadows only depend on where the vertices are
+        moved = {
+            old: new for old, new in mobject.shader_code_replacements.items()
+            if old in cls.vertex_code
+        }
+        shadow_file = "shadow_surface.wgsl"
+        if moved:
+            shadow_file = "shadow_styled_surface.wgsl"
+            moved["const NEEDS_STYLED_NORMAL: bool = true;"] = (
+                "const NEEDS_STYLED_NORMAL: bool = false;"
+            )
+        # What the alpha of a glTF texture cuts away casts none
+        cutout = [("shadow_cutout", "shadow_cutout.wgsl", {})]
         return [
             *super().module_specs(mobject),
-            ("shadow", "shadow_surface.wgsl", {}),
+            ("shadow", shadow_file, moved),
+            *(cutout if "BaseColorTexture" in mobject.textures else ()),
             # With the replacements, since these can move vertices and normals
             ("temporal", "temporal_surface.wgsl", mobject.shader_code_replacements),
         ]

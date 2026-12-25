@@ -139,10 +139,6 @@ the far side; AGENTS.md documents it.)
 
 ### 7.5 Rendering pipeline limitations (pre-Phase 8 revision)
 
-- Raster shadows come from the key light only, and their blur (`softness`) is a
-  fixed number of shadow-map texels: they do not widen with distance from the
-  caster and ignore `Light.radius`. Ray-traced shadows do both and cover all three lights. **Fix:**
-  a blocker search (PCSS) and more shadow maps, if the raster tier needs them.
 - RT refraction paths are bounded approximations: open surfaces (a single
   `Square3D` pane) are one thin interface with no thickness when hit by a
   secondary ray (the directly viewed one is not, see B-77), spectral
@@ -150,10 +146,10 @@ the far side; AGENTS.md documents it.)
   only, and a path stops at 8 interfaces / 3 reflection bounces (4 / 1 in live
   preview). BLEND draw-order sorting is still not applied to glTF surfaces.
 - ShaderStyle vertex-stage code (surface and textured-surface fill) displaces
-  vertices only in the main shader module. The shadow pass, CPU-built RT
-  geometry and `SurfaceOrder` sorting read the raw record positions, so a
-  displaced surface casts an undisplaced shadow and takes part in ray tracing
-  and depth sorting with its undisplaced shape.
+  vertices only on the GPU. CPU-built RT geometry and `SurfaceOrder` sorting
+  read the raw record positions, so a displaced surface takes part in ray
+  tracing, ray-traced shadows included, and depth sorting with its undisplaced
+  shape.
 - RT denoise is spatial only: a deterministic variance-guided à-trous filter over
   PBR pixels, with no temporal history except in live previews
   (`Camera.temporal_history`). Very low RT sample counts can still look noisy;
@@ -184,7 +180,8 @@ depth-test, stroke-order, fill-group or material setting regroups merged draws, 
 images take their texture version from the file. Tests in `tests/test_renderer_rust.py`.
 B-76 is resolved: seeking restores every setting in `RenderState`, tested in
 `tests/test_shadows.py`. B-79 is resolved: bloom is as wide at every resolution, tested in
-`tests/test_renderer_rust.py`.)
+`tests/test_renderer_rust.py`. B-81 is resolved: what a glTF MASK texture cuts away casts no raster
+shadow, tested in `tests/test_shadows.py`.)
 
 #### B-77 — An open glass pane is rendered as an endless block of glass
 **File:** `phanimlib/shaders/inserts/pbr_rt.wgsl`, `pbr_rt_lighting_ex`, `pbr_rt_trace_transmitted`
@@ -210,15 +207,6 @@ on `key_light` do apply, so only the position is dropped, silently.
 key light is moved.
 **Complexity:** S. | **Severity:** 5/10.
 
-#### B-81 — Raster shadows ignore glTF alpha cutouts
-**File:** `phanimlib/shaders/shadow_surface.wgsl`
-**Problem:** the shadow shader discards on clip planes only. Leaves, fences and other MASK
-materials cast solid shadows, while the ray-traced path skips cut-out hits.
-**Check:** Reproduced: a fully cut-out, invisible quad darkens the floor by 93/255.
-**Fix:** a second shadow pipeline for MASK materials with base-color texture, UVs and
-cutoff; keep the current one for the rest.
-**Complexity:** M. | **Severity:** 4/10.
-
 #### B-82 — Storage buffer sizes are not checked against device limits
 **Files:** `crates/phanim-render/src/shared_buffer.rs`, `acceleration.rs`, `renderer.rs`
 **Problem:** devices without ray queries are created with default limits (128 MB per
@@ -230,9 +218,9 @@ panic, not a clear message. The RT memory budget does not count the hit vertices
 the mobject; count hit vertices in the RT budget.
 **Complexity:** M. | **Severity:** 3/10.
 
-#### B-83 — Shadow, AO and ray offsets are fixed world distances
-**Files:** `phanimlib/shaders/inserts/pbr.wgsl`, `pbr_rt.wgsl`
-**Problem:** the normal offset (0.02), ray step (0.004) and AO radius (1.5) do not follow
+#### B-83 — Ray and AO offsets are fixed world distances
+**Files:** `phanimlib/shaders/inserts/pbr_rt.wgsl`, `pbr.wgsl` (`PBR_SHADOW_NORMAL_OFFSET`)
+**Problem:** the normal offset of shadow rays (0.02), ray step (0.004) and AO radius (1.5) do not follow
 scene scale. In a small subzone they are large compared with the objects, so contact
 shadows detach and AO reaches everything; in a very large scene they are too small.
 **Check:** Read only.

@@ -119,6 +119,37 @@ pub fn int_constant(source: &str, name: &str) -> Option<u32> {
     None
 }
 
+/// The members of the frame uniforms that a piece of shader code reads. What it draws
+/// changes with them, and with `time` in every frame.
+pub fn frame_uniforms_read(code: &str) -> Vec<String> {
+    let code = without_comments(code);
+    let is_name = |c: char| c.is_alphanumeric() || c == '_';
+    code.match_indices("frame.")
+        .filter(|(at, _)| !code[..*at].ends_with(is_name))
+        .map(|(at, name)| {
+            let field = &code[at + name.len()..];
+            field[..field.find(|c| !is_name(c)).unwrap_or(field.len())].to_string()
+        })
+        .collect()
+}
+
+pub fn without_comments(source: &str) -> String {
+    let mut code = String::with_capacity(source.len());
+    let mut rest = source;
+    while let Some(start) = rest.find("//").into_iter().chain(rest.find("/*")).min() {
+        code.push_str(&rest[..start]);
+        let comment = &rest[start..];
+        let end = if comment.starts_with("//") {
+            comment.find('\n')
+        } else {
+            comment.find("*/").map(|end| end + 2)
+        };
+        rest = end.map_or("", |end| &comment[end..]);
+    }
+    code.push_str(rest);
+    code
+}
+
 /// Pull `enable ...;` directives out of a source fragment so they can be
 /// placed before any declaration in the assembled module. WGSL only allows
 /// directives before global declarations.
@@ -365,7 +396,10 @@ mod tests {
     fn lighting_block() -> (String, String) {
         (
             "// LIGHTING_UNIFORMS".to_string(),
-            "    sky_light: f32,\n    sky_cover: f32,\n    ambient_share: f32,".to_string(),
+            "    sky_light: f32,\n    sky_cover: f32,\n    ambient_share: f32,\n    \
+             shadow_columns: array<vec4f, 12>,\n    shadow_settings: array<vec4f, 3>,\n    \
+             shadow_depth: array<vec4f, 3>,"
+                .to_string(),
         )
     }
 
@@ -554,6 +588,22 @@ mod tests {
                 &[],
             ),
             (
+                "shadow_styled_surface.wgsl",
+                &surface_layout,
+                &surface_u,
+                &[],
+                &[],
+                &[],
+            ),
+            (
+                "shadow_cutout.wgsl",
+                &gltf_surface_layout,
+                &gltf_u,
+                &["BaseColorTexture"],
+                &["2d"],
+                &[],
+            ),
+            (
                 "temporal_surface.wgsl",
                 &surface_layout,
                 &surface_u,
@@ -636,6 +686,14 @@ mod tests {
                 &[],
             ),
             ("present.wgsl", &empty_data, &plain_uniforms, &[], &[], &[]),
+            (
+                "shadow_mips.wgsl",
+                &empty_data,
+                &plain_uniforms,
+                &[],
+                &[],
+                &[],
+            ),
             ("upscale.wgsl", &empty_data, &plain_uniforms, &[], &[], &[]),
         ];
         for (file, data, uniforms, textures, kinds, replacements) in shaders {
@@ -646,7 +704,7 @@ mod tests {
                 .map(|(a, b)| (a.to_string(), b.to_string()))
                 .chain([lighting_block()])
                 .collect();
-            if ["present.wgsl", "upscale.wgsl"].contains(file) {
+            if ["present.wgsl", "shadow_mips.wgsl", "upscale.wgsl"].contains(file) {
                 // These are standalone texture shaders, not mobject shaders.
                 validate_wgsl(&read_shader_file(file, &dir).unwrap()).unwrap();
                 continue;
@@ -765,6 +823,13 @@ mod tests {
     }
 
     #[test]
+    fn frame_uniforms_are_found_in_code_only() {
+        let code = "a = frame.time; // frame.view\n b = previous_frame.fovy + frame.exposure2";
+        assert_eq!(frame_uniforms_read(code), ["time", "exposure2"]);
+        assert!(frame_uniforms_read("/* frame.time */ point + normal").is_empty());
+    }
+
+    #[test]
     fn shaders_declare_constants_that_other_code_reads() {
         let dir = shader_dir();
         // material.rs counts stroke vertices from MAX_STEPS.
@@ -787,5 +852,9 @@ mod tests {
         // Python reads COLORMAP_STOPS from this insert at import.
         let finalize = read_shader_file("inserts/finalize_color.wgsl", &dir).unwrap();
         assert!(int_constant(&finalize, "COLORMAP_STOPS").is_some());
+        assert_eq!(
+            int_constant(&finalize, "PBR_LIGHTS"),
+            Some(crate::renderer::SHADOW_LAYERS as u32),
+        );
     }
 }

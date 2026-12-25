@@ -13,7 +13,8 @@ use crate::acceleration::{RtInstanceMaterial, SurfaceRtOffsets, surface_rt_mater
 use crate::pipeline::{NoiseTarget, PipelineState, build_pipeline};
 use crate::resources::TextureKind;
 use crate::shader::{
-    ShaderLayout, build_shader_source, build_shader_source_with_directives, noise_variant,
+    ShaderLayout, build_shader_source, build_shader_source_with_directives, frame_uniforms_read,
+    noise_variant,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,26 +95,34 @@ pub struct Material {
     pub data_alpha_offset: Option<usize>,
     pub resolution_offset: Option<usize>,
     pub closed_axes_offset: Option<usize>,
-    /// Depth-only pipeline for the key light's shadow map, for surfaces that
-    /// have a shadow shader module.
+    /// Depth-only pipeline for the shadow maps, for surfaces that have a shadow
+    /// shader module. Built by `ensure_shadow_pipelines`.
     pub shadow_pipeline: Option<RenderPipeline>,
+    /// The same with an alpha cutoff, for the drawings which have one.
+    cutout_shadow_pipeline: Option<RenderPipeline>,
+    /// Whether the shadow changes with the frame uniforms, such as the time.
+    pub shadow_reads_frame: bool,
     /// Whether a style moves this surface's vertices away from its points.
     pub styled_vertices: bool,
     /// Built by `ensure_temporal_pipeline` when a frame first needs it.
     pub temporal_pipeline: Option<RenderPipeline>,
 }
 
-/// The textures of the frame bind group, the shadow map, the BRDF table and the sky, which count
-/// against the same limit as a material's own. Ray tracing adds its atlas.
-const FRAME_TEXTURES: u32 = 3;
+/// The textures of the frame bind group, the shadow map with its nearest depths, the BRDF table and
+/// the sky, which count against the same limit as a material's own. Ray tracing adds its atlas.
+const FRAME_TEXTURES: u32 = 4;
 
 /// The main module of a PBR surface, writing to the noise target too. Only made
 /// for frames that have one, see `ensure_noise_module`.
 const NOISE_MODULE: &str = "main_noise";
 
-/// The module of the motion-data pass. Most frames never draw it, so it is not
-/// compiled with the others.
+/// The module of the motion-data pass.
 const TEMPORAL_MODULE: &str = "temporal";
+/// The modules of the shadow pass, see `Material::ensure_shadow_pipelines`.
+const SHADOW_MODULE: &str = "shadow";
+const SHADOW_CUTOUT_MODULE: &str = "shadow_cutout";
+/// Most frames never draw these, so they are not compiled with the others.
+const LATE_MODULES: [&str; 3] = [TEMPORAL_MODULE, SHADOW_MODULE, SHADOW_CUTOUT_MODULE];
 
 impl Material {
     #[allow(clippy::too_many_arguments)]
@@ -123,7 +132,6 @@ impl Material {
         shader_dir: &Path,
         caches: &mut ShaderCaches,
         frame_layout: &BindGroupLayout,
-        shadow_frame_layout: &BindGroupLayout,
         mobject_layout: &BindGroupLayout,
         ray_tracing_layout: Option<&BindGroupLayout>,
     ) -> Result<Self, String> {
@@ -177,12 +185,11 @@ impl Material {
         };
 
         let mut module_sources = HashMap::new();
-        for spec in desc.modules.iter().filter(|m| m.name != TEMPORAL_MODULE) {
+        let early = |spec: &&ModuleSpec| !LATE_MODULES.contains(&spec.name.as_str());
+        for spec in desc.modules.iter().filter(early) {
             let mut replacements = spec.replacements.clone();
             let mut directives = String::new();
-            if let Some((rt_directives, rt_body)) = &rt_insert
-                && spec.name != "shadow"
-            {
+            if let Some((rt_directives, rt_body)) = &rt_insert {
                 replacements.push((
                     "///// INSERT PBR RAY TRACING /////".to_string(),
                     rt_body.clone(),
@@ -231,30 +238,6 @@ impl Material {
             program_ids.insert(name.clone(), caches.program_id(&texture_kinds, source));
         }
 
-        let shadow_pipeline = if desc.kind == DrawingKind::Surface {
-            match module_sources.get("shadow") {
-                Some(source) => {
-                    let module = caches.module(device, source)?;
-                    // The shadow pass reads only the frame uniform buffer, not the
-                    // shadow map it is writing, so it uses a frame layout without
-                    // the shadow texture bindings.
-                    let layout = crate::pipeline::pipeline_layout(
-                        device,
-                        shadow_frame_layout,
-                        mobject_layout,
-                        &resource_layout,
-                        None,
-                    );
-                    Some(crate::pipeline::build_shadow_pipeline(
-                        device, &layout, &module,
-                    ))
-                }
-                None => None,
-            }
-        } else {
-            None
-        };
-
         let mut fill_alpha_offsets = Vec::new();
         for name in ["fill_rgba", "fill_rgba_end"] {
             if let Some(field) = uniform_layout.field(name) {
@@ -297,7 +280,9 @@ impl Material {
             data_alpha_offset,
             resolution_offset,
             closed_axes_offset,
-            shadow_pipeline,
+            shadow_pipeline: None,
+            cutout_shadow_pipeline: None,
+            shadow_reads_frame: false,
             styled_vertices,
             temporal_pipeline: None,
         })
@@ -317,6 +302,98 @@ impl Material {
         }
     }
 
+    /// Compile one of the modules that `build` left out, if this material has it.
+    fn late_module(
+        &self,
+        device: &Device,
+        shader_dir: &Path,
+        caches: &mut ShaderCaches,
+        name: &str,
+        more_replacements: &[(String, String)],
+    ) -> Result<Option<ShaderModule>, String> {
+        let Some(spec) = self.desc.modules.iter().find(|m| m.name == name) else {
+            return Ok(None);
+        };
+        let source = build_shader_source(
+            &spec.filename,
+            shader_dir,
+            &self.data_layout,
+            &self.uniform_layout,
+            &self.desc.texture_names,
+            &self.desc.texture_kinds,
+            &[&spec.replacements, more_replacements].concat(),
+        )?;
+        caches.module(device, &source).map(Some)
+    }
+
+    /// The frame uniforms that the code inserted into one of the modules reads.
+    fn inserted_code_reads(&self, name: &str) -> Vec<String> {
+        let spec = self.desc.modules.iter().find(|m| m.name == name);
+        spec.iter()
+            .flat_map(|spec| &spec.replacements)
+            .flat_map(|(_, code)| frame_uniforms_read(code))
+            .collect()
+    }
+
+    /// Whether a drawing with these uniforms cuts away what its texture's alpha says.
+    pub fn has_alpha_cutoff(&self, uniforms: &[u8]) -> bool {
+        self.uniform_layout
+            .field("gltf_options")
+            .and_then(|field| uniforms.get(field.offset + 4..field.offset + 8))
+            .is_some_and(|bytes| f32::from_le_bytes(bytes.try_into().unwrap()) > 0.0)
+    }
+
+    /// Build what a drawing with these uniforms casts its shadow with.
+    pub fn ensure_shadow_pipelines(
+        &mut self,
+        device: &Device,
+        shader_dir: &Path,
+        caches: &mut ShaderCaches,
+        frame_layout: &BindGroupLayout,
+        mobject_layout: &BindGroupLayout,
+        uniforms: &[u8],
+    ) -> Result<(), String> {
+        let needs_cutout = self.cutout_shadow_pipeline.is_none() && self.has_alpha_cutoff(uniforms);
+        if self.shadow_pipeline.is_some() && !needs_cutout {
+            return Ok(());
+        }
+        // The pass reads only the frame uniform buffer, not the shadow map it is
+        // writing, so it uses a frame layout without the textures.
+        let layout = crate::pipeline::pipeline_layout(
+            device,
+            frame_layout,
+            mobject_layout,
+            &self.resource_layout,
+            None,
+        );
+        let mut build = |name| -> Result<Option<RenderPipeline>, String> {
+            let module = self.late_module(device, shader_dir, caches, name, &[])?;
+            Ok(module
+                .map(|module| crate::pipeline::build_shadow_pipeline(device, &layout, &module)))
+        };
+        let plain = match &self.shadow_pipeline {
+            Some(pipeline) => Some(pipeline.clone()),
+            None => build(SHADOW_MODULE)?,
+        };
+        let cutout = if needs_cutout {
+            build(SHADOW_CUTOUT_MODULE)?
+        } else {
+            self.cutout_shadow_pipeline.clone()
+        };
+        self.shadow_pipeline = plain;
+        self.cutout_shadow_pipeline = cutout;
+        self.shadow_reads_frame = !self.inserted_code_reads(SHADOW_MODULE).is_empty();
+        Ok(())
+    }
+
+    /// What a drawing with these uniforms casts its shadow with, if it was built.
+    pub fn shadow_pipeline_for(&self, uniforms: &[u8]) -> Option<&RenderPipeline> {
+        self.cutout_shadow_pipeline
+            .as_ref()
+            .filter(|_| self.has_alpha_cutoff(uniforms))
+            .or(self.shadow_pipeline.as_ref())
+    }
+
     /// Build the motion-data pipeline if this material has one to build.
     pub fn ensure_temporal_pipeline(
         &mut self,
@@ -330,29 +407,19 @@ impl Material {
         if self.temporal_pipeline.is_some() {
             return Ok(());
         }
-        let Some(spec) = self.desc.modules.iter().find(|m| m.name == TEMPORAL_MODULE) else {
-            return Ok(());
-        };
-        let mut replacements = spec.replacements.clone();
-        if replacements
-            .iter()
-            .any(|(_, code)| code.contains("frame.time"))
-        {
+        let mut replacements = Vec::new();
+        let reads = self.inserted_code_reads(TEMPORAL_MODULE);
+        if reads.iter().any(|name| name == "time") {
             replacements.push((
                 "const STYLE_READS_TIME: bool = false;".to_string(),
                 "const STYLE_READS_TIME: bool = true;".to_string(),
             ));
         }
-        let source = build_shader_source(
-            &spec.filename,
-            shader_dir,
-            &self.data_layout,
-            &self.uniform_layout,
-            &self.desc.texture_names,
-            &self.desc.texture_kinds,
-            &replacements,
-        )?;
-        let module = caches.module(device, &source)?;
+        let Some(module) =
+            self.late_module(device, shader_dir, caches, TEMPORAL_MODULE, &replacements)?
+        else {
+            return Ok(());
+        };
         let layout = crate::pipeline::pipeline_layout(
             device,
             frame_layout,

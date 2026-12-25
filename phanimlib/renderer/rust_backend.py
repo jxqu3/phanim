@@ -16,6 +16,7 @@ import numpy as np
 
 from phanimlib._engine.layout import describe_layout
 from phanimlib.renderer.drawing import SurfaceDrawing, VDrawing
+from phanimlib.renderer.lighting import _shadow_view
 from phanimlib.renderer.shader_source import MAX_LIGHT
 from phanimlib.renderer.shader_source import read_shader_file
 from phanimlib.renderer.shader_source import tone_mapping_index
@@ -105,6 +106,8 @@ class RustEngineRenderer:
         self._rt_warned: set[str] = set()
         self._sky_warned: set[str] = set()
         self._environment_id: tuple[Mobject, int] | None = None
+        # uid -> (data version, lowest and highest corner) of what cast shadows last
+        self._caster_boxes: dict[int, tuple[int, np.ndarray, np.ndarray]] = {}
         self._ray_tracing_active = False
         self._ray_tracing_wanted = False
         self.drawings: dict[Any, _DrawingInfo] = {}
@@ -630,6 +633,71 @@ class RustEngineRenderer:
             getattr(sky, "_texture_wrap", "clamp,clamp"),
         )
 
+    # -- shadows -----------------------------------------------------------
+
+    def _caster_corners(self, active: list[tuple[Mobject, type, int, bool]]) -> np.ndarray:
+        """
+        The corners of the boxes around everything that casts shadows, as one array of
+        points. None at all if a style moves vertices, since only the GPU knows where to.
+        """
+        boxes = {}
+        styled = False
+        for mob, drawing_class, uid, _ in active:
+            if not (
+                mob.depth_test
+                and issubclass(drawing_class, SurfaceDrawing)
+                and mob.uniforms["pbr_light_options"][1] > 0.5
+                and not mob.is_fixed_in_frame()
+            ):
+                continue
+            styled = styled or drawing_class.moves_vertices(mob)
+            version = mob.data.version
+            known = self._caster_boxes.get(uid)
+            if known is None or known[0] != version:
+                points = mob.data["point"]
+                known = (version, points.min(axis=0), points.max(axis=0))
+            boxes[uid] = known
+        self._caster_boxes = boxes
+        if styled or not boxes:
+            return np.zeros((0, 3))
+        ends = np.array([box[1:] for box in boxes.values()], dtype=float)
+        ends = ends[np.isfinite(ends).all(axis=(1, 2))]
+        x, y, z = np.indices((2, 2, 2)).reshape(3, -1)
+        return np.stack(
+            [ends[:, x, 0], ends[:, y, 1], ends[:, z, 2]], axis=-1
+        ).reshape(-1, 3)
+
+    def _shadow_inputs(
+        self, active: list[tuple[Mobject, type, int, bool]]
+    ) -> list[tuple[int, bytes, int, bool]]:
+        """
+        Set the uniforms of the shadow maps. Returns, for each light that casts shadows, its
+        layer, the frame uniforms to draw it with, a key that changes with its view, and
+        whether its shadows are soft.
+        """
+        camera = self.camera
+        columns, settings, depth = np.zeros((3, 16)), np.zeros((3, 4)), np.zeros((3, 4))
+        lights = camera.render_state.shadow_lights()
+        corners = self._caster_corners(active) if lights else None
+        inputs = []
+        for layer, light, position in lights:
+            view = _shadow_view(light, position, corners)
+            columns[layer] = view.matrix.T.flatten()
+            settings[layer], depth[layer] = view.settings, view.depth
+            frame = camera.gpu.frame_uniforms.array.copy()
+            frame["shadow_view_proj"] = columns[layer]
+            if layer == 0:
+                camera.gpu.frame_uniforms["shadow_view_proj"] = columns[layer]
+            # Masked to u64: Python hashes are signed.
+            key = hash((columns[layer].tobytes(), view.soft)) & 0xFFFFFFFFFFFFFFFF
+            inputs.append((layer, frame.tobytes(), key, view.soft))
+        camera.gpu.lighting_uniforms.update(
+            shadow_columns=columns.reshape(12, 4),
+            shadow_settings=settings,
+            shadow_depth=depth,
+        )
+        return inputs
+
     def draw(self, mobjects: Iterable[Mobject], attachments: Any = None) -> None:
         camera = self.camera
         resolved = self._resolve(mobjects)
@@ -723,20 +791,8 @@ class RustEngineRenderer:
         environment = self._environment_input(self._find_sky(active), pending_textures)
 
         width, height = camera.pixel_shape
+        shadow_lights = self._shadow_inputs(active)
         frame_uniforms = camera.gpu.frame_uniforms.bytes
-        shadows_active = bool(camera._shadows_active())
-        # The shadow map is only redrawn when this key or the shadow draws
-        # change; hash the light matrix and the shadow settings the shader reads.
-        shadow_key = 0
-        if shadows_active:
-            uniforms = camera.gpu.frame_uniforms
-            # Masked to u64: Python hashes are signed.
-            shadow_key = hash((
-                uniforms["shadow_view_proj"].tobytes(),
-                float(uniforms["shadow_enabled"]),
-                float(uniforms["shadow_bias"]),
-                float(uniforms["shadow_softness"]),
-            )) & 0xFFFFFFFFFFFFFFFF
         evicted_textures = self.native.render_frame(
             int(width),
             int(height),
@@ -751,9 +807,8 @@ class RustEngineRenderer:
             draws,
             bool(camera.bundle_draws),
             bool(camera.draw_together),
-            shadows_active,
+            shadow_lights,
             int(camera.shadow_resolution),
-            shadow_key,
             tone_mapping_index(camera._shown_tone_mapping()),
             float(camera.exposure),
             camera.history_epoch

@@ -10,12 +10,16 @@ if str(TESTS) not in sys.path:
 
 import parity
 
-from phanimlib import BLUE, GREEN, RED, WHITE, Camera, Light, Sphere, Square3D, StudioSkybox
+from phanimlib import (
+    BLUE, GREEN, RED, WHITE, Camera, Light, ShaderStyle, Sphere, Square3D, StudioSkybox,
+)
 from phanimlib.scene.scene import Scene
 from phanimlib import _phanim
 from phanimlib.camera.camera import FRAME_DTYPE
-from phanimlib.renderer.lighting import shadow_view_projection
+from phanimlib.mobject.types.three_d_model import TriangleMeshSurface, neutral_texture_path
+from phanimlib.renderer.lighting import _fitted_shadow_cone, shadow_view_projection
 from phanimlib.renderer.shader_source import TONE_MAPPINGS
+from phanimlib.renderer.texture import ImageFile
 
 
 class LightShadowTests(unittest.TestCase):
@@ -34,6 +38,35 @@ class LightShadowTests(unittest.TestCase):
             Light([0, 0, 5], radius=-0.1)
         with self.assertRaises(ValueError):
             Light([0, 0, 5], radius=float("nan"))
+
+    def test_an_untouched_cone_is_fitted_in_steps(self):
+        rng = np.random.default_rng(3)
+        light = Light([-4, -3, 9])
+        cones = set()
+        for _ in range(60):
+            # A box that jitters by little
+            low = np.array([-2.0, -2.0, 0.0]) + rng.uniform(-0.02, 0.02, 3)
+            corners = np.array([
+                low + np.array([x, y, z]) for x in (0, 4) for y in (0, 4) for z in (0, 2)
+            ])
+            target, angle = _fitted_shadow_cone(light, light.position, corners)
+            matrix = shadow_view_projection(light.position, target, angle, 100.0)
+            clip = np.c_[corners, np.ones(8)] @ matrix.T
+            self.assertLessEqual(np.abs(clip[:, :2] / clip[:, 3:]).max(), 1.0)
+            self.assertLess(angle, 30.0)
+            cones.add((round(angle, 6), *np.round(np.asarray(target) - light.position, 1)))
+        self.assertLessEqual(len(cones), 2)
+
+        # The light's own cone stays: one that was set, or one the casters surround
+        around = corners * 100
+        for own, points in (
+            (Light([-4, -3, 9], shadow_angle=50.0), corners),
+            (Light([-4, -3, 9], shadow_target=[1, 0, 0]), corners),
+            (light, around - around.mean(axis=0)), (light, corners[:0]),
+        ):
+            target, angle = _fitted_shadow_cone(own, own.position, points)
+            np.testing.assert_array_equal(target, own.shadow_target)
+            self.assertEqual(angle, own.shadow_angle)
 
     def test_matrix_centers_the_target_and_increases_depth_with_distance(self):
         light = Light([-3, -2, 8])
@@ -77,11 +110,14 @@ class CameraShadowTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             camera.enable_shadows(softness=-1.0)
 
-        # The key light can opt out while shadows stay enabled.
+        # Each light can opt out while shadows stay enabled.
         camera.set_lighting(key=Light([-3, -2, 8], shadow=False))
         camera.refresh_uniforms()
-        self.assertFalse(camera._shadows_active())
         self.assertEqual(uniforms["shadow_enabled"], 0.0)
+        self.assertEqual([layer for layer, *_ in camera.render_state.shadow_lights()], [1, 2])
+        camera.fill_light.shadow = False
+        camera.rim_light.set_intensity(0.0)
+        self.assertFalse(camera._shadows_active())
 
     def test_frame_uniform_size_matches_the_rust_const(self):
         self.assertEqual(FRAME_DTYPE.itemsize, _phanim.frame_uniform_size())
@@ -168,6 +204,7 @@ class LightingTimelineTests(unittest.TestCase):
             }
             values["light_radii"] = np.array(uniforms["light_radii"])
             values["target"] = camera.key_light.shadow_target.copy()
+            values["automatic radius"] = np.array(camera.key_light.radius is None)
             sky = camera.environment
             values["other"] = np.array([
                 0.0 if sky is None else sky.get_light_strength(),
@@ -295,6 +332,132 @@ class ShadowRenderTests(unittest.TestCase):
         camera.capture(floor)
         no_shadows = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
         np.testing.assert_array_equal(without, no_shadows)
+
+
+@unittest.skipUnless(parity.gpu_available(), "no GPU adapter available")
+class ShadowShapeTests(unittest.TestCase):
+    """What a light above a white floor leaves dark, seen from straight above."""
+
+    SIZE = 200  # pixels, for a frame 8 units high
+
+    @classmethod
+    def setUpClass(cls):
+        cls.enterClassContext(parity.shared_renderer())
+
+    def camera(self, light="key", scale=1.0, **settings):
+        dark = Light([0, 0, 5], intensity=0.0)
+        settings = {"position": np.array([-6.0, 0.0, 6.0]) * scale, **settings}
+        camera = Camera(resolution=(self.SIZE, self.SIZE), samples=1)
+        camera.set_lighting(ambient_intensity=0.1, **{
+            "key": dark, "fill": dark, "rim": dark, light: Light(intensity=2.0, **settings),
+        })
+        camera.frame.set_shape(8 * scale, 8 * scale)
+        camera.enable_shadows(resolution=1024, softness=0.0)
+        return camera
+
+    def floor(self, scale=1.0):
+        floor = Square3D(side_length=16 * scale, resolution=(2, 2), color=WHITE)
+        return floor.set_pbr(metallic=0.0, roughness=1.0, specular=0.0)
+
+    def blocker(self, height=1.0, scale=1.0):
+        square = Square3D(side_length=scale, resolution=(8, 8), color=WHITE)
+        square.set_pbr(metallic=0.0, roughness=1.0)
+        return square.move_to(np.array([-2.0, 0.0, height]) * scale)
+
+    @staticmethod
+    def picture(camera, *mobs):
+        camera.capture(*mobs)
+        return np.asarray(camera.get_image().convert("L"), dtype=float)
+
+    def darkness(self, camera, *mobs):
+        """1 where a light is blocked and 0 where it is not, of the floor alone."""
+        picture = self.picture(camera, *mobs)
+        camera.enable_shadows(False)
+        lit = self.picture(camera, *mobs)
+        camera.enable_shadows(True, resolution=1024, softness=0.0)
+        return (lit - picture) / (lit - 90)
+
+    def test_every_light_casts_a_shadow(self):
+        shadows = [
+            self.darkness(self.camera(light), self.floor(), self.blocker())
+            for light in ("key", "fill", "rim")
+        ]
+        self.assertGreater(shadows[0].max(), 0.5)
+        for other in shadows[1:]:
+            np.testing.assert_allclose(shadows[0], other, atol=0.02)
+
+    def test_a_flat_floor_has_no_shadow_at_any_scale(self):
+        for scale in (1e-3, 1.0, 1e3):
+            for radius in (None, 0.0, 0.5 * scale):
+                for height in (6.0, 0.6):
+                    with self.subTest(scale=scale, radius=radius, height=height):
+                        camera = self.camera(
+                            scale=scale, radius=radius, shadow_distance=100 * scale,
+                            position=np.array([-6.0, 0.0, height]) * scale,
+                        )
+                        dark = self.darkness(camera, self.floor(scale))
+                        np.testing.assert_allclose(dark, 0.0, atol=1e-9)
+
+    def test_soft_shadows_widen_with_the_distance_from_the_blocker(self):
+        def half_shadow(height, radius):
+            """How wide the edge of the shadow is, in pixels."""
+            camera = self.camera(radius=radius, position=[0.0, 0.0, 8.0])
+            blocker = self.blocker(height).set_x(1.5)
+            # Only the right edge of the shadow is not hidden by the blocker
+            across = self.darkness(camera, self.floor(), blocker)[self.SIZE // 2]
+            return int(((across > 0.03) & (across < 0.97)).sum())
+
+        hard = half_shadow(2.0, 0.0)
+        self.assertLessEqual(hard, 3)
+        self.assertEqual(hard, half_shadow(2.0, None))
+        near, far = half_shadow(0.5, 0.5), half_shadow(2.0, 0.5)
+        # Twice the radius * height / (light - height)
+        expected = 2 * 0.5 * 2.0 / 6.0 * self.SIZE / 8
+        self.assertGreater(far, 2 * near)
+        self.assertAlmostEqual(far, expected, delta=0.35 * expected)
+
+    def test_a_cut_out_casts_no_shadow(self):
+        def leaf(alpha, cutoff, texture=None):
+            square = Square3D(side_length=1.0, resolution=(2, 2)).move_to([-2.0, 0.0, 1.0])
+            points = square.get_points()[[0, 2, 1, 1, 2, 3]]
+            slots = ("BaseColor", "MetallicRoughness", "Normal", "Emissive", "Occlusion")
+            textures = {
+                f"{slot}Texture": ImageFile(neutral_texture_path(f"{slot}Texture"))
+                for slot in slots
+            }
+            return TriangleMeshSurface(
+                points, np.tile([0.0, 0.0, 1.0], (6, 1)), np.zeros((6, 2)),
+                np.array([1.0, 1.0, 1.0, alpha]), alpha_cutoff=cutoff, double_sided=True,
+                textures=textures,
+            )
+
+        camera, floor = self.camera(), self.floor()
+        solid = self.darkness(camera, floor, leaf(0.2, 0.0))
+        self.assertGreater(solid.max(), 0.5)
+        cut = self.darkness(camera, floor, leaf(0.2, 0.5))
+        np.testing.assert_allclose(cut, 0.0, atol=1e-9)
+        kept = self.darkness(camera, floor, leaf(0.8, 0.5))
+        np.testing.assert_allclose(kept, solid, atol=0.02)
+
+    def test_a_displaced_surface_casts_the_shadow_that_is_seen(self):
+        camera, floor = self.camera(shadow_angle=40.0), self.floor()
+        still = self.blocker()
+        moved = self.picture(camera, floor, still.copy().shift([0.0, 1.5, 0.0]))
+        styled = still.copy()
+        ShaderStyle(
+            "point += vec3f(0.0, mob.style_params.x, 0.0);", stage="vertex",
+            params=(1.5, 0.0, 0.0, 0.0),
+        ).apply_to_vmobject(styled)
+        np.testing.assert_allclose(self.picture(camera, floor, styled), moved, atol=1.0)
+
+        # One that reads the time is drawn again although nothing else changed
+        timed = still.copy()
+        ShaderStyle(
+            "point += vec3f(0.0, frame.time, 0.0);", stage="vertex"
+        ).apply_to_vmobject(timed)
+        self.picture(camera, floor, timed)
+        camera.animation_time = 1.5
+        np.testing.assert_allclose(self.picture(camera, floor, timed), moved, atol=1.0)
 
 
 @unittest.skipUnless(parity.gpu_available(), "no GPU adapter available")

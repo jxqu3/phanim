@@ -30,6 +30,7 @@ use crate::pipeline::{
 use crate::postprocess::{EffectDesc, PostProcessCache};
 use crate::readback::{ReadbackRing, ReadbackScratch, padded_row, read_output_rgba};
 use crate::resources::{ResourceStore, RtAtlas, TextureKind, TextureUpload};
+use crate::shadow_mips::{ShadowMips, create_nearest_depths, level_view};
 use crate::shared_buffer::SharedBuffer;
 use crate::surface::{SurfaceOrder, order_surface};
 use crate::targets::{RenderTargets, TargetLayout};
@@ -115,6 +116,21 @@ pub struct DrawInput<'a> {
     pub ray_tracing: bool,
 }
 
+/// How many shadow maps there are, one for each `PBR_LIGHTS` of pbr.wgsl.
+pub const SHADOW_LAYERS: usize = 3;
+
+pub struct ShadowLight<'a> {
+    /// Which layer of the shadow map is this light's.
+    pub layer: usize,
+    /// The frame uniforms with the light's own `shadow_view_proj`.
+    pub frame_uniforms: &'a [u8],
+    /// Hash of that matrix and of `soft`. The layer is not drawn again while
+    /// this and the shadow draws are unchanged.
+    pub key: u64,
+    /// Whether the light has a radius, so that its shadows read the smaller levels.
+    pub soft: bool,
+}
+
 pub struct FrameInput<'a> {
     pub width: u32,
     pub height: u32,
@@ -130,11 +146,9 @@ pub struct FrameInput<'a> {
     pub draws: Vec<DrawInput<'a>>,
     pub bundle: bool,
     pub together: bool,
-    pub shadows: bool,
+    /// The lights that cast shadows. No light of a frame is listed twice.
+    pub shadow_lights: Vec<ShadowLight<'a>>,
     pub shadow_resolution: u32,
-    /// Hash of the light matrix and shadow settings, from the camera. The
-    /// shadow map is skipped while this and the shadow draws are unchanged.
-    pub shadow_key: u64,
     /// The tone curve, a `TONE_MAPPING_*` constant of tonemap.wgsl.
     pub tone_mapping: u32,
     /// What light is multiplied by before the tone curve.
@@ -268,13 +282,49 @@ struct ShadowDraw {
     vertices: u32,
 }
 
+/// One light's part of the shadow map, and what it is drawn with.
+struct ShadowLayer {
+    view: TextureView,
+    /// What the smaller levels are drawn with, made when a light needs them.
+    level_passes: Option<Vec<(TextureView, BindGroup)>>,
+    frame_buffer: Buffer,
+    bind_group: BindGroup,
+    signature: u64,
+}
+
+fn create_frame_buffer(device: &wgpu::Device) -> Buffer {
+    device.create_buffer(&BufferDescriptor {
+        label: Some("phanim frame uniforms"),
+        size: FRAME_UNIFORM_SIZE as u64,
+        usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+/// The bind group of passes that read no more of the frame than its uniforms.
+fn create_shadow_frame_bind_group(
+    device: &wgpu::Device,
+    layout: &BindGroupLayout,
+    frame_buffer: &Buffer,
+) -> BindGroup {
+    device.create_bind_group(&BindGroupDescriptor {
+        label: Some("phanim shadow frame bind group"),
+        layout,
+        entries: &[BindGroupEntry {
+            binding: 0,
+            resource: frame_buffer.as_entire_binding(),
+        }],
+    })
+}
+
+/// The map of all lights, and a view of the whole of it.
 fn create_shadow_target(device: &wgpu::Device, size: u32) -> (Texture, TextureView) {
     let texture = device.create_texture(&TextureDescriptor {
         label: Some("phanim shadow map"),
         size: Extent3d {
             width: size.max(1),
             height: size.max(1),
-            depth_or_array_layers: 1,
+            depth_or_array_layers: SHADOW_LAYERS as u32,
         },
         mip_level_count: 1,
         sample_count: 1,
@@ -284,7 +334,10 @@ fn create_shadow_target(device: &wgpu::Device, size: u32) -> (Texture, TextureVi
         view_formats: &[],
         texture_binding_view_dimension: None,
     });
-    let view = texture.create_view(&TextureViewDescriptor::default());
+    let view = texture.create_view(&TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::D2Array),
+        ..Default::default()
+    });
     (texture, view)
 }
 
@@ -302,8 +355,9 @@ fn create_frame_bind_group(
     device: &wgpu::Device,
     layout: &BindGroupLayout,
     frame_buffer: &Buffer,
-    shadow_sampler: &Sampler,
+    shadow_samplers: &[Sampler; 2],
     shadow_view: &TextureView,
+    shadow_nearest: &Texture,
     brdf_table: &BrdfTable,
     lighting_buffer: &Buffer,
     environment: &Environment,
@@ -322,7 +376,7 @@ fn create_frame_bind_group(
             },
             BindGroupEntry {
                 binding: 1,
-                resource: BindingResource::Sampler(shadow_sampler),
+                resource: BindingResource::Sampler(&shadow_samplers[0]),
             },
             BindGroupEntry {
                 binding: 2,
@@ -347,6 +401,19 @@ fn create_frame_bind_group(
             BindGroupEntry {
                 binding: 7,
                 resource: BindingResource::TextureView(&environment.view),
+            },
+            BindGroupEntry {
+                binding: 8,
+                resource: BindingResource::Sampler(&shadow_samplers[1]),
+            },
+            BindGroupEntry {
+                binding: 9,
+                resource: BindingResource::TextureView(&shadow_nearest.create_view(
+                    &TextureViewDescriptor {
+                        dimension: Some(wgpu::TextureViewDimension::D2Array),
+                        ..Default::default()
+                    },
+                )),
             },
         ],
     })
@@ -421,12 +488,16 @@ pub struct Renderer {
     lighting_buffer: Buffer,
     lighting_uniforms: Vec<u8>,
     environment: Environment,
-    shadow_sampler: Sampler,
-    _shadow_texture: Texture,
+    /// Comparing one texel of the shadow map, and four with a blend.
+    shadow_samplers: [Sampler; 2],
+    /// The nearest depths of areas of the shadow map, for soft shadows.
+    shadow_nearest: Texture,
+    /// Built with the first soft shadow.
+    shadow_mips: Option<ShadowMips>,
     shadow_view: TextureView,
     shadow_size: u32,
+    shadow_layers: [ShadowLayer; SHADOW_LAYERS],
     shadow_batches: Vec<ShadowDraw>,
-    shadow_signature: u64,
     mobject_layout: BindGroupLayout,
     ray_tracing_layout: Option<BindGroupLayout>,
     ray_tracing_bind_group: Option<BindGroup>,
@@ -514,7 +585,7 @@ impl Renderer {
                     visibility: ShaderStages::FRAGMENT,
                     ty: BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Depth,
-                        view_dimension: wgpu::TextureViewDimension::D2,
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
                         multisampled: false,
                     },
                     count: None,
@@ -547,27 +618,40 @@ impl Renderer {
                     },
                     count: None,
                 },
+                BindGroupLayoutEntry {
+                    binding: 8,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 9,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
-        let frame_buffer = device.create_buffer(&BufferDescriptor {
-            label: Some("phanim frame uniforms"),
-            size: FRAME_UNIFORM_SIZE as u64,
-            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let shadow_sampler = device.create_sampler(&SamplerDescriptor {
-            label: Some("phanim shadow sampler"),
-            address_mode_u: AddressMode::ClampToEdge,
-            address_mode_v: AddressMode::ClampToEdge,
-            address_mode_w: AddressMode::ClampToEdge,
-            mag_filter: FilterMode::Nearest,
-            min_filter: FilterMode::Nearest,
-            mipmap_filter: MipmapFilterMode::Nearest,
-            lod_min_clamp: 0.0,
-            lod_max_clamp: 32.0,
-            compare: Some(CompareFunction::LessEqual),
-            anisotropy_clamp: 1,
-            border_color: None,
+        let frame_buffer = create_frame_buffer(&device);
+        let shadow_samplers = [FilterMode::Nearest, FilterMode::Linear].map(|filter| {
+            device.create_sampler(&SamplerDescriptor {
+                label: Some("phanim shadow sampler"),
+                address_mode_u: AddressMode::ClampToEdge,
+                address_mode_v: AddressMode::ClampToEdge,
+                address_mode_w: AddressMode::ClampToEdge,
+                mag_filter: filter,
+                min_filter: filter,
+                mipmap_filter: MipmapFilterMode::Nearest,
+                lod_min_clamp: 0.0,
+                lod_max_clamp: 32.0,
+                compare: Some(CompareFunction::LessEqual),
+                anisotropy_clamp: 1,
+                border_color: None,
+            })
         });
         let shadow_frame_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("phanim shadow frame layout"),
@@ -582,19 +666,24 @@ impl Renderer {
                 count: None,
             }],
         });
-        let shadow_frame_bind_group = device.create_bind_group(&BindGroupDescriptor {
-            label: Some("phanim shadow frame bind group"),
-            layout: &shadow_frame_layout,
-            entries: &[BindGroupEntry {
-                binding: 0,
-                resource: BindingResource::Buffer(BufferBinding {
-                    buffer: &frame_buffer,
-                    offset: 0,
-                    size: None,
-                }),
-            }],
-        });
+        let shadow_frame_bind_group =
+            create_shadow_frame_bind_group(&device, &shadow_frame_layout, &frame_buffer);
         let (shadow_texture, shadow_view) = create_shadow_target(&device, 1);
+        let shadow_nearest = create_nearest_depths(&device, 1);
+        let shadow_layers = std::array::from_fn(|layer| {
+            let frame_buffer = create_frame_buffer(&device);
+            ShadowLayer {
+                view: level_view(&shadow_texture, layer, 0),
+                level_passes: None,
+                bind_group: create_shadow_frame_bind_group(
+                    &device,
+                    &shadow_frame_layout,
+                    &frame_buffer,
+                ),
+                frame_buffer,
+                signature: u64::MAX,
+            }
+        });
         let brdf_table = BrdfTable::new(&device, &queue, &shader_dir)?;
         let environment = Environment::new(&device, &shader_dir)?;
         // Takes its real size with the first frame
@@ -603,8 +692,9 @@ impl Renderer {
             &device,
             &frame_layout,
             &frame_buffer,
-            &shadow_sampler,
+            &shadow_samplers,
             &shadow_view,
+            &shadow_nearest,
             &brdf_table,
             &lighting_buffer,
             &environment,
@@ -707,12 +797,13 @@ impl Renderer {
             lighting_buffer,
             lighting_uniforms: Vec::new(),
             environment,
-            shadow_sampler,
-            _shadow_texture: shadow_texture,
+            shadow_samplers,
+            shadow_nearest,
+            shadow_mips: None,
             shadow_view,
             shadow_size: 1,
+            shadow_layers,
             shadow_batches: Vec::new(),
-            shadow_signature: u64::MAX,
             mobject_layout,
             ray_tracing_layout,
             ray_tracing_bind_group: None,
@@ -753,7 +844,8 @@ impl Renderer {
         self.materials.clear();
         self.draws.clear();
         self.bundling.invalidate();
-        self.shadow_signature = u64::MAX;
+        self.forget_shadows();
+        self.shadow_mips = None;
         self.ray_tracing_bind_group = None;
         self.temporal = None;
         if let Some(acceleration) = &mut self.acceleration {
@@ -829,7 +921,6 @@ impl Renderer {
             &self.shader_dir,
             &mut self.caches,
             &self.frame_layout,
-            &self.shadow_frame_layout,
             &self.mobject_layout,
             self.ray_tracing_layout.as_ref(),
         )?;
@@ -867,6 +958,13 @@ impl Renderer {
         Ok(())
     }
 
+    /// Draw every shadow map again in the next frame that reads it.
+    fn forget_shadows(&mut self) {
+        for layer in &mut self.shadow_layers {
+            layer.signature = u64::MAX;
+        }
+    }
+
     fn ensure_shadow_target(&mut self, shadows: bool, resolution: u32) -> Result<(), String> {
         // Never ask the device for a texture larger than it supports.
         let limit = self.device.limits().max_texture_dimension_2d;
@@ -879,14 +977,18 @@ impl Renderer {
             return Ok(());
         }
         let (texture, view) = create_shadow_target(&self.device, desired);
-        self._shadow_texture = texture;
+        for (index, layer) in self.shadow_layers.iter_mut().enumerate() {
+            layer.view = level_view(&texture, index, 0);
+            layer.level_passes = None;
+        }
+        self.shadow_nearest = create_nearest_depths(&self.device, desired);
         self.shadow_view = view;
         self.shadow_size = desired;
         // The texture is new and empty, so whatever it held before is gone:
         // force the next shadow pass to redraw it, even if the light and the
         // casters are unchanged (for example when shadows are turned off and on
         // again).
-        self.shadow_signature = u64::MAX;
+        self.forget_shadows();
         self.rebind_frame();
         Ok(())
     }
@@ -897,8 +999,9 @@ impl Renderer {
             &self.device,
             &self.frame_layout,
             &self.frame_buffer,
-            &self.shadow_sampler,
+            &self.shadow_samplers,
             &self.shadow_view,
+            &self.shadow_nearest,
             &self.brdf_table,
             &self.lighting_buffer,
             &self.environment,
@@ -925,7 +1028,12 @@ impl Renderer {
                 frame.frame_uniforms.len()
             ));
         }
-        self.ensure_shadow_target(frame.shadows, frame.shadow_resolution)?;
+        for light in &frame.shadow_lights {
+            if light.layer >= SHADOW_LAYERS || light.frame_uniforms.len() != FRAME_UNIFORM_SIZE {
+                return Err("the view of a shadow map does not fit the renderer".to_string());
+            }
+        }
+        self.ensure_shadow_target(!frame.shadow_lights.is_empty(), frame.shadow_resolution)?;
         let width = frame.width.max(1);
         let height = frame.height.max(1);
         let samples = frame.samples.max(1);
@@ -1551,19 +1659,28 @@ impl Renderer {
             }
             batches = Some(main);
         }
-        // The shadow map only depends on the light and the shadow-casting
+        // A shadow map only depends on its light and the shadow-casting
         // draws, not on the camera, so skip the pass (and the per-vertex
         // opacity scan) while that signature is unchanged. The map persists
         // between frames and the signature covers the light matrix, the
         // resolution and every draw's data/uniform versions.
-        let signature = if frame.shadows {
-            shadow_signature(frame, &order, &self.materials)
-        } else {
-            0
-        };
-        let redraw_shadows = frame.shadows && signature != self.shadow_signature;
-        if redraw_shadows {
-            self.shadow_signature = signature;
+        let mut redrawn_shadows = Vec::new();
+        if !frame.shadow_lights.is_empty() {
+            self.ensure_shadow_pipelines(frame)?;
+            let casters = shadow_signature(frame, &order, &self.materials);
+            for light in &frame.shadow_lights {
+                let layer = &mut self.shadow_layers[light.layer];
+                let signature = casters ^ light.key;
+                if layer.signature != signature {
+                    layer.signature = signature;
+                    self.queue
+                        .write_buffer(&layer.frame_buffer, 0, light.frame_uniforms);
+                    redrawn_shadows.push((light.layer, light.soft));
+                }
+            }
+            self.ensure_shadow_levels(&redrawn_shadows)?;
+        }
+        if !redrawn_shadows.is_empty() {
             let mut shadow_batches = std::mem::take(&mut self.shadow_batches);
             shadow_batches.clear();
             self.build_shadow_batches(frame, &order, &mut shadow_batches);
@@ -1865,9 +1982,10 @@ impl Renderer {
         self.ray_tracing_bind_group = bind_group;
         // The pass runs even when nothing casts, since its clear is what
         // removes the shadows of casters that have left the scene.
-        if redraw_shadows {
+        for &(layer, soft) in &redrawn_shadows {
+            let layer = &self.shadow_layers[layer];
             let shadow_depth = RenderPassDepthStencilAttachment {
-                view: &self.shadow_view,
+                view: &layer.view,
                 depth_ops: Some(Operations {
                     load: LoadOp::Clear(1.0),
                     store: StoreOp::Store,
@@ -1882,12 +2000,17 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_bind_group(0, &self.shadow_frame_bind_group, &[]);
+            pass.set_bind_group(0, &layer.bind_group, &[]);
             for draw in &self.shadow_batches {
                 pass.set_pipeline(&draw.pipeline);
                 pass.set_bind_group(1, &draw.uniform_bg, &[draw.uniform_offset]);
                 pass.set_bind_group(2, &draw.resource_bg, &[draw.data_offset]);
                 pass.draw(0..draw.vertices, 0..1);
+            }
+            drop(pass);
+            if let (true, Some(mips), Some(passes)) = (soft, &self.shadow_mips, &layer.level_passes)
+            {
+                mips.encode(&mut encoder, passes);
             }
         }
         if let Some(timer) = &mut self.timer {
@@ -2358,7 +2481,47 @@ impl Renderer {
         Ok(batches)
     }
 
-    /// Fill the key light's depth-only shadow pass draw list: every opaque,
+    /// Get ready to draw the smaller levels of these layers, if they are soft.
+    fn ensure_shadow_levels(&mut self, layers: &[(usize, bool)]) -> Result<(), String> {
+        for &(index, _) in layers.iter().filter(|(_, soft)| *soft) {
+            if self.shadow_mips.is_none() {
+                let mips = ShadowMips::new(&self.device, &self.shader_dir, &mut self.caches)?;
+                self.shadow_mips = Some(mips);
+                for layer in &mut self.shadow_layers {
+                    layer.level_passes = None;
+                }
+            }
+            let layer = &mut self.shadow_layers[index];
+            if let (Some(mips), None) = (&self.shadow_mips, &layer.level_passes) {
+                let nearest = &self.shadow_nearest;
+                layer.level_passes = Some(mips.passes(&self.device, &layer.view, nearest, index));
+            }
+        }
+        Ok(())
+    }
+
+    fn ensure_shadow_pipelines(&mut self, frame: &FrameInput) -> Result<(), String> {
+        for input in frame.draws.iter().filter(|input| input.depth_test) {
+            let material = self.materials.get_mut(input.material_key);
+            let (Some(material), Some(state)) = (
+                material.filter(|m| m.desc.kind == DrawingKind::Surface),
+                self.draws.get(&input.id),
+            ) else {
+                continue;
+            };
+            material.ensure_shadow_pipelines(
+                &self.device,
+                &self.shader_dir,
+                &mut self.caches,
+                &self.shadow_frame_layout,
+                &self.mobject_layout,
+                &state.uniforms,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Fill the draw list of the depth-only shadow passes: every opaque,
     /// depth-tested, non-fixed-in-frame surface, with no sorting (depth order
     /// does not matter).
     fn build_shadow_batches(
@@ -2378,10 +2541,10 @@ impl Renderer {
             if material.desc.kind != DrawingKind::Surface {
                 continue;
             }
-            let Some(pipeline) = material.shadow_pipeline.clone() else {
+            let Some(state) = self.draws.get(&input.id) else {
                 continue;
             };
-            let Some(state) = self.draws.get(&input.id) else {
+            let Some(pipeline) = material.shadow_pipeline_for(&state.uniforms).cloned() else {
                 continue;
             };
             let record_size = material.desc.record_size as usize;
@@ -2779,10 +2942,10 @@ fn camera_position(frame_uniforms: &[u8]) -> [f32; 3] {
     [read(80), read(84), read(88)]
 }
 
-/// Hash of everything the shadow pass reads: the light matrix and settings
-/// (hashed by the camera into `shadow_key`) and the set of shadow-casting draws
-/// with their data and uniform versions. The camera is deliberately absent, so
-/// moving it does not trigger a shadow redraw.
+/// Hash of everything the shadow passes read besides the light's matrix: the set of
+/// shadow-casting draws with their data, uniform and texture versions. The camera is
+/// deliberately absent, so moving it does not trigger a shadow redraw, unless
+/// a style moves vertices by a frame uniform.
 fn shadow_signature(
     frame: &FrameInput,
     order: &[usize],
@@ -2790,7 +2953,6 @@ fn shadow_signature(
 ) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    frame.shadow_key.hash(&mut hasher);
     frame.shadow_resolution.hash(&mut hasher);
     for &index in order {
         let input = &frame.draws[index];
@@ -2807,6 +2969,12 @@ fn shadow_signature(
         input.data_version.hash(&mut hasher);
         input.uniform_version.hash(&mut hasher);
         input.material_key.hash(&mut hasher);
+        for texture in &input.textures {
+            (texture.key, texture.version).hash(&mut hasher);
+        }
+        if material.shadow_reads_frame {
+            frame.frame_uniforms.hash(&mut hasher);
+        }
     }
     hasher.finish()
 }

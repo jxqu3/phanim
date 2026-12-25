@@ -25,7 +25,9 @@ use crate::material::{Material, ShaderCaches};
 use crate::pipeline::SCENE_FORMAT;
 use crate::renderer::TextureInput;
 use crate::resources::ResourceStore;
-use crate::shader::{int_constant, read_shader_file, validate_wgsl};
+use crate::shader::{
+    frame_uniforms_read, int_constant, read_shader_file, validate_wgsl, without_comments,
+};
 
 const SHADER: &str = "environment.wgsl";
 /// The group size of the passes that write a level.
@@ -606,11 +608,9 @@ fn capture_pipeline(
 /// doubt it does, which costs time and sharpness but never shows an old sky.
 fn reads_frame(source: &str) -> bool {
     let code = without_comments(source);
-    let reads_uniform = code
-        .replace(SKY_CALL, "")
-        .split("frame.")
-        .skip(1)
-        .any(|field| !VIEW_UNIFORMS.iter().any(|name| field.starts_with(name)));
+    let reads_uniform = frame_uniforms_read(&code.replace(SKY_CALL, ""))
+        .iter()
+        .any(|field| !VIEW_UNIFORMS.contains(&field.as_str()));
     if reads_uniform {
         return true;
     }
@@ -637,23 +637,6 @@ fn reads_frame(source: &str) -> bool {
     let body = &rest[..end.unwrap_or(rest.len())];
     body.split(|c: char| !c.is_alphanumeric() && c != '_')
         .any(|word| word == name)
-}
-
-fn without_comments(source: &str) -> String {
-    let mut code = String::with_capacity(source.len());
-    let mut rest = source;
-    while let Some(start) = rest.find("//").into_iter().chain(rest.find("/*")).min() {
-        code.push_str(&rest[..start]);
-        let comment = &rest[start..];
-        let end = if comment.starts_with("//") {
-            comment.find('\n')
-        } else {
-            comment.find("*/").map(|end| end + 2)
-        };
-        rest = end.map_or("", |end| &comment[end..]);
-    }
-    code.push_str(rest);
-    code
 }
 
 #[cfg(test)]

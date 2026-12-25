@@ -6,7 +6,9 @@ use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1};
 use phanim_render::environment::EnvironmentInput;
 use phanim_render::material::{DrawingKind, MaterialDesc, ModuleSpec};
 use phanim_render::postprocess::{EffectDesc, GiKind};
-use phanim_render::renderer::{DrawInput, FrameInput, Renderer as InnerRenderer, TextureInput};
+use phanim_render::renderer::{
+    DrawInput, FrameInput, Renderer as InnerRenderer, ShadowLight, TextureInput,
+};
 use phanim_render::resources::TextureKind;
 use phanim_window::scaler::{FrameScaler, ScalerShaders, Upscaler};
 use pyo3::exceptions::PyValueError;
@@ -461,8 +463,8 @@ impl RustRenderer {
     #[pyo3(signature = (
         width, height, samples, background, frame_uniforms, lighting_uniforms,
         environment, effects, draws,
-        bundle=true, together=true, shadows=false, shadow_resolution=2048,
-        shadow_key=0, tone_mapping=0, exposure=1.0, history_epoch=None
+        bundle=true, together=true, shadow_lights=Vec::new(), shadow_resolution=2048,
+        tone_mapping=0, exposure=1.0, history_epoch=None
     ))]
     #[allow(clippy::type_complexity)]
     fn render_frame(
@@ -478,9 +480,8 @@ impl RustRenderer {
         draws: &Bound<'_, PyAny>,
         bundle: bool,
         together: bool,
-        shadows: bool,
+        shadow_lights: Vec<(usize, Vec<u8>, u64, bool)>,
         shadow_resolution: u32,
-        shadow_key: u64,
         tone_mapping: u32,
         exposure: f32,
         history_epoch: Option<u64>,
@@ -532,9 +533,16 @@ impl RustRenderer {
             draws: inputs,
             bundle,
             together,
-            shadows,
+            shadow_lights: shadow_lights
+                .iter()
+                .map(|(layer, frame_uniforms, key, soft)| ShadowLight {
+                    layer: *layer,
+                    frame_uniforms,
+                    key: *key,
+                    soft: *soft,
+                })
+                .collect(),
             shadow_resolution,
-            shadow_key,
             tone_mapping,
             exposure,
             history_epoch,

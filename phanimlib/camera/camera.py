@@ -70,6 +70,11 @@ LIGHTING_UNIFORMS = (
     ("sky_cover", 1),
     # What the ambient light is multiplied by
     ("ambient_share", 1),
+    # The shadow maps of the key, fill and rim light: the columns of their matrices, and
+    # the settings and depth of lighting._ShadowView. The first setting is 0 without a map.
+    ("shadow_columns", 4, 12),
+    ("shadow_settings", 4, 3),
+    ("shadow_depth", 4, 3),
 )
 LIGHTING_DTYPE = uniform_block_dtype(*LIGHTING_UNIFORMS)
 
@@ -492,12 +497,13 @@ class Camera(object):
         resolution: int = 2048,
         softness: float = 1.0,
     ) -> Camera:
-        """Turn raster shadows from the key light on or off.
+        """Turn raster shadows from the key, fill and rim light on or off.
 
-        Off by default, so scenes without shadows render as before. The key
+        Off by default, so scenes without shadows render as before. Each
         light's ``shadow_angle``, ``shadow_distance``, ``shadow_bias`` and
-        ``shadow_target`` shape the shadow map. ``resolution`` is the square
-        shadow map size in pixels, and ``softness`` widens the PCF kernel.
+        ``shadow_target`` shape its shadow map. ``resolution`` is the square
+        shadow map size in pixels, and ``softness`` widens the PCF kernel of
+        lights without a ``radius``.
         """
         resolution = int(resolution)
         if resolution < 1:
@@ -745,9 +751,9 @@ class Camera(object):
             time=self.animation_time,
             sample_frame=self._sample_frame if self._temporal_active() else 0,
             light_radii=(
-                self.key_light.radius,
-                self.fill_light.radius,
-                self.rim_light.radius,
+                self.key_light.radius or 0.0,
+                self.fill_light.radius or 0.0,
+                self.rim_light.radius or 0.0,
                 1.0 if self._is_interactive_preview() else 0.0,
             ),
         )

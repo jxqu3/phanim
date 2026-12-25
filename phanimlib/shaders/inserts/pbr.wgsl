@@ -15,20 +15,32 @@ the lights are written and converted here.
 #INSERT sky_filter.wgsl
 
 const PBR_PI: f32 = 3.14159265359;
-// World-space offset along the normal before the shadow lookup, which keeps a
-// surface from shadowing itself on grazing faces.
+// World-space offset along the normal where a ray starts, which keeps a
+// surface from meeting itself.
 const PBR_SHADOW_NORMAL_OFFSET: f32 = 0.02;
+// The key, fill and rim light, which have a layer of the shadow map each
+const PBR_LIGHTS: u32 = 3u;
+const PBR_SHADOW_SEARCH_TAPS: i32 = 16;
+const PBR_SHADOW_FILTER_TAPS: i32 = 128;
+// How often the search for them is narrowed down first
+const PBR_SHADOW_NARROWINGS: i32 = 4;
+// Half-shadows are not wider than those of something at this share of the distance
+const PBR_SHADOW_NEAREST: f32 = 0.25;
 // The most that normals varying within a pixel add to alpha squared.
 const PBR_MOST_WIDENING: f32 = 0.18;
 
 @group(0) @binding(1) var shadow_sampler: sampler_comparison;
-@group(0) @binding(2) var shadow_map: texture_depth_2d;
+@group(0) @binding(2) var shadow_map: texture_depth_2d_array;
 // See brdf_table.wgsl
 @group(0) @binding(3) var brdf_table: texture_2d<f32>;
 @group(0) @binding(4) var brdf_sampler: sampler;
 // The sky as light, see environment.wgsl. They hold nothing while lighting.sky_light is 0.
 @group(0) @binding(6) var<uniform> sky_diffuse: array<vec4f, 9>;
 @group(0) @binding(7) var sky_cube: texture_cube<f32>;
+// Blends the comparisons of four texels
+@group(0) @binding(8) var shadow_soft_sampler: sampler_comparison;
+// The nearest depth of 2 by 2 texels of the shadow map, then of 4 by 4 and so on
+@group(0) @binding(9) var shadow_nearest: texture_2d_array<f32>;
 
 // The normal before normal mapping, for shaders that have one. See pbr_horizon.
 var<private> pbr_surface_normal: vec3f = vec3f(0.0);
@@ -360,18 +372,35 @@ fn pbr_ambient(
         * pbr_horizon(reflection);
 }
 
-/* Visibility of a point from the key light, from the raster shadow map. The
-lookup offsets the point along its normal, then runs a PCF kernel. Softness 0
-is one tap; otherwise the taps sit one texel apart (spaced taps skip texels
-and show a comb pattern) and softness adds rings of taps: 1 is 3x3, 2 is 5x5,
-up to 9x9. Points outside the map are lit. */
-fn pbr_shadow(point: vec3f, normal: vec3f, n_dot_l: f32) -> f32 {
-    if (frame.shadow_enabled < 0.5) {
+/* How much of a light reaches a point, from the light's raster shadow map. The normal has
+to face the light. Points outside the map are lit. */
+fn pbr_shadow(light: u32, point: vec3f, normal_in: vec3f, light_position: vec3f) -> f32 {
+    // The tangent of the cone's half-angle, the bias and the radius of the light
+    let settings = lighting.shadow_settings[light];
+    if (settings.x <= 0.0) {
         return 1.0;
     }
-    let slope = clamp(1.0 - n_dot_l, 0.0, 1.0);
-    let offset_point = point + normal * PBR_SHADOW_NORMAL_OFFSET * (1.0 + 2.0 * slope);
-    let clip = frame.shadow_view_proj * vec4f(offset_point, 1.0);
+    // A normal map would shift neighboring pixels by different amounts
+    let mapped = all(pbr_surface_normal == vec3f(0.0));
+    let normal = select(pbr_surface_normal, normal_in, mapped);
+    let first = 4u * light;
+    let view = mat4x4f(
+        lighting.shadow_columns[first], lighting.shadow_columns[first + 1u],
+        lighting.shadow_columns[first + 2u], lighting.shadow_columns[first + 3u],
+    );
+    let texel = 1.0 / f32(textureDimensions(shadow_map).x);
+    let softness = max(frame.shadow_softness, 0.0);
+    let is_soft = settings.z > 0.0;
+    let rings = select(clamp(ceil(softness), 0.0, 4.0), 0.0, is_soft);
+
+    // Look up the shadow a little above the surface, as far as the depth of a slanted surface
+    // may differ within the taps of the filter, or the surface would shadow itself
+    let n_dot_l = dot(normal, pbr_safe_normal(light_position - point, normal));
+    let slant = sqrt(clamp(1.0 - n_dot_l * n_dot_l, 0.0, 1.0));
+    let texel_size = 2.0 * settings.x * max((view * vec4f(point, 1.0)).w, 0.0) * texel;
+    let above = point + normal * texel_size * (0.5 + (1.5 + rings) * slant);
+
+    let clip = view * vec4f(above, 1.0);
     if (clip.w <= 1e-6) {
         return 1.0;
     }
@@ -380,13 +409,22 @@ fn pbr_shadow(point: vec3f, normal: vec3f, n_dot_l: f32) -> f32 {
     if (any(uv < vec2f(0.0)) || any(uv > vec2f(1.0)) || ndc.z <= 0.0 || ndc.z >= 1.0) {
         return 1.0;
     }
-    let reference = ndc.z - frame.shadow_bias;
-    let texel = 1.0 / f32(textureDimensions(shadow_map).x);
-    let softness = max(frame.shadow_softness, 0.0);
-    if (softness <= 0.0) {
-        return textureSampleCompareLevel(shadow_map, shadow_sampler, uv, reference);
+    let reference = ndc.z - settings.y;
+    if (is_soft) {
+        // How the depth of the surface's plane changes across the map, which is linear
+        let across = vec3f(view[0].x, view[1].x, view[2].x);
+        let up = vec3f(view[0].y, view[1].y, view[2].y);
+        let height = max(dot(normal, light_position - above), 1e-3 * clip.w);
+        let slope = vec2f(dot(normal, across), -dot(normal, up))
+            * (2.0 * settings.x * settings.x * lighting.shadow_depth[light].y / height);
+        return pbr_soft_shadow(light, uv, reference, clip.w, slope, texel);
     }
-    let radius = i32(clamp(ceil(softness), 1.0, 4.0));
+    if (softness <= 0.0) {
+        return textureSampleCompareLevel(shadow_map, shadow_sampler, uv, light, reference);
+    }
+    // The taps sit one texel apart (spaced taps skip texels and show a comb pattern) and
+    // softness adds rings of taps: 1 is 3x3, 2 is 5x5, up to 9x9.
+    let radius = i32(rings);
     var visibility = 0.0;
     var samples = 0.0;
     for (var y = -radius; y <= radius; y++) {
@@ -394,12 +432,133 @@ fn pbr_shadow(point: vec3f, normal: vec3f, n_dot_l: f32) -> f32 {
             visibility += textureSampleCompareLevel(
                 shadow_map, shadow_sampler,
                 uv + vec2f(f32(x), f32(y)) * texel,
-                reference,
+                light, reference,
             );
             samples += 1.0;
         }
     }
     return visibility / samples;
+}
+
+/* The nearest depth in the four texels of a level of shadow_nearest around a place. */
+fn pbr_shadow_nearest(light: u32, uv: vec2f, level: i32) -> f32 {
+    let size = vec2f(textureDimensions(shadow_nearest, level));
+    let last = vec2i(size) - 1;
+    let low = vec2i(floor(uv * size - 0.5));
+    let first = clamp(low, vec2i(0), last);
+    let second = clamp(low + 1, vec2i(0), last);
+    return min(
+        min(
+            textureLoad(shadow_nearest, first, light, level).r,
+            textureLoad(shadow_nearest, second, light, level).r,
+        ),
+        min(
+            textureLoad(shadow_nearest, vec2i(first.x, second.y), light, level).r,
+            textureLoad(shadow_nearest, vec2i(second.x, first.y), light, level).r,
+        ),
+    );
+}
+
+/* The shadow of a light with a radius: look for what is in the way, take the width of the
+half-shadow from how far away that is, and filter the map with this width (PCSS). The pattern
+of the taps is the same for every pixel, since nothing would hide the noise of another one.
+slope is how the depth of the surface changes with uv. Only where that brings a tap nearer to
+the light it counts, so that a surface which curves away does not shadow itself. */
+fn pbr_soft_shadow(
+    light: u32, uv: vec2f, reference: f32, distance: f32, slope: vec2f, texel: f32,
+) -> f32 {
+    let settings = lighting.shadow_settings[light];
+    let depth = lighting.shadow_depth[light];
+    // The half-shadow of something at a distance d from the light has this radius on the map,
+    // times 1 / d - 1 / distance. Depth is linear in 1 / d.
+    let light_size = settings.z / (2.0 * settings.x);
+    let size = f32(textureDimensions(shadow_map).x);
+    let last_level = i32(textureNumLevels(shadow_nearest)) - 1;
+
+    // Narrow the search down to the half-shadow of the nearest thing within it
+    var search = light_size * (1.0 / PBR_SHADOW_NEAREST - 1.0) / distance;
+    for (var i = 0; i < PBR_SHADOW_NARROWINGS; i++) {
+        let level = i32(ceil(log2(max(search * size, 1.0))));
+        let nearest = pbr_shadow_nearest(light, uv, min(level, last_level));
+        if (nearest >= reference) {
+            return 1.0;
+        }
+        search = min(
+            search, light_size * ((depth.x - nearest) / depth.y - 1.0 / distance),
+        );
+    }
+
+    // Steps of the golden angle spread the taps evenly over a disk
+    let turn = mat2x2f(-0.73736888, 0.67549029, -0.67549029, -0.73736888);
+    var direction = vec2f(1.0, 0.0);
+    var width = texel;
+    if (search > 2.0 * texel) {
+        // Each tap reads the nearest depth of about its share of the disk, so nothing thin
+        // slips through
+        let level = clamp(i32(log2(search * size * 0.25)), 0, last_level);
+        let level_size = vec2f(textureDimensions(shadow_nearest, level));
+        // What the depth of the surface changes by from the center of such a texel
+        let slack = dot(abs(slope), 0.5 / level_size - 0.5 * texel);
+        var blockers = 0.0;
+        var blocker_depth = 0.0;
+        for (var i = 0; i < PBR_SHADOW_SEARCH_TAPS; i++) {
+            let place = uv + direction * search
+                * sqrt((f32(i) + 0.5) / f32(PBR_SHADOW_SEARCH_TAPS));
+            direction = turn * direction;
+            let cell = clamp(floor(place * level_size), vec2f(0.0), level_size - 1.0);
+            let found = textureLoad(shadow_nearest, vec2i(cell), light, level).r;
+            let shift = (cell + 0.5) / level_size - uv;
+            if (found < reference + min(dot(slope, shift), 0.0) - slack) {
+                blockers += 1.0;
+                blocker_depth += found;
+            }
+        }
+        if (blockers > 0.0) {
+            let inverse = (depth.x - blocker_depth / blockers) / depth.y;
+            width = max(light_size * (inverse - 1.0 / distance), texel);
+        }
+    }
+
+    // Each tap blends across two texels. With more space between them there would be bands.
+    let taps = i32(clamp(3.0 * width * size, 8.0, f32(PBR_SHADOW_FILTER_TAPS)));
+    direction = vec2f(1.0, 0.0);
+    var visibility = 0.0;
+    for (var i = 0; i < taps; i++) {
+        // From the rim inwards: where all of that is dark, so is the rest
+        if (3 * i > taps && visibility == 0.0) {
+            return 0.0;
+        }
+        let shift = direction * width * sqrt(1.0 - (f32(i) + 0.5) / f32(taps));
+        direction = turn * direction;
+        visibility += textureSampleCompareLevel(
+            shadow_map, shadow_soft_sampler, uv + shift, light,
+            reference + min(dot(slope, shift), 0.0),
+        );
+    }
+    return visibility / f32(taps);
+}
+
+/* pbr_shadow of the key, fill and rim light, where they reach this side of the surface. */
+fn pbr_shadows(point: vec3f, normal: vec3f) -> vec3f {
+    var visibility = vec3f(1.0);
+    for (var light = 0u; light < PBR_LIGHTS; light++) {
+        if (lighting.shadow_settings[light].x <= 0.0) {
+            continue;
+        }
+        var position = frame.light_position;
+        if (light == 1u) {
+            position = frame.fill_position;
+        } else if (light == 2u) {
+            position = frame.rim_position;
+        }
+        if (dot(normal, position - point) > 0.0) {
+            let visible = pbr_shadow(light, point, normal, position);
+            visibility = select(
+                visibility, vec3f(visible), vec3u(light) == vec3u(0u, 1u, 2u),
+            );
+        }
+    }
+    return visibility;
 }
 
 /* The reflected light of the three scene lights plus ambient, with the ambient
@@ -422,18 +581,10 @@ fn pbr_lighting_ex(
     let view_dir = pbr_safe_normal(frame.camera_position - point, normal);
     pbr_measure_reflection(reflect(-view_dir, normal));
 
-    // Only the key light is shadowed; fill and rim stay unshadowed as
-    // artistic lights. Skip the shadow lookup when the key light does not
-    // reach this point, since the direct term is zero there.
-    let key_dir = pbr_safe_normal(frame.light_position - point, normal);
-    let key_n_dot_l = max(dot(normal, key_dir), 0.0);
-    var key_visibility = 1.0;
-    if (frame.key_color.a > 0.0 && key_n_dot_l > 0.0) {
-        key_visibility = pbr_shadow(point, normal, key_n_dot_l);
-    }
+    let visibility = pbr_shadows(point, normal);
     let color = pbr_light_sum(
         albedo, metallic, pbr_highlight_roughness(normal, roughness), f0, point, normal, view_dir,
-        vec3f(key_visibility), vec3f(1.0), vec3f(1.0), vec3f(1.0), 0.0, false,
+        vec3f(visibility.x), vec3f(visibility.y), vec3f(visibility.z), vec3f(1.0), 0.0, false,
     ) + pbr_ambient(albedo, metallic, roughness, f0, normal, view_dir) * ambient_scale;
     return color;
 }

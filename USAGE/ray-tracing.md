@@ -10,7 +10,7 @@ acceleration structures, cached by their data version and bounded by a
 triangle/memory budget.
 
 Surfaces in an RT group trace ray-traced shadows from the key, fill and rim
-lights, replacing the raster shadow map for those surfaces, and can optionally
+lights, replacing the raster shadow maps for those surfaces, and can optionally
 trace ambient occlusion with `set_pbr(rt_ao=True)` (or
 `group.set_pbr(rt_ao=True)` for every eligible member). AO uses `rt_ao_samples`
 cosine-weighted hemisphere rays (clamped to 1..32, default 16) and scales only
@@ -19,8 +19,8 @@ ambient light and the light of a skybox, not traced reflections; its fixed per-p
 up to `rt_shadow_samples` samples over the light's radius (clamped to 1..32,
 default 16), and stop after 8 where those agree, so raising the count costs
 little outside soft shadow edges. They are on by default for RT materials;
-`set_pbr(rt_shadows=False)` keeps the RT material but falls back to the raster
-key-light shadow. `set_pbr(cast_shadows=False)`, or
+`set_pbr(rt_shadows=False)` keeps the RT material but falls back to the
+[raster shadows](shadows-and-hdr.md#shadows). `set_pbr(cast_shadows=False)`, or
 `PBRMaterial(cast_shadows=False)`, lets light pass through one object: it casts
 no shadow and no ambient occlusion, and mirrors and glass still show it.
 `set_pbr(rt_reflections=True)` enables traced reflections for
@@ -244,7 +244,7 @@ turns this off. Averaging uses the settings of your `RTDenoise` if you added one
 `RTDenoise(enabled=False)` also turns the averaging
 off and shows the raw noise. Written frames and saved images never use it.
 
-`Light(radius=...)` sets the light radius in scene units for soft shadows; 0
-gives hard shadows. `phanimlib._engine.engine_info()` reports the capability as
+`Light(radius=...)` sets the light radius in scene units for soft shadows; without
+one, or with 0, shadows are hard. `phanimlib._engine.engine_info()` reports the capability as
 `ray_tracing` (`available`, `unavailable`, or `unknown` before a renderer
 exists).

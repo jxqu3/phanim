@@ -13,6 +13,7 @@ pub mod renderer;
 pub mod resources;
 mod rt_atrous;
 pub mod shader;
+pub mod shadow_mips;
 pub mod shared_buffer;
 pub mod surface;
 pub mod targets;

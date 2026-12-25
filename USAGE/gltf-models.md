@@ -37,8 +37,7 @@ Texture wrap modes (`REPEAT`, `MIRRORED_REPEAT`, `CLAMP_TO_EDGE`) are applied
 per material; all five slots share one sampler, so a material that mixes wrap
 modes uses its first used texture's wrap and logs a warning. glTF sampler
 min/magnification filters are not read; Phanim's linear filtering is used.
-A `MASK` cutout shows through in ray-traced shadows, but its raster shadow is
-solid. Limitations in this version: `BLEND` alpha is drawn opaque, normal mapping
+A `MASK` cutout shows through in shadows. Limitations in this version: `BLEND` alpha is drawn opaque, normal mapping
 derives its tangent frame from screen-space derivatives (glTF tangents are
 ignored), and animation, skinning, morph targets and Draco compression are not
 supported.

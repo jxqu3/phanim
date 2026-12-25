@@ -2,14 +2,14 @@
 Primarily adding reflections, improved GI, adding transmissive materials and refraction.
 Also fixing some of the bugs in BUGS.md
 
-**Status:** Phases 0 to 2 are done. The pictures of phase 2 wait for the user at gate 2. Phase 3 is next.
+**Status:** Phases 0 to 3 are done. The pictures of phase 3 wait for the user at gate 3. Phase 4A is next.
 
 | Phase | Size | Status |
 | --- | --- | --- |
 | 0. Baseline, references, shared device setup | M | done |
 | 1. Better BRDF and specular antialiasing | M | done |
-| 2. Environment lighting from the skybox | L | done, at the gate |
-| 3. Shadows for all three lights | M | not started |
+| 2. Environment lighting from the skybox | L | done |
+| 3. Shadows for all three lights | M | done, at the gate |
 | 4A. Quality presets, prepass and GTAO | M | not started |
 | 4B. Voxel prototype: go or no-go on leaks and speed | M | not started |
 | 4C. Full voxel GI; SSGI and SSAO removed | L | not started |
@@ -113,14 +113,14 @@ Frames with quality off and no glass keep today's single scene pass.
   | Textures | Opaque | Glass |
   | --- | --- | --- |
   | glTF material | 5 | 5 |
-  | Shadow maps, tinted glass shadows | 2 | 2 |
+  | Shadow maps, their nearest depths, tinted glass shadows | 3 | 3 |
   | Environment cube, DFG table | 2 | 2 |
   | Voxels: base and directional atlas | 2 | 2 |
   | Screen GI: light, visibility, and the depth and normals to compare with | 3 | none, glass traces its own cones |
   | Scene color, scene depth, far side | none | 3 |
-  | Total | 14 | 14 |
+  | Total | 15 | 15 |
 
-  A cargo test counts them. User shaders keep at least 7 textures on a 16-texture device, against 15 today, and 39 on others. A material which does not fit is refused with an error that names it and the limit, not with a wgpu panic.
+  A cargo test counts them. User shaders keep at least 6 textures on a 16-texture device, against 15 today, and 38 on others. A material which does not fit is refused with an error that names it and the limit, not with a wgpu panic.
 - **Bindings.** Group 3 belongs to ray tracing, so everything new goes into group 0. Unused slots hold 1x1 textures. A pass which writes a texture uses a layout without it, as the shadow pass does today.
 - **New uniforms** go into a block of their own, `LightingUniforms`, whose WGSL is generated from a Python dtype as mobject uniforms are. `FrameUniforms` is kept by hand in four places (S-29) and does not change. Its shadow fields keep describing the key light.
 - **New code goes into new modules** (`environment.rs`, `voxels.rs`, `screen_gi.rs`, `reflections.rs`, `glass.rs`). `render_frame` only calls them. It is not refactored here (S-26).
@@ -361,6 +361,20 @@ Recorded on 2026-12-25 with `benchmarks/bench_raster_pbr.py`. All numbers are in
 - Error against ray-traced soft shadows is lower than today for all three lights.
 - `ShadowGolden` is re-recorded; its key shadow stays in place.
 - B-81 and the shadow entry in 7.5 of `BUGS.md` are removed, and the entry on displaced surfaces is reduced to ray tracing and sorting.
+
+### Results of phase 3
+
+- **Errors against ray-traced shadows, plain:** `shadows`, with three soft lights, 4.3 to 0.9. `helmet` went from 11.1 to 11.4, for a reason that was not found; its picture looks right. The others moved by less than 0.1.
+- **No light leaks and no self-shadowing** on a flat white floor at scales of 0.001, 1 and 1000, also where the light grazes it.
+- **Cost on the RTX 4060:** drawing the maps with something moving takes 0.32 ms for three soft lights, within the target of 0.5, and nothing when nothing changed. Reading them takes about 0.4 ms per soft light. The scene pass of `shadows` takes 1.6 ms with three of them, **over the target of 1.0**. `helmet` takes 1.1 ms, as before.
+- **Cost on the integrated GPU:** 8 ms for the scene pass of `shadows`, and 5 ms to draw its maps. Low needs fewer taps and a smaller map, which belongs to the presets in 4A.
+- **Compile time:** the first frame of a surface with a new vertex style, and each edit of it, takes 1.0 s with shadows instead of 0.75 s without. It was 1.4 s before the shadow shader left out the styled normal.
+- **Changed from the plan, soft shadows:** a search with 16 taps missed thin objects. It now reads the nearest depths of whole areas, a second texture made with each map. The filter takes 8 to 128 taps depending on its width instead of 32, which showed bands.
+- **Changed from the plan, cones:** a light counts as left at its defaults if its angle and target have the default values. Its cone is not fitted while a vertex style moves a caster, whose place is not known on the CPU.
+- **Added:** ray-traced surfaces with `rt_shadows=False` show the raster shadows of all three lights too.
+- **Fixed on the way:** with the nearest depths as levels of the shadow map itself, soft shadows were missing on the integrated AMD GPU, whose driver gives wrong values there.
+- **Tests:** the renderer tests pass on the development GPU and on both lesser tiers. On the integrated GPU without ray tracing, `PlanetStarGolden` and `SkyboxGolden` still differ, as in phase 0.
+- **Goldens:** only `ShadowGolden` changed. The key shadow stayed in place, with a sharper edge, and the fill and rim light now cast faint ones.
 
 ## Phase 4A: Quality presets, prepass and GTAO
 

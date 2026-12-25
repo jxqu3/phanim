@@ -2,35 +2,59 @@
 
 ## Shadows
 
-PBR surfaces can receive raster shadows from the key light. Shadows are off by
-default, so existing scenes do not change. Turn them on at the camera:
+PBR surfaces can receive raster shadows from the key, fill and rim light. They work on every GPU.
+Shadows are off by default, so existing scenes do not change. Turn them on at the camera:
 
 ```python
-self.camera.set_lighting(key=Light([-5, -2, 7], color=WHITE, intensity=1.3))
-self.camera.enable_shadows(resolution=2048, softness=1.0)
+self.camera.set_lighting(key=Light([-5, -2, 7], color=WHITE, intensity=1.3, radius=0.4))
+self.camera.enable_shadows()
 ```
 
-`enable_shadows` takes `enabled`, `resolution` (square shadow map size, default
-2048, capped to the GPU texture limit) and `softness` (default 1.0; 0 gives one
-tap, 1 gives a 3x3 PCF kernel with one-texel spacing, and each further step
-adds a ring of taps up to 9x9). `enable_shadows(False)` turns shadows off again.
-Every opaque, depth-tested 3D surface casts a shadow, including surfaces
-outside a `PBRGroup`; clipped surfaces, vectors, text, images and videos do not
-cast shadows. `surface.set_pbr(cast_shadows=False)` keeps one surface from
-casting, without turning PBR on for it. PBR shading applies the shadow to the key light only; fill and
-rim stay unshadowed. Timeline snapshots save and restore the camera shadow
-settings and the key light's shadow fields.
+`enable_shadows` takes `enabled`, `resolution` (size of each light's square shadow map, default
+2048, capped to the GPU texture limit) and `softness`. `enable_shadows(False)` turns shadows off
+again.
 
-The key `Light` shapes its shadow map: `shadow=True` (default) lets it cast,
-`shadow=False` keeps it lit but unshadowed, `shadow_angle` is the cone
-half-angle in degrees (default 60), `shadow_distance` is the far plane in scene
-units (default 100), `shadow_bias` is extra compare bias in shadow-map depth
-units (default 0), and `shadow_target` is the point the light aims at (default
-`ORIGIN`). `radius` is the light's radius in scene units for ray-traced soft
-shadows (default 0, a hard point light). Raster shadows ignore it: their edge
-blur comes from `softness` and does not widen away from the caster. This raster shadow tier
-works on every GPU; in a `PBRGroup` with ray tracing enabled, ray-traced shadows replace the
-shadow-map lookup and shadow all three scene lights.
+### Soft shadows
+
+`Light(radius=...)`, or `light.set_radius(...)`, is the size of the lamp in scene units. A larger
+lamp gives softer shadows. They are sharp where an object touches the ground and widen away from
+it, as ray-traced ones do.
+
+A light without a radius, or with radius 0, has shadows with a small, even blur. `softness` sets
+that blur (default 1.0; 0 gives none, and it grows up to a kernel of 9x9 texels at 4). It does
+nothing for lights with a radius.
+
+Each light with a radius costs about 0.4 ms per frame at 1080p on an RTX 4060 Laptop GPU.
+
+### What casts a shadow
+
+- Every opaque, depth-tested 3D surface, also outside a `PBRGroup`. Clipped parts, vectors, text,
+  images and videos cast none.
+- A surface that a vertex `ShaderStyle` moves casts the shadow of its moved shape.
+- What a glTF `MASK` texture cuts away casts none.
+- `surface.set_pbr(cast_shadows=False)` keeps one surface from casting, without turning PBR on for
+  it.
+- `Light(shadow=False)` keeps a light from casting, for example a weak fill light.
+
+### Tuning a light
+
+The camera of each light's shadow map is aimed at the objects that cast shadows, so there is
+usually nothing to set. To choose it yourself, for example to get sharper shadows in one part of a
+large scene, set either of the first two:
+
+| `Light` argument | Meaning |
+| --- | --- |
+| `shadow_angle` | Half-angle of the light's cone in degrees (default 60, which means automatic). No shadows outside it |
+| `shadow_target` | The point the light aims at (default `ORIGIN`, which means automatic) |
+| `shadow_distance` | How far shadows reach, in scene units (default 100) |
+| `shadow_bias` | More distance between a surface and its own shadow, in shadow-map depth units (default 0) |
+
+A scene where a vertex style moves a surface uses the full cone of 60 degrees around `ORIGIN`,
+since only the GPU knows where that surface is. Set the cone there if shadows are too coarse or
+cut off.
+
+Timeline snapshots save and restore the shadow settings of the camera and its lights. In a
+`PBRGroup` with ray tracing, ray-traced shadows replace these.
 
 ## Tone mapping and exposure
 

@@ -1722,25 +1722,23 @@ fn pbr_rt_lighting_ex(
     var key_spread = vec3f(0.0);
     var fill_spread = vec3f(0.0);
     var rim_spread = vec3f(0.0);
-    var key_visibility = vec3f(1.0);
-    if (frame.key_color.a > 0.0) {
+    var raster_visibility = vec3f(1.0);
+    if (!use_rt_shadows) {
+        raster_visibility = pbr_shadows(point, normal);
+    }
+    var key_visibility = vec3f(raster_visibility.x);
+    if (use_rt_shadows && frame.key_color.a > 0.0) {
         let key_dir = pbr_safe_normal(frame.light_position - point, normal);
         let key_n_dot_l = max(dot(normal, key_dir), 0.0);
         if (key_n_dot_l > 0.0) {
-            if (use_rt_shadows) {
-                key_visibility = pbr_rt_shadow_visibility(
-                    point, normal, frame.light_position, frame.light_radii.x,
-                    pbr_rt_jitter(point, 0.0), key_n_dot_l,
-                );
-                key_spread = pbr_rt_spread;
-            } else {
-                key_visibility = vec3f(
-                    pbr_shadow(point, normal, key_n_dot_l),
-                );
-            }
+            key_visibility = pbr_rt_shadow_visibility(
+                point, normal, frame.light_position, frame.light_radii.x,
+                pbr_rt_jitter(point, 0.0), key_n_dot_l,
+            );
+            key_spread = pbr_rt_spread;
         }
     }
-    var fill_visibility = vec3f(1.0);
+    var fill_visibility = vec3f(raster_visibility.y);
     if (use_rt_shadows && frame.fill_intensity > 0.0) {
         let fill_dir = pbr_safe_normal(frame.fill_position - point, normal);
         let fill_n_dot_l = max(dot(normal, fill_dir), 0.0);
@@ -1752,7 +1750,7 @@ fn pbr_rt_lighting_ex(
             fill_spread = pbr_rt_spread;
         }
     }
-    var rim_visibility = vec3f(1.0);
+    var rim_visibility = vec3f(raster_visibility.z);
     if (use_rt_shadows && frame.rim_intensity > 0.0) {
         let rim_dir = pbr_safe_normal(frame.rim_position - point, normal);
         let rim_n_dot_l = max(dot(normal, rim_dir), 0.0);

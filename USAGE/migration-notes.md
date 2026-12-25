@@ -79,3 +79,12 @@ lit in linear light under every curve, so they need their exposure or lights adj
 - `ProceduralSkybox` respects `opacity` now, as `Skybox` does.
 - A skybox class with a `shader_file` of its own needs the `skybox_light` and `fs_environment` of
   `procedural_skybox.wgsl` to give light. Without them it warns and is only a background.
+
+# Migration notes: shadows from all lights
+
+- With `enable_shadows()`, the fill and the rim light cast shadows too. `Light(..., shadow=False)`
+  keeps one from doing so.
+- `Light(radius=...)` gives soft raster shadows. It was only used by ray tracing before. The default
+  is `None` instead of 0, which looks the same.
+- Shadows are sharper, since each light's shadow map now covers just the objects that cast them.
+  Raise `softness` or give the light a radius for softer ones.

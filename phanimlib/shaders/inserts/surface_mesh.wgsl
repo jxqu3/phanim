@@ -18,6 +18,8 @@ const VERTS_PER_SQUARE: u32 = 6u;
 // Under this, a step from one point of the grid to the next counts as no step at all
 const DEGENERATE_STEP: f32 = 1e-8;
 const HAS_SURFACE_VERTEX_STYLE: bool = false;
+// The normal of a styled surface is slow to compile, so the shadow pass goes without it
+const NEEDS_STYLED_NORMAL: bool = true;
 
 // A point of the surface, which way it faces there, and the record everything else about it
 // is read from. Not drawn at all for a vertex past the last row or column of squares.
@@ -226,7 +228,9 @@ fn read_surface_vertex(vertex_index: u32) -> SurfaceVertex {
     out.index = grid_index(rc);
     if (HAS_SURFACE_VERTEX_STYLE) {
         out.point = styled_grid_point(rc);
-        out.normal = grid_normal_styled(rc);
+        if (NEEDS_STYLED_NORMAL) {
+            out.normal = grid_normal_styled(rc);
+        }
     } else {
         out.point = grid_point(rc);
         out.normal = grid_normal_raw(rc);

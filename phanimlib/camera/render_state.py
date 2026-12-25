@@ -113,18 +113,34 @@ class RenderState:
             self.background_rgba = list(self.background_rgba)
         self._snapshot = snapshot
 
+    def key_position(self) -> np.ndarray:
+        if self.use_legacy_key_position:
+            return self.light_source.get_location()
+        return self.key_light.position
+
+    def shadow_lights(self) -> list[tuple[int, Light, np.ndarray]]:
+        """Each light which casts raster shadows, with its layer of the map and its position."""
+        if not self.shadows_enabled:
+            return []
+        lights = (
+            (self.key_light, self.key_position()),
+            (self.fill_light, self.fill_light.position),
+            (self.rim_light, self.rim_light.position),
+        )
+        return [
+            (layer, light, position)
+            for layer, (light, position) in enumerate(lights)
+            if light.shadow and light.intensity > 0
+        ]
+
     def shadows_active(self) -> bool:
-        return bool(self.shadows_enabled and self.key_light.shadow)
+        return bool(self.shadow_lights())
 
     def get_uniforms(self) -> dict[str, Any]:
         """The part of the frame uniforms that these settings decide."""
         key, fill, rim = self.key_light, self.fill_light, self.rim_light
-        key_position = (
-            self.light_source.get_location()
-            if self.use_legacy_key_position
-            else key.position
-        )
-        shadows_active = self.shadows_active()
+        key_position = self.key_position()
+        shadows_active = bool(self.shadows_enabled and key.shadow)
         shadow_matrix = (
             shadow_view_projection(
                 key_position,

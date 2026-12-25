@@ -29,10 +29,15 @@ together" tripwire is in the repository root `AGENTS.md`.
   map or encode in a material, and clamp wherever code assumes values <= 1.
 - Mobject colors stay as written in data, uniforms and vertex shaders; they are converted once,
   per fragment. PBR takes linear colors, and glTF colors are linear already.
-- Raster shadows (`Camera.enable_shadows`) come from the key light only. The
-  pass is skipped while its signature (casters, resolution, `shadow_key`) is
-  unchanged, but must still clear the map when casters disappear. The depth
-  pipeline binds only group 0 binding 0.
+- Raster shadows (`Camera.enable_shadows`) have one layer of the map per light. A layer
+  is skipped while its signature (casters, resolution, the light's key) is
+  unchanged, but must still be cleared when casters disappear. The depth
+  pipelines bind only group 0 binding 0.
+- Do not draw the small levels of a depth texture from each other: the integrated AMD GPU then
+  reads wrong depths. `shadow_nearest` is a color texture for that reason. Run
+  `tests.test_shadows` with `PHANIM_GPU_ADAPTER=amd` after changing it.
+- A style's vertex code is slow to compile, and each pass that uses it adds to every hot reload.
+  Leave out the styled normal where it is not needed (`NEEDS_STYLED_NORMAL`).
 - The sky's opacity and `light_strength` are applied while shading, never drawn into its cube map,
   or a fade would draw and filter it in every frame. `environment.rs` decides from the shader text
   whether a sky changes with the frame (`reads_frame`). Keep `fs_environment` free of frame uniforms.
@@ -66,7 +71,7 @@ together" tripwire is in the repository root `AGENTS.md`.
   recoloring rewrites the records and rebuilds. wgpu 31 cannot refit a BLAS, and
   a changed BLAS forces a TLAS rebuild. Budget: 2M triangles / 128 MB.
 - `pbr_rt.wgsl` is a material variant with bind group 3, spliced into
-  `pbr.wgsl` at marker comments; keep its declarations out of the shadow module.
+  `pbr.wgsl` at marker comments; keep its declarations out of the shadow modules.
   No render bundles while RT is active. Guard storage lookups with
   `arrayLength`; sample the hit atlas with explicit level 0.
 - Shadow/AO/alpha rays attenuate by transmittance. `pbr_rt_trace_path` handles
