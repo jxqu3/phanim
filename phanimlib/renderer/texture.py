@@ -52,6 +52,13 @@ class ImageFile(TextureSource):
     def sharing_key(self) -> str:
         return self.path
 
+    def holds_light(self) -> bool:
+        """Whether the pixels are linear light of any brightness rather than colors."""
+        return self.path.lower().endswith(".hdr")
+
+    def kind(self) -> str:
+        return "2d-light" if self.holds_light() else "2d"
+
 
 class LayeredPixels(TextureSource):
     """Pixels as a stack of layers, one picked per draw by the shader."""

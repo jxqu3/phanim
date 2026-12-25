@@ -500,6 +500,7 @@ class CoreLayoutAndBridgeTests(unittest.TestCase):
             {
                 "2d": ("texture_2d<f32>", "2d"),
                 "2d-array": ("texture_2d_array<f32>", "2d-array"),
+                "2d-light": ("texture_2d<f32>", "2d"),
             },
         )
         self.assertEqual(

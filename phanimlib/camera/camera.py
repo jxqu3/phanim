@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from typing import Optional
+    from phanimlib.mobject.types.image_mobject import Skybox
     from phanimlib.typing import ManimColor, Vect3
     from phanimlib._presenter import Presenter
 
@@ -60,6 +61,18 @@ FRAME_UNIFORMS = (
 )
 FRAME_DTYPE = uniform_block_dtype(*FRAME_UNIFORMS)
 
+# How the light of the surroundings reaches PBR surfaces, see inserts/lighting_uniforms.wgsl,
+# whose struct is generated from this.
+LIGHTING_UNIFORMS = (
+    # What the light of the sky is multiplied by, 0 without one
+    ("sky_light", 1),
+    # How much of the built-in studio reflection the sky takes the place of
+    ("sky_cover", 1),
+    # What the ambient light is multiplied by
+    ("ambient_share", 1),
+)
+LIGHTING_DTYPE = uniform_block_dtype(*LIGHTING_UNIFORMS)
+
 # How many ray-tracing patterns a preview with a frame history goes through before
 # repeating, few enough for the shader's 32-bit floats to tell them apart.
 _SAMPLE_FRAMES = 1024
@@ -70,6 +83,7 @@ class _FrameState:
 
     def __init__(self):
         self.frame_uniforms = Uniforms(FRAME_DTYPE)
+        self.lighting_uniforms = Uniforms(LIGHTING_DTYPE)
         self.samples = 1
 
     def drop_images(self) -> None:
@@ -144,14 +158,24 @@ def _render_setting(name: str) -> property:
     return property(get, set)
 
 
+def _ambient_setting(name: str) -> property:
+    """A render setting which, once set, is kept beside the light of a sky."""
+    def set_ambient(self, value):
+        setattr(self.render_state, name, value)
+        self.render_state.use_default_ambient = False
+
+    return property(_render_setting(name).fget, set_ambient)
+
+
 class Camera(object):
     light_source = _render_setting("light_source")
     key_light = _render_setting("key_light")
     fill_light = _render_setting("fill_light")
     rim_light = _render_setting("rim_light")
     background_rgba = _render_setting("background_rgba")
-    ambient_color = _render_setting("ambient_color")
-    ambient_intensity = _render_setting("ambient_intensity")
+    ambient_color = _ambient_setting("ambient_color")
+    ambient_intensity = _ambient_setting("ambient_intensity")
+    environment = _render_setting("environment")
     shadows_enabled = _render_setting("shadows_enabled")
     shadow_resolution = _render_setting("shadow_resolution")
     shadow_softness = _render_setting("shadow_softness")
@@ -420,6 +444,9 @@ class Camera(object):
         intensity is disabled. Omitting an argument leaves that setting alone.
         ``ambient_intensity`` is between 0 and 1. The original
         ``light_source_position`` remains the default key light.
+
+        A :class:`Skybox` lights PBR surfaces in place of the default ambient
+        light. One that is set here is added to the light of the sky.
         """
         from phanimlib.utils.color import color_to_rgb
 
@@ -443,6 +470,19 @@ class Camera(object):
                 setattr(self, f"{name}_light", value)
                 if name == "key":
                     self._use_legacy_key_position = False
+        return self
+
+    def set_environment(self, skybox: Skybox | None) -> Camera:
+        """Light PBR surfaces with a skybox that the scene does not have to show.
+
+        It takes the place of a skybox in the scene as far as light and reflections
+        go. ``None`` returns to the one in the scene, if any.
+        """
+        from phanimlib.mobject.types.image_mobject import Skybox
+
+        if skybox is not None and not isinstance(skybox, Skybox):
+            raise TypeError("The environment must be a Skybox or None")
+        self.environment = skybox
         return self
 
     def enable_shadows(

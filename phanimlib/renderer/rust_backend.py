@@ -19,6 +19,7 @@ from phanimlib.renderer.drawing import SurfaceDrawing, VDrawing
 from phanimlib.renderer.shader_source import MAX_LIGHT
 from phanimlib.renderer.shader_source import read_shader_file
 from phanimlib.renderer.shader_source import tone_mapping_index
+from phanimlib.renderer.uniform_block import uniform_block_code
 from phanimlib.renderer.texture import ImageFile, LayeredPixels
 from phanimlib.utils.color import _written_to_linear
 from phanimlib.utils.directories import get_shader_dir
@@ -29,6 +30,7 @@ if TYPE_CHECKING:
     from typing import Any, Iterable
     from phanimlib.camera.camera import Camera
     from phanimlib.mobject.mobject import Mobject
+    from phanimlib.mobject.types.image_mobject import Skybox
 
 
 class _DrawingInfo:
@@ -101,6 +103,8 @@ class RustEngineRenderer:
             str, tuple[tuple[int, int] | None, int, int, np.ndarray]
         ] = {}
         self._rt_warned: set[str] = set()
+        self._sky_warned: set[str] = set()
+        self._environment_id: tuple[Mobject, int] | None = None
         self._ray_tracing_active = False
         self._ray_tracing_wanted = False
         self.drawings: dict[Any, _DrawingInfo] = {}
@@ -329,11 +333,18 @@ class RustEngineRenderer:
         uniform_descriptor = describe_layout(mobject.uniforms.dtype)
         texture_names = tuple(str(name) for name in mobject.textures)
         texture_kinds = tuple(src.kind() for src in mobject.textures.values())
+        lighting_block = (
+            "// LIGHTING_UNIFORMS",
+            uniform_block_code(self.camera.gpu.lighting_uniforms.dtype),
+        )
         modules = [
             (
                 str(name),
                 str(filename),
-                [(str(old), str(new)) for old, new in replacements.items()],
+                [
+                    lighting_block,
+                    *((str(old), str(new)) for old, new in replacements.items()),
+                ],
             )
             for name, filename, replacements in drawing_class.module_specs(mobject)
         ]
@@ -367,6 +378,23 @@ class RustEngineRenderer:
 
     # -- textures --------------------------------------------------------
 
+    @staticmethod
+    def _read_image(source: ImageFile) -> tuple[int, int, np.ndarray]:
+        """The width, height and pixels of an image file."""
+        if source.holds_light():
+            from phanimlib import _phanim
+
+            with open(source.path, "rb") as file:
+                data = file.read()
+            try:
+                return _phanim.decode_radiance(data)
+            except ValueError as error:
+                raise ValueError(f"Could not read {source.path}: {error}") from None
+        from PIL import Image
+
+        image = Image.open(source.path).convert("RGBA")
+        return int(image.width), int(image.height), np.asarray(image, dtype=np.uint8)
+
     def _describe_texture(
         self, source: Any, uid: int, name: str
     ) -> tuple[str, str, int, int, int, int, np.ndarray | None]:
@@ -374,11 +402,7 @@ class RustEngineRenderer:
             signature = self._file_signature(source.path)
             cached = self._image_cache.get(source.path)
             if cached is None or cached[0] != signature:
-                from PIL import Image
-
-                image = Image.open(source.path).convert("RGBA")
-                pixels = np.asarray(image, dtype=np.uint8)
-                cached = (signature, int(image.width), int(image.height), pixels)
+                cached = (signature, *self._read_image(source))
                 self._image_cache[source.path] = cached
             _, width, height, pixels = cached
             # The version comes from the file itself, so an edited image is
@@ -387,7 +411,7 @@ class RustEngineRenderer:
             version = hash(signature) & 0x7FFFFFFFFFFFFFFF
             return (
                 f"shared:image:{source.path}",
-                "2d",
+                source.kind(),
                 version,
                 width,
                 height,
@@ -547,6 +571,65 @@ class RustEngineRenderer:
         self._resolved_revision = revision
         return resolved
 
+    # -- the sky as light --------------------------------------------------
+
+    def _find_sky(self, active: list[tuple[Mobject, type, int, bool]]) -> Skybox | None:
+        """The sky that lights this frame, if any surface can tell."""
+        from phanimlib.mobject.mobject import _pbr_eligible
+        from phanimlib.mobject.types.image_mobject import Skybox
+
+        sky = self.camera.environment
+        if sky is None:
+            skies = (entry[0] for entry in active if isinstance(entry[0], Skybox))
+            sky = next((sky for sky in skies if sky.get_opacity() > 0), None)
+        if sky is None or sky.get_opacity() * sky.get_light_strength() <= 0:
+            return None
+        if "fn fs_environment(" not in (read_shader_file(sky.shader_file) or ""):
+            if sky.shader_file not in self._sky_warned:
+                self._sky_warned.add(sky.shader_file)
+                logging.getLogger(__name__).warning(
+                    "%s has no fs_environment, so its sky lights nothing. See skybox.wgsl.",
+                    sky.shader_file,
+                )
+            return None
+        if not any(
+            entry[0].uniforms["pbr_params"][3] > 0.5 and _pbr_eligible(entry[0])
+            for entry in active
+        ):
+            return None
+        return sky
+
+    def _environment_input(
+        self,
+        sky: Skybox | None,
+        pending_textures: dict[str, tuple[int, int, int, int]],
+    ) -> tuple | None:
+        """Set the lighting uniforms for a sky, and describe it for the engine."""
+        state = self.camera.render_state
+        light = 0.0 if sky is None else sky.get_opacity() * sky.get_light_strength()
+        cover = min(light, 1.0)
+        self.camera.gpu.lighting_uniforms.update(
+            sky_light=light,
+            sky_cover=cover,
+            ambient_share=1.0 - cover if state.use_default_ambient else 1.0,
+        )
+        if sky is None:
+            return None
+        uid = self._ids.get(sky)
+        if uid is None:
+            # Not in the scene, so only this gives it an id
+            if self._environment_id is None or self._environment_id[0] is not sky:
+                self._environment_id = (sky, self._next_id)
+                self._next_id += 1
+            uid = self._environment_id[1]
+        return (
+            self._material_for(sky, sky.drawing_class, uid, False, False),
+            sky.uniforms.bytes,
+            sky.texture_filter,
+            self._texture_inputs(sky, uid, pending_textures),
+            getattr(sky, "_texture_wrap", "clamp,clamp"),
+        )
+
     def draw(self, mobjects: Iterable[Mobject], attachments: Any = None) -> None:
         camera = self.camera
         resolved = self._resolve(mobjects)
@@ -637,6 +720,8 @@ class RustEngineRenderer:
                 infos[uid] = info
             active_mobs[mob] = info
 
+        environment = self._environment_input(self._find_sky(active), pending_textures)
+
         width, height = camera.pixel_shape
         frame_uniforms = camera.gpu.frame_uniforms.bytes
         shadows_active = bool(camera._shadows_active())
@@ -658,6 +743,8 @@ class RustEngineRenderer:
             int(camera.gpu.samples),
             self._background(),
             frame_uniforms,
+            camera.gpu.lighting_uniforms.bytes,
+            environment,
             self._effects(
                 denoise_only=not camera._preview_allows("effects_enabled"),
             ),

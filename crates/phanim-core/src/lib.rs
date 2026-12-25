@@ -12,6 +12,7 @@ pub mod geometry;
 pub mod implicit;
 pub mod layout;
 pub mod math;
+pub mod radiance;
 pub mod snapshot;
 pub mod storage;
 

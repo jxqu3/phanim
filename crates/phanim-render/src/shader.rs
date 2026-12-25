@@ -361,6 +361,14 @@ mod tests {
         ShaderLayout::from_json(&json, record_size).unwrap()
     }
 
+    /// As camera.py generates it
+    fn lighting_block() -> (String, String) {
+        (
+            "// LIGHTING_UNIFORMS".to_string(),
+            "    sky_light: f32,\n    sky_cover: f32,\n    ambient_share: f32,".to_string(),
+        )
+    }
+
     #[test]
     fn loads_and_validates_all_shaders() {
         let dir = shader_dir();
@@ -636,6 +644,7 @@ mod tests {
             let reps: Vec<(String, String)> = replacements
                 .iter()
                 .map(|(a, b)| (a.to_string(), b.to_string()))
+                .chain([lighting_block()])
                 .collect();
             if ["present.wgsl", "upscale.wgsl"].contains(file) {
                 // These are standalone texture shaders, not mobject shaders.
@@ -686,6 +695,7 @@ mod tests {
                  specular, point, normal_in, ambient_scale);"
                     .to_string(),
             ),
+            lighting_block(),
         ];
         let code = build_shader_source_with_directives(
             "surface.wgsl",
@@ -728,7 +738,7 @@ mod tests {
             &surface_u,
             &[],
             &[],
-            &[],
+            &[lighting_block()],
         )
         .unwrap();
         assert!(!plain.contains("enable wgpu_ray_query;"));

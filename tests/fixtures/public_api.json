@@ -83,6 +83,7 @@
         "background_rgba": "property",
         "capture": "function",
         "enable_shadows": "function",
+        "environment": "property",
         "exposure": "property",
         "fill_light": "property",
         "get_aspect_ratio": "function",
@@ -117,6 +118,7 @@
         "resize_target": "function",
         "rim_light": "property",
         "set_bloom": "function",
+        "set_environment": "function",
         "set_exposure": "function",
         "set_lighting": "function",
         "set_preview_view_offset": "function",
@@ -240,6 +242,7 @@
         "background_rgba": "property",
         "capture": "function",
         "enable_shadows": "function",
+        "environment": "property",
         "exposure": "property",
         "fill_light": "property",
         "get_aspect_ratio": "function",
@@ -274,6 +277,7 @@
         "resize_target": "function",
         "rim_light": "property",
         "set_bloom": "function",
+        "set_environment": "function",
         "set_exposure": "function",
         "set_lighting": "function",
         "set_preview_view_offset": "function",
@@ -7460,6 +7464,8 @@
         "FRAME_HEIGHT",
         "FRAME_UNIFORMS",
         "FrameStream",
+        "LIGHTING_DTYPE",
+        "LIGHTING_UNIFORMS",
         "Light",
         "Mobject",
         "Point",
@@ -8523,6 +8529,7 @@
     "phanimlib.mobject.types.image_mobject": {
       "all": null,
       "names": [
+        "COMMON_UNIFORMS",
         "DL",
         "DR",
         "FRAME_HEIGHT",
@@ -8533,6 +8540,7 @@
         "ProceduralSkybox",
         "Skybox",
         "SpaceSkybox",
+        "StudioSkybox",
         "TYPE_CHECKING",
         "UL",
         "UR",
@@ -8540,7 +8548,8 @@
         "get_full_raster_image_path",
         "inverse_interpolate",
         "listify",
-        "resize_with_interpolation"
+        "resize_with_interpolation",
+        "uniform_block_dtype"
       ]
     },
     "phanimlib.mobject.types.point_cloud_mobject": {
@@ -9513,6 +9522,8 @@
       "LARGE_BUFF",
       "LEFT",
       "LEFT_SIDE",
+      "LIGHTING_DTYPE",
+      "LIGHTING_UNIFORMS",
       "LIGHT_BROWN",
       "LIGHT_PINK",
       "LaggedStart",
@@ -9675,6 +9686,7 @@
       "StringMobject",
       "StrokeArrow",
       "StructuredArray",
+      "StudioSkybox",
       "StyleModifier",
       "SubVmobjectType",
       "SubmobjectType",

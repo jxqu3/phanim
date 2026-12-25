@@ -6,13 +6,14 @@ from dataclasses import dataclass, field, fields
 
 import numpy as np
 
-from phanimlib.mobject.mobject import Point
+from phanimlib.mobject.mobject import Mobject, Point
 from phanimlib.renderer.lighting import Light, shadow_view_projection
 
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from typing import Any
+    from phanimlib.mobject.types.image_mobject import Skybox
 
 
 # Only what every light has. A subclass may hold anything else.
@@ -28,6 +29,8 @@ def _freeze(value: Any) -> Any:
         return value, tuple((name, _freeze(getattr(value, name))) for name in _LIGHT_SETTINGS)
     if isinstance(value, Point):
         return value, tuple(value.get_location().tolist())
+    if isinstance(value, Mobject):
+        return value, (value.uniforms.array.tobytes(), value.data.array.tobytes())
     if isinstance(value, np.ndarray):
         return tuple(value.tolist())
     if isinstance(value, (list, tuple)):
@@ -49,6 +52,12 @@ def _thaw(value: Any) -> Any:
         if tuple(point.get_location().tolist()) != location:
             point.set_location(location)
         return point
+    if isinstance(value[0], Mobject):
+        mobject, state = value
+        for held, content in zip((mobject.uniforms, mobject.data), state):
+            if held.array.tobytes() != content:
+                held.set_array(np.frombuffer(content, dtype=held.dtype).copy())
+        return mobject
     return np.array(value, dtype=float)
 
 
@@ -59,7 +68,8 @@ class RenderState:
     from and the effects. The camera exposes each one as an attribute of its own.
 
     A setting added here is part of every snapshot by itself. It has to be a number, a bool, a
-    string, a list or array of numbers, a Light or a Point.
+    string, a list or array of numbers, a Light, a Point, or a mobject without submobjects,
+    of which the uniforms and data are kept.
     """
 
     light_source: Point
@@ -71,6 +81,10 @@ class RenderState:
     use_legacy_key_position: bool = True
     ambient_color: np.ndarray = field(default_factory=lambda: np.ones(3))
     ambient_intensity: float = 0.12
+    # Whether the ambient light is the built-in one, which the light of a sky replaces
+    use_default_ambient: bool = True
+    # The sky that lights PBR surfaces instead of one in the scene
+    environment: Skybox | None = None
     shadows_enabled: bool = False
     shadow_resolution: int = 2048
     shadow_softness: float = 1.0

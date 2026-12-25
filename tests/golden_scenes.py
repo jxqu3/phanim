@@ -41,6 +41,7 @@ GOLDEN_SCENES = (
     {"name": "SurfacesTransparencyGolden", "requires": ()},
     {"name": "PlanetStarGolden", "requires": ()},
     {"name": "SkyboxGolden", "requires": ()},
+    {"name": "SkyLightGolden", "requires": ()},
     {"name": "TexturesGolden", "requires": ()},
     {"name": "BloomStylesGolden", "requires": ()},
     {"name": "BloomTextGolden", "requires": ()},
@@ -140,6 +141,19 @@ class PlanetStarGolden(ThreeDScene):
         star = Star(radius=0.6, temperature=5200.0, seed=0.4).shift(RIGHT * 1.4)
         self.add(planet, star)
         self.frame.reorient(15, 70)
+
+
+class SkyLightGolden(ThreeDScene):
+    """Metals and plastics of growing roughness, lit by a studio which is not shown."""
+
+    def construct(self):
+        self.camera.set_environment(StudioSkybox())
+        for row, (metallic, color) in enumerate(((1.0, "#e8c070"), (0.0, "#b04040"))):
+            for column, roughness in enumerate((0.0, 0.2, 0.45, 1.0)):
+                ball = Sphere(radius=0.85, resolution=(48, 24), color=color)
+                ball.move_to([2 * column - 3, 0, 1 - 2 * row])
+                self.add(ball.set_pbr(metallic=metallic, roughness=roughness))
+        self.frame.reorient(0, 80)
 
 
 class SkyboxGolden(ThreeDScene):

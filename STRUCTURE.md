@@ -44,14 +44,14 @@ preview startup.
   1.97.1 toolchain.
 - `crates/` — Rust workspace:
   - `phanim-core` — pure numerics: `math`, `bezier`, `color`, `geometry`,
-    `layout`, `snapshot`, `storage`, `error`, rayon `field_lines`, and
-    marching-cubes `implicit`.
+    `layout`, `snapshot`, `storage`, `error`, rayon `field_lines`,
+    marching-cubes `implicit`, and `radiance` (`.hdr` pictures).
   - `phanim-expr` — expression IR evaluator (general and flat-bytecode
     vector-field paths).
   - `phanim-import` — Typst, LaTeX, SVG, and glTF/GLB import.
   - `phanim-render` — wgpu engine: `device` (GPU choice, also for the window), `renderer`, `material`, `pipeline`,
     `shader`, `resources`, `shared_buffer`, `surface`, `targets`,
-    `postprocess`, `readback`, `acceleration`, `emitters`, `temporal`, `rt_atrous`,
+    `postprocess`, `readback`, `environment` (the sky as light), `acceleration`, `emitters`, `temporal`, `rt_atrous`,
     `timing`.
   - `phanim-window` — winit host/input/model/math, presenter + FSR `scaler`,
     and the egui `overlay/` HUD.
@@ -106,7 +106,7 @@ theme, glTF), `custom_config.yml`, `skybox.png`, `test.wav`, `downloads/`,
     `boolean_ops.py`, `shape_matchers.py`.
   - `types/`: `vectorized_mobject.py` (`VMobject` paths/styling, `VGroup`),
     `point_cloud_mobject.py`, `dot_cloud.py`, `image_mobject.py`
-    (`ImageMobject`, `Skybox`, `ProceduralSkybox`, `SpaceSkybox`), `surface.py`
+    (`ImageMobject`, `Skybox`, `ProceduralSkybox`, `SpaceSkybox`, `StudioSkybox`), `surface.py`
     (`Surface`, `ParametricSurface`, `TexturedSurface`, `TexturedGeometry`,
     `ThreeDModel`), `three_d_model.py` (`GLTFModel`, `TriangleMeshSurface`),
     `video_mobject.py`.
@@ -119,7 +119,7 @@ theme, glTF), `custom_config.yml`, `skybox.png`, `test.wav`, `downloads/`,
   `transform`, `transform_matching_parts`, `composition`, `indication`,
   `numbers`, `specialized`, `update`.
 - **`camera/`** — `camera.py` (`Camera`, `ThreeDCamera`, capture/readback,
-  `FrameStream`), `render_state.py` (`RenderState`: lights, ambient, shadows,
+  `FrameStream`), `render_state.py` (`RenderState`: lights, ambient, environment, shadows,
   tone mapping, exposure and background, with their snapshot), `camera_frame.py` (`CameraFrame`),
   `keyframes.py` (`CameraKeyframe`, `CameraKeyframeTrack`).
 - **`renderer/`** — Python bridge/descriptors; GPU work is in `phanim-render`:
@@ -135,7 +135,7 @@ theme, glTF), `custom_config.yml`, `skybox.png`, `test.wav`, `downloads/`,
 - **`shaders/`** — WGSL loaded at runtime:
   - Mobject shaders: `fill`, `stroke`, `true_dot`, `image`, `video`, `skybox`,
     `procedural_skybox`, `planet`, `star`, `surface`, `textured_surface`,
-    `brdf_table` (what a GGX surface reflects, drawn once by `brdf_table.rs`), `gltf_surface`, `shadow_surface`, `temporal_surface`, `newton_fractal`,
+    `brdf_table` (what a GGX surface reflects, drawn once by `brdf_table.rs`), `environment` (filters the sky for `environment.rs`), `gltf_surface`, `shadow_surface`, `temporal_surface`, `newton_fractal`,
     `mandelbrot_fractal`, `wave_optics`.
   - Window/post: `present`, `upscale` (FSR, used by `phanim-window`), and
     `postprocess/*.wgsl` (bloom, copy, depth copy/resolve,
@@ -143,10 +143,10 @@ theme, glTF), `custom_config.yml`, `skybox.png`, `test.wav`, `downloads/`,
     composite, RT atrous/accumulate).
   - `inserts/` — `#INSERT` snippets: `NOTE.md`, `complex_functions`,
     `cie` (wavelength colors, shared by RT and wave optics),
-    `finalize_color`, `fill_color`, `ggx`, `pbr`, `pbr_rt`, `color_space` (sRGB and
+    `finalize_color`, `fill_color`, `ggx`, `pbr`, `pbr_rt`, `lighting_uniforms`, `sky_cube` and `sky_filter` (the cube map of the sky), `color_space` (sRGB and
     linear light, limits), `tonemap` (operator choice; `tonemap_khronos` and `tonemap_agx` have their own licenses), `clip_test`, `frame_units`,
     `frame_uniforms`, `image_quad`, `mobject_uniforms`, `project_point`,
-    `quad_corners`, `read_data`, `space_skybox`, `surface_mesh`.
+    `quad_corners`, `read_data`, `space_skybox`, `studio_skybox`, `surface_mesh`.
 - **`utils/`** — shared helpers: math/color (`bezier`, `color`, `paths`,
   `space_ops`, `rate_functions`, `simple_functions`, `iterables`,
   `structured_array`), infrastructure (`cache`, `directories`, `file_ops`,
@@ -173,6 +173,7 @@ theme, glTF), `custom_config.yml`, `skybox.png`, `test.wav`, `downloads/`,
 | Change audio | `phanimlib/utils/sounds.py` | `scene/scene_file_writer.py`, `scene/timeline.py` |
 | Change LaTeX/Typst | `utils/tex_file_writing.py`, `utils/typst_file_writing.py` | `crates/phanim-import/src/`, `mobject/svg/` |
 | Change PBR shading or materials | `shaders/inserts/pbr.wgsl`, `mobject/mobject.py` (`set_pbr`, `PBRMaterial`, `PBRGroup`) | `crates/phanim-render/AGENTS.md`; `renderer/uniform_block.py`; `tests/test_pbr.py` |
+| Change light from the sky | `shaders/environment.wgsl`, `crates/phanim-render/src/environment.rs` | `fs_environment` in `skybox.wgsl` and `procedural_skybox.wgsl`; `pbr_environment` in `shaders/inserts/pbr.wgsl`; `_find_sky` in `renderer/rust_backend.py`; `SkyLightTests` in `tests/test_renderer_rust.py` |
 | Change raster shadows | `shaders/shadow_surface.wgsl`, `renderer/lighting.py` | `pbr_shadow` in `shaders/inserts/pbr.wgsl`; `crates/phanim-render/src/renderer.rs`; `tests/test_shadows.py` |
 | Change glTF import | `mobject/types/three_d_model.py`, `crates/phanim-import/src/gltf.rs` | `shaders/gltf_surface.wgsl`, `tests/test_gltf.py` |
 | Change which surfaces emit light | `crates/phanim-render/src/emitters.rs` | `RtEmitter` in `shaders/inserts/pbr_rt.wgsl`; `crates/phanim-render/src/acceleration.rs` |

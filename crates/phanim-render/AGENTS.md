@@ -33,6 +33,9 @@ together" tripwire is in the repository root `AGENTS.md`.
   pass is skipped while its signature (casters, resolution, `shadow_key`) is
   unchanged, but must still clear the map when casters disappear. The depth
   pipeline binds only group 0 binding 0.
+- The sky's opacity and `light_strength` are applied while shading, never drawn into its cube map,
+  or a fade would draw and filter it in every frame. `environment.rs` decides from the shader text
+  whether a sky changes with the frame (`reads_frame`). Keep `fs_environment` free of frame uniforms.
 
 ## PBR, glTF, ray tracing
 

@@ -14,7 +14,7 @@ lights, replacing the raster shadow map for those surfaces, and can optionally
 trace ambient occlusion with `set_pbr(rt_ao=True)` (or
 `group.set_pbr(rt_ao=True)` for every eligible member). AO uses `rt_ao_samples`
 cosine-weighted hemisphere rays (clamped to 1..32, default 16) and scales only
-the ambient term; its fixed per-pixel pattern is seeded by `sample_seed`
+ambient light and the light of a skybox, not traced reflections; its fixed per-pixel pattern is seeded by `sample_seed`
 (`pbr_options.w`), so renders are reproducible. Ray-traced shadows use
 up to `rt_shadow_samples` samples over the light's radius (clamped to 1..32,
 default 16), and stop after 8 where those agree, so raising the count costs
@@ -27,7 +27,7 @@ no shadow and no ambient occlusion, and mirrors and glass still show it.
 metallic and low-roughness surfaces. Rough surfaces average
 `rt_reflection_samples` rays (clamped to 1..32, default 16) over the GGX lobe
 for their roughness, the same one the light highlights use; smooth surfaces use one ray. Each ray returns the hit color or
-the studio environment on a miss. Higher sample counts give smoother rough
+the [skybox](skyboxes.md#light-from-the-sky) on a miss, or a gray gradient if there is none. Higher sample counts give smoother rough
 reflections, shadows and AO at a higher render cost;
 `set_pbr(rt_shadow_samples=16, rt_ao_samples=16, rt_reflection_samples=24)`
 changes the counts without enabling PBR or reflections by itself. In live
@@ -101,7 +101,7 @@ Ray-traced glass uses `set_pbr(transmission=1.0, ior=1.5)` or the same fields
 on `PBRMaterial`: the primary interface is split deterministically into a
 reflection and a refracted path, and the path behind it keeps a stack of the
 media it has entered. Each interface uses dielectric Fresnel to weight the
-transmitted path and adds the reflected term from the studio environment;
+transmitted path and adds the reflected term from the skybox or that gradient;
 total internal reflection still reflects. A closed mesh enters its medium on a
 front face and leaves it on a back face, and each medium attenuates by its
 absorption. A path crosses at most 8 interfaces (4 in live preview), takes at

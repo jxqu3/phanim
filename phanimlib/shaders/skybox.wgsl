@@ -1,6 +1,7 @@
 /*
 Draw an equirectangular panorama as a camera-oriented background. The skybox is a
 fixed-frame quad; each fragment turns its screen position into a world-space view ray.
+fs_environment draws the same sky into a cube map, which lights PBR surfaces.
 */
 #INSERT mobject_uniforms.wgsl
 #INSERT frame_uniforms.wgsl
@@ -9,10 +10,13 @@ fixed-frame quad; each fragment turns its screen position into a world-space vie
 #INSERT quad_corners.wgsl
 #INSERT clip_test.wgsl
 #INSERT color_space.wgsl
+#INSERT sky_cube.wgsl
 
 // TEXTURES
 
 const PI: f32 = 3.141592653589793;
+// Whether the picture holds linear light already, as .hdr files do. Skybox switches it.
+const SKY_HOLDS_LIGHT: bool = false;
 
 struct VertexOutput {
     @builtin(position) position: vec4f,
@@ -39,6 +43,16 @@ fn vs_main(@builtin(vertex_index) index: u32) -> VertexOutput {
     return out;
 }
 
+fn skybox_light(direction: vec3f) -> vec4f {
+    let u = atan2(direction.y, direction.x) / (2.0 * PI) + 0.5;
+    let v = 0.5 - asin(clamp(direction.z, -1.0, 1.0)) / PI;
+    let color = textureSampleLevel(Texture, image_sampler, vec2f(u, v), 0.0);
+    if (SKY_HOLDS_LIGHT) {
+        return bounded_light(color);
+    }
+    return written_to_light(color);
+}
+
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     clip_test(in.clip_distances);
@@ -60,9 +74,24 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
         frame.view[2].xyz,
     );
     let direction = normalize(transpose(world_to_camera) * camera_direction);
-    let u = atan2(direction.y, direction.x) / (2.0 * PI) + 0.5;
-    let v = 0.5 - asin(clamp(direction.z, -1.0, 1.0)) / PI;
-    var color = textureSample(Texture, image_sampler, vec2f(u, v));
+    var color = skybox_light(direction);
     color.a *= in.opacity;
-    return written_to_light(color);
+    return color;
+}
+
+/* A panorama has more pixels than the cube, so several are averaged, or small lamps would be
+missed. */
+@fragment
+fn fs_environment(in: SkyFaceOutput) -> @location(0) vec4f {
+    let pixel = fwidth(in.place);
+    let count = i32(clamp(ceil(f32(textureDimensions(Texture).x) * pixel.x / 8.0), 1.0, 8.0));
+    var sum = vec3f(0.0);
+    for (var y = 0; y < count; y++) {
+        for (var x = 0; x < count; x++) {
+            let offset = (vec2f(f32(x), f32(y)) + 0.5) / f32(count) - 0.5;
+            let color = skybox_light(sky_face_direction(in.face, in.place + offset * pixel));
+            sum += color.rgb * color.a;
+        }
+    }
+    return vec4f(sum / f32(count * count), 1.0);
 }

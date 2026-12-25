@@ -25,12 +25,14 @@ import parity  # noqa: E402
 from phanimlib import (  # noqa: E402
     BLACK,
     BLUE,
+    DOWN,
     LEFT,
     OUT,
     RIGHT,
     PI,
     RED,
     TEAL,
+    UP,
     WHITE,
     YELLOW,
     Camera,
@@ -43,8 +45,10 @@ from phanimlib import (  # noqa: E402
     Mobject,
     PBRGroup,
     PBRMaterial,
+    ProceduralSkybox,
     RayTracingSettings,
     ShaderStyle,
+    Skybox,
     Sphere,
     Square,
     Square3D,
@@ -65,6 +69,7 @@ from phanimlib.mobject.types.three_d_model import (  # noqa: E402
     TriangleMeshSurface,
     neutral_texture_path,
 )
+from phanimlib.utils.directories import get_shader_dir  # noqa: E402
 from phanimlib.renderer.postprocess import (  # noqa: E402
     Bloom,
     RTDenoise,
@@ -629,7 +634,7 @@ class RustRendererTests(unittest.TestCase):
             }
             with patch.dict(os.environ, PHANIM_GPU_TIER="minimum"):
                 camera = Camera(resolution=(16, 9))
-            with self.assertRaisesRegex(Exception, "20 textures.*Extra18.*allows 14"):
+            with self.assertRaisesRegex(Exception, "20 textures.*Extra18.*allows 13"):
                 camera.capture(picture)
             picture.image.close()
 
@@ -1186,6 +1191,145 @@ class EmissiveLightTests(unittest.TestCase):
         )
 
 
+def _sky(code: str, **kwargs) -> ProceduralSkybox:
+    return ProceduralSkybox(
+        "fn procedural_skybox_color(direction: vec3f, time: f32, params: vec4f) -> vec4f "
+        f"{{ return vec4f({code}, 1.0); }}",
+        **kwargs,
+    )
+
+
+@unittest.skipUnless(HAS_GPU, "no GPU adapter available")
+class SkyLightTests(unittest.TestCase):
+    """How a sky lights PBR surfaces and shows in them."""
+
+    @classmethod
+    def setUpClass(cls):
+        # Only the newest camera may capture; see shared_renderer.
+        cls.enterClassContext(parity.shared_renderer())
+
+    @staticmethod
+    def camera(**lighting) -> Camera:
+        """A camera whose lamps are off."""
+        camera = Camera(resolution=(96, 96))
+        off = {name: Light([0, 0, 5], intensity=0.0) for name in ("key", "fill", "rim")}
+        return camera.set_lighting(**off, **lighting)
+
+    @staticmethod
+    def panel(metallic=1.0, roughness=0.0, tilt=0.0, axis=UP) -> Square3D:
+        panel = Square3D(side_length=6, color=WHITE).rotate(tilt, axis)
+        return panel.set_pbr(metallic=metallic, roughness=roughness)
+
+    @staticmethod
+    def light(camera, *mobjects) -> np.ndarray:
+        """The linear light in the middle of the picture."""
+        camera.capture(*mobjects)
+        pixels = np.asarray(camera.get_image().convert("RGB"), dtype=float)
+        return srgb_to_linear(pixels[46:50, 46:50].mean(axis=(0, 1)) / 255)
+
+    def test_a_mirror_shows_the_sky_in_its_direction(self):
+        sky = _sky("0.5 + 0.4 * direction")
+        for tilt, axis, direction in (
+            (0, UP, OUT),
+            (PI / 4, UP, RIGHT), (-PI / 4, UP, LEFT),
+            (-PI / 4, RIGHT, UP), (PI / 4, RIGHT, DOWN),
+        ):
+            with self.subTest(direction=direction):
+                camera = self.camera().set_environment(sky)
+                seen = self.light(camera, self.panel(tilt=tilt, axis=axis))
+                np.testing.assert_allclose(seen, 0.5 + 0.4 * direction, atol=0.03)
+
+    def test_white_surfaces_under_an_even_sky_are_as_bright_as_it(self):
+        camera = self.camera().set_environment(_sky("vec3f(0.5)"))
+        for metallic in (0.0, 1.0):
+            for roughness in (0.0, 0.3, 0.7, 1.0):
+                with self.subTest(metallic=metallic, roughness=roughness):
+                    seen = self.light(camera, self.panel(metallic, roughness))
+                    np.testing.assert_allclose(seen, 0.5, atol=0.01)
+
+    def test_a_fading_sky_takes_the_place_of_the_built_in_light_evenly(self):
+        for metallic in (0.0, 1.0):
+            panel = self.panel(metallic, 0.6)
+            for lighting in ({}, {"ambient_intensity": 0.2}):
+                with self.subTest(metallic=metallic, lighting=lighting):
+                    camera = self.camera(**lighting)
+                    without = self.light(camera, panel)
+                    sky = _sky("vec3f(0.6)")
+                    shown = [
+                        self.light(camera, sky.set_opacity(opacity), panel)
+                        for opacity in (0.0, 0.5, 1.0)
+                    ]
+                    np.testing.assert_allclose(shown[0], without)
+                    middle = (shown[0] + shown[2]) / 2
+                    np.testing.assert_allclose(shown[1], middle, atol=0.01)
+                    # The light which the scene set is added, the built-in one replaced
+                    added = 0.2 if lighting and metallic == 0 else 0.0
+                    if metallic == 0:
+                        np.testing.assert_allclose(shown[2], 0.6 + added, atol=0.02)
+
+    def test_light_strength_changes_the_light_but_not_the_background(self):
+        camera = self.camera()
+        sky, panel = _sky("vec3f(0.2)", light_strength=3.0), self.panel(0.0, 1.0)
+        np.testing.assert_allclose(self.light(camera, sky, panel), 0.6, atol=0.01)
+        np.testing.assert_allclose(self.light(camera, sky), 0.2, atol=0.01)
+        for strength in (-1.0, float("nan")):
+            with self.assertRaises(ValueError):
+                sky.set_light_strength(strength)
+
+    def test_an_environment_lights_without_being_seen_and_wins_over_a_sky(self):
+        camera = self.camera()
+        panel, shown = self.panel(), _sky("vec3f(0.2)")
+        with self.assertRaises(TypeError):
+            camera.set_environment(panel)
+        camera.set_environment(_sky("vec3f(0.7)"))
+        np.testing.assert_allclose(self.light(camera), 0.0)
+        np.testing.assert_allclose(self.light(camera, shown, panel), 0.7, atol=0.01)
+        camera.set_environment(None)
+        np.testing.assert_allclose(self.light(camera, shown, panel), 0.2, atol=0.01)
+
+    def test_a_changed_sky_is_drawn_again(self):
+        camera, panel = self.camera(), self.panel()
+        still, moving = _sky("params.rgb"), _sky("vec3f(time)")
+        for value in (0.2, 0.6, 0.2):
+            still.set_uniform(style_params=np.full(4, value))
+            np.testing.assert_allclose(self.light(camera, still, panel), value, atol=0.01)
+            camera.animation_time = value
+            np.testing.assert_allclose(self.light(camera, moving, panel), value, atol=0.01)
+
+    def test_hdr_pictures_hold_light_far_above_white(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "sky.hdr"
+            # 0.25 everywhere, but 12 in one of the 32 columns
+            pixels = np.tile(np.array([128, 128, 128, 127], np.uint8), (16, 32, 1))
+            pixels[:, 3] = [192, 192, 192, 132]
+            header = b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 16 +X 32\n"
+            path.write_bytes(header + pixels.tobytes())
+            sky = Skybox(str(path))
+            camera = self.camera()
+            camera.frame.reorient(0, 90)
+            np.testing.assert_allclose(self.light(camera, sky), 0.25, atol=0.01)
+            camera.frame.reorient(0, 0)
+            matte = self.panel(0.0, 1.0)
+            seen = self.light(camera.set_exposure(0.5), sky, matte)
+            np.testing.assert_allclose(2 * seen, 0.25 + 11.75 / 32, atol=0.05)
+
+            path.write_bytes(header + pixels.tobytes()[:-9])
+            with self.assertRaisesRegex(ValueError, "sky.hdr.*cut off"):
+                self.light(self.camera(), Skybox(str(path)))
+
+    def test_a_sky_shader_of_ones_own_without_the_entry_only_warns(self):
+        with tempfile.TemporaryDirectory() as folder:
+            code = Path(get_shader_dir(), "procedural_skybox.wgsl").read_text(encoding="utf-8")
+            path = Path(folder) / "old_sky.wgsl"
+            path.write_text(code.replace("fs_environment", "unused_entry"), encoding="utf-8")
+            sky = _sky("vec3f(0.5)")
+            sky.shader_file = str(path)
+            camera, panel = self.camera(), self.panel()
+            without = self.light(camera, panel)
+            with self.assertLogs("phanimlib.renderer.rust_backend", "WARNING"):
+                np.testing.assert_allclose(self.light(camera, sky, panel), without)
+
+
 @unittest.skipUnless(HAS_GPU, "no GPU adapter available")
 class RayTracingFallbackTests(unittest.TestCase):
     def setUp(self):
@@ -1418,6 +1562,20 @@ class RayTracingShadingTests(unittest.TestCase):
         camera.capture(group)
         again = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
         np.testing.assert_array_equal(occluded, again)
+
+    def test_ao_leaves_traced_reflections_alone(self):
+        _, camera, group = self._render(rt_shadows=False)
+        floor, sphere = group.submobjects
+        camera.set_environment(_sky("0.5 + 0.4 * direction"))
+        floor.set_pbr(metallic=1.0, roughness=0.02, rt_reflections=True)
+
+        def image():
+            camera.capture(group)
+            return np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
+
+        plain = image()
+        floor.set_pbr(rt_ao=True)
+        np.testing.assert_array_equal(image(), plain)
 
     def test_cast_shadows_removes_the_shadow_and_ao_but_not_the_mirror_image(self):
         def image(camera, group):

@@ -65,7 +65,7 @@ None open.
 
 ## Suggested order
 
-1. B-77, B-78 and B-80.
+1. B-77 and B-78.
 2. P-30 and the first step of P-27, then P-26.
 3. S-26.
 4. P-02 last: it is real, it is larger, and it changes behaviour a user can see
@@ -209,17 +209,6 @@ on `key_light` do apply, so only the position is dropped, silently.
 **Fix:** make `light_source` and `key_light` share one position, or clear the flag when the
 key light is moved.
 **Complexity:** S. | **Severity:** 5/10.
-
-#### B-80 — Ray-traced AO darkens traced reflections
-**File:** `phanimlib/shaders/inserts/pbr_rt.wgsl`, `pbr_rt_lighting_ex`
-**Problem:** `ambient_visibility` multiplies `diffuse_ambient + fresnel * reflected`. A
-traced reflection already accounts for occlusion, so it is occluded twice and mirrors
-darken near other objects. The comments and AGENTS.md say AO scales ambient only.
-**Check:** Reproduced on a mirror beside a sphere: `rt_ao=1` takes a pixel from
-(189, 126, 146) to (156, 93, 111).
-**Fix:** apply AO to the diffuse term, and to the reflection only when it is the untraced
-environment fallback.
-**Complexity:** S. | **Severity:** 4/10.
 
 #### B-81 — Raster shadows ignore glTF alpha cutouts
 **File:** `phanimlib/shaders/shadow_surface.wgsl`

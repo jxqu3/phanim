@@ -953,7 +953,7 @@ fn pbr_rt_shade_hit(hit: PbrRtHit, view_dir_in: vec3f, ray_roughness: f32) -> ve
         let texel = pbr_rt_sample_slot(occlusion_slot, hit.uv);
         occlusion = mix(1.0, clamp(texel.r, 0.0, 1.0), occlusion_strength);
     }
-    let ambient = pbr_ambient_light();
+    let ambient = pbr_indirect_light(normal);
     let reflectance = pbr_reflectance(f0, n_dot_v, roughness);
     let diffuse_ambient = albedo * ambient * (1.0 - metallic) * (vec3f(1.0) - reflectance);
     let reflection_dir = reflect(-view_dir, normal);
@@ -1685,7 +1685,9 @@ fn pbr_rt_emissive_light(
 /* The ray-traced replacement for the raster lighting sum. With
 pbr_options.x enabled, all three scene lights trace soft shadow rays; with it
 disabled the key light falls back to the raster shadow map and fill/rim stay
-unshadowed. AO always depends on pbr_options.y and scales ambient only.
+unshadowed. AO always depends on pbr_options.y and scales ambient light and the
+environment that stands in for a reflection. A traced reflection has met what is
+nearby already.
 pbr_options.z turns on reflection rays for metallic, low-roughness or
 transmissive surfaces; smooth surfaces trace one ray, rough surfaces average
 rt_reflection_samples rays over the GGX lobe, and a miss falls back to the studio
@@ -1706,6 +1708,8 @@ fn pbr_rt_lighting_ex(
     let roughness = clamp(roughness_in, PBR_MIN_ROUGHNESS, 1.0);
     let f0 = pbr_f0(albedo, metallic, specular);
     let view_dir = pbr_safe_normal(frame.camera_position - point, normal);
+    let reflection_dir = reflect(-view_dir, normal);
+    pbr_measure_reflection(reflection_dir);
     let use_rt_shadows = mob.pbr_options.x > 0.5;
     let use_rt_reflections = mob.pbr_options.z > 0.5;
     // The frame uniform's otherwise unused light_radii.w flags a live preview
@@ -1814,15 +1818,14 @@ fn pbr_rt_lighting_ex(
     var ambient_spread = vec3f(0.0);
     var reflected_spread = vec3f(0.0);
     var ambient_visibility = vec3f(1.0);
-    if (ambient_scale > 0.0 && frame.ambient_intensity > 0.0) {
+    if (ambient_scale > 0.0 && (frame.ambient_intensity > 0.0 || lighting.sky_light > 0.0)) {
         ambient_visibility = pbr_rt_ambient_visibility(point, normal);
         ambient_spread = pbr_rt_spread;
     }
-    let ambient = pbr_ambient_light();
+    let ambient = pbr_indirect_light(normal);
     let diffuse_ambient = albedo * ambient * (1.0 - clamp(metallic, 0.0, 1.0))
         * (vec3f(1.0) - reflectance);
-    let reflection_dir = reflect(-view_dir, normal);
-    let env_fallback = pbr_environment(reflection_dir, roughness);
+    let env_fallback = pbr_environment(reflection_dir, roughness) * pbr_horizon(reflection_dir);
     var reflected = env_fallback;
     var clean_reflected = env_fallback;
     let should_trace_reflection = use_rt_reflections
@@ -1906,15 +1909,20 @@ fn pbr_rt_lighting_ex(
         reflected_spread *= film_color * film_color;
         clean_reflected *= film_color;
     }
+    var occluded = diffuse_ambient;
+    var traced = reflectance * reflected;
+    if (!should_trace_reflection) {
+        occluded += traced;
+        traced = vec3f(0.0);
+    }
     if (PBR_RT_MEASURES_NOISE) {
-        let indirect = (diffuse_ambient + reflectance * reflected) * ambient_scale;
-        let mirrored = reflectance * ambient_scale * ambient_visibility;
+        let indirect = occluded * ambient_scale;
+        let mirrored = reflectance * ambient_scale;
         variance += indirect * indirect * ambient_spread
             + mirrored * mirrored * reflected_spread;
         unshadowed += (diffuse_ambient + reflectance * clean_reflected) * ambient_scale;
     }
-    color += (diffuse_ambient + reflectance * reflected)
-        * ambient_scale * ambient_visibility;
+    color += (occluded * ambient_visibility + traced) * ambient_scale;
 
     if (transmission > PBR_RT_EPSILON) {
         // Orient the interface normal toward the viewer, then enter the

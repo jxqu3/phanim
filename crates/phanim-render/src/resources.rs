@@ -22,6 +22,8 @@ pub struct TextureKindSpec {
     pub wgsl_type: &'static str,
     /// How the texture view is bound, spelled as wgpu names the dimension.
     pub view_dimension: &'static str,
+    /// How the pixels are stored.
+    pub format: TextureFormat,
 }
 
 /// Every texture kind, in the order the shared table is handed to Python.
@@ -32,11 +34,20 @@ pub const TEXTURE_KINDS: &[TextureKindSpec] = &[
         name: "2d",
         wgsl_type: "texture_2d<f32>",
         view_dimension: "2d",
+        format: TextureFormat::Rgba8Unorm,
     },
     TextureKindSpec {
         name: "2d-array",
         wgsl_type: "texture_2d_array<f32>",
         view_dimension: "2d-array",
+        format: TextureFormat::Rgba8Unorm,
+    },
+    // Linear light, which may go far above white
+    TextureKindSpec {
+        name: "2d-light",
+        wgsl_type: "texture_2d<f32>",
+        view_dimension: "2d",
+        format: TextureFormat::Rgba16Float,
     },
 ];
 
@@ -75,6 +86,12 @@ impl TextureKind {
             "2d-array" => TextureViewDimension::D2Array,
             _ => TextureViewDimension::D2,
         }
+    }
+}
+
+impl TextureKind {
+    fn bytes_per_pixel(self) -> u32 {
+        self.spec().format.block_copy_size(None).unwrap_or(4)
     }
 }
 
@@ -457,7 +474,11 @@ impl ResourceStore {
         upload: &TextureUpload,
         pixels: Option<&[u8]>,
     ) -> Result<&GpuTexture, String> {
-        let needed = upload.width as usize * upload.height as usize * upload.layers as usize * 4;
+        let pixel_size = upload.kind.bytes_per_pixel();
+        let needed = upload.width as usize
+            * upload.height as usize
+            * upload.layers as usize
+            * pixel_size as usize;
         let recreate = match self.textures.get(&upload.key) {
             Some(tex) => {
                 tex.kind != upload.kind
@@ -468,6 +489,13 @@ impl ResourceStore {
             None => true,
         };
         if recreate {
+            let most = device.limits().max_texture_dimension_2d;
+            if upload.width.max(upload.height) > most {
+                return Err(format!(
+                    "an image of {}x{} pixels is too large, this GPU allows {most} along a side",
+                    upload.width, upload.height,
+                ));
+            }
             let texture = device.create_texture(&TextureDescriptor {
                 label: Some("phanim texture"),
                 size: Extent3d {
@@ -478,7 +506,7 @@ impl ResourceStore {
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: TextureDimension::D2,
-                format: TextureFormat::Rgba8Unorm,
+                format: upload.kind.spec().format,
                 usage: TextureUsages::TEXTURE_BINDING
                     | TextureUsages::COPY_DST
                     | TextureUsages::COPY_SRC,
@@ -535,7 +563,7 @@ impl ResourceStore {
                     bytes,
                     TexelCopyBufferLayout {
                         offset: 0,
-                        bytes_per_row: Some(4 * upload.width),
+                        bytes_per_row: Some(pixel_size * upload.width),
                         rows_per_image: Some(upload.height),
                     },
                     Extent3d {

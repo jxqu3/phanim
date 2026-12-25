@@ -3,10 +3,11 @@
 use std::path::Path;
 
 use wgpu::{
-    AddressMode, Color, CommandEncoderDescriptor, Device, Extent3d, FilterMode, LoadOp, Operations,
-    PipelineLayoutDescriptor, Queue, RenderPassColorAttachment, RenderPassDescriptor, Sampler,
-    SamplerDescriptor, ShaderModuleDescriptor, ShaderSource, StoreOp, TextureDescriptor,
-    TextureDimension, TextureFormat, TextureUsages, TextureView, TextureViewDescriptor,
+    AddressMode, Color, CommandEncoderDescriptor, Device, Extent3d, FilterMode, LoadOp,
+    MipmapFilterMode, Operations, PipelineLayoutDescriptor, Queue, RenderPassColorAttachment,
+    RenderPassDescriptor, Sampler, SamplerDescriptor, ShaderModuleDescriptor, ShaderSource,
+    StoreOp, TextureDescriptor, TextureDimension, TextureFormat, TextureUsages, TextureView,
+    TextureViewDescriptor,
 };
 
 use crate::pipeline::build_postprocess_pipeline_with;
@@ -48,6 +49,8 @@ impl BrdfTable {
             address_mode_v: AddressMode::ClampToEdge,
             mag_filter: FilterMode::Linear,
             min_filter: FilterMode::Linear,
+            // For the levels of the sky, which `pbr.wgsl` reads with it too
+            mipmap_filter: MipmapFilterMode::Linear,
             ..Default::default()
         });
         let table = Self {

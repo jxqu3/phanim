@@ -103,9 +103,9 @@ pub struct Material {
     pub temporal_pipeline: Option<RenderPipeline>,
 }
 
-/// The textures of the frame bind group, the shadow map and the BRDF table, which count against
-/// the same limit as a material's own. Ray tracing adds its atlas.
-const FRAME_TEXTURES: u32 = 2;
+/// The textures of the frame bind group, the shadow map, the BRDF table and the sky, which count
+/// against the same limit as a material's own. Ray tracing adds its atlas.
+const FRAME_TEXTURES: u32 = 3;
 
 /// The main module of a PBR surface, writing to the noise target too. Only made
 /// for frames that have one, see `ensure_noise_module`.

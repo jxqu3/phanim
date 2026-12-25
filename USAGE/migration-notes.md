@@ -69,3 +69,13 @@ class MyScene(ThreeDScene):
 With `standard`, written colors come out as written again: flat shapes, text, images and surfaces
 without PBR look as before, except where something translucent lies on top. PBR surfaces are
 lit in linear light under every curve, so they need their exposure or lights adjusted by eye.
+
+# Migration notes: light from skyboxes
+
+- PBR surfaces in a scene with a skybox are lit by it and reflect it, in place of the built-in
+  ambient light and the gray gradient. `Skybox(..., light_strength=0)` brings the old look back.
+- Ambient light that the scene sets is kept, and the light of the sky is added to it. Lower it if
+  the scene is now too bright.
+- `ProceduralSkybox` respects `opacity` now, as `Skybox` does.
+- A skybox class with a `shader_file` of its own needs the `skybox_light` and `fs_environment` of
+  `procedural_skybox.wgsl` to give light. Without them it warns and is only a background.

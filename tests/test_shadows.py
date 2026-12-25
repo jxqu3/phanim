@@ -10,7 +10,7 @@ if str(TESTS) not in sys.path:
 
 import parity
 
-from phanimlib import BLUE, GREEN, RED, WHITE, Camera, Light, Sphere, Square3D
+from phanimlib import BLUE, GREEN, RED, WHITE, Camera, Light, Sphere, Square3D, StudioSkybox
 from phanimlib.scene.scene import Scene
 from phanimlib import _phanim
 from phanimlib.camera.camera import FRAME_DTYPE
@@ -138,8 +138,11 @@ class LightingSeekScene(Scene):
         camera.enable_shadows(False)
         camera.set_tone_mapping("agx").set_exposure(2.0)
         self.set_background_color(BLUE, 0.5)
+        self.sky = StudioSkybox(light_strength=0.5)
+        camera.set_environment(self.sky)
         self.wait(0.5)
 
+        self.sky.set_light_strength(2.0)
         self.second_key = Light([4, 5, 6], color=GREEN)
         camera.set_lighting(
             ambient_intensity=0.7, ambient_color=RED, key=self.second_key,
@@ -165,7 +168,10 @@ class LightingTimelineTests(unittest.TestCase):
             }
             values["light_radii"] = np.array(uniforms["light_radii"])
             values["target"] = camera.key_light.shadow_target.copy()
+            sky = camera.environment
             values["other"] = np.array([
+                0.0 if sky is None else sky.get_light_strength(),
+                camera.render_state.use_default_ambient,
                 camera.shadow_resolution,
                 TONE_MAPPINGS[camera.tone_mapping], camera.exposure,
                 *camera.background_rgba,

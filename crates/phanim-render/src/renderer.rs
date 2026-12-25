@@ -21,6 +21,7 @@ use crate::acceleration::{
     SurfaceSource,
 };
 use crate::brdf_table::BrdfTable;
+use crate::environment::{Environment, EnvironmentInput};
 use crate::material::{DrawingKind, Material, MaterialDesc, ShaderCaches, make_ray_tracing_layout};
 use crate::pipeline::{
     DEPTH_STENCIL_FORMAT, FRAME_UNIFORM_SIZE, GI_MASK_BIT, PipelineState, SCENE_FORMAT,
@@ -81,6 +82,19 @@ pub struct TextureInput<'a> {
     pub pixels: Option<&'a [u8]>,
 }
 
+impl TextureInput<'_> {
+    fn upload(&self) -> TextureUpload {
+        TextureUpload {
+            key: self.key.to_string(),
+            kind: self.kind,
+            version: self.version,
+            width: self.width,
+            height: self.height,
+            layers: self.layers,
+        }
+    }
+}
+
 pub struct DrawInput<'a> {
     pub id: u64,
     pub material_key: &'a str,
@@ -108,6 +122,10 @@ pub struct FrameInput<'a> {
     /// Linear light, multiplied by the alpha that follows it.
     pub background: [f32; 4],
     pub frame_uniforms: &'a [u8],
+    /// The block of `lighting_uniforms.wgsl`, which Python lays out.
+    pub lighting_uniforms: &'a [u8],
+    /// The sky that lights PBR surfaces, if any.
+    pub environment: Option<EnvironmentInput<'a>>,
     pub effects: Vec<EffectDesc>,
     pub draws: Vec<DrawInput<'a>>,
     pub bundle: bool,
@@ -270,6 +288,16 @@ fn create_shadow_target(device: &wgpu::Device, size: u32) -> (Texture, TextureVi
     (texture, view)
 }
 
+fn create_lighting_buffer(device: &wgpu::Device, size: u64) -> Buffer {
+    device.create_buffer(&BufferDescriptor {
+        label: Some("phanim lighting uniforms"),
+        size,
+        usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
 fn create_frame_bind_group(
     device: &wgpu::Device,
     layout: &BindGroupLayout,
@@ -277,6 +305,8 @@ fn create_frame_bind_group(
     shadow_sampler: &Sampler,
     shadow_view: &TextureView,
     brdf_table: &BrdfTable,
+    lighting_buffer: &Buffer,
+    environment: &Environment,
 ) -> BindGroup {
     device.create_bind_group(&BindGroupDescriptor {
         label: Some("phanim frame bind group"),
@@ -305,6 +335,18 @@ fn create_frame_bind_group(
             BindGroupEntry {
                 binding: 4,
                 resource: BindingResource::Sampler(&brdf_table.sampler),
+            },
+            BindGroupEntry {
+                binding: 5,
+                resource: lighting_buffer.as_entire_binding(),
+            },
+            BindGroupEntry {
+                binding: 6,
+                resource: environment.diffuse.as_entire_binding(),
+            },
+            BindGroupEntry {
+                binding: 7,
+                resource: BindingResource::TextureView(&environment.view),
             },
         ],
     })
@@ -376,6 +418,9 @@ pub struct Renderer {
     shadow_frame_bind_group: BindGroup,
     frame_uniforms: Vec<u8>,
     brdf_table: BrdfTable,
+    lighting_buffer: Buffer,
+    lighting_uniforms: Vec<u8>,
+    environment: Environment,
     shadow_sampler: Sampler,
     _shadow_texture: Texture,
     shadow_view: TextureView,
@@ -435,6 +480,16 @@ impl Renderer {
             .features()
             .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
 
+        let lighting_block = |binding| BindGroupLayoutEntry {
+            binding,
+            visibility: ShaderStages::FRAGMENT,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
         let frame_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("phanim frame layout"),
             entries: &[
@@ -478,6 +533,18 @@ impl Renderer {
                     binding: 4,
                     visibility: ShaderStages::FRAGMENT,
                     ty: BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                lighting_block(5),
+                lighting_block(6),
+                BindGroupLayoutEntry {
+                    binding: 7,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::Cube,
+                        multisampled: false,
+                    },
                     count: None,
                 },
             ],
@@ -529,6 +596,9 @@ impl Renderer {
         });
         let (shadow_texture, shadow_view) = create_shadow_target(&device, 1);
         let brdf_table = BrdfTable::new(&device, &queue, &shader_dir)?;
+        let environment = Environment::new(&device, &shader_dir)?;
+        // Takes its real size with the first frame
+        let lighting_buffer = create_lighting_buffer(&device, 16);
         let frame_bind_group = create_frame_bind_group(
             &device,
             &frame_layout,
@@ -536,6 +606,8 @@ impl Renderer {
             &shadow_sampler,
             &shadow_view,
             &brdf_table,
+            &lighting_buffer,
+            &environment,
         );
         let mobject_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("phanim mobject layout"),
@@ -632,6 +704,9 @@ impl Renderer {
             shadow_frame_bind_group,
             frame_uniforms: vec![0u8; FRAME_UNIFORM_SIZE],
             brdf_table,
+            lighting_buffer,
+            lighting_uniforms: Vec::new(),
+            environment,
             shadow_sampler,
             _shadow_texture: shadow_texture,
             shadow_view,
@@ -684,6 +759,7 @@ impl Renderer {
         if let Some(acceleration) = &mut self.acceleration {
             acceleration.clear();
         }
+        self.environment.reload(&self.shader_dir)?;
         self.brdf_table
             .reload(&self.device, &self.queue, &self.shader_dir)
     }
@@ -714,8 +790,8 @@ impl Renderer {
     }
 
     /// Wait for the last frame and return `(section, milliseconds)` pairs:
-    /// `accel`, `shadow`, `scene`, `temporal` (on frames with a history) and
-    /// `post` (which holds the RT denoise).
+    /// `accel`, `shadow`, `sky` (on frames that draw it again), `scene`, `temporal`
+    /// (on frames with a history) and `post` (which holds the RT denoise).
     /// Empty while timing is off.
     pub fn gpu_timings(&self) -> Result<Vec<(&'static str, f64)>, String> {
         match &self.timer {
@@ -811,6 +887,12 @@ impl Renderer {
         // casters are unchanged (for example when shadows are turned off and on
         // again).
         self.shadow_signature = u64::MAX;
+        self.rebind_frame();
+        Ok(())
+    }
+
+    /// Bind what every shader reads again, after one of its textures or buffers was replaced.
+    fn rebind_frame(&mut self) {
         self.frame_bind_group = create_frame_bind_group(
             &self.device,
             &self.frame_layout,
@@ -818,9 +900,22 @@ impl Renderer {
             &self.shadow_sampler,
             &self.shadow_view,
             &self.brdf_table,
+            &self.lighting_buffer,
+            &self.environment,
         );
         self.bundling.invalidate();
-        Ok(())
+    }
+
+    fn write_lighting_uniforms(&mut self, uniforms: &[u8]) {
+        if self.lighting_uniforms == uniforms {
+            return;
+        }
+        if self.lighting_buffer.size() != uniforms.len() as u64 {
+            self.lighting_buffer = create_lighting_buffer(&self.device, uniforms.len() as u64);
+            self.rebind_frame();
+        }
+        self.lighting_uniforms = uniforms.to_vec();
+        self.queue.write_buffer(&self.lighting_buffer, 0, uniforms);
     }
 
     pub fn render_frame(&mut self, frame: &FrameInput) -> Result<Vec<String>, String> {
@@ -920,6 +1015,8 @@ impl Renderer {
             self.queue
                 .write_buffer(&self.frame_buffer, 0, &self.frame_uniforms);
         }
+
+        self.write_lighting_uniforms(frame.lighting_uniforms);
 
         if let Some(epoch) = frame.history_epoch {
             if self.temporal.is_none() {
@@ -1140,18 +1237,10 @@ impl Renderer {
             let mut keys = Vec::new();
             let mut versions = Vec::new();
             for texture in &input.textures {
-                let upload = TextureUpload {
-                    key: texture.key.to_string(),
-                    kind: texture.kind,
-                    version: texture.version,
-                    width: texture.width,
-                    height: texture.height,
-                    layers: texture.layers,
-                };
                 let entry = self.resources.upload_texture(
                     &self.device,
                     &self.queue,
-                    &upload,
+                    &texture.upload(),
                     texture.pixels,
                 )?;
                 keys.push(texture.key.to_string());
@@ -1163,6 +1252,38 @@ impl Renderer {
             let state = self.draws.get_mut(&input.id).unwrap();
             state.texture_keys = keys;
             state.texture_versions = versions;
+        }
+        // After the draws, since a sky that is drawn too comes with its pixels there
+        if let Some(sky) = &frame.environment {
+            for texture in &sky.textures {
+                self.resources.upload_texture(
+                    &self.device,
+                    &self.queue,
+                    &texture.upload(),
+                    texture.pixels,
+                )?;
+                active_texture_keys.insert(texture.key.to_string());
+            }
+            self.resources
+                .sampler(&self.device, sky.texture_filter, sky.texture_wrap)?;
+            let material = self
+                .materials
+                .get(sky.material_key)
+                .ok_or_else(|| "the material of the sky is not registered".to_string())?;
+            let new_view = self.environment.prepare(
+                &self.device,
+                &self.queue,
+                &mut self.caches,
+                sky,
+                material,
+                &self.resources,
+                &self.frame_uniforms,
+                &self.shadow_frame_layout,
+                &self.mobject_layout,
+            )?;
+            if new_view {
+                self.rebind_frame();
+            }
         }
         let evicted_textures = self.resources.remove_unused(&active_texture_keys);
         if !evicted_textures.is_empty() {
@@ -1771,6 +1892,12 @@ impl Renderer {
         }
         if let Some(timer) = &mut self.timer {
             timer.mark(&mut encoder, "shadow");
+        }
+        let drew_sky = self
+            .environment
+            .encode(&mut encoder, &self.shadow_frame_bind_group);
+        if let Some(timer) = self.timer.as_mut().filter(|_| drew_sky) {
+            timer.mark(&mut encoder, "sky");
         }
         {
             let mut attachments = vec![Some(RenderPassColorAttachment {

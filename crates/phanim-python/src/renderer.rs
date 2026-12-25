@@ -2,7 +2,8 @@
 
 use std::path::PathBuf;
 
-use numpy::PyReadonlyArray1;
+use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1};
+use phanim_render::environment::EnvironmentInput;
 use phanim_render::material::{DrawingKind, MaterialDesc, ModuleSpec};
 use phanim_render::postprocess::{EffectDesc, GiKind};
 use phanim_render::renderer::{DrawInput, FrameInput, Renderer as InnerRenderer, TextureInput};
@@ -40,6 +41,43 @@ struct ParsedDraw {
     texture_wrap: String,
     textures: Vec<ParsedTexture>,
     ray_tracing: bool,
+}
+
+/// The sky that lights a frame: its material key, uniforms, texture filter, textures and wrap.
+struct ParsedEnvironment {
+    material_key: String,
+    uniforms: Vec<u8>,
+    texture_filter: String,
+    textures: Vec<ParsedTexture>,
+    texture_wrap: String,
+}
+
+fn parse_environment(item: &Bound<'_, PyAny>) -> PyResult<Option<ParsedEnvironment>> {
+    if item.is_none() {
+        return Ok(None);
+    }
+    Ok(Some(ParsedEnvironment {
+        material_key: item.get_item(0)?.extract()?,
+        uniforms: optional_bytes(&item.get_item(1)?)?.unwrap_or_default(),
+        texture_filter: item.get_item(2)?.extract()?,
+        textures: parse_textures(&item.get_item(3)?)?,
+        texture_wrap: item.get_item(4)?.extract()?,
+    }))
+}
+
+fn texture_inputs(textures: &[ParsedTexture]) -> Vec<TextureInput<'_>> {
+    textures
+        .iter()
+        .map(|texture| TextureInput {
+            key: &texture.key,
+            kind: texture.kind,
+            version: texture.version,
+            width: texture.width,
+            height: texture.height,
+            layers: texture.layers,
+            pixels: texture.pixels.as_deref(),
+        })
+        .collect()
 }
 
 fn optional_bytes(obj: &Bound<'_, PyAny>) -> PyResult<Option<Vec<u8>>> {
@@ -213,6 +251,22 @@ pub fn texture_kinds() -> Vec<(&'static str, &'static str, &'static str)> {
         .iter()
         .map(|spec| (spec.name, spec.wgsl_type, spec.view_dimension))
         .collect()
+}
+
+/// Decode a Radiance `.hdr` picture into its width, height and the bytes of
+/// half-float RGBA pixels, for textures of the kind `2d-light`.
+#[pyfunction]
+pub fn decode_radiance<'py>(
+    py: Python<'py>,
+    data: &[u8],
+) -> PyResult<(u32, u32, Bound<'py, PyArray1<u8>>)> {
+    let picture = catch_string(|| phanim_core::radiance::decode(data))?;
+    let bytes: Vec<u8> = picture
+        .pixels
+        .iter()
+        .flat_map(|half| half.to_ne_bytes())
+        .collect();
+    Ok((picture.width, picture.height, bytes.into_pyarray(py)))
 }
 
 #[pyclass(module = "phanimlib._phanim", name = "RustRenderer")]
@@ -405,7 +459,8 @@ impl RustRenderer {
 
     #[allow(clippy::too_many_arguments)]
     #[pyo3(signature = (
-        width, height, samples, background, frame_uniforms, effects, draws,
+        width, height, samples, background, frame_uniforms, lighting_uniforms,
+        environment, effects, draws,
         bundle=true, together=true, shadows=false, shadow_resolution=2048,
         shadow_key=0, tone_mapping=0, exposure=1.0, history_epoch=None
     ))]
@@ -417,6 +472,8 @@ impl RustRenderer {
         samples: u32,
         background: (f32, f32, f32, f32),
         frame_uniforms: PyReadonlyArray1<'_, u8>,
+        lighting_uniforms: PyReadonlyArray1<'_, u8>,
+        environment: &Bound<'_, PyAny>,
         effects: &Bound<'_, PyAny>,
         draws: &Bound<'_, PyAny>,
         bundle: bool,
@@ -431,23 +488,14 @@ impl RustRenderer {
         let frame_slice = frame_uniforms.as_slice().map_err(|e| {
             PyValueError::new_err(format!("frame uniforms must be contiguous: {e}"))
         })?;
+        let lighting_slice = lighting_uniforms.as_slice().map_err(|e| {
+            PyValueError::new_err(format!("lighting uniforms must be contiguous: {e}"))
+        })?;
+        let sky = parse_environment(environment)?;
         let parsed_effects = parse_effects(effects)?;
         let parsed_draws = parse_draws(draws)?;
         let mut inputs = Vec::with_capacity(parsed_draws.len());
         for draw in &parsed_draws {
-            let textures = draw
-                .textures
-                .iter()
-                .map(|texture| TextureInput {
-                    key: &texture.key,
-                    kind: texture.kind,
-                    version: texture.version,
-                    width: texture.width,
-                    height: texture.height,
-                    layers: texture.layers,
-                    pixels: texture.pixels.as_deref(),
-                })
-                .collect();
             inputs.push(DrawInput {
                 id: draw.id,
                 material_key: &draw.material_key,
@@ -462,7 +510,7 @@ impl RustRenderer {
                 z_index: draw.z_index,
                 texture_filter: &draw.texture_filter,
                 texture_wrap: &draw.texture_wrap,
-                textures,
+                textures: texture_inputs(&draw.textures),
                 ray_tracing: draw.ray_tracing,
             });
         }
@@ -472,6 +520,14 @@ impl RustRenderer {
             samples,
             background: [background.0, background.1, background.2, background.3],
             frame_uniforms: frame_slice,
+            lighting_uniforms: lighting_slice,
+            environment: sky.as_ref().map(|sky| EnvironmentInput {
+                material_key: &sky.material_key,
+                uniforms: &sky.uniforms,
+                texture_filter: &sky.texture_filter,
+                texture_wrap: &sky.texture_wrap,
+                textures: texture_inputs(&sky.textures),
+            }),
             effects: parsed_effects,
             draws: inputs,
             bundle,

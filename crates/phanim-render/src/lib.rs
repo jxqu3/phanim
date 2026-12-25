@@ -4,6 +4,7 @@ pub mod acceleration;
 mod brdf_table;
 pub mod device;
 mod emitters;
+pub mod environment;
 pub mod material;
 pub mod pipeline;
 pub mod postprocess;

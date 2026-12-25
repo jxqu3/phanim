@@ -17,7 +17,7 @@ page for the feature you need:
 | [wave-optics.md](wave-optics.md) | Illustrative interference and diffraction patterns: `SlitPattern`, `AiryPattern`, `WaveSources` |
 | [gltf-models.md](gltf-models.md) | Loading glTF/GLB models |
 | [shadows-and-hdr.md](shadows-and-hdr.md) | Raster shadows, tone mapping and exposure |
-| [skyboxes.md](skyboxes.md) | Image, procedural and space skyboxes |
+| [skyboxes.md](skyboxes.md) | Image, `.hdr`, procedural, space and studio skyboxes, and the light they give |
 | [planets-and-stars.md](planets-and-stars.md) | Procedural `Planet` and `Star` |
 | [animation-and-slides.md](animation-and-slides.md) | Background animations and slides |
 | [zones-and-camera.md](zones-and-camera.md) | Zones and subzones, camera keyframes, camera follow |

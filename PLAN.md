@@ -2,13 +2,13 @@
 Primarily adding reflections, improved GI, adding transmissive materials and refraction.
 Also fixing some of the bugs in BUGS.md
 
-**Status:** Phases 0 and 1 are done. The pictures of phase 1 wait for the user at gate 1. Phase 2 is next.
+**Status:** Phases 0 to 2 are done. The pictures of phase 2 wait for the user at gate 2. Phase 3 is next.
 
 | Phase | Size | Status |
 | --- | --- | --- |
 | 0. Baseline, references, shared device setup | M | done |
-| 1. Better BRDF and specular antialiasing | M | done, at the gate |
-| 2. Environment lighting from the skybox | L | not started |
+| 1. Better BRDF and specular antialiasing | M | done |
+| 2. Environment lighting from the skybox | L | done, at the gate |
 | 3. Shadows for all three lights | M | not started |
 | 4A. Quality presets, prepass and GTAO | M | not started |
 | 4B. Voxel prototype: go or no-go on leaks and speed | M | not started |
@@ -297,6 +297,19 @@ Recorded on 2026-12-25 with `benchmarks/bench_raster_pbr.py`. All numbers are in
 - An animated `SpaceSkybox` is within budget, and its reflections do not flicker.
 - Pictures without PBR surfaces do not change. RT and PBR goldens with a sky are re-recorded.
 - `USAGE/skyboxes.md` and `USAGE/pbr-materials.md` are updated.
+
+### Results of phase 2
+
+- **Errors, plain:** `metals` 23.9 to 8.9. What is left is mostly the balls reflecting each other, which is phase 5. The other scenes have no sky and moved by 0.3 or less.
+- **White surfaces** under an even sky are as bright as it within 0.01, at every roughness.
+- **Bright suns:** a sun of two pixels and a brightness of 60000 gives smooth highlights without specks. The limit on tiny sources only acts on such a sun.
+- **Fading** a sky is linear in its opacity, and at 0 gives exactly the picture without one. Ambient light that the scene set is kept.
+- **B-80:** AO no longer changes traced reflections. `RTAtrousGolden` changed for that reason and was recorded again.
+- **Cost on the RTX 4060:** 0.25 ms per frame for a moving `SpaceSkybox`, 0.33 ms once for a still sky, and nothing when the sky did not change.
+- **Flicker:** rough reflections of a twinkling `SpaceSkybox` change by at most 1 of 255 per frame, mirrors by 2 while nothing moves.
+- **Changed from the plan:** opacity and strength are applied while shading, so a fade costs nothing. A sky that reads any frame uniform, such as a light's position, is drawn again as one that reads the time.
+- **Added:** `ProceduralSkybox` ignored its opacity, which it needs for fading.
+- **New golden:** `SkyLightGolden`, lit by a `StudioSkybox`. Pictures without PBR did not change.
 
 ## Phase 3: Shadows for all three lights
 

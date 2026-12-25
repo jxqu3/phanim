@@ -49,6 +49,18 @@ picture to the display, so the class of the scene matters:
 If a whole scene is too dark or too bright, change the exposure with
 `self.camera.set_exposure(...)` before the lights.
 
+## Reflections of the surroundings
+
+Metals and polished surfaces need something to reflect. A [skybox](skyboxes.md#light-from-the-sky)
+in the scene lights them and shows in them by itself. Without one they reflect a plain gray
+gradient, which looks dull on metal. On a plain background, use an environment that is not shown:
+
+```python
+self.camera.set_environment(StudioSkybox())
+```
+
+Other objects show in reflections only in [ray-traced groups](ray-tracing.md).
+
 ## PBR groups
 
 A `PBRGroup` is a shading scope: every eligible 3D surface inside it uses PBR,
@@ -94,7 +106,7 @@ dispersion and ray-traced materials directly. 2D vector mobjects, text, images
 and videos keep the legacy lighting, so their appearance does not change.
 `TexturedSurface` also keeps it unless you set `surface.pbr_eligible = True`. The
 path uses the scene's key/fill/rim lights from `camera.set_lighting(...)` plus
-ambient, and shades surfaces per fragment.
+ambient light and the light of a skybox, and shades surfaces per fragment.
 
 ## Showcases
 

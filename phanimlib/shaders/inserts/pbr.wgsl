@@ -11,11 +11,10 @@ Material colors are linear light, so callers convert written ones. The colors of
 the lights are written and converted here.
 */
 #INSERT color_space.wgsl
-#INSERT ggx.wgsl
+#INSERT lighting_uniforms.wgsl
+#INSERT sky_filter.wgsl
 
 const PBR_PI: f32 = 3.14159265359;
-// Below this, a mirror's highlight would turn into a firefly.
-const PBR_MIN_ROUGHNESS: f32 = 0.035;
 // World-space offset along the normal before the shadow lookup, which keeps a
 // surface from shadowing itself on grazing faces.
 const PBR_SHADOW_NORMAL_OFFSET: f32 = 0.02;
@@ -27,12 +26,37 @@ const PBR_MOST_WIDENING: f32 = 0.18;
 // See brdf_table.wgsl
 @group(0) @binding(3) var brdf_table: texture_2d<f32>;
 @group(0) @binding(4) var brdf_sampler: sampler;
+// The sky as light, see environment.wgsl. They hold nothing while lighting.sky_light is 0.
+@group(0) @binding(6) var<uniform> sky_diffuse: array<vec4f, 9>;
+@group(0) @binding(7) var sky_cube: texture_cube<f32>;
+
+// The normal before normal mapping, for shaders that have one. See pbr_horizon.
+var<private> pbr_surface_normal: vec3f = vec3f(0.0);
+// How much reflections vary within this pixel, in the units of alpha squared
+var<private> pbr_reflection_spread: f32 = 0.0;
 
 ///// INSERT PBR RAY TRACING /////
 
-/* The ambient light. The legacy lighting mixes its written color instead. */
+/* The even light from everywhere, apart from the sky's. A sky takes the place of the built-in
+one, but not of one that the scene set. The legacy lighting mixes its written color instead. */
 fn pbr_ambient_light() -> vec3f {
-    return written_to_linear(frame.ambient_color) * clamp(frame.ambient_intensity, 0.0, 1.0);
+    return written_to_linear(frame.ambient_color) * clamp(frame.ambient_intensity, 0.0, 1.0)
+        * lighting.ambient_share;
+}
+
+/* The light of the sky that a white, diffuse surface reflects. */
+fn pbr_sky_diffuse(n: vec3f) -> vec3f {
+    let light = sky_diffuse[0].rgb
+        + sky_diffuse[1].rgb * n.x + sky_diffuse[2].rgb * n.y + sky_diffuse[3].rgb * n.z
+        + sky_diffuse[4].rgb * (n.x * n.y) + sky_diffuse[5].rgb * (n.y * n.z)
+        + sky_diffuse[6].rgb * (n.z * n.x) + sky_diffuse[7].rgb * (3.0 * n.z * n.z - 1.0)
+        + sky_diffuse[8].rgb * (n.x * n.x - n.y * n.y);
+    return max(light, vec3f(0.0)) * lighting.sky_light;
+}
+
+/* All light that comes from no lamp, for the diffuse term. */
+fn pbr_indirect_light(normal: vec3f) -> vec3f {
+    return pbr_ambient_light() + pbr_sky_diffuse(normal);
 }
 
 /* Whether what this surface shows stays in place on it, so that ray-traced
@@ -101,6 +125,23 @@ fn pbr_highlight_roughness(normal: vec3f, roughness: f32) -> f32 {
     return sqrt(sqrt(min(
         alpha * alpha + min(2.0 * variance, PBR_MOST_WIDENING), 1.0,
     )));
+}
+
+/* Remember how much the reflected direction varies within the pixel, so that pbr_environment
+reads a level of the sky that does not flicker on small or strongly curved mirrors. Takes
+screen derivatives, as pbr_highlight_roughness does. */
+fn pbr_measure_reflection(direction: vec3f) {
+    let across = dpdx(direction);
+    let down = dpdy(direction);
+    let widest = max(dot(across, across), dot(down, down));
+    // Half of a lobe lies within about four times its alpha
+    pbr_reflection_spread = min(widest / 16.0, PBR_MOST_WIDENING);
+}
+
+/* Fades out reflections that point into the surface, where a normal map tilts the normal. */
+fn pbr_horizon(direction: vec3f) -> f32 {
+    let above = clamp(1.0 + dot(direction, pbr_surface_normal), 0.0, 1.0);
+    return above * above;
 }
 
 /* The shared direct-light BRDF for one light whose direction reaches the
@@ -282,17 +323,23 @@ fn pbr_directional_light(
     return (terms.diffuse + terms.specular) * light_color * n_dot_l;
 }
 
-/* A studio gradient standing in for an environment map until image-based
-lighting lands. Without it a metal reflects nothing but the three point lights
-and reads as black. Roughness fades it toward the scene ambient. It is sampled
-with the reflection direction, not the normal, so the reflection moves with the
-view as a real one does. */
+/* The sky as a surface of this roughness reflects it. As far as there is none, a studio
+gradient stands in, or a metal would reflect nothing but the three point lights and read as
+black. Roughness fades the gradient toward the scene ambient. */
 fn pbr_environment(reflection: vec3f, roughness: f32) -> vec3f {
     let up = clamp(reflection.z * 0.5 + 0.5, 0.0, 1.0);
     // Neutral, so a metal's own reflectance is what tints its reflection.
-    let sky = mix(vec3f(0.04), vec3f(0.20), up);
+    let studio = mix(vec3f(0.04), vec3f(0.20), up) * (1.0 - lighting.sky_cover);
     let ambient = pbr_ambient_light();
-    return mix(sky, ambient, clamp(roughness, 0.0, 1.0));
+    let even = mix(studio, ambient, clamp(roughness, 0.0, 1.0));
+    if (lighting.sky_light <= 0.0) {
+        return even;
+    }
+    let alpha = roughness * roughness;
+    let blurred = sqrt(sqrt(min(alpha * alpha + pbr_reflection_spread, 1.0)));
+    let level = sky_level(blurred, textureNumLevels(sky_cube));
+    let sky = textureSampleLevel(sky_cube, brdf_sampler, reflection, level).rgb;
+    return even + sky * lighting.sky_light;
 }
 
 fn pbr_ambient(
@@ -303,13 +350,14 @@ fn pbr_ambient(
     normal: vec3f,
     view_dir: vec3f,
 ) -> vec3f {
-    let ambient = pbr_ambient_light();
+    let ambient = pbr_indirect_light(normal);
     let n_dot_v = max(dot(normal, view_dir), 0.0);
     let reflectance = pbr_reflectance(f0, n_dot_v, roughness);
     let diffuse = albedo * ambient * (1.0 - clamp(metallic, 0.0, 1.0))
         * (vec3f(1.0) - reflectance);
     let reflection = reflect(-view_dir, normal);
-    return diffuse + reflectance * pbr_environment(reflection, roughness);
+    return diffuse + reflectance * pbr_environment(reflection, roughness)
+        * pbr_horizon(reflection);
 }
 
 /* Visibility of a point from the key light, from the raster shadow map. The
@@ -372,6 +420,7 @@ fn pbr_lighting_ex(
     let roughness = clamp(roughness_in, PBR_MIN_ROUGHNESS, 1.0);
     let f0 = pbr_f0(albedo, metallic, specular);
     let view_dir = pbr_safe_normal(frame.camera_position - point, normal);
+    pbr_measure_reflection(reflect(-view_dir, normal));
 
     // Only the key light is shadowed; fill and rim stay unshadowed as
     // artistic lights. Skip the shadow lookup when the key light does not

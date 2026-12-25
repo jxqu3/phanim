@@ -134,6 +134,7 @@ fn fs_main(
 
     var normal = normalize(in.normal);
     if (!front_facing) { normal = -normal; }
+    pbr_surface_normal = normal;
     let normal_scale = mob.gltf_options.z;
     let mapped = normal_sample.rgb * 2.0 - vec3f(1.0);
     let tbn = gltf_tangent_frame(in.point, in.uv, normal);
