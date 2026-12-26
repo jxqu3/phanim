@@ -147,8 +147,6 @@ class Scene(object):
         self.window = window
         if self.window:
             self.window.init_for_scene(self)
-            # Keep live scene timing aligned with the preview's 60 FPS target.
-            self.camera_config["fps"] = 60
 
         # Core state of the scene
         self.camera: Camera = Camera(
@@ -504,6 +502,13 @@ class Scene(object):
             self.window.poll_events()
             return
 
+        self._capture_frame()
+
+        if self.window and not self.skip_animations:
+            vt = self.time - self.virtual_animation_start_time
+            self._wait_until(self.real_animation_start_time + vt)
+
+    def _capture_frame(self) -> None:
         mobjects = self.mobjects
         if self.window:
             mobjects = list(self.mobjects)
@@ -513,10 +518,23 @@ class Scene(object):
         self.camera.animation_time = self.time
         self.camera.capture(*mobjects)
 
-        if self.window and not self.skip_animations:
-            vt = self.time - self.virtual_animation_start_time
-            rt = time.time() - self.real_animation_start_time
-            time.sleep(max(vt - rt, 0))
+    def _wait_until(self, wall_time: float) -> None:
+        """
+        Sleep until the next frame is due. Where the video has fewer frames than the
+        window, the window keeps handling its events meanwhile, so that moving the view
+        stays smooth.
+        """
+        window_dt = self.timeline._frame_dt()
+        while (left := wall_time - time.time()) > 0:
+            if left <= 1.5 * window_dt:
+                time.sleep(left)
+                return
+            time.sleep(window_dt)
+            self.window.poll_events()
+            if self.is_window_closing():
+                return
+            if min(self.window.get_size()) > 0 and self.window.has_undrawn_event():
+                self._capture_frame()
 
     def emit_frame(self) -> None:
         if not self.skip_animations:
@@ -538,6 +556,22 @@ class Scene(object):
     def should_update_mobjects(self) -> bool:
         return self.always_update_mobjects or any(
             mob.has_updaters() for mob in self.mobjects
+        )
+
+    def _responds_to_input(self) -> bool:
+        """
+        Whether the user can change mobjects of the finished scene, so that updaters which
+        follow them have to run although no time passes.
+        """
+        if self.always_update_mobjects:
+            return True
+        listening = {
+            listner.mobject
+            for listners in EVENT_DISPATCHER.event_listners.values()
+            for listner in listners
+        }
+        return len(listening) > 0 and any(
+            mob in listening for mob in self.get_mobject_family_members()
         )
 
     # Related to time
@@ -920,7 +954,7 @@ class Scene(object):
         )
     def hold_loop(self):
         while self.hold_on_wait:
-            self.update_frame(dt=1 / self.camera.fps)
+            self.update_frame(dt=self.timeline._frame_dt() if self.window else 1 / self.camera.fps)
         self.hold_on_wait = True
 
     def wait_until(
@@ -1449,6 +1483,14 @@ class SceneState():
 
     def mobjects_match(self, state: SceneState):
         return self.mobjects_to_copies == state.mobjects_to_copies
+
+    def _looks_like(self, state: SceneState) -> bool:
+        """Whether both draw the same, whatever the time and the number of plays."""
+        return (
+            self.mobjects_match(state)
+            and self.effect_states == state.effect_states
+            and self.render_state == state.render_state
+        )
 
     def n_changes(self, state: SceneState):
         m2c = state.mobjects_to_copies

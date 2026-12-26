@@ -1677,9 +1677,9 @@ class Mobject(object):
         for sm1, sm2 in zip(family1, family2):
             if getattr(sm2.data, "_snapshot_blob_id", None) is not None:
                 if not snapshot_engine.restore_data(sm1, sm2.data):
-                    sm1.set_data(sm2.data)
+                    sm1._become_data(sm2)
             else:
-                sm1.set_data(sm2.data)
+                sm1._become_data(sm2)
             if getattr(sm2.uniforms, "_snapshot_blob_id", None) is not None:
                 if not snapshot_engine.restore_uniforms(sm1, sm2.uniforms):
                     sm1.set_uniforms(sm2.uniforms)
@@ -1744,6 +1744,9 @@ class Mobject(object):
         if match_updaters:
             self.match_updaters(mobject)
         return self
+
+    def _become_data(self, mobject: Mobject) -> None:
+        self.set_data(mobject.data)
 
     def looks_identical(self, mobject: Mobject) -> bool:
         if not self._snapshot_extra_equal(mobject):

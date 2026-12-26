@@ -19,6 +19,14 @@ code that snapshots and restores scene state. Snapshot shell mechanics live in
   and tracks the target; a new follow stops the previous one.
 - `CameraFrame.interpolate` slerps the sign-aligned orientation quaternion;
   a plain lerp can hit the zero quaternion.
+- A timeline frame with `in_video` is what the video got and is never replaced
+  by the state between two plays; that one is the segment's or slide's
+  `start_state`. Never run scene updaters on a restored frame.
+  `tests/test_timeline_frames.py` holds both.
+- `camera.fps` is the video's and sets how the scene steps. The preview window
+  loops at `timeline.WINDOW_FPS`; use `SceneTimeline._frame_dt()` for pacing.
+- An updater also runs on the copies an animation makes of its mobject, before
+  the mobject itself. State kept in a closure must allow for that.
 - Slides store their own `end_state`. In slides mode, `draw_frame` skips
   drawing while `timeline.is_live`.
 - Hot reload reloads only modules whose source signature changed, from source

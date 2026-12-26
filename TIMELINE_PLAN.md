@@ -1,11 +1,11 @@
 # Plan: an instant timeline and hot reload
 
-**Status:** Proposed, revised on 2026-12-26. Nothing is implemented. Waiting for the user to confirm the plan.
+**Status:** Confirmed on 2026-12-26. Phases 0 and 1 are done. Waiting at gate 1 for the user to scrub a scene of their own and compare it with a render.
 
 | Phase | Size | Status |
 | --- | --- | --- |
-| 0. Baseline and safety net | S | not started |
-| 1. A preview that shows the right scene | S-M | not started |
+| 0. Baseline and safety net | S | done |
+| 1. A preview that shows the right scene | S-M | at the gate |
 | 2. Reloads that keep the old preview | M | not started |
 | 3. Nearly free recording | L | not started |
 | 4. Fast-forward unchanged plays | M-L | not started |
@@ -60,10 +60,11 @@ What this says:
 | --- | --- |
 | **Scrubbing shows a state the scene never had.** `seek_frame` restores the frame and then calls `update_mobjects(0)`, which runs the updaters again with today's Python values rather than those of that frame | Measured: a dot whose updater reads `self.x` is up to 3.0 units off, because every frame shows the last value |
 | **An updater without `dt` that moves things steps once more at every seek** | Measured: off by one step |
-| **Pausing changes the scene.** While `construct()` runs, a pause draws idle frames that also call `update_mobjects(0)`, on the live scene | Read in `_draw_idle_frame`, not measured |
+| **Pausing changes the scene.** While `construct()` runs, a pause draws idle frames that also call `update_mobjects(0)`, on the live scene | Measured in phase 0: off by one step |
 | **The preview always simulates at 60 fps** (`Scene.__init__`), whatever fps the video has | Measured: an updater that steps per frame ends at 0.62 units at 60 fps and 0.32 at 30 fps. An integrator ends at -0.922 and -0.933 |
 | **Changes between two plays show one frame early.** `begin_segment` and `end_segment` record again at the time of the last frame and overwrite it, so it no longer holds what the video got | Measured: 9 frames differ in `GraphExample`, 6 in `SurfaceExample`, 4 in `OpeningManimExample`, 0 in `AnimatingMethods`, all of them at the end of a play |
-| **Saving an imported file does nothing.** Only the scene file is watched | Read in `check_for_source_reload` |
+| **Changing `depth_test` is lost when seeking.** The comparison ignores it, so the old snapshot is used again. `textures`, `texture_filter` and shader replacements are ignored in the same way | Measured for `depth_test` in phase 0. Phase 3 mends it, see 3.4 |
+| **Saving an imported file does nothing.** Only the scene file is watched | Measured in phase 0 |
 
 `skip_animations` is no shortcut for reloading, although it is far faster than a replay without recording (5 times in `OpeningManimExample`, 23 times in `CoordinateSystemExample`): an updater that integrates an animated `ValueTracker` ends at 2.0 instead of 1.008. Skipping only the plays where it is safe does work, see below.
 
@@ -73,17 +74,18 @@ A play can be jumped straight to its end if nothing in it depends on the frames 
 
 | Scene | Full | Jump plays without updaters | Also jump plays whose updaters take no `dt` |
 | --- | --- | --- | --- |
-| `OpeningManimExample` | 6.7 s | 1.3 s | not run, every play is jumped already |
-| `AnimatingMethods` | 2.7 s | 0.7 s | not run, every play is jumped already |
-| `CoordinateSystemExample` | 20 to 25 s | no gain | 0.9 to 1.1 s, 2 of 13 ends differ |
-| `StylesExample` | 23 to 24 s | no gain | 0.6 s |
-| `GraphExample` | 0.5 s | 0.4 s | 0.2 s, 3 of 13 ends differ |
-| `SurfaceExample` | 1.9 s | 1.2 s | 1.3 s |
-| `PBRGallery` | 2.4 s | no gain | no gain |
+| `OpeningManimExample` | 5.4 s | 1.1 s | 1.1 s |
+| `AnimatingMethods` | 2.3 s | 0.6 s | 0.6 s |
+| `CoordinateSystemExample` | 19.5 s | no gain | 0.8 s, 2 of 13 ends differ |
+| `StylesExample` | 17.3 s | no gain | 0.4 s |
+| `GraphExample` | 0.5 s | 0.3 s | 0.2 s, 3 of 13 ends differ |
+| `SurfaceExample` | 1.8 s | 1.1 s | 1.1 s |
+| `PBRGallery` | 2.1 s | no gain | no gain |
 
+- Medians of three runs, each in a process of its own, from `benchmarks/bench_timeline.py --scenes`. Simple Python attributes (numbers, strings, arrays) are compared too, but not lists or other objects.
 - Without updaters, all 65 ends are equal byte by byte.
-- The five ends that differ are rounding: one `Dot` each, off by at most 0.0000015 units.
-- Each pair ran in one process, full run first, so the second run had warm caches. Python attributes were not compared. Phase 0 repeats the measurement without these two flaws.
+- The five ends that differ are rounding: a `Dot` off by at most 0.0000015 units, and the `end` attribute of a `DashedLine` by 1e-15. The tolerance in 4.3 therefore has to cover array attributes as well.
+- The state of `random` and NumPy was equal everywhere. The scene time differed by at most 1e-12 s.
 
 ## Decisions
 
@@ -137,11 +139,19 @@ Goals to check at the gates, not measurements.
 **How:**
 1. Add a helper to `tests/parity.py` that records a scene and keeps, for every frame, a plain copy of points, uniforms, camera pose and render state at the moment it would be written to the video.
 2. Add a test that compares every recorded frame with that truth after seeking in a mixed order. Scenes: an updater that reads Python state, one that steps per call, one with random numbers, an integrator, `TracedPath`, `play_bg`, zones, reordered children, and mobjects added and removed between two plays.
-3. Mark the cases that fail today as expected failures. Phase 1 removes the marks.
+3. Mark the cases that fail today as expected failures. Phase 1 removes the marks, except those of `depth_test` (phase 3) and of saving an imported file (phase 2).
 
 **Why this way:** it compares scene state rather than pixels, so it runs without a GPU-dependent tolerance and points at the wrong mobject directly.
 
 **Gate 0:** baseline recorded; the failures listed under "Where the preview is wrong" are reproduced by tests.
+
+**Result:** `tests/test_timeline_frames.py` has 13 tests: five pass, eight are expected failures. The baseline agrees with the table under "Where the time goes". The synthetic scene of 2010 members takes 28 ms to record a frame and 58 ms to seek. In a real window nearly all of a reload is the replay:
+
+| Scene | Detection | Import | Creation | Replay | Restore and first picture | Total |
+| --- | --- | --- | --- | --- | --- | --- |
+| `GraphExample` | 211 ms | 72 ms | 3 ms | 3.9 s | 28 ms | 4.2 s |
+| `OpeningManimExample` | 218 ms | 80 ms | 3 ms | 17.9 s | 39 ms | 18.3 s |
+| `CoordinateSystemExample` | 216 ms | 70 ms | 3 ms | 24.9 s | 4 ms | 25.2 s |
 
 ---
 
@@ -176,7 +186,14 @@ Goals to check at the gates, not measurements.
 
 **Why this way:** two different states exist at that moment, and both are needed: the video shows the first, a jump to the next play wants the second. Recording only one always gets the other wrong.
 
-**Gate 1:** all tests of 0.2 pass without expected failures. The user scrubs a scene of their own and compares it with a render.
+**Gate 1:** all tests of 0.2 pass, and only the two marks for phases 2 and 3 are left. The user scrubs a scene of their own and compares it with a render.
+
+**Result:** the tests pass with only those two marks left. Up to 80 frames of each example scene that plays anything were compared with the video at 10 fps. All agree except in `TexAndNumbersExample`, where the drawn data is right but sits in the wrong objects, see 3.3. Running updaters at every seek had hidden two bugs, which are fixed:
+
+- `camera_follow` with a `distance` never quite got there, in videos too (4.33 instead of 4.0 at 10 fps, less than 0.1% off at 60 fps). A copy of the camera frame marked the pose as reached before the frame itself had it.
+- Seeking to `FieldLines` recomputed `subpath_range` instead of restoring it. `VMobject` now takes it over in `become`.
+
+Updaters still run at rest in a scene of at most one frame, for the tools of `InteractiveScene`, and on the last frame of a scene that responds to input (`Scene._responds_to_input`).
 
 ---
 
@@ -201,6 +218,7 @@ Goals to check at the gates, not measurements.
 | `Window.init_for_scene`, called in `Scene.__init__`, sends window events to the new scene at once | Call it at the switch |
 | A new `Camera` calls `new_generation()` on the renderer it shares with the old one | Do it at the switch. If `construct()` needs an image before that, switch early |
 | Drawing ids are numbered per camera, so two cameras would use the same ids | Only the camera that is on screen may draw |
+| `run()` calls `finish_recording()` when a reload stops the scene. It records at the time of the playhead, and so cuts off every frame after it | Do not record again once the timeline is finished |
 | `manim_config.run.current_scene`, `reload_state` | Set at the switch, or passed to the new scene directly |
 | Mobjects created in a module that was not reloaded belong to both scenes. Restoring a frame of the old one would change the new one | Notice it when the new scene adds a mobject the old timeline knows. Then freeze the old picture instead of scrubbing it |
 
@@ -253,7 +271,8 @@ Goals to check at the gates, not measurements.
 1. `SceneState` holds the frame record. `mobjects_to_copies` becomes a property that builds the snapshot shells from the record when someone asks: undo, checkpoints, `n_changes`, tests.
 2. Restore works from the record directly and only touches members whose blob or attribute record differs from what they hold.
 3. Types with a copy hook of their own (`_node_native` returns False) keep the generic copy path. List them in a test, so that a new one is noticed.
-4. Keep the rules in `phanimlib/scene/AGENTS.md` and `_engine/AGENTS.md`: identity of children, zones, effects, render state.
+4. Restore children by identity also when one was replaced. Today a seek back in `TexAndNumbersExample` writes the points of the old child into the `DecimalNumber` that took its place, and the old child stays out of the tree.
+5. Keep the rules in `phanimlib/scene/AGENTS.md` and `_engine/AGENTS.md`: identity of children, zones, effects, render state.
 
 **Why this way:** undo, slides and checkpoints all use `SceneState`. Keeping its interface means they need no change.
 
@@ -302,7 +321,7 @@ The old comparison ignores everything in `_SNAPSHOT_SKIP_ATTRS`, also attributes
 **How:**
 1. After the jump, compare the live scene with the recorded end of the play: tree, points, uniforms, attributes, camera, render state and effects, and the state of `random` and NumPy, which is stored with every segment for this.
 2. Equal byte by byte: go on.
-3. Points and uniforms within a small tolerance, everything else equal: write the recorded bytes into the live mobjects, then go on. Start with one part in a million of the scene's size and confirm it on the example scenes. Rounding then cannot add up from play to play.
+3. Points, uniforms and float attributes within a small tolerance, everything else equal: write the recorded values into the live mobjects, then go on. Start with one part in a million of the scene's size and confirm it on the example scenes. Rounding then cannot add up from play to play.
 4. Anything else: start the build again and run this play in full. Remember it for the session, so the next save does not try it again. The old preview stays on screen meanwhile, thanks to phase 2.
 
 **Why this way:** an updater without `dt` can still depend on how often it was called. That cannot be read from its code, but it nearly always shows in the result. What this check cannot see is an updater that changes only a Python variable, such as a counter read in a later play. The setting in "Decisions" and `F5` are for that.

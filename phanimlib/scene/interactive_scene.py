@@ -229,6 +229,9 @@ class InteractiveScene(Scene):
             self.color_palette,
         ]
 
+    def _responds_to_input(self) -> bool:
+        return len(self.selection) > 0 or super()._responds_to_input()
+
     def get_state(self):
         return SceneState(self, ignore=[
             self.selection_highlight,

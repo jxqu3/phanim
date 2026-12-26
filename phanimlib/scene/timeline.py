@@ -10,11 +10,18 @@ import numpy as np
 if TYPE_CHECKING:
     from phanimlib.scene.scene import Scene, SceneState
 
+# How often the preview window handles events and shows a new picture. The scene
+# itself steps at the fps of the video, which can be another.
+WINDOW_FPS = 60
+
 
 @dataclass
 class TimelineFrame:
     time: float
     state: SceneState
+    # Whether the video has this frame too. The others are the states before the
+    # first animation and after the last one.
+    in_video: bool = False
 
 
 @dataclass
@@ -25,6 +32,9 @@ class TimelineSegment:
     end_time: float
     start_frame: int
     end_frame: int
+    # What the segment starts from. The frame at that time still shows the end of
+    # the segment before, as the video does.
+    start_state: SceneState | None = None
 
 
 @dataclass
@@ -38,6 +48,7 @@ class Slide:
     end_time: float
     end_frame: int
     end_state: SceneState | None = None
+    start_state: SceneState | None = None
 
 
 class SceneTimeline:
@@ -77,6 +88,7 @@ class SceneTimeline:
         self._active_segment_start_time: float | None = None
         self._active_segment_start_frame: int = 0
         self._active_segment_label: str = ""
+        self._active_segment_start_state: SceneState | None = None
         self._play_anchor_time: float = 0.0
         self._play_wall_start: float = 0.0
         self._audio_player = None
@@ -162,7 +174,7 @@ class SceneTimeline:
         # Slides mode builds the timeline off-screen and starts audio in interact().
         self._sync_audio(playing=not self.scene.slides_mode)
         if self.enabled and not self.scene.skip_animations:
-            self.record_frame()
+            self.record_frame(force=True)
 
     def record_from(self, time_value: float) -> None:
         """Skip recording frames before `time_value`, then record normally.
@@ -177,7 +189,7 @@ class SceneTimeline:
         # case nothing was recorded yet; always keep the final frame.
         self._record_from = None
         if self.enabled and not self.scene.skip_animations:
-            self.record_frame(force=True)
+            self._record_final_state()
         self._close_active_slide()
         self.is_live = False
         self.is_playing = False
@@ -192,6 +204,12 @@ class SceneTimeline:
         self._active_segment_start_time = self.scene.time
         self._active_segment_start_frame = max(0, len(self.frames) - 1)
         self._active_segment_label = label
+        self._active_segment_start_state = self._current_state()
+        slide = self._active_slide
+        if slide is not None and abs(slide.start_time - self.scene.time) < 1e-9:
+            # Mobjects are usually added after the marker, so the slide starts
+            # from what its first animation starts from
+            slide.start_state = self._active_segment_start_state
 
     def end_segment(self) -> None:
         if not self.enabled or self.scene.skip_animations:
@@ -201,11 +219,13 @@ class SceneTimeline:
         if self._active_segment_start_time is not None:
             start_time = self._active_segment_start_time
             start_frame = self._active_segment_start_frame
+            start_state = self._active_segment_start_state
             if self.frames and start_time < self.frames[0].time:
                 # Fast reload did not record the frames before its playhead,
                 # so this segment can only start at the first kept frame.
                 start_time = self.frames[0].time
                 start_frame = 0
+                start_state = None
             if self.frames and start_time < self.scene.time - 1e-9:
                 self.segments.append(
                     TimelineSegment(
@@ -215,27 +235,21 @@ class SceneTimeline:
                         end_time=self.scene.time,
                         start_frame=start_frame,
                         end_frame=max(0, len(self.frames) - 1),
+                        start_state=start_state,
                     )
                 )
             self._active_segment_start_time = None
+            self._active_segment_start_state = None
 
     def mark_slide(self, label: str = "", zone: str | None = None) -> Slide:
         """Record a new slide boundary at the current scene time."""
-        from phanimlib.scene.scene import SceneState
-
         now = float(self.scene.time)
         if self.enabled and not self.scene.skip_animations:
             self.record_frame(force=True)
         last_frame = max(0, len(self.frames) - 1)
         state = None
         if self.enabled and not self.scene.skip_animations:
-            if self.frames and abs(self.frames[-1].time - now) < 1e-9:
-                state = self.frames[-1].state
-            else:
-                state = SceneState(
-                    self.scene,
-                    ignore=self.scene.get_timeline_ignored_mobjects(),
-                )
+            state = self._current_state() or self._capture_state()
         first_time = self.frames[0].time if self.frames else now
         if not self.slides and now > first_time + 1e-9:
             # Content before the first marker still forms a slide of its own.
@@ -261,6 +275,7 @@ class SceneTimeline:
             start_frame=last_frame,
             end_time=now,
             end_frame=last_frame,
+            start_state=state,
         )
         self.slides.append(slide)
         self._active_slide = slide
@@ -297,8 +312,7 @@ class SceneTimeline:
         if play and has_animation:
             self.is_playing = False
             self.manually_paused = False
-            start_frame = min(slide.start_frame, len(self.frames) - 1)
-            self.seek_frame(start_frame, sync_audio=True, reset_play_clock=False)
+            self._show_start(slide.start_frame, slide.start_state, reset_play_clock=False)
             self.play()
             return True
         self.is_playing = False
@@ -309,7 +323,6 @@ class SceneTimeline:
             ))
         if slide.end_state is not None:
             self.scene.restore_state(slide.end_state)
-            self.scene.update_mobjects(0)
         elif self.frames:
             self.seek_frame(
                 min(slide.end_frame, len(self.frames) - 1),
@@ -334,37 +347,70 @@ class SceneTimeline:
             return self.show_slide(0, play=play)
         return self.show_slide(self.current_slide - 1, play=play)
 
+    def _capture_state(self, reference: SceneState | None = None) -> SceneState:
+        from phanimlib.scene.scene import SceneState
+
+        return SceneState(
+            self.scene,
+            ignore=self.scene.get_timeline_ignored_mobjects(),
+            reference_state=reference,
+        )
+
+    def _current_state(self) -> SceneState | None:
+        """The scene as it is now, right after a forced ``record_frame``.
+
+        That is the last frame, unless it belongs to the video and was kept.
+        None while fast reload does not record yet.
+        """
+        if not self.frames or self._record_from is not None:
+            return None
+        last = self.frames[-1]
+        return self._capture_state(last.state) if last.in_video else last.state
+
+    def _record_final_state(self) -> None:
+        """Record what the scene ends with, as a frame of its own where it is new."""
+        self.record_frame(force=True)
+        state = self._current_state()
+        if state is None:
+            return
+        last = self.frames[-1]
+        if last.in_video and not state._looks_like(last.state):
+            self.frames.append(TimelineFrame(time=last.time, state=state))
+            self.frame_times.append(last.time)
+            self.current_index = len(self.frames) - 1
+
     def record_frame(self, force: bool = False) -> None:
+        """Record the scene at its current time.
+
+        The play and wait loops call this once for every frame of the video.
+        ``force`` records the state between two of them. It takes the place of
+        another such state at the same time, but never that of a video frame.
+        """
         if not self.enabled or self.scene.skip_animations:
             return
         if self._record_from is not None:
             if self.scene.time < self._record_from - 1e-9:
                 return
             self._record_from = None
-        from phanimlib.scene.scene import SceneState
-
         t = float(self.scene.time)
-        ignored = self.scene.get_timeline_ignored_mobjects()
 
         # A seek during live recording creates a new branch. Discard the old
         # future before appending, otherwise frame_times stops being sorted and
         # bisect-based seeking can no longer reach older frames reliably.
         if self.frames and t <= self.frame_times[-1]:
             idx = bisect_left(self.frame_times, t)
-            if idx < len(self.frames) and self.frame_times[idx] == t:
-                if not force and idx == len(self.frames) - 1:
-                    return
-                ref_state = self.frames[idx - 1].state if idx > 0 else None
-                state = SceneState(self.scene, ignore=ignored, reference_state=ref_state)
-                self.frames[idx] = TimelineFrame(time=t, state=state)
+            in_video = self.frame_times[idx] == t and self.frames[idx].in_video
+            if in_video and idx == len(self.frames) - 1:
+                self.current_index = idx
+                return
+            if in_video and force:
                 del self.frames[idx + 1:]
                 del self.frame_times[idx + 1:]
             else:
-                ref_state = self.frames[idx - 1].state if idx > 0 else None
-                state = SceneState(self.scene, ignore=ignored, reference_state=ref_state)
+                state = self._capture_state(self.frames[idx - 1].state if idx > 0 else None)
                 del self.frames[idx:]
                 del self.frame_times[idx:]
-                self.frames.append(TimelineFrame(time=t, state=state))
+                self.frames.append(TimelineFrame(time=t, state=state, in_video=not force))
                 self.frame_times.append(t)
             # The frames past the new branch are gone, so a segment kept has to end within
             # what is left of the timeline, or seeking to it lands on the wrong frame
@@ -402,9 +448,8 @@ class SceneTimeline:
             self.current_index = last
             return
 
-        ref_state = self.frames[-1].state if self.frames else None
-        state = SceneState(self.scene, ignore=ignored, reference_state=ref_state)
-        self.frames.append(TimelineFrame(time=t, state=state))
+        state = self._capture_state(self.frames[-1].state if self.frames else None)
+        self.frames.append(TimelineFrame(time=t, state=state, in_video=not force))
         self.frame_times.append(t)
         self.current_index = len(self.frames) - 1
 
@@ -503,6 +548,13 @@ class SceneTimeline:
                 reset_play_clock=reset_play_clock,
             )
             return
+        self.seek_frame(
+            self._nearest_frame(target_time),
+            sync_audio=sync_audio,
+            reset_play_clock=reset_play_clock,
+        )
+
+    def _nearest_frame(self, target_time: float) -> int:
         clamped = float(np.clip(target_time, self.start_time, self.end_time))
         idx = bisect_left(self.frame_times, clamped)
         if idx >= len(self.frame_times):
@@ -512,11 +564,7 @@ class SceneTimeline:
             after = self.frame_times[idx]
             if abs(clamped - before) <= abs(after - clamped):
                 idx -= 1
-        self.seek_frame(
-            idx,
-            sync_audio=sync_audio,
-            reset_play_clock=reset_play_clock,
-        )
+        return idx
 
     def seek_frame(
         self,
@@ -527,9 +575,29 @@ class SceneTimeline:
         if not self.frames:
             return
         idx = int(np.clip(index, 0, len(self.frames) - 1))
-        self.current_index = idx
-        self.scene.restore_state(self.frames[idx].state)
-        self.scene.update_mobjects(0)
+        self._show_state(idx, self.frames[idx].state, sync_audio, reset_play_clock)
+
+    def _show_start(
+        self,
+        index: int,
+        state: SceneState | None,
+        reset_play_clock: bool = True,
+    ) -> None:
+        """Seek to where a segment or slide starts, and show the state it starts from."""
+        idx = min(index, len(self.frames) - 1)
+        self._show_state(idx, state or self.frames[idx].state, True, reset_play_clock)
+
+    def _show_state(
+        self,
+        index: int,
+        state: SceneState,
+        sync_audio: bool,
+        reset_play_clock: bool,
+    ) -> None:
+        self.current_index = index
+        # Updaters must not run here: the state already holds what they did, and
+        # the Python values they read are those of the end of the scene.
+        self.scene.restore_state(state)
         if reset_play_clock:
             # A jump. Playback also seeks, from frame to frame, but keeps its clock.
             self.scene.camera.reset_history()
@@ -554,7 +622,7 @@ class SceneTimeline:
         curr_t = self.current_time
         for seg in reversed(self.segments):
             if seg.start_time < curr_t - 1e-3:
-                self.seek_frame(seg.start_frame)
+                self._show_start(seg.start_frame, seg.start_state)
                 return
         self.rewind()
 
@@ -564,7 +632,7 @@ class SceneTimeline:
         curr_t = self.current_time
         for seg in self.segments:
             if seg.start_time > curr_t + 1e-3:
-                self.seek_frame(seg.start_frame)
+                self._show_start(seg.start_frame, seg.start_state)
                 return
         self.seek_to_end()
 
@@ -629,14 +697,31 @@ class SceneTimeline:
         self.scene.real_animation_start_time = time.time()
 
     def _frame_dt(self) -> float:
-        return 1.0 / max(1, self.scene.camera.fps)
+        """Seconds from one picture of the window to the next."""
+        return 1.0 / WINDOW_FPS
 
     def _pace_frame(self, loop_start: float, frame_dt: float) -> None:
         time.sleep(max(frame_dt - (time.time() - loop_start), 0.0))
 
     def _draw_idle_frame(self) -> None:
-        self.scene.update_mobjects(0)
+        self._update_idle_mobjects()
         self.scene.draw_frame(dt=0)
+
+    def _update_idle_mobjects(self) -> None:
+        """Run the updaters which may run while the scene stands still.
+
+        A recorded frame already holds what its updaters did, and a live run which
+        is paused must go on from where it was. What is left are the tools of
+        InteractiveScene, and a finished scene the user is changing.
+        """
+        scene = self.scene
+        still_frame = len(self.frames) <= 1
+        if not self.is_live and (still_frame or self.at_end and scene._responds_to_input()):
+            scene.update_mobjects(0)
+            return
+        for mobject in scene.get_timeline_ignored_mobjects():
+            if mobject in scene.mobjects:
+                mobject.update(0)
 
     def _playback_limit(self) -> tuple[float, int]:
         """Time and frame where the current play stretch ends."""
@@ -676,11 +761,11 @@ class SceneTimeline:
         target_time = self._play_anchor_time + elapsed
         reached = target_time >= limit_time
         if not reached:
-            self.seek(
-                target_time,
-                sync_audio=False,
-                reset_play_clock=False,
-            )
+            index = self._nearest_frame(target_time)
+            # The window can be faster than the video. And a segment which was
+            # jumped to keeps showing its start until its first frame is due.
+            if index != self.current_index:
+                self.seek_frame(index, sync_audio=False, reset_play_clock=False)
         elif loop_at_limit:
             self.seek_frame(0)
             self._reset_play_clock()
@@ -688,6 +773,11 @@ class SceneTimeline:
                 self.current_slide = 0
         else:
             self.seek_frame(limit_index, reset_play_clock=False)
+            if self.scene.slides_mode and self.slides:
+                # Rest on the whole slide, with what was added after its last animation
+                end_state = self.slides[self.current_slide].end_state
+                if end_state is not None:
+                    self.scene.restore_state(end_state)
             if pause_at_limit:
                 self.is_playing = False
                 self._sync_audio(playing=False)

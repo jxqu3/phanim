@@ -261,3 +261,115 @@ def fresh_renderer():
     create = getattr(_phanim.RustRenderer, "create", _phanim.RustRenderer)
     with patch.object(_phanim, "RustRenderer", create):
         yield
+
+
+def member_state(mob) -> tuple:
+    """A plain copy of what one mobject draws with and of its simple attributes."""
+    from phanimlib.mobject.mobject import _SNAPSHOT_SKIP_ATTRS
+
+    attributes = {"depth_test": bool(mob.depth_test)}
+    for name, value in mob.__dict__.items():
+        if name in _SNAPSHOT_SKIP_ATTRS:
+            continue
+        if isinstance(value, np.ndarray):
+            attributes[name] = value.copy()
+        elif value is None or isinstance(value, (str, int, float, bool)):
+            attributes[name] = value
+    return (
+        type(mob).__name__,
+        mob.data.array.copy(),
+        mob.uniforms.array.copy(),
+        attributes,
+    )
+
+
+def scene_state(scene) -> dict:
+    """A plain copy of everything a frame of the scene shows, sharing nothing with it."""
+    roots = [scene.camera.frame, *scene.mobjects]
+    return {
+        "time": float(scene.time),
+        # Its values are frozen copies already
+        "render_state": dict(scene.camera.render_state.snapshot()),
+        "members": [member_state(mob) for root in roots for mob in root.get_family()],
+    }
+
+
+def member_differences(expected: tuple, actual: tuple) -> dict[str, float]:
+    """What differs between two ``member_state`` results, and by how much.
+
+    Arrays are compared byte by byte. The size of a difference is infinite where
+    it cannot be expressed as a number.
+    """
+    if expected[0] != actual[0]:
+        return {"type": float("inf")}
+    differences = {}
+
+    def compare(name, left, right):
+        arrays = isinstance(left, np.ndarray) + isinstance(right, np.ndarray)
+        if arrays == 1:
+            differences[name] = float("inf")
+            return
+        if arrays == 0:
+            if left == right or left != left and right != right:
+                return
+            numbers = isinstance(left, (int, float)) and isinstance(right, (int, float))
+            differences[name] = abs(left - right) if numbers else float("inf")
+            return
+        if left.dtype != right.dtype or left.shape != right.shape:
+            differences[name] = float("inf")
+        elif left.dtype.names:
+            for field in left.dtype.names:
+                compare(f"{name}.{field}", left[field], right[field])
+        elif left.tobytes() != right.tobytes():
+            report = array_report(left, right)
+            differences[name] = report["max_abs_diff"] or 0.0
+
+    compare("data", expected[1], actual[1])
+    compare("uniforms", expected[2], actual[2])
+    for name in sorted(expected[3].keys() | actual[3].keys()):
+        compare(name, expected[3].get(name), actual[3].get(name))
+    return differences
+
+
+def scene_differences(expected: dict, actual: dict) -> list[str]:
+    """Describe what differs between two ``scene_state`` results, one line each."""
+    lines = []
+    if expected["time"] != actual["time"]:
+        lines.append(f"time: {expected['time']} != {actual['time']}")
+    settings, found = expected["render_state"], actual["render_state"]
+    lines.extend(
+        f"render state {name}: {settings[name]!r} != {found[name]!r}"
+        for name in settings if settings[name] != found[name]
+    )
+    left, right = expected["members"], actual["members"]
+    if [member[0] for member in left] != [member[0] for member in right]:
+        names = [[member[0] for member in side] for side in (left, right)]
+        return [*lines, f"members: {names[0]} != {names[1]}"]
+    for index, pair in enumerate(zip(left, right)):
+        lines.extend(
+            f"member {index} ({pair[0][0]}) {name}: off by {size:g}"
+            for name, size in member_differences(*pair).items()
+        )
+    return lines
+
+
+def record_with_truth(scene_class, *, fps: int = 10, **kwargs) -> tuple:
+    """Run a scene without drawing and return it with the state of every video frame.
+
+    The states are copied at the moment the frame would be written, so they do not
+    depend on the timeline. They are keyed by time, rounded to a nanosecond.
+    """
+    truth = {}
+    scene = scene_class(
+        camera_config={"fps": fps},
+        file_writer_config={"write_to_movie": False, "quiet": True},
+        **kwargs,
+    )
+    scene.draw_frame = lambda *args, **kwargs: None
+    scene.emit_frame = lambda: truth.update({round(scene.time, 9): scene_state(scene)})
+    scene.setup()
+    scene.timeline.begin_recording()
+    scene.construct()
+    scene._finish_background_animations()
+    scene.timeline.finish_recording()
+    return scene, truth

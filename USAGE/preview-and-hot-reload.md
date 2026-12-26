@@ -28,6 +28,12 @@ The preview timeline supports:
 
 The transport bar at the bottom of the window is clickable and scrubbable; `tab` shows or hides it, `F11` toggles the FPS counter, and `F12` opens the debug panel. The debug panel shows whether the current scene frame uses ray tracing (`ray tracing  on/off`), which confirms when `PBRGroup(ray_tracing="auto")` is active. Audio added with `self.add_sound(...)` follows timeline playback and seeking.
 
+The preview steps the scene at the fps of the video (60 by default, `--fps` or `fps` under `camera` in the configuration), so every preview frame is a frame of the video. Moving the view stays smooth at any fps.
+
+A recorded frame is shown as it was: updaters do not run while you scrub, play back or pause. Scenes with controls (sliders, checkboxes and other mobjects that listen to the mouse) and scenes with `always_update_mobjects=True` keep updating while they rest on their last frame.
+
+At the moment one animation ends and the next begins, the timeline shows the end of the first, as the video does. Jumping with `[` and `]` shows what the next animation starts from.
+
 ### Window size and the video's edges
 
 You can give the window any shape. The preview fills it without stretching or cropping: a window wider than the video shows more of the scene at the sides, and a taller one shows more above and below. At a render scale of 100%, every rendered pixel is one pixel of the window.

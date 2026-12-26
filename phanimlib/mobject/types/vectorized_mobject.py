@@ -1383,6 +1383,11 @@ class VMobject(Mobject):
     def set_data(self, data: np.ndarray) -> Self:
         return super().set_data(data)
 
+    def _become_data(self, mobject: Mobject) -> None:
+        # The subpath ranges are part of the data, and those of FieldLines cannot be
+        # found again from the points. The unit normal comes with the uniforms.
+        self.set_data(mobject.data, refresh=not isinstance(mobject, VMobject))
+
     # TODO, how to be smart about tangents here?
     @triggers_refresh
     def apply_function(

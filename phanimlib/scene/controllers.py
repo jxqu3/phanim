@@ -352,7 +352,10 @@ class CameraController:
             alpha = smooth(alpha)
             if alpha < 1.0 or not pose_finished[0]:
                 frame.interpolate(start_frame, end_frame, alpha)
-                pose_finished[0] = alpha >= 1.0
+                # The copies an animation makes of the frame run this updater too, and
+                # come first, so they must not mark the pose as reached
+                if frame is scene.frame:
+                    pose_finished[0] = alpha >= 1.0
             target_center = target.get_center()
             frame.move_to(start_center + (target_center - start_center) * alpha)
 

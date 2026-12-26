@@ -58,7 +58,7 @@ preview startup.
   - `phanim-python` — PyO3 bindings for `phanimlib._phanim`; `bridge.rs` holds
     shared NumPy/error/panic helpers.
 - `benchmarks/` — benchmark scripts and results (`baseline_python.json`,
-  `final_rust.json`, `rt_baseline.json`, `raster_pbr_baseline.json`, `reference/` PNGs); see
+  `final_rust.json`, `rt_baseline.json`, `raster_pbr_baseline.json`, `timeline_baseline.json`, `reference/` PNGs); see
   `benchmarks/README.md`.
 - `tests/` — `unittest` suite, goldens/fixtures, and manual checks (below).
 - `logo/` — logo generator (`logo.py`) and images. `LICENSE.md` — license,
@@ -202,6 +202,7 @@ array/frame comparison plus `python_reference()` and `shared_renderer()`.
   `test_style_postprocess_animation.py`, `test_typst.py`, `test_gltf.py`,
   `test_wave_optics.py`.
 - **Scene/timeline/UI:** `test_timeline.py`, `test_timeline_rust.py`,
+  `test_timeline_frames.py` (every recorded frame against the video's),
   `test_camera_frame.py`, `test_camera_keyframes.py`, `test_camera_follow.py`,
   `test_window_rust.py`, `test_sounds.py`.
 - **GPU/rendering:** `test_renderer_rust.py`, `test_shadows.py`, `test_pbr_quality.py`, `test_voxel_gi.py`,

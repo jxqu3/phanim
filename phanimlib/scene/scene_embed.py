@@ -85,8 +85,8 @@ class InteractiveSceneEmbed:
         """Enables gui interactions during the embed"""
         def inputhook(context):
             # Redraw the window and process its events while the shell waits
-            # for input, pacing it to the target frame rate.
-            frame_duration = 1 / self.scene.camera.fps
+            # for input, at the rate of the preview window.
+            frame_duration = self.scene.timeline._frame_dt()
             while not context.input_is_ready():
                 if self.scene.is_window_closing():
                     break

@@ -17,6 +17,7 @@ Run one benchmark directly:
 uv run python benchmarks/bench_field_lines.py
 uv run python benchmarks/bench_implicit_surface.py
 uv run python benchmarks/bench_timeline.py
+uv run python benchmarks/bench_reload.py
 uv run python benchmarks/bench_renderer.py
 uv run python benchmarks/bench_ssgi.py
 uv run python benchmarks/bench_pbr.py
@@ -32,6 +33,12 @@ uv run python benchmarks/bench_import.py
   marching-cubes kernel, trefoil resolution 44 rebuild.
 - `bench_timeline.py`: `SceneState` recording and timeline seek restore on a
   busy scene with 60 shapes, plus static-heavy snapshot payload bytes per frame.
+  `--scenes [NAME ...]` replays example scenes instead, each run in its own process: with
+  and without recording, seeks, memory, and what a reload gains by jumping plays and how
+  far their ends then differ. `--write` saves this to `timeline_baseline.json` under
+  `--label`. All scenes take about 5 minutes per `--repeats`.
+- `bench_reload.py`: hot reload from a save to the first new picture, split into steps.
+  Opens a preview window, so run it by hand. `--write` saves to the same file.
 - `bench_renderer.py`: frame capture CPU time for a text-heavy scene and a
   moving object, and the CPU and GPU time at 1080p with 4x MSAA of twelve lines of text and of
   800 shapes. It records a `skipped` entry when no GPU adapter is available.

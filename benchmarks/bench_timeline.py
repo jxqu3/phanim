@@ -1,10 +1,30 @@
-"""Timeline snapshot and seek benchmark on busy and static-heavy scenes."""
+"""Timeline snapshot and seek benchmark on busy and static-heavy scenes.
+
+`--scenes` measures whole replays of the example scenes instead, each run in a
+process of its own: with and without recording, a seek, memory, and how far the
+plays which a reload could jump end from those which ran in full. `--write` saves
+this to `timeline_baseline.json`, where `--label` names the entry.
+"""
 
 from __future__ import annotations
 
+import argparse
+import datetime
+import json
+import pickle
+import statistics
+import subprocess
 import sys
+import tempfile
+import time
+from pathlib import Path
 
-from common import ROOT, measure, print_json
+from common import BENCHMARKS, ROOT, machine_info, measure, print_json, write_json
+
+# phanimlib parses sys.argv on import, so take our own flags out first.
+ARGUMENTS = sys.argv[1:] if __name__ == "__main__" else []
+if __name__ == "__main__":
+    del sys.argv[1:]
 
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -118,5 +138,252 @@ def run() -> dict:
     return results
 
 
+# Whole replays ----------------------------------------------------------------
+
+BASELINE = BENCHMARKS / "timeline_baseline.json"
+SCENES = (
+    "OpeningManimExample",
+    "AnimatingMethods",
+    "GraphExample",
+    "SurfaceExample",
+    "CoordinateSystemExample",
+    "StylesExample",
+    "PBRGallery",
+    "ManyMembersScene",
+)
+# "record" and "plain" replay with and without the timeline. The others replay
+# without it and save the state at the end of every play: "full" runs every frame,
+# "jump_still" jumps plays without updaters and "jump_all" also those whose
+# updaters take no dt.
+MODES = ("record", "plain", "full", "jump_still", "jump_all")
+
+
+class ManyMembersScene(Scene):
+    """2000 members which stay as they are and 10 which move."""
+
+    def construct(self):
+        def square(index):
+            place = [(index % 50 - 24.5) * 0.25, (index // 50 - 20) * 0.18, 0]
+            return Square(side_length=0.1).set_fill(BLUE, 0.5).move_to(place)
+
+        still = VGroup(*(square(index) for index in range(2000)))
+        moving = VGroup(*(square(index) for index in range(2000, 2010)))
+        self.add(still, moving)
+        self.play(moving.animate.shift(RIGHT), run_time=2.0, rate_func=linear)
+
+
+def _find_scene(name: str) -> type:
+    if name == "ManyMembersScene":
+        return ManyMembersScene
+    import example_scenes
+
+    return getattr(example_scenes, name)
+
+
+def run_case(name: str, mode: str, ends_path: str | None = None) -> dict:
+    """Replay one scene in this process, without a window and with drawing off."""
+    import random
+
+    import numpy as np
+
+    from phanimlib import _phanim
+    from phanimlib.utils.typst_file_writing import warm_typst_compiler
+    from tests.parity import scene_state
+
+    ends = []
+    spent = 0.0  # Time in this benchmark's own code, to be taken off
+    jumped = 0
+
+    class Replayed(_find_scene(name)):
+        def draw_frame(self, *args, **kwargs):
+            pass
+
+        def get_time_progression(self, run_time, *args, **kwargs):
+            nonlocal jumped
+            times = super().get_time_progression(run_time, *args, **kwargs)
+            if not mode.startswith("jump") or kwargs.get("override_skip_animations"):
+                return times
+            if self.runtime.background_animations or any(
+                mob.has_updaters() if mode == "jump_still" else mob.has_time_based_updaters()
+                for mob in self.mobjects
+            ):
+                return times
+            jumped += 1
+            return [run_time]
+
+        def post_play(self):
+            nonlocal spent
+            super().post_play()
+            if ends_path is not None:
+                start = time.perf_counter()
+                state = scene_state(self)
+                # Holds live objects, and no play of a jumped scene changes it
+                del state["render_state"]
+                state["random"] = (random.getstate(), pickle.dumps(np.random.get_state()))
+                ends.append(state)
+                spent += time.perf_counter() - start
+
+    Replayed.__name__ = name
+    warm_typst_compiler()
+    scene = Replayed(
+        file_writer_config={"write_to_movie": False, "quiet": True},
+        record_timeline=mode == "record",
+    )
+    scene.virtual_animation_start_time = 0
+    scene.real_animation_start_time = time.time()
+    scene.setup()
+    scene.timeline.begin_recording()
+    start = time.perf_counter()
+    scene.construct()
+    scene._finish_background_animations()
+    scene.timeline.finish_recording()
+    result = {"replay_s": time.perf_counter() - start - spent}
+
+    if mode == "record":
+        timeline = scene.timeline
+        stats = _phanim.snapshot_stats()
+        result["frames"] = len(timeline.frames)
+        result["members"] = max(
+            sum(len(root.get_family()) for root in frame.state.mobjects_to_copies.values())
+            for frame in timeline.frames[::30]
+        )
+        result["snapshot_mb"] = round(int(stats["live_bytes"]) / 1e6, 1)
+        # Playback goes from frame to frame and scrubbing jumps, so measure both
+        count = len(timeline.frames)
+        middle = count // 2
+        for key, indices in (
+            ("playback_seek_ms", range(middle, min(middle + 30, count))),
+            ("jump_seek_ms", [(index * 7919) % count for index in range(30)]),
+        ):
+            times = []
+            for index in indices:
+                start = time.perf_counter()
+                timeline.seek_frame(index)
+                times.append((time.perf_counter() - start) * 1000)
+            result[key] = round(statistics.median(times), 2)
+    if ends_path is not None:
+        result["plays"] = scene.num_plays
+        result["jumped"] = jumped
+        Path(ends_path).write_bytes(pickle.dumps(ends))
+    return result
+
+
+def compare_ends(full_path: Path, jumped_path: Path) -> dict:
+    """How the ends of plays differ between two saved runs."""
+    from tests.parity import member_differences
+
+    full, jumped = (pickle.loads(path.read_bytes()) for path in (full_path, jumped_path))
+    if len(full) != len(jumped):
+        return {"error": f"{len(full)} plays became {len(jumped)}"}
+    differing = 0
+    largest: dict[str, float] = {}
+    random_differs = 0
+    time_error = 0.0
+    for left, right in zip(full, jumped):
+        random_differs += left["random"] != right["random"]
+        time_error = max(time_error, abs(left["time"] - right["time"]))
+        if len(left["members"]) != len(right["members"]):
+            differing += 1
+            largest["members"] = float("inf")
+            continue
+        found = False
+        for pair in zip(left["members"], right["members"]):
+            for key, size in member_differences(*pair).items():
+                found = True
+                key = f"{pair[0][0]} {key}"
+                largest[key] = max(largest.get(key, 0.0), size)
+        differing += found
+    return {
+        "ends": len(full),
+        "ends_differing": differing,
+        # Strings, since JSON has no infinity
+        "largest_differences": {key: f"{size:.3g}" for key, size in sorted(largest.items())},
+        "random_state_differs": random_differs,
+        "time_error_s": time_error,
+    }
+
+
+def _run_child(name: str, mode: str, ends_path: Path | None = None) -> dict:
+    command = [sys.executable, __file__, "--case", name, mode]
+    if ends_path is not None:
+        command.append(str(ends_path))
+    done = subprocess.run(command, capture_output=True, text=True)
+    if done.returncode != 0:
+        raise RuntimeError(f"{name} {mode} failed:\n{done.stderr[-2000:]}")
+    return json.loads(done.stdout.strip().splitlines()[-1])
+
+
+def measure_scene(name: str, repeats: int = 1) -> dict:
+    """The replay measurements of one scene. Times are medians over the repeats."""
+    with tempfile.TemporaryDirectory() as folder:
+        runs = {
+            mode: [
+                _run_child(
+                    name, mode,
+                    None if mode in ("record", "plain") else Path(folder, mode),
+                )
+                for _ in range(repeats)
+            ]
+            for mode in MODES
+        }
+        seconds = {
+            mode: statistics.median(run["replay_s"] for run in runs[mode]) for mode in MODES
+        }
+        recorded = runs["record"][0]
+        result = {
+            "frames": recorded["frames"],
+            "members": recorded["members"],
+            "replay_s": round(seconds["record"], 2),
+            "replay_without_recording_s": round(seconds["plain"], 2),
+            "recording_per_frame_ms": round(
+                (seconds["record"] - seconds["plain"]) * 1000 / recorded["frames"], 2
+            ),
+            "playback_seek_ms": statistics.median(r["playback_seek_ms"] for r in runs["record"]),
+            "jump_seek_ms": statistics.median(r["jump_seek_ms"] for r in runs["record"]),
+            "snapshot_mb": recorded["snapshot_mb"],
+        }
+        for mode in ("jump_still", "jump_all"):
+            result[mode] = {
+                "replay_s": round(seconds[mode], 2),
+                "plays": runs[mode][0]["plays"],
+                "jumped": runs[mode][0]["jumped"],
+                **compare_ends(Path(folder, "full"), Path(folder, mode)),
+            }
+    return result
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--scenes", nargs="*", metavar="NAME", help="replay these scenes, or all")
+    parser.add_argument("--repeats", type=int, default=1)
+    parser.add_argument("--write", action="store_true", help="save to timeline_baseline.json")
+    parser.add_argument("--label", default="baseline", help="name of the saved entry")
+    parser.add_argument("--case", nargs="+", help=argparse.SUPPRESS)
+    args = parser.parse_args(ARGUMENTS)
+    if args.case:
+        print(json.dumps(run_case(*args.case)))
+        return
+    if args.scenes is None:
+        print_json("timeline", run())
+        return
+    results = {}
+    for name in args.scenes or SCENES:
+        print(f"Replaying {name}", file=sys.stderr, flush=True)
+        results[name] = measure_scene(name, args.repeats)
+    print_json("timeline_scenes", results)
+    if args.write:
+        save_baseline(args.label, "replay", results)
+
+
+def save_baseline(label: str, section: str, results: dict) -> None:
+    """Put results under a label, and keep those of other scenes and labels."""
+    payload = json.loads(BASELINE.read_text(encoding="utf-8")) if BASELINE.exists() else {}
+    entry = payload.setdefault(label, {})
+    entry["recorded_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    entry["machine"] = machine_info()
+    entry.setdefault(section, {}).update(results)
+    write_json(BASELINE, payload)
+
+
 if __name__ == "__main__":
-    print_json("timeline", run())
+    main()
