@@ -1,6 +1,4 @@
 #!/usr/bin/env python
-import os
-import time
 import traceback
 
 from addict import Dict
@@ -9,6 +7,8 @@ from phanimlib import __version__
 from phanimlib.config import manim_config
 from phanimlib.config import parse_cli
 import phanimlib.extract_scene
+from phanimlib.scene.reload import get_source_watcher
+from phanimlib.scene.reload import wait_for_source_change
 from phanimlib.utils.cache import clear_cache
 from phanimlib.window import Window
 
@@ -16,39 +16,6 @@ from phanimlib.window import Window
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from argparse import Namespace
-
-
-def wait_for_source_change(window, file_name: str | None) -> bool:
-    """Keep the preview window alive until the broken source is edited again."""
-    if not file_name:
-        return False
-    source_path = os.path.abspath(os.path.expanduser(file_name))
-    try:
-        stat = os.stat(source_path)
-        baseline = (stat.st_mtime_ns, stat.st_size)
-    except OSError:
-        baseline = None
-
-    if window is not None:
-        window.scene = None
-        window.canvas.set_title("Phanim — Scene error (details in terminal)")
-
-    candidate = None
-    while window is not None and not window.is_closing:
-        window.poll_events()
-        try:
-            stat = os.stat(source_path)
-            signature = (stat.st_mtime_ns, stat.st_size)
-        except OSError:
-            signature = None
-        if signature != baseline and signature is not None:
-            if signature == candidate:
-                return True
-            candidate = signature
-        else:
-            candidate = None
-        time.sleep(0.1)
-    return False
 
 
 def is_embed_reload(err: BaseException) -> bool:
@@ -62,6 +29,26 @@ def is_embed_reload(err: BaseException) -> bool:
     except ImportError:
         return False
     return isinstance(err, KillEmbedded)
+
+
+def wait_after_error(window) -> bool:
+    """
+    Wait for a save which may mend the scene, showing the last one that worked if there is
+    one. Returns False once the window is closed.
+    """
+    try:
+        # The import may have failed before the asynchronous window
+        # setup was joined; show the error window once it is ready.
+        window.wait_ready()
+    except Exception:
+        pass
+    if window.kept_preview is not None:
+        try:
+            return window.kept_preview.wait_for_save()
+        except Exception:
+            traceback.print_exc()
+            window.kept_preview = None
+    return wait_for_source_change(window)
 
 
 def run_scenes():
@@ -83,7 +70,11 @@ def run_scenes():
             # the first Scene is built.
             window = Window(**manim_config.window, wait_ready=False)
             scene_config.update(window=window)
-        active_scene = None
+        # Made before the file is read, so that no save after that is missed
+        watcher = get_source_watcher()
+        if window is not None and window.kept_preview is not None:
+            window.kept_preview.begin_build()
+        scenes = scene = None
         try:
             # Blocking call since a scene may init an IPython shell()
             scenes = phanimlib.extract_scene.main(
@@ -95,7 +86,6 @@ def run_scenes():
             # clear it before the newly loaded scene starts watching for another save.
             run_config.is_reload = False
             for scene in scenes:
-                active_scene = scene
                 scene.run()
                 if run_config.is_reload:
                     break
@@ -113,23 +103,20 @@ def run_scenes():
                 raise
             traceback.print_exc()
             print("Preview is waiting for a source file change before retrying.")
-            if active_scene is not None:
+            if watcher is not None:
+                watcher.loading_failed(err)
+            if scene is not None:
                 try:
-                    active_scene.timeline.close_audio()
+                    scene.timeline.close_audio()
                 except Exception:
                     pass
-            if window is not None:
-                # The import may have failed before the asynchronous window
-                # setup was joined; show the error window once it is ready.
-                try:
-                    window.wait_ready()
-                except Exception:
-                    pass
-            if not wait_for_source_change(window, run_config.file_name):
-                break
-            # Rebuild imported user modules on the next attempt. reload_state is
-            # deliberately retained so a successful retry can restore the playhead.
-            run_config.is_reload = True
+        # Outside of the handler, so that the failed scene is not kept alive meanwhile
+        scenes = scene = None
+        if not wait_after_error(window):
+            break
+        # Rebuild imported user modules on the next attempt. reload_state is
+        # deliberately retained so a successful retry can restore the playhead.
+        run_config.is_reload = True
 
 
 def main():

@@ -29,6 +29,14 @@ code that snapshots and restores scene state. Snapshot shell mechanics live in
   the mobject itself. State kept in a closure must allow for that.
 - Slides store their own `end_state`. In slides mode, `draw_frame` skips
   drawing while `timeline.is_live`.
+- During a reload two scenes exist (`reload.py`). The old one, the window's
+  `KeptPreview`, keeps drawing while the new one is built, and only one of them
+  may draw. State which assumes a single scene (window, renderer generation,
+  event listeners, random numbers, `run.current_scene`) changes hands in
+  `KeptPreview.hand_over` or `_in_charge`; add new shared state there. While
+  `Scene._reload_state` is set nobody can see or answer the scene, so nothing may
+  wait for input: call `Scene._go_live()` first. `tests/test_reload.py` drives
+  the whole loop without a window.
 - Hot reload reloads only modules whose source signature changed, from source
   rather than `.pyc`. `--fast-reload` still replays `construct()` but records
   only from the old playhead (`SceneTimeline.record_from`), always keeping the

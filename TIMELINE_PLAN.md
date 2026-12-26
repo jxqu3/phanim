@@ -1,12 +1,12 @@
 # Plan: an instant timeline and hot reload
 
-**Status:** Confirmed on 2026-12-26. Phases 0 and 1 are done. Waiting at gate 1 for the user to scrub a scene of their own and compare it with a render.
+**Status:** Confirmed on 2026-12-26. Phases 0 and 1 are done, and gate 1 is passed. Phase 2 is built and waits at gate 2 for the user to try it in a real window.
 
 | Phase | Size | Status |
 | --- | --- | --- |
 | 0. Baseline and safety net | S | done |
-| 1. A preview that shows the right scene | S-M | at the gate |
-| 2. Reloads that keep the old preview | M | not started |
+| 1. A preview that shows the right scene | S-M | done |
+| 2. Reloads that keep the old preview | M | at the gate |
 | 3. Nearly free recording | L | not started |
 | 4. Fast-forward unchanged plays | M-L | not started |
 | 5. Scrubbing without touching the scene | L | not started |
@@ -234,6 +234,24 @@ Updaters still run at rest in a scene of at most one frame, for the tools of `In
 **Why this way:** polling a few files is cheap and needs no new dependency. The compile check catches files that are only partly written.
 
 **Gate 2:** in a real window: no freeze while a long scene reloads, a failing edit (syntax, import, and an error in the middle of `construct()`) keeps the old preview, and slides, sound, `embed()` and presenter mode still work.
+
+**Result:** `phanimlib/scene/reload.py` holds the watcher and the old preview. `tests/test_reload.py` runs the real reload loop on a window without a surface: scrubbing and playing during a build, all the failing edits, saves during a build, slides, presenter mode and `embed()` with a stand-in for the shell. **Not tested yet:** a real window, sound, and a real `embed()` shell.
+
+Measured on 2026-12-26 on that same window, so without presenting, with the preview paused at the end. The window handled no events for at most the time under "Longest freeze":
+
+| Scene | Detection | Replay | Restore and first picture | Longest freeze | Total |
+| --- | --- | --- | --- | --- | --- |
+| `GraphExample` | 47 ms | 4.1 s | 28 ms | 0.18 s | 4.2 s |
+| `OpeningManimExample` | 47 ms | 19.8 s | 42 ms | 0.66 s | 19.9 s |
+| `CoordinateSystemExample` | 47 ms | 24.8 s | 5 ms | 0.41 s | 24.9 s |
+
+The freezes left are single statements of `construct()`, the start of a play, and garbage collection of the new timeline, which phase 3 makes smaller. Found on the way, beyond the table in 2.1:
+
+- Event listeners and random numbers are shared by all scenes too. Listeners of earlier scenes used to stay after every reload.
+- Python's garbage collector walked the old timeline as well and stopped the window for up to a second. It leaves it alone during a build now.
+- A mobject in both scenes is noticed only when the new one adds it. If the old scene may have written into it by then, the build starts again with the old picture frozen.
+- In presenter mode nobody can press a key for a scene that is not on screen, so a reload runs to the hold the presenter was at and goes live there.
+- Saving a module and the scene file together failed if the scene asked for a name that was new in the module. Known imports are now reloaded first.
 
 ---
 

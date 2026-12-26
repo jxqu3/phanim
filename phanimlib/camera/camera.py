@@ -26,7 +26,7 @@ from phanimlib.utils.color import color_to_rgba
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from typing import Optional
+    from typing import Callable, Optional
     from phanimlib.mobject.types.image_mobject import Skybox
     from phanimlib.typing import ManimColor, Vect3
     from phanimlib._presenter import Presenter
@@ -232,6 +232,8 @@ class Camera(object):
         pbr_quality: str = "off",
     ):
         self.window = window
+        # Called before a frame is drawn, by a scene which does not have the window yet
+        self._before_capture: Optional[Callable[[], None]] = None
         scale = float(render_scale)
         if not np.isfinite(scale) or scale <= 0:
             raise ValueError("Camera render_scale must be greater than 0")
@@ -696,6 +698,8 @@ class Camera(object):
 
     # Rendering
     def capture(self, *mobjects: Mobject) -> None:
+        if self._before_capture is not None:
+            self._before_capture()
         self.resize_target()
         if self._temporal_active():
             self._sample_frame = self._sample_frame % _SAMPLE_FRAMES + 1

@@ -37,7 +37,8 @@ uv run python benchmarks/bench_import.py
   and without recording, seeks, memory, and what a reload gains by jumping plays and how
   far their ends then differ. `--write` saves this to `timeline_baseline.json` under
   `--label`. All scenes take about 5 minutes per `--repeats`.
-- `bench_reload.py`: hot reload from a save to the first new picture, split into steps.
+- `bench_reload.py`: hot reload from a save to the first new picture, split into steps,
+  and the longest time the window did not handle events meanwhile.
   Opens a preview window, so run it by hand. `--write` saves to the same file.
 - `bench_renderer.py`: frame capture CPU time for a text-heavy scene and a
   moving object, and the CPU and GPU time at 1080p with 4x MSAA of twelve lines of text and of

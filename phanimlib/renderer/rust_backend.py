@@ -81,10 +81,11 @@ class RustEngineRenderer:
             )
             if window is not None:
                 window._native_renderer = native
-        else:
+        elif getattr(window, "kept_preview", None) is None:
             # Move the live caches to the previous generation and clear the
             # per-drawing state. The next frame re-registers materials, which
-            # then finds their modules and pipelines already compiled.
+            # then finds their modules and pipelines already compiled. During a
+            # reload the old scene still draws, see KeptPreview.hand_over.
             native.new_generation()
         self.native = native
         from phanimlib._engine import set_hardware_capability

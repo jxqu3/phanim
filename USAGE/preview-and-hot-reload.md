@@ -6,7 +6,15 @@ Start a scene without `-w` to open the interactive preview:
 uv run phanim path/to/scenes.py MyScene
 ```
 
-Saving the scene file restarts the preview. The saved code must compile; if it has a syntax error, the current preview stays open until you save a valid edit.
+Saving the scene file, or a module of yours that it imports, reloads the preview. The old preview stays on screen while the new one is built, and you can go on playing and scrubbing it. The window's title says `reloading` meanwhile. The new preview then takes over at the time you are at.
+
+If the new code fails, whether it does not compile, cannot be imported or stops halfway through `construct()`, the old preview stays and remains usable. The title says so and the terminal shows the error. Save again to retry.
+
+Edits that only change comments or layout do not reload. Press `F5` to reload anyway, for example after changing an image or a sound file.
+
+The old preview stops at its last picture if both scenes use the same mobjects, such as those made at the top of a module that did not change, or if both timelines together need more than 2 GB. A scene that asks for its own image (`self.get_image()`) or calls `self.embed()` takes the window over at that point.
+
+In presenter mode, a reload returns to the pause you were at. In slides mode, it returns to the same slide.
 
 Pass `--fast-reload` to speed up preview reloads on long or complex scenes:
 

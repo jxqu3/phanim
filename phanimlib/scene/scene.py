@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from collections import OrderedDict
 import math
-import os
 import platform
 import random
 import time
@@ -39,6 +38,9 @@ from phanimlib.scene.controllers import SceneRuntime as _SceneRuntime
 from phanimlib.scene.controllers import SoundTrack as _SoundTrack
 from phanimlib.scene.controllers import TimelineController as _TimelineController
 from phanimlib.scene.controllers import ZoneManager as _ZoneManager
+from phanimlib.scene.reload import ERROR_TITLE as _ERROR_TITLE
+from phanimlib.scene.reload import KeptPreview as _KeptPreview
+from phanimlib.scene.reload import get_source_watcher as _get_source_watcher
 from phanimlib.scene.scene_file_writer import SceneFileWriter
 from phanimlib.scene.timeline import SceneTimeline
 from phanimlib.scene.zone import Subzone, Zone, _normalize_direction
@@ -55,6 +57,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from typing import Callable, Iterable, TypeVar, Optional
+    from phanimlib.scene.reload import SourceWatcher
     from phanimlib.typing import Vect3
 
     T = TypeVar('T')
@@ -144,8 +147,14 @@ class Scene(object):
             file_writer_config,
         )
 
+        # What was listening before any mobject of this scene, see KeptPreview.begin_build
+        self._earlier_listeners = {
+            event_type: list(listeners)
+            for event_type, listeners in EVENT_DISPATCHER.event_listners.items()
+        }
+
         self.window = window
-        if self.window:
+        if self.window and self._kept_preview is None:
             self.window.init_for_scene(self)
 
         # Core state of the scene
@@ -158,6 +167,9 @@ class Scene(object):
                 **self.camera_config,
             }
         )
+        if self._kept_preview is not None:
+            # An image of this scene is wanted before it is built
+            self.camera._before_capture = self._take_screen
         self.frame: CameraFrame = self.camera.frame
         self.frame.reorient(*self.default_frame_orientation)
         self.frame.make_orientation_default()
@@ -191,12 +203,14 @@ class Scene(object):
         self.camera_gestures = _CameraGestures(self)
         self.zone_manager = _ZoneManager(self)
         self.sound_track = _SoundTrack(self)
-        self._watched_file: str | None = None
-        self._watched_file_signature: tuple[int, int] | None = None
-        self._pending_file_signature: tuple[int, int] | None = None
-        self._pending_file_since: float | None = None
+        self._source_watcher: SourceWatcher | None = None
         self._force_source_reload = False
+        # Set while a reload builds this scene off-screen: where the user is in the old one
         self._reload_state: dict | None = None
+        # Whether another scene has taken over the window
+        self._replaced = False
+        # How often hold_loop was entered
+        self._num_holds = 0
         self._end_scene_requested = False
         self.theme: Theme | None = None
 
@@ -227,64 +241,91 @@ class Scene(object):
         return self.window
 
     def run(self) -> None:
-        manim_config.run.current_scene = self
+        run_config = manim_config.run
+        if self._kept_preview is None:
+            run_config.current_scene = self
         self.virtual_animation_start_time: float = 0
         self.real_animation_start_time: float = time.time()
-        self._watched_file = self._get_watched_file()
-        self._watched_file_signature = self._get_file_signature(self._watched_file)
-        self._pending_file_signature = None
-        self._pending_file_since = None
+        self._source_watcher = _get_source_watcher()
+        if self._source_watcher is not None:
+            self._source_watcher.watch_imports()
         self._reload_state = (
-            getattr(manim_config.run, "reload_state", None)
+            getattr(run_config, "reload_state", None) or None
             if self.window is not None else None
         )
         if self._reload_state is not None:
             view_offset = self._reload_state.get("camera_view_offset")
             if view_offset is not None:
                 self.camera.set_preview_view_offset(view_offset)
-        self.file_writer.begin()
 
-        self.setup()
-        if self.window is not None:
-            # Keep Typst's one-time compiler/font initialization out of the
-            # timeline, where it could appear as a playback hitch.
-            from phanimlib.utils.typst_file_writing import warm_typst_compiler
-            warm_typst_compiler()
-        if self._reload_state is not None and manim_config.run.fast_reload:
-            # construct() still replays, so code edits apply, but the frames
-            # before the old playhead are not snapshotted. Recording resumes
-            # there and covers the rest of the scene.
-            self.timeline.record_from(self._reload_state["time"])
-        self.timeline.begin_recording()
         try:
+            self.file_writer.begin()
+            self.setup()
+            if self.window is not None:
+                # Keep Typst's one-time compiler/font initialization out of the
+                # timeline, where it could appear as a playback hitch.
+                from phanimlib.utils.typst_file_writing import warm_typst_compiler
+                warm_typst_compiler()
+            if self._reload_state is not None and run_config.fast_reload:
+                # construct() still replays, so code edits apply, but the frames
+                # before the old playhead are not snapshotted. Recording resumes
+                # there and covers the rest of the scene.
+                self.timeline.record_from(self._reload_state["time"])
+            self.timeline.begin_recording()
             self.construct()
             self._finish_background_animations()
             self.timeline.finish_recording()
             if self._reload_state is not None:
+                # Updated with where the user went during the build
                 reload_state = self._reload_state
-                self.timeline.seek(reload_state["time"])
-                self.virtual_animation_start_time = self.time
-                self.real_animation_start_time = time.time()
-                manim_config.run.reload_state = None
-                self._reload_state = None
-                if reload_state["is_playing"]:
-                    self.timeline.play()
-                else:
-                    # The scene must play internally while rebuilding its timeline,
-                    # but the user's paused transport state wins after restoration.
-                    self.timeline.pause()
+                self._go_live()
+                self._restore_playhead(reload_state)
             self.interact()
         except EndScene:
+            if self._leave_for_reload():
+                return
             self._finish_background_animations()
             self.timeline.finish_recording()
         except KeyboardInterrupt:
             # Get rid keyboard interupt symbols
             print("", end="\r")
+            if self._leave_for_reload():
+                return
             self.file_writer.ended_with_interrupt = True
             self.timeline.finish_recording()
         self.tear_down()
-        if getattr(manim_config.run, "current_scene", None) is self:
-            manim_config.run.current_scene = None
+        if getattr(run_config, "current_scene", None) is self:
+            run_config.current_scene = None
+
+    def _leave_for_reload(self) -> bool:
+        """
+        Whether this scene ends without closing the preview: it stays on screen until the
+        next one is built, or it is itself an unfinished build which is dropped.
+        """
+        run_config = manim_config.run
+        kept = self._kept_preview
+        if kept is not None:
+            self._discard()
+            if not run_config.is_reload:
+                kept.close()
+            return True
+        if not run_config.is_reload or self.window is None:
+            return False
+        if self._reload_state is not None:
+            # There is nothing to keep: neither this scene nor another one is on screen
+            self._discard()
+            return True
+        self.window.kept_preview = _KeptPreview(self)
+        run_config.reload_state = self.window.kept_preview.get_transport()
+        return True
+
+    def _discard(self) -> None:
+        """Tear down a scene whose window another scene goes on using."""
+        self._replaced = True
+        try:
+            self.tear_down()
+        except Exception as error:
+            log.error("Could not tear down the scene from before the reload: %r", error)
 
     def setup(self) -> None:
         """
@@ -302,8 +343,11 @@ class Scene(object):
     def tear_down(self) -> None:
         self.stop_skipping()
         self.timeline.close_audio()
+        if self._replaced:
+            # What is written, and the window, are up to the scene which took over
+            return
         self.file_writer.finish()
-        if self.window and not manim_config.run.is_reload:
+        if self.window:
             self.window.destroy()
             self.window = None
 
@@ -329,7 +373,7 @@ class Scene(object):
                 "Press `command + q` or `esc` to quit"
             )
         self.skip_animations = False
-        if self.slides_mode and self.timeline.slides:
+        if self.slides_mode and self.timeline.slides and self.timeline.current_slide < 0:
             self.timeline.show_slide(0, play=True)
         while not self.is_window_closing():
             self.timeline.step_interact()
@@ -342,6 +386,7 @@ class Scene(object):
         if not self.window:
             # Embed is only relevant for interactive development with a Window
             return
+        self._go_live()
         self.show_animation_progress = show_animation_progress
         self.stop_skipping()
         self.update_frame(force_draw=True)
@@ -378,67 +423,30 @@ class Scene(object):
         self.update_mobjects(dt)
         self.draw_frame(dt, force_draw)
 
-    @staticmethod
-    def _get_file_signature(file_path: str | None) -> tuple[int, int] | None:
-        if file_path is None:
-            return None
-        try:
-            stat = os.stat(file_path)
-            return stat.st_mtime_ns, stat.st_size
-        except OSError:
-            return None
-
-    @staticmethod
-    def _get_watched_file() -> str | None:
-        run_config = manim_config.run
-        if not run_config.show_in_window or not run_config.file_name:
-            return None
-        return os.path.abspath(os.path.expanduser(run_config.file_name))
-
     def check_for_source_reload(self) -> None:
-        """Restart a preview when its source file changes and still compiles."""
+        """Restart a preview when its source changes and still compiles."""
         if self._end_scene_requested:
             self._end_scene_requested = False
             raise EndScene()
-        if self._watched_file is None:
+        watcher = self._source_watcher
+        if watcher is None:
             return
         force_reload = self._force_source_reload
         self._force_source_reload = False
-        signature = self._get_file_signature(self._watched_file)
-        if signature is None:
-            self._pending_file_signature = None
-            self._pending_file_since = None
+        news = watcher.poll(force_reload)
+        if news is None:
             return
-        if not force_reload:
-            if signature == self._watched_file_signature:
-                self._pending_file_signature = None
-                self._pending_file_since = None
-                return
-            if signature != self._pending_file_signature:
-                # Editors may save by writing the file in several steps. Wait until the
-                # signature has settled before trying to reload it.
-                self._pending_file_signature = signature
-                self._pending_file_since = time.monotonic()
-                return
-            if (
-                self._pending_file_since is not None
-                and time.monotonic() - self._pending_file_since < 0.2
-            ):
-                return
-        self._watched_file_signature = signature
-        self._pending_file_signature = None
-        self._pending_file_since = None
-        try:
-            with open(self._watched_file, encoding="utf-8") as source_file:
-                compile(source_file.read(), self._watched_file, "exec")
-        except (OSError, SyntaxError) as err:
-            log.error("Scene reload paused until the source is fixed: %s", err)
-            self.timeline.pause()
-            if self.window is not None:
-                self.window.canvas.set_title("Phanim — Scene error (details in terminal)")
+        kept = self._kept_preview
+        if news != "changed":
+            if news == "broken":
+                log.error("Scene reload paused until the source is fixed: %s", watcher.error)
+                if self._reload_state is None:
+                    self.timeline.pause()
+            if kept is None:
+                self._show_title()
             return
 
-        log.info("Scene file changed; restarting preview")
+        log.info("Scene source changed; restarting preview")
         # Shader files and their #INSERT dependencies are cached after first use,
         # and only dropped when a WGSL file actually changed. SVG and glTF caches
         # are keyed by source text or path+mtime, so edited files are read again
@@ -448,24 +456,79 @@ class Scene(object):
         # The device outlives the scene, so a changed image is read from its
         # file again rather than drawn as it was first loaded. Unchanged images
         # keep their textures across the reload.
-        if self.camera._engine_assets_changed():
-            self.camera._engine_drop_images()
-        # If another save lands while a previous version is rebuilding, retain
-        # the user's original playhead and transport state. The reconstruction
-        # timeline itself temporarily reports playing while it catches up.
-        manim_config.run.reload_state = (
-            dict(self._reload_state)
-            if self._reload_state is not None
-            else {
-                "time": self.timeline.current_time,
-                "is_playing": self.timeline.is_playing,
-            }
-        )
-        manim_config.run.reload_state["camera_view_offset"] = (
-            self.camera.get_preview_view_offset()
-        )
+        camera = self.camera if kept is None else kept.scene.camera
+        if camera._engine_assets_changed():
+            camera._engine_drop_images()
+        self._restart_preview()
+
+    def _restart_preview(self) -> None:
+        """Leave ``run`` for a new scene, which goes on from where the user is now."""
+        kept = self._kept_preview
+        if kept is not None:
+            reload_state = kept.get_transport()
+        elif self._reload_state is not None:
+            # Another save landed while a previous version is rebuilding, with nothing on
+            # screen. Retain the user's original playhead and transport state, since the
+            # reconstruction timeline itself reports playing while it catches up.
+            reload_state = dict(self._reload_state)
+            reload_state["camera_view_offset"] = self.camera.get_preview_view_offset()
+        else:
+            # Filled in once this scene is kept, see _leave_for_reload
+            reload_state = None
+        manim_config.run.reload_state = reload_state
         manim_config.run.is_reload = True
         raise EndScene()
+
+    @property
+    def _kept_preview(self) -> _KeptPreview | None:
+        """The scene in the window from before a reload, while this one is being built."""
+        kept = getattr(self.window, "kept_preview", None)
+        return kept if kept is not None and kept.scene is not self else None
+
+    def _take_screen(self) -> None:
+        """Show this scene in the window from now on, rather than the one before a reload."""
+        self.camera._before_capture = None
+        if (kept := self._kept_preview) is not None:
+            kept.hand_over(self)
+            self._show_title()
+
+    def _go_live(self) -> None:
+        """End a reload here, where the scene goes on together with the user."""
+        if self._reload_state is None:
+            return
+        self._take_screen()
+        manim_config.run.reload_state = None
+        self._reload_state = None
+        self.timeline._sync_live_frontier_clock()
+
+    def _show_title(self) -> None:
+        if self.window is None:
+            return
+        watcher = self._source_watcher
+        broken = watcher is not None and watcher.error is not None
+        self.window.canvas.set_title(_ERROR_TITLE if broken else str(self))
+
+    def _restore_playhead(self, reload_state: dict) -> None:
+        """Return to where the user was before a reload."""
+        timeline = self.timeline
+        timeline.seek(reload_state["time"])
+        self.virtual_animation_start_time = self.time
+        self.real_animation_start_time = time.time()
+        slide = reload_state.get("slide", -1)
+        if self.slides_mode and timeline.slides:
+            if slide < 0:
+                # The first slide is still to be shown, see interact
+                return
+            timeline.current_slide = min(slide, len(timeline.slides) - 1)
+            if reload_state["rests_on_slide"]:
+                timeline.show_slide(timeline.current_slide)
+                return
+        if reload_state["is_playing"]:
+            timeline.play()
+        else:
+            # The scene must play internally while rebuilding its timeline,
+            # but the user's paused transport state wins after restoration.
+            timeline.pause()
 
     def draw_frame(self, dt: float = 0, force_draw: bool = False) -> None:
         if self.skip_animations and not force_draw:
@@ -478,7 +541,9 @@ class Scene(object):
             # Reconstruct the whole timeline off-screen. Showing frames as soon as
             # the old playhead is reached makes a paused preview appear to resume
             # while the remainder of construct() is still running.
-            if self.window is not None:
+            if (kept := self._kept_preview) is not None:
+                kept.pump(self)
+            elif self.window is not None:
                 self.window.poll_events()
             return
 
@@ -615,6 +680,9 @@ class Scene(object):
         Mobjects will be displayed, from background to
         foreground in the order with which they are added.
         """
+        kept = self._kept_preview
+        if kept is not None and kept.notice_shared(new_mobjects):
+            self._restart_preview()
         # Removed first, so that whatever is being added is treated as new by the theme below
         self.remove(*new_mobjects)
         for mobject in new_mobjects:
@@ -953,6 +1021,13 @@ class Scene(object):
             ignore_presenter_mode=ignore_presenter_mode,
         )
     def hold_loop(self):
+        self._num_holds += 1
+        if self._reload_state is not None:
+            # A reload goes on from the hold the presenter was at, or runs to the end
+            hold = self._reload_state.get("hold")
+            if hold is None or self._num_holds < hold:
+                return
+            self._go_live()
         while self.hold_on_wait:
             self.update_frame(dt=self.timeline._frame_dt() if self.window else 1 / self.camera.fps)
         self.hold_on_wait = True

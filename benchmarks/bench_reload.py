@@ -11,6 +11,8 @@ the preview is paused near the end. Every reload is split into its steps:
 - restore: seeking to the old playhead
 - first picture: until the frame has been presented
 
+The longest freeze is the longest time in all this without the window handling events.
+
     uv run python benchmarks/bench_reload.py [SCENE ...] [--saves 3] [--write]
 """
 
@@ -80,6 +82,8 @@ def measure_reloads(name: str, saves: int = 3) -> dict:
     interact_step = SceneTimeline.step_interact
     windows = []
     window_class = cli.Window
+    poll_events = window_class.poll_events
+    freeze = last_poll = 0.0
 
     def checked(scene):
         try:
@@ -99,6 +103,14 @@ def measure_reloads(name: str, saves: int = 3) -> dict:
         windows.append(window_class(*args, **kwargs))
         return windows[-1]
 
+    def polled(window):
+        nonlocal freeze, last_poll
+        now = time.perf_counter()
+        if "saved" in marks and "shown" not in marks:
+            freeze = max(freeze, now - max(last_poll, marks["saved"]))
+        poll_events(window)
+        last_poll = time.perf_counter()
+
     def captured(camera, *mobjects):
         result = capture(camera, *mobjects)
         if "restored" in marks and "shown" not in marks:
@@ -114,6 +126,7 @@ def measure_reloads(name: str, saves: int = 3) -> dict:
             path.write_text(SOURCE.format(name=name, save=save), encoding="utf-8")
 
         def step(timeline):
+            nonlocal freeze
             if "shown" in marks and "saved" in marks:
                 at = [marks[key] for key in (
                     "saved", "detected", "imported", "created", "replayed", "restored", "shown",
@@ -122,7 +135,9 @@ def measure_reloads(name: str, saves: int = 3) -> dict:
                 reloads.append({
                     key: (end - start) * 1000 for key, start, end in zip(STEPS, at, at[1:])
                 })
+                reloads[-1]["longest_freeze"] = freeze * 1000
                 marks.clear()
+                freeze = 0.0
             if len(reloads) >= saves:
                 return
             if "saved" not in marks:
@@ -144,6 +159,7 @@ def measure_reloads(name: str, saves: int = 3) -> dict:
             patch.object(Scene, "is_window_closing",
                          lambda scene: len(reloads) >= saves or is_closing(scene)),
             patch.object(cli, "Window", open_window),
+            patch.object(window_class, "poll_events", polled),
             patch.object(Scene, "run", first_run),
             patch.object(Camera, "capture", captured),
             patch.object(SceneTimeline, "step_interact", step),
@@ -164,9 +180,11 @@ def measure_reloads(name: str, saves: int = 3) -> dict:
         raise RuntimeError(f"The window closed after {len(reloads)} of {saves} reloads")
     result = {
         f"{key}_ms": round(statistics.median(reload[key] for reload in reloads), 1)
-        for key in STEPS
+        for key in (*STEPS, "longest_freeze")
     }
-    result["total_ms"] = round(statistics.median(sum(r.values()) for r in reloads), 1)
+    result["total_ms"] = round(
+        statistics.median(sum(reload[key] for key in STEPS) for reload in reloads), 1,
+    )
     result["reloads"] = len(reloads)
     return result
 

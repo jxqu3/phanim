@@ -101,7 +101,12 @@ def get_scenes_to_render(all_scene_classes: list, scene_config: Dict, run_config
         note_missing_scenes(run_config.scene_names, name_to_class.keys())
 
     if len(classes_to_run) == 0:
+        if run_config.is_reload and run_config.show_in_window and run_config.scene_names:
+            # Asking in the terminal would leave the preview hanging
+            raise ValueError(f"The file no longer has a scene named {run_config.scene_names[0]}")
         classes_to_run = prompt_user_for_choice(all_scene_classes)
+        # Not asked again at every reload
+        run_config.scene_names = [scene_class.__name__ for scene_class in classes_to_run]
 
     return [
         scene_from_class(scene_class, scene_config, run_config)

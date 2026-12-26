@@ -4,24 +4,18 @@ Every scene here is run once while the state of each video frame is copied, see
 ``parity.record_with_truth``. Seeking to a frame must then give that state back.
 """
 
-import os
 import random
-import sys
-import tempfile
-import time
 import unittest
-from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
 
-from phanimlib.config import manim_config
 from phanimlib.constants import BLUE, ORANGE, RED, RIGHT, UP
 from phanimlib.mobject.changing import TracedPath
 from phanimlib.mobject.geometry import Dot, Square
 from phanimlib.mobject.types.vectorized_mobject import VGroup
 from phanimlib.mobject.value_tracker import ValueTracker
-from phanimlib.scene.scene import EndScene, Scene
+from phanimlib.scene.scene import Scene
 from phanimlib.utils.rate_functions import linear
 from tests.parity import record_with_truth, scene_differences, scene_state, shared_renderer
 
@@ -333,40 +327,6 @@ class TimelineFrameTests(unittest.TestCase):
     @unittest.expectedFailure  # Phase 3
     def test_depth_test(self):
         self.check(DepthTestScene)
-
-    @unittest.expectedFailure  # Phase 2
-    def test_saving_an_imported_module_reloads(self):
-        # Imported here, since it adds a name to the package that test_public_api checks
-        from phanimlib.module_loader import ModuleLoader
-
-        name = "phanim_reload_test_helper"
-        run_config = dict(manim_config.run)
-        with tempfile.TemporaryDirectory() as folder:
-            helper = Path(folder, f"{name}.py")
-            helper.write_text("VALUE = 1\n", encoding="utf-8")
-            source = Path(folder, "scene_file.py")
-            source.write_text(f"import {name}\n", encoding="utf-8")
-            sys.path.insert(0, folder)
-            try:
-                manim_config.run.update(show_in_window=True, file_name=str(source))
-                ModuleLoader.get_module(str(source))
-                scene = Scene(file_writer_config={"write_to_movie": False, "quiet": True})
-                scene._watched_file = scene._get_watched_file()
-                scene._watched_file_signature = scene._get_file_signature(scene._watched_file)
-                scene.check_for_source_reload()
-
-                helper.write_text("VALUE = 22\n", encoding="utf-8")
-                os.utime(helper, (time.time() + 5, time.time() + 5))
-                deadline = time.monotonic() + 0.6
-                with self.assertRaises(EndScene):
-                    while time.monotonic() < deadline:
-                        scene.check_for_source_reload()
-                        time.sleep(0.02)
-            finally:
-                manim_config.run.clear()
-                manim_config.run.update(run_config)
-                sys.path.remove(folder)
-                sys.modules.pop(name, None)
 
 
 if __name__ == "__main__":

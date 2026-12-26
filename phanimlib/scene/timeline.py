@@ -184,7 +184,26 @@ class SceneTimeline:
         """
         self._record_from = float(time_value)
 
+    def stop_recording(self) -> None:
+        """Keep what a scene which is left unfinished has recorded, as it is.
+
+        Nothing is recorded any more: the playhead may be in the past, where a new
+        frame would cut off all that follow.
+        """
+        if not self.is_live:
+            return
+        self._record_from = None
+        self._active_segment_start_time = None
+        self._active_segment_start_state = None
+        self._close_active_slide()
+        self.is_live = False
+        self._reset_play_clock()
+
     def finish_recording(self) -> None:
+        if not self.is_live:
+            self.is_playing = False
+            self._sync_audio(playing=False)
+            return
         # The scene may have become shorter than the old playhead, in which
         # case nothing was recorded yet; always keep the final frame.
         self._record_from = None
@@ -286,7 +305,7 @@ class SceneTimeline:
             return
         last_frame = max(0, len(self.frames) - 1)
         state = self.frames[-1].state if self.frames else None
-        self._active_slide.end_time = float(self.scene.time)
+        self._active_slide.end_time = float(self.end_time if self.frames else self.scene.time)
         self._active_slide.end_frame = last_frame
         self._active_slide.end_state = state
         self._active_slide = None
@@ -788,6 +807,13 @@ class SceneTimeline:
         """Handles pause, rewind, and catch-up playback while construct() is running."""
         if not self.enabled or self.scene.window is None or not self.frames:
             return
+        if self.scene._reload_state is not None:
+            # Nobody is watching, so where construct() pauses or seeks it goes on at once
+            if not self.at_end:
+                self.seek_frame(len(self.frames) - 1)
+            self.is_playing = True
+            self.manually_paused = False
+            return
         if self.is_playing and self.at_end:
             return
 
@@ -821,29 +847,54 @@ class SceneTimeline:
         loop_start = time.time()
 
         if self.is_playing and self.frames:
-            limit_time, limit_index = self._playback_limit()
-            loop_at_limit = (
-                self.loop
-                and len(self.frames) > 1
-                and limit_time >= self.end_time - 1e-9
-            )
-            self._playback_step(
-                limit_time,
-                limit_index,
-                loop_at_limit=loop_at_limit,
-                pause_at_limit=not loop_at_limit,
-            )
-        elif (
-            len(self.frames) <= 1
-            and not self.manually_paused
-            and self.scene.should_update_mobjects()
-        ):
+            self._play_on()
+        elif self._still_frame_moves():
             self.scene.update_frame(frame_dt)
             return
         else:
             self._draw_idle_frame()
 
         self._pace_frame(loop_start, frame_dt)
+
+    def step_beside_build(self, dt: float) -> bool:
+        """Like ``step_interact``, but without waiting, while another scene is being built.
+
+        Returns whether it may have changed the scene.
+        """
+        index = self.current_index
+        if self.is_playing and self.frames:
+            self._play_on()
+        elif self._still_frame_moves():
+            self.scene.increment_time(dt)
+            self.scene.update_mobjects(dt)
+            self._sync_live_frontier_clock()
+            self.scene.draw_frame(force_draw=True)
+            return True
+        else:
+            self._draw_idle_frame()
+        return self.current_index != index
+
+    def _play_on(self) -> None:
+        limit_time, limit_index = self._playback_limit()
+        loop_at_limit = (
+            self.loop
+            and len(self.frames) > 1
+            and limit_time >= self.end_time - 1e-9
+        )
+        self._playback_step(
+            limit_time,
+            limit_index,
+            loop_at_limit=loop_at_limit,
+            pause_at_limit=not loop_at_limit,
+        )
+
+    def _still_frame_moves(self) -> bool:
+        """Whether this is a scene of one frame whose updaters go on in real time."""
+        return (
+            len(self.frames) <= 1
+            and not self.manually_paused
+            and self.scene.should_update_mobjects()
+        )
 
     # Overlay interaction
 

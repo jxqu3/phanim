@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from typing import Optional, Sequence
+    from phanimlib.scene.reload import KeptPreview
     from phanimlib.scene.scene import Scene
 
 
@@ -157,6 +158,8 @@ class Window(object):
             ) from err
 
         self.scene: Optional[Scene] = None
+        # The scene from before a reload, until the new one is built
+        self.kept_preview: Optional[KeptPreview] = None
         self.frame_view = None
         self.pressed_keys: set[int] = set()
         self.pointer_position = np.zeros(2)
@@ -356,6 +359,7 @@ class Window(object):
         native = self._rust
         self._rust = None
         self._native_renderer = None
+        self.kept_preview = None
         if native is not None:
             native.destroy()
 

@@ -1,0 +1,565 @@
+"""Hot reload: noticing saves, and the old preview which stays while a scene is rebuilt.
+
+The real loop of ``run_scenes`` runs on a window without a surface. A test is a
+generator which acts as the user: it goes on by one step whenever the window is asked for
+its events, and the window closes when it ends.
+"""
+
+import contextlib
+import io
+import os
+import random
+import sys
+import tempfile
+import textwrap
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from phanimlib.camera.camera import Camera
+from phanimlib.config import manim_config
+from phanimlib.event_handler import EVENT_DISPATCHER
+from phanimlib.scene import reload
+from phanimlib.scene.reload import SourceWatcher
+from phanimlib.scene.scene import Scene
+from phanimlib.utils.directories import get_shader_dir
+from phanimlib.window import Window
+
+HELPER = "phanim_reload_test_helper"
+# A scene whose build can be slowed down, so that there is time to use the old one
+SCENE = """
+from phanimlib import *
+import time
+
+class Example(Scene):
+    version = {version}
+
+    def construct(self):
+        dot = Dot().add_updater(lambda mob, dt: time.sleep({delay}))
+        self.add(dot)
+        self.play(dot.animate.shift(RIGHT), run_time={run_time})
+{extra}
+"""
+
+
+def scene_code(version, delay=0.0, run_time=0.2, extra=""):
+    return SCENE.format(
+        version=version, delay=delay, run_time=run_time,
+        extra=textwrap.indent(textwrap.dedent(extra), " " * 8),
+    )
+
+
+class _Surface:
+    """What ``Window`` asks of the Rust window host."""
+
+    def __init__(self):
+        self.is_closing = False
+        self.title = ""
+        self.script = None
+        self.events = []
+        self.deadline = time.monotonic() + 30
+        self.failure = None
+
+    def physical_size(self):
+        return (64, 36)
+
+    logical_size = physical_size
+
+    def set_title(self, title):
+        self.title = title
+
+    def poll_events(self):
+        if self.script is not None and not self.is_closing:
+            try:
+                if time.monotonic() > self.deadline:
+                    self.script.throw(TimeoutError("the reload never got here"))
+                next(self.script)
+            except StopIteration:
+                self.is_closing = True
+            except BaseException as error:
+                self.failure = error
+                self.is_closing = True
+        events, self.events = self.events, []
+        return events
+
+    def set_overlay_state(self, **_state):
+        pass
+
+    def destroy(self):
+        self.is_closing = True
+
+
+class _FakeWindow(Window):
+    native = None
+
+    def __init__(self, **_kwargs):
+        from phanimlib import _phanim
+        from phanimlib.window import _RustCanvasShim
+
+        if _FakeWindow.native is None:
+            _FakeWindow.native = _phanim.RustRenderer(get_shader_dir(), True, None)
+        self.surface = self._rust = _Surface()
+        self._native_renderer = _FakeWindow.native
+        self.scene = self.kept_preview = self.frame_view = None
+        self.pressed_keys = set()
+        self.pointer_position = [0, 0]
+        self.undrawn_event = True
+        self.canvas = _RustCanvasShim(self)
+        self._ready = True
+        self.drawn = []
+
+    def press(self, key):
+        self.surface.events.append(("key_down", {"key": key, "modifiers": ()}))
+
+
+class HotReloadTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.path = self.folder / "scene_file.py"
+        self.saves = 0
+        run_config = dict(manim_config.run)
+
+        def restore():
+            manim_config.run.clear()
+            manim_config.run.update(run_config)
+
+        self.addCleanup(restore)
+        sys.path.insert(0, str(self.folder))
+        self.addCleanup(sys.path.remove, str(self.folder))
+        self.addCleanup(sys.modules.pop, HELPER, None)
+
+    def save(self, code, path=None):
+        path = path or self.path
+        path.write_text(code, encoding="utf-8")
+        # Two saves of one size can fall within one step of the file system's clock
+        self.saves += 1
+        stamp = time.time() + self.saves
+        os.utime(path, (stamp, stamp))
+
+    def preview(self, script, **scene_config):
+        """Run the loop with ``script(window)`` as the user, and return what was printed."""
+        # Imported here, since it adds names to the package that test_public_api checks
+        import phanimlib.__main__ as cli
+
+        window = _FakeWindow()
+        window.surface.script = script(window)
+        manim_config.run.update(
+            file_name=str(self.path), scene_names=["Example"],
+            show_in_window=True, is_reload=False, embed_line=None,
+        )
+
+        def present(camera):
+            window.drawn.append(camera)
+            window.note_frame_presented()
+
+        # phanimlib takes the flags of the test runner for its own, such as -s
+        config = {
+            **manim_config.scene, "skip_animations": False, "start_at_animation_number": None,
+            "file_writer_config": {"save_last_frame": False}, **scene_config,
+        }
+        output = io.StringIO()
+        with (
+            patch.object(cli, "Window", lambda **kwargs: window),
+            patch.object(manim_config, "scene", config),
+            patch.object(Camera, "_present_rust_frame", present),
+            contextlib.redirect_stdout(output),
+            contextlib.redirect_stderr(output),
+        ):
+            cli.run_scenes()
+        if window.surface.failure is not None:
+            print(output.getvalue(), file=sys.stderr)
+            raise window.surface.failure
+        self.assertIsNone(window.kept_preview)
+        return output.getvalue()
+
+    @staticmethod
+    def until(condition):
+        while not condition():
+            yield
+
+    def finished(self, window, version):
+        """Wait until this version is on screen with its whole timeline."""
+        yield from self.until(lambda: (
+            window.scene is not None
+            and getattr(window.scene, "version", None) == version
+            and not window.scene.timeline.is_live
+            and window.kept_preview is None
+        ))
+
+    def test_old_preview_can_be_used_until_the_new_one_is_built(self):
+        self.save(scene_code(1))
+
+        def user(window):
+            yield from self.finished(window, 1)
+            old = window.scene
+            old.timeline.pause()
+            old.timeline.seek(0.1)
+            self.save(scene_code(2, delay=0.02))
+            yield from self.until(lambda: window.kept_preview is not None)
+            self.assertIs(window.scene, old)
+            self.assertIn("reloading", window.surface.title)
+            random.seed(7)
+            window.drawn.clear()
+            window.press("Home")
+            yield from self.until(lambda: old.timeline.current_index == 0 and window.drawn)
+            self.assertIsNotNone(window.kept_preview)
+            window.press(".")
+            window.press(".")
+            yield from self.until(lambda: old.timeline.current_index == 2)
+            # Drawn by nobody else
+            self.assertEqual(set(window.drawn), {old.camera})
+            yield from self.finished(window, 2)
+            self.assertIsNot(window.scene, old)
+            # Where the user went meanwhile, not where they were at the save
+            self.assertAlmostEqual(window.scene.timeline.current_time, 2 / 60)
+            self.assertFalse(window.scene.timeline.is_playing)
+            self.assertEqual(window.surface.title, "Example")
+            window.drawn.clear()
+            window.press("Home")
+            yield from self.until(lambda: window.drawn)
+            self.assertEqual(set(window.drawn), {window.scene.camera})
+
+        self.preview(user)
+
+    def test_playback_goes_on_across_a_reload(self):
+        self.save(scene_code(1, run_time=2))
+
+        def user(window):
+            yield from self.finished(window, 1)
+            window.scene.timeline.rewind()
+            window.scene.timeline.play()
+            self.save(scene_code(2, run_time=2, delay=0.001))
+            yield from self.until(lambda: window.kept_preview is not None)
+            start = window.scene.timeline.current_time
+            yield from self.until(lambda: (
+                window.kept_preview is None or window.scene.timeline.current_time > start
+            ))
+            self.assertIsNotNone(window.kept_preview)
+            yield from self.finished(window, 2)
+            self.assertTrue(window.scene.timeline.is_playing)
+            self.assertGreater(window.scene.timeline.current_time, start)
+
+        self.preview(user)
+
+    def test_a_save_during_the_first_run_keeps_what_was_recorded(self):
+        self.save(scene_code(1, run_time=5))
+
+        def user(window):
+            yield from self.until(lambda: window.scene and len(window.scene.timeline.frames) > 10)
+            old = window.scene
+            # Scrubbed back, so that a frame recorded now would cut off the others
+            old.timeline.pause()
+            old.timeline.seek_frame(3)
+            count = len(old.timeline.frames)
+            self.save(scene_code(2, delay=0.02))
+            yield from self.until(lambda: window.kept_preview is not None)
+            self.assertGreaterEqual(len(old.timeline.frames), count)
+            self.assertEqual(old.timeline.current_index, 3)
+            yield from self.finished(window, 2)
+            self.assertAlmostEqual(window.scene.timeline.current_time, 3 / 60)
+
+        self.preview(user)
+
+    def test_failing_edits_keep_the_old_preview(self):
+        self.save(scene_code(1))
+        failures = {
+            "syntax": "def broken(:\n",
+            "import": "import phanim_no_such_module\n" + scene_code(2),
+            "running": scene_code(2, extra="raise RuntimeError('half way')"),
+            "renamed": (
+                scene_code(2).replace("Example", "Other") + "\nclass Another(Other):\n    pass\n"
+            ),
+        }
+
+        def user(window):
+            yield from self.finished(window, 1)
+            old = window.scene
+            old.timeline.pause()
+            for name, code in failures.items():
+                with self.subTest(name):
+                    old.timeline.seek(0.1)
+                    window.surface.title = ""
+                    self.save(code)
+                    yield from self.until(lambda: "error" in window.surface.title)
+                    self.assertIs(window.scene, old)
+                    window.drawn.clear()
+                    window.press("Home")
+                    yield from self.until(lambda: old.timeline.current_index == 0 and window.drawn)
+                    self.assertEqual(set(window.drawn), {old.camera})
+                    self.assertIs(manim_config.run.current_scene, old)
+            old.timeline.seek(0.1)
+            self.save(scene_code(3))
+            yield from self.finished(window, 3)
+            self.assertAlmostEqual(window.scene.timeline.current_time, 0.1)
+            self.assertEqual(window.surface.title, "Example")
+
+        self.assertIn("half way", self.preview(user))
+
+    def test_an_error_at_the_start_waits_for_a_save(self):
+        self.save("raise RuntimeError('at once')\n")
+
+        def user(window):
+            yield from self.until(lambda: "error" in window.surface.title)
+            self.save(scene_code(1))
+            yield from self.finished(window, 1)
+
+        self.preview(user)
+
+    def test_another_save_starts_the_build_again(self):
+        self.save(scene_code(1))
+        built = []
+
+        def user(window):
+            yield from self.finished(window, 1)
+            old = window.scene
+            self.save(scene_code(2, delay=0.05))
+            yield from self.until(lambda: window.kept_preview is not None)
+            self.save(scene_code(3))
+            while getattr(window.scene, "version", None) != 3:
+                built.append(window.scene)
+                yield
+            self.assertEqual({id(scene) for scene in built if scene}, {id(old)})
+            yield from self.finished(window, 3)
+
+        self.preview(user)
+
+    def test_closing_the_window_during_a_build(self):
+        self.save(scene_code(1))
+
+        def user(window):
+            yield from self.finished(window, 1)
+            self.save(scene_code(2, delay=0.05))
+            yield from self.until(lambda: window.kept_preview is not None)
+
+        self.preview(user)
+        self.assertIsNone(manim_config.run.current_scene)
+
+    def test_f5_reloads_unchanged_code(self):
+        self.save(scene_code(1))
+
+        def user(window):
+            yield from self.finished(window, 1)
+            old = window.scene
+            window.press("F5")
+            yield from self.until(lambda: window.scene is not old and window.kept_preview is None)
+
+        self.preview(user)
+
+    def test_a_scene_which_needs_an_image_takes_the_window(self):
+        self.save(scene_code(1))
+        sizes = []
+
+        def user(window):
+            yield from self.finished(window, 1)
+            self.save(scene_code(2, extra="self.size = self.get_image().size\nself.wait(0.1)"))
+            yield from self.finished(window, 2)
+            sizes.append(window.scene.size)
+
+        self.preview(user)
+        self.assertEqual(sizes, [tuple(manim_config.camera.resolution)])
+
+    def test_mobjects_of_a_module_which_was_not_reloaded(self):
+        """They are in both scenes, so the old one must not write into them any more."""
+        self.save("from phanimlib import *\nSHARED = Square()\n", self.folder / f"{HELPER}.py")
+
+        def code(version, delay=0.0):
+            return f"from {HELPER} import SHARED\n" + scene_code(version, delay, extra="""
+                self.add(SHARED)
+                self.play(SHARED.animate.move_to(2 * UP), run_time=0.2)
+            """)
+
+        self.save(code(1))
+
+        def user(window):
+            yield from self.finished(window, 1)
+            # The first reload runs every module again
+            self.save(code(2))
+            yield from self.finished(window, 2)
+            window.scene.timeline.play()
+            self.save(code(3, delay=0.01))
+            yield from self.until(lambda: window.kept_preview is not None)
+            kept = window.kept_preview
+            yield from self.until(lambda: kept.frozen)
+            self.assertIsNone(window.scene)
+            yield from self.finished(window, 3)
+            timeline = window.scene.timeline
+            timeline.pause()
+            timeline.seek_to_end()
+            shared = sys.modules[HELPER].SHARED
+            self.assertAlmostEqual(shared.get_y(), 2, places=5)
+
+        self.preview(user)
+
+    def test_the_old_timeline_is_dropped_where_memory_runs_out(self):
+        self.save(scene_code(1))
+
+        def user(window):
+            yield from self.finished(window, 1)
+            window.scene.timeline.pause()
+            window.scene.timeline.seek(0.1)
+            self.save(scene_code(2, delay=0.05))
+            with patch.object(reload, "MEMORY_LIMIT", 0):
+                yield from self.until(lambda: window.kept_preview is not None)
+                yield from self.until(lambda: window.kept_preview is None)
+                self.assertTrue(window.scene.timeline.is_live)
+            yield from self.finished(window, 2)
+            self.assertAlmostEqual(window.scene.timeline.current_time, 0.1)
+
+        self.preview(user)
+
+    def test_listeners_belong_to_their_own_scene(self):
+        extra = "dot.add_mouse_press_listner(lambda mob, event: None)"
+        self.save(scene_code(1, extra=extra))
+        def count():
+            return sum(map(len, EVENT_DISPATCHER.event_listners.values()))
+
+        def user(window):
+            yield from self.finished(window, 1)
+            first = count()
+            for version in (2, 3):
+                self.save(scene_code(version, extra=extra))
+                yield from self.finished(window, version)
+                self.assertEqual(count(), first)
+
+        self.addCleanup(lambda: vars(EVENT_DISPATCHER).update(saved))
+        saved = {**vars(EVENT_DISPATCHER), "event_listners": {
+            key: list(value) for key, value in EVENT_DISPATCHER.event_listners.items()
+        }}
+        self.preview(user)
+
+    def test_slides_go_on_from_the_slide_on_screen(self):
+        extra = """
+            for _ in range(3):
+                self.add_slide()
+                self.wait(0.1)
+        """
+        self.save(scene_code(1, extra=extra))
+
+        def user(window):
+            yield from self.finished(window, 1)
+            window.scene.timeline.show_slide(2)
+            self.save(scene_code(2, extra=extra))
+            yield from self.finished(window, 2)
+            yield
+            timeline = window.scene.timeline
+            self.assertEqual(timeline.current_slide, 2)
+            self.assertAlmostEqual(timeline.current_time, timeline.slides[2].end_time)
+
+        self.preview(user, slides_mode=True)
+
+    def test_presenter_mode_returns_to_its_hold(self):
+        extra = "self.wait()\nself.wait()\nself.wait()"
+        self.save(scene_code(1, extra=extra))
+
+        def user(window):
+            for hold in (1, 2, 3):
+                yield from self.until(
+                    lambda: window.scene and getattr(window.scene, "_num_holds", 0) == hold
+                )
+                if hold < 3:
+                    window.press(" ")
+            self.save(scene_code(2, extra=extra))
+            yield from self.until(lambda: getattr(window.scene, "version", None) == 2)
+            self.assertEqual(window.scene._num_holds, 3)
+            self.assertTrue(window.scene.timeline.is_live)
+            window.press(" ")
+            yield from self.until(lambda: window.scene._num_holds == 4)
+            window.press(" ")
+            yield from self.finished(window, 2)
+
+        self.preview(user, presenter_mode=True)
+
+    def test_embed_goes_live_after_a_reload(self):
+        self.save(scene_code(1))
+        embedded = []
+
+        class Shell:
+            def __init__(self, scene):
+                embedded.append((scene, scene.window.scene, scene._reload_state))
+
+            def launch(self):
+                pass
+
+        def user(window):
+            yield from self.finished(window, 1)
+            self.save(scene_code(2, extra="self.embed(close_scene_on_exit=False)"))
+            yield from self.finished(window, 2)
+
+        with patch("phanimlib.scene.scene_embed.InteractiveSceneEmbed", Shell):
+            self.preview(user)
+        (scene, shown, reload_state), = embedded
+        self.assertIs(scene, shown)
+        self.assertIsNone(reload_state)
+
+    def test_saving_an_imported_module_reloads(self):
+        helper = self.folder / f"{HELPER}.py"
+        self.save("VALUE = 1\n", helper)
+        self.save(f"from {HELPER} import VALUE\n" + scene_code("VALUE"))
+
+        def user(window):
+            yield from self.finished(window, 1)
+            self.save("VALUE = 2\n", helper)
+            yield from self.finished(window, 2)
+            # A new name in one file which the other asks for at once
+            self.save("OTHER = 3\n", helper)
+            self.save(f"from {HELPER} import OTHER\n" + scene_code("OTHER"))
+            yield from self.finished(window, 3)
+            self.save("raise RuntimeError('in the helper')\n", helper)
+            yield from self.until(lambda: "error" in window.surface.title)
+            self.save("OTHER = 4\n", helper)
+            yield from self.finished(window, 4)
+
+        self.preview(user)
+
+
+class SourceWatcherTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name, "code.py")
+        self.path.write_text("x = 1\n", encoding="utf-8")
+        self.watcher = SourceWatcher(str(self.path))
+        self.now = 100.0
+        clock = patch.object(reload.time, "monotonic", lambda: self.now)
+        clock.start()
+        self.addCleanup(clock.stop)
+
+    def save(self, code):
+        self.path.write_text(code, encoding="utf-8")
+        self.now += 1
+        os.utime(self.path, (self.now, self.now))
+
+    def look(self):
+        self.now += reload.CHECK_SECONDS + 0.001
+        return self.watcher.poll()
+
+    def test_waits_until_a_file_is_written(self):
+        self.save("x = ")
+        self.assertIsNone(self.look())
+        self.save("x = 2\n")
+        self.assertIsNone(self.look())
+        self.assertEqual(self.look(), "changed")
+        self.assertIsNone(self.look())
+
+    def test_only_other_code_counts(self):
+        self.save("# A comment\nx  =  1\n")
+        self.assertEqual([self.look(), self.look()], [None, "same"])
+        self.save("x = (\n")
+        self.assertEqual([self.look(), self.look(), self.look()], [None, "broken", None])
+        # Back to what is running
+        self.save("x = 1\n")
+        self.assertEqual([self.look(), self.look()], [None, "same"])
+        self.assertIsNone(self.watcher.error)
+        self.assertEqual(self.watcher.poll(force=True), "changed")
+
+    def test_any_save_counts_after_a_failure(self):
+        self.watcher.loading_failed(RuntimeError())
+        self.save("x = 1\n")
+        self.assertEqual([self.look(), self.look()], [None, "changed"])
+
+
+if __name__ == "__main__":
+    unittest.main()
