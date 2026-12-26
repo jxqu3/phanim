@@ -41,7 +41,7 @@ posterize.set_levels(6)
 ```
 
 Effect settings can change while the scene runs, so a `ValueTracker` and an
-updater can animate them. Timeline frames save the effect settings, so seeking
+updater can animate them. Timeline frames save which effects there are and their settings, so seeking
 restores them too:
 
 ```python

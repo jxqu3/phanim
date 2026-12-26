@@ -15,6 +15,7 @@ from phanimlib.mobject.changing import TracedPath
 from phanimlib.mobject.geometry import Dot, Square
 from phanimlib.mobject.types.vectorized_mobject import VGroup
 from phanimlib.mobject.value_tracker import ValueTracker
+from phanimlib.renderer.postprocess import Bloom, Posterize, PostProcessingEffect
 from phanimlib.scene.interactive_scene import SELECT_KEY, InteractiveScene
 from phanimlib.scene.scene import Scene
 from phanimlib.utils.rate_functions import linear
@@ -322,6 +323,50 @@ class TimelineFrameTests(unittest.TestCase):
         self.addCleanup(scene.handle.remove_mouse_drag_listner, ignore)
         scene.timeline._draw_idle_frame()
         self.assertAlmostEqual(scene.follower.get_x(), 1)
+
+    def test_effects_are_there_only_while_the_scene_has_them(self):
+        class PlainEffect(PostProcessingEffect):
+            """Has no settings to record."""
+
+            def apply(self, camera, source_texture, output_texture):
+                pass
+
+        bloom, other = Bloom(), Bloom()
+        plain, posterize = PlainEffect(), Posterize(levels=4)
+
+        class EffectsScene(Scene):
+            def construct(self):
+                camera = self.camera
+                self.add(Dot())
+                self.wait(0.2)
+                for effect in (bloom, plain, posterize):
+                    camera.add_post_processing_effect(effect)
+                self.wait(0.2)
+                camera.remove_post_processing_effect(bloom)
+                camera.add_post_processing_effect(other)
+                posterize.set_levels(7)
+                self.wait(0.2)
+
+        scene, _ = record_with_truth(EffectsScene)
+        camera = scene.camera
+        for time, effects, levels in (
+            (0.6, [plain, posterize, other], 7),
+            (0.4, [bloom, plain, posterize], 4),
+            (0.2, [], 4),
+            (0.6, [plain, posterize, other], 7),
+        ):
+            with self.subTest(time=time):
+                scene.seek(time)
+                self.assertEqual(camera.post_processing_effects, effects)
+                self.assertEqual(posterize.levels, levels)
+                blooms = [effect for effect in effects if isinstance(effect, Bloom)]
+                self.assertIs(camera.bloom_effect, blooms[0] if blooms else None)
+
+        # The same for a frame which is only on screen
+        with scene.timeline.browsing():
+            scene.timeline.seek(0.2)
+        self.assertFalse(scene.timeline.overlay_state()["effects_available"])
+        self.assertEqual(len(camera.post_processing_effects), 3)
 
     def browse(self, scene_class=None):
         """A finished scene whose user is looking at its past, and the dot which moves in it."""

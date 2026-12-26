@@ -1674,8 +1674,7 @@ class SceneState():
             if not isinstance(mob, Subzone):
                 restored_zones[mob.name] = mob
         scene.zones = restored_zones
-        for effect, state in self.effect_states:
-            effect._restore_timeline_state(state)
+        scene.camera._restore_effects(self)
         # After the mobjects, since the light source may be one of them
         scene.camera.render_state.restore(self.render_state)
 

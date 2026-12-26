@@ -775,14 +775,22 @@ class Camera(object):
     def _get_recorded_effects(self, state: SceneState) -> list[PostProcessingEffect]:
         effects = []
         for effect, settings in state.effect_states:
-            effect = copy.copy(effect)
-            effect._restore_timeline_state(settings)
+            if settings is not None:
+                effect = copy.copy(effect)
+                effect._restore_timeline_state(settings)
             effects.append(effect)
-        # Those without settings to record are not part of a state, so the scene's are used
-        for index, effect in enumerate(self.post_processing_effects):
-            if effect._timeline_state() is None:
-                effects.insert(index, effect)
         return effects
+
+    def _restore_effects(self, state: SceneState) -> None:
+        """Put back the effects of a recorded state, with their order and settings."""
+        for effect, settings in state.effect_states:
+            if settings is not None:
+                effect._restore_timeline_state(settings)
+        self.post_processing_effects = [effect for effect, _ in state.effect_states]
+        self.bloom_effect = next(
+            (effect for effect in self.post_processing_effects if isinstance(effect, Bloom)),
+            None,
+        )
 
     def add_post_processing_effect(self, effect: PostProcessingEffect) -> PostProcessingEffect:
         """Append an effect to the full-frame post-processing chain."""

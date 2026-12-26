@@ -5,7 +5,8 @@ code that snapshots and restores scene state. Snapshot shell mechanics live in
 `phanimlib/_engine/AGENTS.md`.
 
 - State outside mobjects needs its own snapshot: effects implement
-  `_timeline_state()`/`_restore_timeline_state()`. A camera setting that
+  `_timeline_state()`/`_restore_timeline_state()`. Which effects there are, and their
+  order, is part of every state too. A camera setting that
   changes how a frame looks (lights, ambient, shadows, tone curve, exposure,
   background) belongs
   in `RenderState` (`camera/render_state.py`), whose fields are all restored.

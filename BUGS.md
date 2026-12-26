@@ -35,15 +35,6 @@ When a bug is fixed, it must be removed from this file and added to `archive/OLD
 
 Sorted by severity, then by ID.
 
-### B-102: Scenes sometimes freeze permanently
-**File(s):** unknown
-**Problem:** scenes randomly freeze for good. It is not always reproducible, and rerunning phanim often fixes it.
-**Cause:** unknown.
-**Fix:** make the next freeze diagnosable first (S-31), then fix what it shows.
-**Size:** ?
-**Severity:** 6/10
-**Notes:** no freeze has been reproduced. S-31 might be related, but that is a guess.
-
 ### B-77: An open glass pane is rendered as an endless block of glass
 **File(s):** `phanimlib/shaders/inserts/pbr_rt.wgsl` (`pbr_rt_lighting_ex`, `pbr_rt_trace_transmitted`)
 **Problem:** behind a single open pane, what is seen is displaced, and absorption runs to the next hit, or over the full 1000 units on a miss.
@@ -57,7 +48,7 @@ Sorted by severity, then by ID.
 **File(s):** `phanimlib/camera/camera.py` (`refresh_uniforms`)
 **Problem:** moving the key light changes nothing. Its color and intensity do apply, so only the position is dropped, silently.
 **Cause:** while `_use_legacy_key_position` is true (the default until `set_lighting(key=...)`), the position comes from `light_source`.
-**Fix:** make `light_source` and `key_light` share one position (recommended, as it removes the second source of truth), or clear the flag when the key light is moved.
+**Fix:** make `light_source` and `key_light` share one position
 **Size:** S
 **Severity:** 5/10
 **Notes:** reproduced: moving the key light changes no pixel.

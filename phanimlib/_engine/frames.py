@@ -274,10 +274,11 @@ def init_state(
     roots = OrderedDict.fromkeys(scene.mobjects)
     for mob in ignore or ():
         roots.pop(mob, None)
+    # All of them, since a state also says which effects there are. Those without settings
+    # to record have None.
     state.effect_states = tuple(
-        (effect, effect_state)
+        (effect, effect._timeline_state())
         for effect in scene.camera.post_processing_effects
-        if (effect_state := effect._timeline_state()) is not None
     )
     state.render_state = scene.camera.render_state.snapshot()
 

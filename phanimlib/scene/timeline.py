@@ -736,7 +736,10 @@ class SceneTimeline:
         camera = getattr(self.scene, "camera", None)
         renderer = getattr(camera, "renderer", None)
         ray_tracing = bool(getattr(renderer, "ray_tracing_active", False))
-        shown = {} if self.shown_state is None else self.shown_state.render_state
+        shown, effects = {}, getattr(camera, "post_processing_effects", ())
+        if self.shown_state is not None:
+            shown = self.shown_state.render_state
+            effects = [effect for effect, _ in self.shown_state.effect_states]
         pbr_quality = shown.get("pbr_quality", getattr(camera, "pbr_quality", "off"))
         expand_x, expand_y = (
             camera._get_view_expansion() if camera is not None else (1.0, 1.0)
@@ -769,7 +772,7 @@ class SceneTimeline:
             "ray_tracing_available": bool(getattr(renderer, "ray_tracing_wanted", False)),
             "effects_available": pbr_quality != "off" or any(
                 not isinstance(effect, RTDenoise)
-                for effect in getattr(camera, "post_processing_effects", ())
+                for effect in effects
             ),
         }
 

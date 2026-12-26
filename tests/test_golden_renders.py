@@ -41,9 +41,9 @@ class ChangingSettingsScene(ThreeDScene):
         picture = ImageMobject(golden_scenes.checker_image()).set_height(1).shift(2 * RIGHT)
         dots = DotCloud([LEFT, 2 * LEFT, 2 * LEFT + UP]).set_color(RED)
         glow = Bloom(intensity=0.2)
-        camera.add_post_processing_effect(glow)
         self.add(sky, ball, label, picture, dots)
         self.wait(0.1)
+        camera.add_post_processing_effect(glow)
         self.play(
             ball.animate.shift(UP).set_color(GREEN),
             sky.animate.set_opacity(0.2),
@@ -54,6 +54,7 @@ class ChangingSettingsScene(ThreeDScene):
         self.camera.light_source.move_to(5 * LEFT + 2 * OUT)
         glow.intensity = 1.5
         self.camera.exposure = 1.6
+        camera.add_post_processing_effect(Posterize(levels=5))
         self.remove(dots)
         self.add(Square().set_fill(BLUE, 0.5).set_stroke(WHITE, 6))
         self.wait(0.2)

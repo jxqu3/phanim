@@ -478,8 +478,8 @@ What differs from the text above:
 | `ManyMembersScene` | 2013 | 0.51 ms | 0.42 ms | 0.52 ms | 0.42 ms |
 
 - "Show" also covers listing the mobjects, which came on top of a seek before, so the two columns do not measure quite the same. `SurfaceExample` is the one scene where "show" is the larger number.
-- Pixels of recorded and restored states are equal on all 24 golden scenes with an animation added, on a voxel scene and on one which changes lights, exposure, sky and effects (`tests/test_golden_renders.py`). By hand: 30 of the 31 example scenes at up to eight frames each, and frames taken over by a reload in six scenes. The 31st is the next point.
-- **The restored scene is wrong in `PosterizeExample`, not the record.** The record equals the video. Restoring a state brings back the settings of effects but not the list of them, so the scene shows an effect before it was added. This is older than this phase and still true after `Scene.seek()`.
+- Pixels of recorded and restored states are equal on all 24 golden scenes with an animation added, on a voxel scene and on one which changes lights, exposure, sky and effects (`tests/test_golden_renders.py`). By hand: the 31 example scenes at up to eight frames each, and frames taken over by a reload in six scenes.
+- This comparison found an older bug, fixed since: restoring a state brought back the settings of effects but not which effects there were, so in `PosterizeExample` five frames showed an effect before it was added. States now record every effect, also those without settings.
 - Live drawing did not get slower: 1.8 to 1.2 ms of CPU for much text, 7.6 to 6.0 ms for 800 shapes.
 - **Not tested yet:** a real window.
 

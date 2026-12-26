@@ -440,9 +440,7 @@ def init_state(
 
     effect_states = []
     for effect in scene.camera.post_processing_effects:
-        effect_state = effect._timeline_state()
-        if effect_state is not None:
-            effect_states.append((effect, effect_state))
+        effect_states.append((effect, effect._timeline_state()))
     state.effect_states = tuple(effect_states)
     state.render_state = scene.camera.render_state.snapshot()
 
