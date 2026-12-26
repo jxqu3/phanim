@@ -38,6 +38,7 @@ from phanimlib.scene.controllers import SceneRuntime as _SceneRuntime
 from phanimlib.scene.controllers import SoundTrack as _SoundTrack
 from phanimlib.scene.controllers import TimelineController as _TimelineController
 from phanimlib.scene.controllers import ZoneManager as _ZoneManager
+from phanimlib.scene.fast_forward import FastForward as _FastForward
 from phanimlib.scene.reload import ERROR_TITLE as _ERROR_TITLE
 from phanimlib.scene.reload import KeptPreview as _KeptPreview
 from phanimlib.scene.reload import get_source_watcher as _get_source_watcher
@@ -207,6 +208,10 @@ class Scene(object):
         self._force_source_reload = False
         # Set while a reload builds this scene off-screen: where the user is in the old one
         self._reload_state: dict | None = None
+        # The code this scene was made from, by the path of each file
+        self._source_code: dict[str, str] | None = None
+        # Set while the plays of a reload may be taken from the last run
+        self._fast_forward: _FastForward | None = None
         # Whether another scene has taken over the window
         self._replaced = False
         # How often hold_loop was entered
@@ -249,6 +254,7 @@ class Scene(object):
         self._source_watcher = _get_source_watcher()
         if self._source_watcher is not None:
             self._source_watcher.watch_imports()
+            self._source_code = self._source_watcher.get_loaded_code()
         self._reload_state = (
             getattr(run_config, "reload_state", None) or None
             if self.window is not None else None
@@ -257,6 +263,7 @@ class Scene(object):
             view_offset = self._reload_state.get("camera_view_offset")
             if view_offset is not None:
                 self.camera.set_preview_view_offset(view_offset)
+            self._fast_forward = _FastForward.for_reload(self)
 
         try:
             self.file_writer.begin()
@@ -322,6 +329,7 @@ class Scene(object):
     def _discard(self) -> None:
         """Tear down a scene whose window another scene goes on using."""
         self._replaced = True
+        self._fast_forward = None
         try:
             self.tear_down()
         except Exception as error:
@@ -433,6 +441,9 @@ class Scene(object):
             return
         force_reload = self._force_source_reload
         self._force_source_reload = False
+        if force_reload:
+            # Files other than the code may have changed too
+            manim_config.run.run_in_full = True
         news = watcher.poll(force_reload)
         if news is None:
             return
@@ -488,6 +499,9 @@ class Scene(object):
     def _take_screen(self) -> None:
         """Show this scene in the window from now on, rather than the one before a reload."""
         self.camera._before_capture = None
+        if self._fast_forward is not None:
+            self._fast_forward.report()
+            self._fast_forward = None
         if (kept := self._kept_preview) is not None:
             kept.hand_over(self)
             self._show_title()
@@ -497,6 +511,7 @@ class Scene(object):
         if self._reload_state is None:
             return
         self._take_screen()
+        manim_config.run.run_in_full = False
         manim_config.run.reload_state = None
         self._reload_state = None
         self.timeline._sync_live_frontier_clock()
@@ -845,16 +860,7 @@ class Scene(object):
         if self.skip_animations and not override_skip_animations:
             return [run_time]
 
-        if run_time <= 0:
-            times = np.array([], dtype=float)
-        else:
-            frame_dt = 1 / self.camera.fps
-            frame_count = max(1, int(np.ceil(run_time / frame_dt - 1e-10)))
-            times = np.arange(1, frame_count + 1, dtype=float) * frame_dt
-            # Always record the requested endpoint, even when floating point
-            # rounding puts the last regular frame just before the duration.
-            times[-1] = run_time
-
+        times = self._get_frame_times(run_time)
         self.file_writer.set_progress_display_description(sub_desc=desc)
 
         if self.show_animation_progress:
@@ -868,6 +874,21 @@ class Scene(object):
             )
         else:
             return times
+
+    def _get_frame_times(self, run_time: float) -> np.ndarray:
+        if run_time <= 0:
+            return np.array([], dtype=float)
+        frame_dt = 1 / self.camera.fps
+        frame_count = max(1, int(np.ceil(run_time / frame_dt - 1e-10)))
+        times = np.arange(1, frame_count + 1, dtype=float) * frame_dt
+        # Always record the requested endpoint, even when floating point
+        # rounding puts the last regular frame just before the duration.
+        times[-1] = run_time
+        return times
+
+    def _jump_play(self, run_time: float, animations: Iterable[Animation] = ()) -> bool:
+        """Take the frames of a play or wait from before a reload, if they are the same."""
+        return self._fast_forward is not None and self._fast_forward.jump(run_time, animations)
 
     def get_run_time(self, animations: Iterable[Animation]) -> float:
         return np.max([animation.get_run_time() for animation in animations])
@@ -945,6 +966,8 @@ class Scene(object):
                 all_mobjects = all_mobjects.union(family)
 
     def progress_through_animations(self, animations: Iterable[Animation]) -> None:
+        if self._jump_play(self.get_run_time(animations), animations):
+            return
         last_t = 0
         for t in self.get_animation_time_progression(animations):
             self.check_for_source_reload()

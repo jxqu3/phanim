@@ -1,14 +1,14 @@
 # Plan: an instant timeline and hot reload
 
-**Status:** Confirmed on 2026-12-26. Phases 0 to 2 are done, and gate 2 is passed. Phase 3 is built and waits at gate 3: check mode is clean and the time per frame is reached, but the target for the whole replay is missed in five of the seven example scenes measured.
+**Status:** Confirmed on 2026-12-26. Phases 0 to 3 are done, and gate 3 is passed, although the target for the whole replay was missed in five of the seven example scenes measured. Phase 4 is built and waits at gate 4: the edit tests are clean on every example scene, and four of the seven scenes measured reload in under 2 s. `CoordinateSystemExample` and `StylesExample` are at the edge of that, `PBRGallery` cannot skip anything, and a real window was not tested.
 
 | Phase | Size | Status |
 | --- | --- | --- |
 | 0. Baseline and safety net | S | done |
 | 1. A preview that shows the right scene | S-M | done |
 | 2. Reloads that keep the old preview | M | done |
-| 3. Nearly free recording | L | at the gate |
-| 4. Fast-forward unchanged plays | M-L | not started |
+| 3. Nearly free recording | L | done |
+| 4. Fast-forward unchanged plays | M-L | at the gate |
 | 5. Scrubbing without touching the scene | L | not started |
 | 6. Building ahead | M | not started |
 | 7. Faster replays | M | not started |
@@ -394,6 +394,33 @@ What differs from the text above:
 **What it does not help with:** an edit to the first lines, scenes where a `dt` updater or `play_bg` runs throughout, and `construct()` itself, which still creates every mobject. With the jumps included, that took 0.2 to 1.3 s in the scenes where every play could be jumped.
 
 **Gate 4:** the edit tests are clean on every example scene, and the reload target is reached. The user edits a scene of their own and decides whether `all` stays the default.
+
+**Result:** measured on 2026-12-26 at 60 fps with an edit in the last play. "Replay" is the whole scene after phase 3. "Build" is the reload without a window, median of three. "Save to new scene" is the real reload loop on a window without a surface, so detection and import count but drawing does not. The machine became slower during the day: a plain replay without a timeline took 40 to 50% longer in the later runs. Both are given.
+
+| Scene | Replay | Build, earlier | Build, later | Save to new scene, later | Plays skipped |
+| --- | --- | --- | --- | --- | --- |
+| `OpeningManimExample` | 6.5 s | 1.5 s | 2.0 s | 1.8 s | 10 of 11 |
+| `AnimatingMethods` | 2.9 s | 0.9 s | 1.2 s | 1.1 s | 11 of 12 |
+| `GraphExample` | 0.7 s | 0.3 s | 0.4 s | 0.5 s | 13 of 14 |
+| `SurfaceExample` | 2.1 s | 1.3 s | 1.7 s | 1.8 s | 5 of 11 |
+| `CoordinateSystemExample` | 19.8 s | 1.9 s | 2.3 s | 2.2 s | 13 of 14 |
+| `StylesExample` | 18.8 s | 2.0 s | 2.2 s | 1.6 to 2.5 s | 7 of 8 |
+| `PBRGallery` | 2.5 s | 3.1 s | 3.4 s | 3.6 s | 0 of 2 |
+| `ManyMembersScene` | 1.6 s | 2.1 s | 2.3 s | not measured | 1 of 2 |
+
+- `tests/tools/check_fast_forward.py` makes up to seven edits to each of the 31 example scenes and compares every frame with a run in full, at 10 fps: 207 edits, 26919 frames, no differences. One edit needed a second build.
+- `PBRGallery` has background animations throughout. `ManyMembersScene` spends its time on creating 2000 squares. Neither gains anything, and both reload more slowly than they first ran. Why was not looked into; the old scene is in memory as well.
+- What is left of a reload is mostly `construct()` itself, which phases 7 and 9 are about.
+- **Not tested yet:** a real window.
+
+What differs from the text above:
+
+- Old frames are carried over at once into frames of the new scene, which share the buffers (`_engine/carry.py`), instead of being translated at every restore. Nothing leads back to the old scene, and seeking, undo and `embed()` need no path of their own.
+- The last two frames of a jumped play are computed rather than one, since some updaters lag a frame behind.
+- A mobject which is there only within a play does not stop the jump unless it is at the top level of the scene. A seek shows a stand-in for it.
+- If a play starts in another way than recorded although the code before it is the same, a skipped updater left something behind. The build then starts again with all skipped plays that had updaters in full. This finds most of what 4.3 says the check cannot see. What it misses is a variable first read after the edit.
+- Doubtful code (4.1, step 4) stops the jumps from the statement which reaches it, not everywhere, and only if a name outside `construct()` changed.
+- These run in full as well: plays which use random numbers or last at most two frames, `Succession`, `PhaseFlow`, `FieldLines`, own animation classes which override an `interpolate` method (unless they set `needs_every_frame = False`), and everything after a fourth restart.
 
 ---
 

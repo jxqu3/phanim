@@ -154,8 +154,9 @@ SCENES = (
 # "record" and "plain" replay with and without the timeline. The others replay
 # without it and save the state at the end of every play: "full" runs every frame,
 # "jump_still" jumps plays without updaters and "jump_all" also those whose
-# updaters take no dt.
-MODES = ("record", "plain", "full", "jump_still", "jump_all")
+# updaters take no dt. "reload" builds the scene again as a hot reload does after an edit
+# to its last play, and only times that second build.
+MODES = ("record", "plain", "full", "jump_still", "jump_all", "reload")
 
 
 class ManyMembersScene(Scene):
@@ -268,6 +269,44 @@ def run_case(name: str, mode: str, ends_path: str | None = None) -> dict:
     return result
 
 
+def run_reload(name: str) -> dict:
+    """Time the build of a scene which gets one more ``wait`` at its end."""
+    import ast
+    import inspect
+
+    from phanimlib.utils.typst_file_writing import warm_typst_compiler
+    from tests.parity import record_code, reload_code, shared_renderer
+
+    scene_class = _find_scene(name)
+    code = Path(inspect.getsourcefile(scene_class)).read_text(encoding="utf-8")
+    module = ast.parse(code)
+    if name == "ManyMembersScene":
+        # Not the rest of this file, which reads the command line
+        module.body = [
+            node for node in module.body if getattr(node, "name", None) == name
+        ]
+        code = "from phanimlib import *\n" + ast.unparse(module)
+        module = ast.parse(code)
+    construct = next(
+        item for node in module.body if getattr(node, "name", None) == name
+        for item in node.body if getattr(item, "name", None) == "construct"
+    )
+    construct.body.append(ast.parse("self.wait(0.5)").body[0])
+    warm_typst_compiler()
+    # The preview keeps the renderer of its window as well
+    with shared_renderer():
+        old, _ = record_code(code, name, fps=60)
+        start = time.perf_counter()
+        scene = reload_code(old, ast.unparse(module), name, fps=60)
+        spent = time.perf_counter() - start
+    return {
+        "replay_s": spent,
+        "plays": scene.used.num_plays,
+        "jumped": scene.used.num_jumped,
+        "restarts": scene._reload_state.get("restarts", 0),
+    }
+
+
 def compare_ends(full_path: Path, jumped_path: Path) -> dict:
     """How the ends of plays differ between two saved runs."""
     from tests.parity import member_differences
@@ -320,7 +359,7 @@ def measure_scene(name: str, repeats: int = 1) -> dict:
             mode: [
                 _run_child(
                     name, mode,
-                    None if mode in ("record", "plain") else Path(folder, mode),
+                    None if mode in ("record", "plain", "reload") else Path(folder, mode),
                 )
                 for _ in range(repeats)
             ]
@@ -342,6 +381,8 @@ def measure_scene(name: str, repeats: int = 1) -> dict:
             "jump_seek_ms": statistics.median(r["jump_seek_ms"] for r in runs["record"]),
             "snapshot_mb": recorded["snapshot_mb"],
         }
+        reloads = {key: runs["reload"][0][key] for key in ("plays", "jumped", "restarts")}
+        result["reload"] = {"replay_s": round(seconds["reload"], 2), **reloads}
         for mode in ("jump_still", "jump_all"):
             result[mode] = {
                 "replay_s": round(seconds[mode], 2),
@@ -361,7 +402,8 @@ def main() -> None:
     parser.add_argument("--case", nargs="+", help=argparse.SUPPRESS)
     args = parser.parse_args(ARGUMENTS)
     if args.case:
-        print(json.dumps(run_case(*args.case)))
+        case = run_reload(args.case[0]) if args.case[1] == "reload" else run_case(*args.case)
+        print(json.dumps(case))
         return
     if args.scenes is None:
         print_json("timeline", run())

@@ -41,6 +41,11 @@ impl Blob {
         *self.bytes == *bytes && *self.dtype == *dtype
     }
 
+    /// Whether another blob has the same content.
+    pub fn equals(&self, other: &Self) -> bool {
+        self.id == other.id || self.matches(&other.dtype, &other.bytes)
+    }
+
     /// Whether the bytes can be copied over a buffer as they are.
     pub fn fits(&self, dtype: &str, len: usize) -> bool {
         self.bytes.len() == len && *self.dtype == *dtype

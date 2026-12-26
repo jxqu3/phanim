@@ -8,7 +8,7 @@
 //! No lock may be held while Python code can run, and dropping a reference can
 //! run Python code. So references are only cloned under `MEMBERS`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
 use numpy::{
@@ -648,6 +648,270 @@ pub fn timeline_restore<'py>(
 #[pyfunction]
 pub fn timeline_held(handle: u64, node: &Bound<'_, TimelineNode>, inexact: bool) -> PyResult<()> {
     remember(handle, node, inexact)
+}
+
+/// What a `TimelineCarrier` knows so far. Nodes and attributes are found by the
+/// address of the old one, which is kept alive beside the new one.
+#[derive(Default)]
+struct Carried {
+    handles: IdMap<u64>,
+    /// The attributes the new mobjects were last seen with, by their handle.
+    current: IdMap<Py<TimelineAttributes>>,
+    attributes: HashMap<usize, (Py<TimelineAttributes>, Py<TimelineAttributes>)>,
+    nodes: HashMap<usize, (Py<TimelineNode>, Py<TimelineNode>)>,
+}
+
+/// Gives the frames of one scene to another which was built by the same code.
+///
+/// `pair` finds out which mobjects of the two scenes belong together, by their
+/// place in the tree. `carry` then makes nodes of the new scene from old ones.
+/// They share the buffers, and what frames had in common stays shared.
+#[pyclass(frozen, module = "phanimlib._phanim")]
+#[derive(Default)]
+pub struct TimelineCarrier {
+    carried: Mutex<Carried>,
+}
+
+#[pymethods]
+impl TimelineCarrier {
+    #[new]
+    fn new() -> Self {
+        Self::default()
+    }
+
+    /// Pair the members of two states, or None if their trees differ.
+    ///
+    /// Returns those left to Python to compare: `(old, new, fields which differ,
+    /// whether the attributes may differ)`.
+    #[allow(clippy::type_complexity)]
+    fn pair<'py>(
+        &self,
+        py: Python<'py>,
+        old: Vec<Bound<'py, TimelineNode>>,
+        new: Vec<Bound<'py, TimelineNode>>,
+    ) -> PyResult<
+        Option<
+            Vec<(
+                Bound<'py, TimelineNode>,
+                Bound<'py, TimelineNode>,
+                Vec<u8>,
+                bool,
+            )>,
+        >,
+    > {
+        if old.len() != new.len() {
+            return Ok(None);
+        }
+        let mut there: IdMap<u64> = IdMap::default();
+        let mut back: IdMap<u64> = IdMap::default();
+        let mut seen = HashSet::new();
+        let mut current = Vec::new();
+        let mut left = Vec::new();
+        let mut stack: Vec<_> = old.into_iter().zip(new).rev().collect();
+        while let Some((old, new)) = stack.pop() {
+            if !seen.insert((old.as_ptr() as usize, new.as_ptr() as usize)) {
+                continue;
+            }
+            let (before, after) = (old.get(), new.get());
+            if *there.entry(before.handle).or_insert(after.handle) != after.handle
+                || *back.entry(after.handle).or_insert(before.handle) != before.handle
+                || before.children.len() != after.children.len()
+            {
+                return Ok(None);
+            }
+            let fields: Vec<u8> = (0u8..)
+                .zip(before.fields.iter().zip(&after.fields))
+                .filter(|(_, (before, after))| !before.equals(after))
+                .map(|(field, _)| field)
+                .collect();
+            let known = self
+                .carried
+                .lock()
+                .map_err(poisoned)?
+                .attributes
+                .get(&(before.attributes.as_ptr() as usize))
+                .is_some_and(|(_, known)| known.is(&after.attributes));
+            current.push((after.handle, after.attributes.clone_ref(py)));
+            let children = before.children.iter().zip(&after.children).rev();
+            stack.extend(children.map(|(a, b)| (a.bind(py).clone(), b.bind(py).clone())));
+            if !fields.is_empty() || !known {
+                left.push((old, new, fields, !known));
+            }
+        }
+        let mut replaced = Vec::new();
+        {
+            let mut carried = self.carried.lock().map_err(poisoned)?;
+            carried.handles.extend(there);
+            for (handle, attributes) in current {
+                replaced.extend(carried.current.insert(handle, attributes));
+            }
+        }
+        drop(replaced);
+        Ok(Some(left))
+    }
+
+    /// The new mobject which belongs to an old one.
+    fn paired(&self, handle: u64) -> PyResult<Option<u64>> {
+        let carried = self.carried.lock().map_err(poisoned)?;
+        Ok(carried.handles.get(&handle).copied())
+    }
+
+    /// Note which attributes a new mobject has where an old one had these.
+    fn note_attributes(
+        &self,
+        old: Py<TimelineAttributes>,
+        new: Py<TimelineAttributes>,
+    ) -> PyResult<()> {
+        let replaced = self
+            .carried
+            .lock()
+            .map_err(poisoned)?
+            .attributes
+            .insert(old.as_ptr() as usize, (old, new));
+        drop(replaced);
+        Ok(())
+    }
+
+    /// The nodes which show old roots with the paired mobjects, or None if some
+    /// member cannot be shown with them.
+    ///
+    /// `attributes(old, current, handle)` gives the `TimelineAttributes` for the
+    /// mobject with this handle, and `stranger(handle)` a new handle for a member
+    /// without a partner. Either may give None.
+    fn carry<'py>(
+        &self,
+        roots: Vec<Bound<'py, TimelineNode>>,
+        attributes: &Bound<'py, PyAny>,
+        stranger: &Bound<'py, PyAny>,
+    ) -> PyResult<Option<Vec<Bound<'py, TimelineNode>>>> {
+        let mut result = Vec::with_capacity(roots.len());
+        for root in roots {
+            // There is no mobject the scene could list in place of another root
+            if self.paired(root.get().handle)?.is_none() {
+                return Ok(None);
+            }
+            let Some(node) = self.carry_node(&root, attributes, stranger)? else {
+                return Ok(None);
+            };
+            result.push(node);
+        }
+        Ok(Some(result))
+    }
+
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        if let Ok(carried) = self.carried.try_lock() {
+            for attributes in carried.current.values() {
+                visit.call(attributes)?;
+            }
+            for (old, new) in carried.attributes.values() {
+                visit.call(old)?;
+                visit.call(new)?;
+            }
+            for (old, new) in carried.nodes.values() {
+                visit.call(old)?;
+                visit.call(new)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn __clear__(&self) {
+        let old = match self.carried.lock() {
+            Ok(mut carried) => std::mem::take(&mut *carried),
+            Err(_) => return,
+        };
+        drop(old);
+    }
+}
+
+impl TimelineCarrier {
+    fn carry_node<'py>(
+        &self,
+        old: &Bound<'py, TimelineNode>,
+        make: &Bound<'py, PyAny>,
+        stranger: &Bound<'py, PyAny>,
+    ) -> PyResult<Option<Bound<'py, TimelineNode>>> {
+        let py = old.py();
+        let node = old.get();
+        let key = old.as_ptr() as usize;
+        let (done, partner, known) = {
+            let carried = self.carried.lock().map_err(poisoned)?;
+            let attributes = node.attributes.as_ptr() as usize;
+            (
+                carried.nodes.get(&key).map(|(_, new)| new.clone_ref(py)),
+                carried.handles.get(&node.handle).copied(),
+                carried
+                    .attributes
+                    .get(&attributes)
+                    .map(|(_, new)| new.clone_ref(py)),
+            )
+        };
+        if let Some(done) = done {
+            return Ok(Some(done.into_bound(py)));
+        }
+        let handle = if let Some(partner) = partner {
+            partner
+        } else {
+            let given = stranger.call1((node.handle,))?;
+            let Some(handle) = given.extract::<Option<u64>>()? else {
+                return Ok(None);
+            };
+            let mut carried = self.carried.lock().map_err(poisoned)?;
+            carried.handles.insert(node.handle, handle);
+            handle
+        };
+        let attributes = if let Some(known) = known {
+            known
+        } else {
+            let current = {
+                let carried = self.carried.lock().map_err(poisoned)?;
+                carried.current.get(&handle).map(|now| now.clone_ref(py))
+            };
+            let made = make.call1((&node.attributes, current, handle))?;
+            if made.is_none() {
+                return Ok(None);
+            }
+            let made = made.cast_into::<TimelineAttributes>()?.unbind();
+            self.note_attributes(node.attributes.clone_ref(py), made.clone_ref(py))?;
+            made
+        };
+
+        let mut children = Vec::with_capacity(node.children.len());
+        for child in &node.children {
+            let Some(child) = self.carry_node(child.bind(py), make, stranger)? else {
+                return Ok(None);
+            };
+            children.push(child.unbind());
+        }
+        if distinct(&node.children) != distinct(&children) {
+            // One new mobject cannot be in the places of two
+            return Ok(None);
+        }
+        let new = Bound::new(
+            py,
+            TimelineNode {
+                handle,
+                fields: node.fields.clone(),
+                attributes,
+                children,
+                generic: node.generic,
+                shell: Mutex::new(None),
+            },
+        )?;
+        let pair = (old.clone().unbind(), new.clone().unbind());
+        let replaced = {
+            let mut carried = self.carried.lock().map_err(poisoned)?;
+            carried.nodes.insert(key, pair)
+        };
+        drop(replaced);
+        Ok(Some(new))
+    }
+}
+
+/// How many mobjects are among these.
+fn distinct(nodes: &[Py<TimelineNode>]) -> usize {
+    let handles: HashSet<u64> = nodes.iter().map(|node| node.get().handle).collect();
+    handles.len()
 }
 
 #[pyfunction]

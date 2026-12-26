@@ -8,11 +8,13 @@ skip when no adapter is available.
 from __future__ import annotations
 
 import os
+import random
 import subprocess
 import sys
 from contextlib import contextmanager
 from functools import cache
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
@@ -331,8 +333,11 @@ def member_differences(expected: tuple, actual: tuple) -> dict[str, float]:
     return differences
 
 
-def scene_differences(expected: dict, actual: dict) -> list[str]:
-    """Describe what differs between two ``scene_state`` results, one line each."""
+def scene_differences(expected: dict, actual: dict, tolerance: float = 0.0) -> list[str]:
+    """
+    Describe what differs between two ``scene_state`` results, one line each. Numbers may
+    be off by the tolerance, but the time never.
+    """
     lines = []
     if expected["time"] != actual["time"]:
         lines.append(f"time: {expected['time']} != {actual['time']}")
@@ -349,6 +354,7 @@ def scene_differences(expected: dict, actual: dict) -> list[str]:
         lines.extend(
             f"member {index} ({pair[0][0]}) {name}: off by {size:g}"
             for name, size in member_differences(*pair).items()
+            if size > tolerance
         )
     return lines
 
@@ -365,11 +371,120 @@ def record_with_truth(scene_class, *, fps: int = 10, **kwargs) -> tuple:
         file_writer_config={"write_to_movie": False, "quiet": True},
         **kwargs,
     )
+    _run_scene(scene, truth)
+    return scene, truth
+
+
+def _run_scene(scene, truth: dict | None = None) -> None:
     scene.draw_frame = lambda *args, **kwargs: None
-    scene.emit_frame = lambda: truth.update({round(scene.time, 9): scene_state(scene)})
+    if truth is not None:
+        scene.emit_frame = lambda: truth.update({round(scene.time, 9): scene_state(scene)})
     scene.setup()
     scene.timeline.begin_recording()
     scene.construct()
     scene._finish_background_animations()
     scene.timeline.finish_recording()
+
+
+class _ReloadWindow:
+    """The least a scene needs of a window to be built beside the one from before."""
+
+    _rust = None
+    _native_renderer = None
+
+    def __init__(self, old):
+        self.kept_preview = SimpleNamespace(
+            scene=old, frozen=False,
+            pump=lambda scene: None,
+            notice_shared=lambda mobjects: False,
+            get_transport=dict,
+        )
+
+    def init_for_scene(self, scene) -> None:
+        pass
+
+    def get_size(self) -> tuple[int, int]:
+        return (64, 36)
+
+
+def load_scene(code: str, name: str):
+    """The class of a scene from its code, as if that was a file."""
+    names = {"__name__": "phanim_test_scene_file"}
+    exec(compile(code, "phanim_test_scene_file.py", "exec"), names)
+    return names[name]
+
+
+def record_code(code: str, name: str, *, fps: int = 10) -> tuple:
+    """``record_with_truth`` for a scene given by its code, which a reload can start from."""
+    scene, truth = record_with_truth(load_scene(code, name), fps=fps)
+    scene._source_code = {"phanim_test_scene_file.py": code}
     return scene, truth
+
+
+def reload_code(old, code: str, name: str, *, fps: int = 10):
+    """
+    Build a scene as a reload does while the preview shows ``old``, starting again as often
+    as it asks for that. Its ``FastForward`` is kept as ``scene.used``.
+    """
+    from phanimlib.config import manim_config
+    from phanimlib.scene.fast_forward import FastForward
+    from phanimlib.scene.scene import EndScene
+
+    reload_state = {}
+    run_config = dict(manim_config.run)
+    try:
+        while True:
+            scene = load_scene(code, name)(
+                window=_ReloadWindow(old),
+                camera_config={"fps": fps},
+                file_writer_config={"write_to_movie": False, "quiet": True},
+                skip_animations=False,
+            )
+            scene._source_code = {"phanim_test_scene_file.py": code}
+            scene._reload_state = reload_state
+            scene.used = scene._fast_forward = FastForward.for_reload(scene)
+            try:
+                _run_scene(scene)
+                break
+            except EndScene:
+                reload_state = manim_config.run.reload_state
+    finally:
+        manim_config.run.clear()
+        manim_config.run.update(run_config)
+    # As when the new scene takes over the window
+    scene.window.kept_preview = None
+    scene.used.old = scene.used.carrier = scene.used.segments = None
+    scene._fast_forward = scene.window = None
+    return scene
+
+
+def _without_objects(state: dict) -> dict:
+    """A scene state with types in place of lights and the like, which each scene has of its own."""
+    def plain(value):
+        if isinstance(value, tuple):
+            return tuple(map(plain, value))
+        if value is None or isinstance(value, (str, bytes, int, float, bool)):
+            return value
+        return type(value).__name__
+
+    settings = {name: plain(value) for name, value in state["render_state"].items()}
+    return {**state, "render_state": settings}
+
+
+def frame_differences(scene, truth: dict, tolerance: float = 0.0) -> dict[float, list[str]]:
+    """What seeking to each video frame shows wrong, by the time of the frame."""
+    frames = scene.timeline.frames
+    order = [index for index, frame in enumerate(frames) if frame.in_video]
+    times = {index: round(frames[index].time, 9) for index in order}
+    if sorted(times.values()) != sorted(truth):
+        return {-1.0: [f"{len(order)} frames instead of {len(truth)}, or at other times"]}
+    random.Random(0).shuffle(order)
+    wrong = {}
+    for index in order:
+        scene.timeline.seek_frame(index)
+        found = scene_differences(
+            _without_objects(truth[times[index]]), _without_objects(scene_state(scene)), tolerance,
+        )
+        if found:
+            wrong[times[index]] = found
+    return dict(sorted(wrong.items()))

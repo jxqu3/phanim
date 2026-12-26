@@ -68,6 +68,16 @@ class SourceWatcher:
 
         self.watch(ModuleLoader.get_source_files())
 
+    def get_loaded_code(self) -> dict[str, str] | None:
+        """
+        The code of each file as it was loaded, or None where a file was saved again
+        meanwhile, so that it is not certain which version is running.
+        """
+        for path, code in self._loaded.items():
+            if code is None or self._read(path) != code:
+                return None
+        return dict(self._loaded)
+
     def loading_failed(self, error: BaseException) -> None:
         """Reload at the next save whatever it changes, also of the files the error names."""
         from phanimlib.module_loader import ModuleLoader

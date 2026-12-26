@@ -1,4 +1,5 @@
 import json
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -7,7 +8,7 @@ TOOLS = Path(__file__).parent / "tools"
 if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 
-from public_api_snapshot import FIXTURE_PATH, build_snapshot
+from public_api_snapshot import FIXTURE_PATH
 
 
 def _first_difference(expected, actual, path="snapshot"):
@@ -46,7 +47,14 @@ class PublicApiFixtureTests(unittest.TestCase):
     def setUpClass(cls):
         with FIXTURE_PATH.open(encoding="utf-8") as file:
             cls.fixture = json.load(file)
-        cls.current = build_snapshot()
+        # In a process of its own: modules which other tests imported are names too
+        code = "from public_api_snapshot import build_snapshot, dumps; print(dumps(build_snapshot()))"
+        cls.current = json.loads(
+            subprocess.run(
+                [sys.executable, "-c", code],
+                cwd=TOOLS, stdout=subprocess.PIPE, check=True, encoding="utf-8",
+            ).stdout
+        )
 
     def test_fixture_file_is_current(self):
         difference = _first_difference(self.fixture, self.current)

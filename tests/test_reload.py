@@ -20,7 +20,7 @@ from unittest.mock import patch
 from phanimlib.camera.camera import Camera
 from phanimlib.config import manim_config
 from phanimlib.event_handler import EVENT_DISPATCHER
-from phanimlib.scene import reload
+from phanimlib.scene import fast_forward, reload
 from phanimlib.scene.reload import SourceWatcher
 from phanimlib.scene.scene import Scene
 from phanimlib.utils.directories import get_shader_dir
@@ -347,6 +347,68 @@ class HotReloadTests(unittest.TestCase):
             yield from self.until(lambda: window.scene is not old and window.kept_preview is None)
 
         self.preview(user)
+
+    def test_unchanged_plays_are_taken_from_the_last_run(self):
+        def code(last, **parts):
+            # Without the version, which is an attribute of the scene
+            code = scene_code(0, **parts).replace("lambda mob, dt: time.sleep(0.0)", "lambda mob: None")
+            return code.replace("version = 0", "") + f"        self.last = {last}\n"
+
+        steps = """
+            stepping = Dot().add_updater(lambda mob: mob.shift(0.1 * RIGHT))
+            self.add(stepping)
+            self.wait(0.2)
+        """
+        reports = []
+
+        def report(used):
+            restarts = used.scene._reload_state.get("restarts", 0)
+            reports.append((used.obstacle, used.num_jumped, used.num_plays, restarts))
+
+        def user(window):
+            def shown(last):
+                yield from self.until(lambda: (
+                    window.scene is not None and window.kept_preview is None
+                    and getattr(window.scene, "last", None) == last
+                    and not window.scene.timeline.is_live
+                ))
+            yield from shown(1)
+            self.save(code(2))
+            yield from shown(2)
+            self.assertEqual(reports[-1], (None, 1, 1, 0))
+            dot = window.scene.mobjects[-1]
+            window.scene.timeline.pause()
+            window.scene.timeline.seek(0)
+            self.assertAlmostEqual(dot.get_x(), 0, places=5)
+
+            old = window.scene
+            window.press("F5")
+            yield from self.until(lambda: window.scene is not old)
+            yield from shown(2)
+            self.assertEqual(reports[-1][:2], ("asked for with F5", 0))
+
+            # The second play depends on how often its updater runs
+            self.save(code(3, extra=steps))
+            yield from shown(3)
+            self.assertEqual(reports[-1], (None, 1, 2, 0))
+            self.save(code(4, extra=steps))
+            yield from shown(4)
+            self.assertEqual(reports[-1], (None, 1, 2, 1))
+            self.assertAlmostEqual(window.scene.timeline.end_time, 0.4)
+
+            # A save is compared with what is on screen, not with a version which failed
+            self.save(code(5, extra="raise RuntimeError()"))
+            yield from self.until(lambda: "error" in window.surface.title)
+            self.save(code(6, extra=steps))
+            yield from shown(6)
+            self.assertEqual(reports[-1], (None, 1, 2, 0))
+
+        self.save(code(1))
+        with (
+            patch.object(fast_forward.FastForward, "report", report),
+            patch.object(fast_forward, "_needs_every_frame", set()),
+        ):
+            self.preview(user)
 
     def test_a_scene_which_needs_an_image_takes_the_window(self):
         self.save(scene_code(1))

@@ -37,6 +37,15 @@ code that snapshots and restores scene state. Snapshot shell mechanics live in
   `Scene._reload_state` is set nobody can see or answer the scene, so nothing may
   wait for input: call `Scene._go_live()` first. `tests/test_reload.py` drives
   the whole loop without a window.
+- A reload takes the frames of plays an edit cannot affect from the old timeline
+  (`fast_forward.py`). It computes only their last two frames, so what changes from
+  frame to frame in a new way (another frame loop, state outside mobjects) needs a
+  reason in `FastForward._why_not`, or a comparison in `_engine/carry.py`. Frames
+  taken over must not lead back to the old scene, or it is never freed. After a
+  change here or there, run `tests/tools/check_fast_forward.py`.
+- An animation of the library which builds on its own last frame sets
+  `needs_every_frame = True`.
+- `code_changes.py` matches names only. When unsure it must say "affected".
 - Hot reload reloads only modules whose source signature changed, from source
   rather than `.pyc`. `--fast-reload` still replays `construct()` but records
   only from the old playhead (`SceneTimeline.record_from`), always keeping the

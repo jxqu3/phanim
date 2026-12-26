@@ -21,6 +21,11 @@ DEFAULT_ANIMATION_LAG_RATIO = 0
 
 
 class Animation(object):
+    # Whether a frame depends on the frames before it, so that a reload must not jump to the
+    # end of a play. None means no for the animations of the library, and yes for others
+    # which change how they interpolate.
+    needs_every_frame: bool | None = None
+
     def __init__(
         self,
         mobject: Mobject,

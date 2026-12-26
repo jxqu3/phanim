@@ -2,7 +2,8 @@
 
 Opens a window, so run it by hand and leave the window alone meanwhile. The scene
 is rebuilt off-screen from the start, then its file is saved several times while
-the preview is paused near the end. Every reload is split into its steps:
+the preview is paused near the end. Every save changes only the last play, so the plays
+before it can be taken from the last run. Every reload is split into its steps:
 
 - detection: from the save until the running scene stops
 - import: loading the scene file and the user modules that changed
@@ -52,7 +53,9 @@ SOURCE = """from example_scenes import {name} as Original
 
 
 class ReloadedScene(Original):
-    save = {save}
+    def construct(self):
+        super().construct()
+        self.wait(0.1 * {save})
 """
 
 

@@ -73,6 +73,8 @@ class ComplexHomotopy(Homotopy):
 
 
 class PhaseFlow(Animation):
+    needs_every_frame = True
+
     def __init__(
         self,
         function: Callable[[np.ndarray], np.ndarray],

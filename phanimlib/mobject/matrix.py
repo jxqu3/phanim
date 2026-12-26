@@ -112,6 +112,20 @@ class Matrix(VMobject):
         # These name the elements the matrix was made with, for as long as it lasts
         return True
 
+    def _timeline_extra_for(self, extra, partner):
+        def paired(handles):
+            # Ellipses and the like may have been left out of the scene
+            mobs = [partner(handle) for handle in handles]
+            return [mob._engine_handle for mob in mobs if mob is not None]
+
+        return {
+            name: (
+                paired(handles) if name in ("elements", "ellipses")
+                else [paired(row) for row in handles]
+            )
+            for name, handles in extra.items()
+        }
+
     def _timeline_extra_to_copy(self, extra, copies) -> None:
         def named(handles):
             return [copies.get(handle) or _storage.resolve(handle) for handle in handles]

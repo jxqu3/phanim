@@ -122,7 +122,7 @@ class SceneRuntime:
             if note:
                 log.info(note)
             scene.hold_loop()
-        else:
+        elif stop_condition is not None or not scene._jump_play(duration):
             time_progression = scene.get_wait_time_progression(duration, stop_condition)
             last_t = 0
             for t in time_progression:

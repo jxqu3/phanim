@@ -92,6 +92,10 @@ class Zone(Group):
     def _timeline_extra_restore(self, extra) -> None:
         self.subzones = dict(extra)
 
+    def _timeline_extra_for(self, extra, partner):
+        subzones = {name: partner(zone._engine_handle) for name, zone in extra.items()}
+        return None if None in subzones.values() else subzones
+
     def _timeline_extra_to_copy(self, extra, copies) -> None:
         self.subzones = dict(extra)
 

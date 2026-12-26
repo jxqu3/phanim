@@ -121,6 +121,9 @@ class AnimationGroup(Animation):
 
 
 class Succession(AnimationGroup):
+    # Each animation begins from what the one before it left
+    needs_every_frame = True
+
     def __init__(
         self,
         *animations: Animation,

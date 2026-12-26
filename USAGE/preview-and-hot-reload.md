@@ -16,13 +16,33 @@ The old preview stops at its last picture if both scenes use the same mobjects, 
 
 In presenter mode, a reload returns to the pause you were at. In slides mode, it returns to the same slide.
 
-Pass `--fast-reload` to record less of long or complex scenes when they reload:
+### Plays which did not change
+
+`construct()` always runs from the top, but a reload skips every `play` and `wait` that your edit cannot affect, and takes its frames from the last run. So an edit near the end of a long scene shows up much sooner. The terminal says what happened, for example `Reused 11 of 13 plays, from line 84 on in full: the code changed`.
+
+- Everything from the first changed statement of `construct()` on runs in full. A changed function, class or constant counts as a change to each statement that uses it.
+- The whole scene runs in full after a change to its class attributes, its base class, `setup()`, or code at the top of a module that is not a definition.
+- A play also runs in full if it has an updater that takes a `dt`, a `play_bg` animation, a `Succession`, random numbers or field lines.
+- Both ends of a skipped play are compared with the last run. If they differ, the scene is built again with that play in full.
+
+One thing can go unnoticed: an updater without `dt` that only changes a Python variable, such as a counter, which is first read after the line you edited. Press `F5` to run everything in full, or change the setting in `custom_config.yml`:
+
+```yaml
+timeline:
+  fast_forward: "no_updaters"  # skip only plays without updaters; "all" is the default, "off" skips none
+```
+
+An animation class of your own that overrides an `interpolate` method always runs in full. If each of its frames depends only on `alpha`, set `needs_every_frame = False` in the class to let reloads skip it.
+
+### Recording less
+
+This is rarely needed any more, since unchanged plays are skipped. Pass `--fast-reload` to record less of long or complex scenes when they reload:
 
 ```sh
 uv run phanim --fast-reload path/to/scenes.py MyScene
 ```
 
-The scene still replays from the start, so your edits apply, but the timeline is not recorded for the part before the old playhead. Recording resumes at the playhead and covers the rest of the scene. Recording usually adds 10 to 35% to the time of a replay, so this rarely saves much, but it does save the memory of those frames. The trade-off: the timeline starts at the playhead, so you cannot seek back before it after the reload.
+The scene then replays from the start without skipping any play, and the timeline is not recorded for the part before the old playhead. Recording resumes at the playhead and covers the rest of the scene. Recording usually adds 10 to 35% to the time of a replay, so this rarely saves much, but it does save the memory of those frames. The trade-off: the timeline starts at the playhead, so you cannot seek back before it after the reload.
 
 ## Preview controls
 

@@ -99,6 +99,13 @@ scene:
   # How long does a scene pause on Scene.wait calls
   default_wait_time: 1.0
   invert_zoom_scroll: False
+timeline:
+  # Which plays a hot reload may skip, taking their frames from the last run. A play is
+  # skipped only if no edit can affect it, and what it ends with is compared.
+  #   all: also those with updaters, as long as none of them takes a dt
+  #   no_updaters: only those without any updater
+  #   "off": none, so every reload runs in full, as F5 does
+  fast_forward: "all"
 vmobject:
   default_stroke_width: 4.0
   default_stroke_color: "#E6E6F5"     # Default is GREY_A

@@ -1576,6 +1576,14 @@ class Mobject(object):
     def _timeline_extra_restore(self, extra) -> None:
         """Put the state back."""
 
+    def _timeline_extra_for(self, extra, partner: Callable[[int], Mobject | None]):
+        """
+        The state of a mobject from before a reload, as this one would have it, or None if
+        it has no such state. `partner` gives the mobject which stands for the one with
+        that engine handle. Override this where the state names other mobjects.
+        """
+        return extra
+
     def _timeline_extra_to_copy(self, extra, copies: dict[int, Mobject]) -> None:
         """Give the state to this read-only copy of a recorded mobject.
 

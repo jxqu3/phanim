@@ -14,7 +14,8 @@ Engine wrappers and snapshot storage. Read before changing
 - An attribute animations write at every frame belongs in `_UNTRACKED_ATTRS`, if
   it neither changes the picture nor has to be restored.
 - State beyond buffers and plain attributes goes through the `_timeline_extra`
-  methods. A type which overrides `copy`, `become` or `looks_identical` is copied in
+  methods. Where it names other mobjects, `_timeline_extra_for` has to translate it
+  for a reload. A type which overrides `copy`, `become` or `looks_identical` is copied in
   full at every frame, along with the root which holds it.
 - Nodes are found by engine handle, which is never given out twice. They hold other
   mobjects weakly, so a child can be gone when its frame is restored: a stand-in

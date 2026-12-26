@@ -83,7 +83,8 @@ theme, glTF), `custom_config.yml`, `skybox.png`, `test.wav`, `downloads/`,
   (`FieldLinesState`), `geometry.py` (geometry kernels), `import_engine.py` /
   `import_gltf.py` (import bridges), `layout.py` (layout descriptors + WGSL
   layout code), `frames.py` (recording and restoring scene states for the
-  timeline, undo and checkpoints), `timeline_check.py` and `snapshot.py` (check
+  timeline, undo and checkpoints), `carry.py` (`Carrier`: compares states of two
+  scenes and gives the frames of one to the other), `timeline_check.py` and `snapshot.py` (check
   mode and the previous implementation it compares with; both go after gate 5
   of `TIMELINE_PLAN.md`),
   `storage.py` (`MobjectStore` bridge, NumPy views, handles, tree proxies).
@@ -93,7 +94,9 @@ theme, glTF), `custom_config.yml`, `skybox.png`, `test.wav`, `downloads/`,
   `ZoneManager`, `SoundTrack`), `timeline.py` (`SceneTimeline`: frames,
   segments, slides, snapshots, seeking, live playback, audio sync, overlay
   state), `reload.py` (`SourceWatcher`, and `KeptPreview`: the old scene during
-  a hot reload), `interactive_scene.py`, `zone.py`, `scene_file_writer.py`,
+  a hot reload), `fast_forward.py` (`FastForward`: which plays a reload takes
+  from the last run), `code_changes.py` (the first statement of `construct()` an
+  edit can affect), `interactive_scene.py`, `zone.py`, `scene_file_writer.py`,
   `scene_embed.py`.
 - **`mobject/`** — scene objects:
   - Core: `mobject.py` (`Mobject`, `Group`, `PBRGroup`, `PBRMaterial`,
@@ -186,6 +189,7 @@ theme, glTF), `custom_config.yml`, `skybox.png`, `test.wav`, `downloads/`,
 | Change which surfaces emit light | `crates/phanim-render/src/emitters.rs` | `RtEmitter` in `shaders/inserts/pbr_rt.wgsl`; `crates/phanim-render/src/acceleration.rs` |
 | Change RT shadows/AO/refraction | `shaders/inserts/pbr_rt.wgsl`, `crates/phanim-render/src/acceleration.rs` | `crates/phanim-render/src/renderer.rs` TLAS eligibility; `tests/test_renderer_rust.py` (`RayTracingShadingTests`) |
 | Change reload behavior | `phanimlib/scene/reload.py`, `phanimlib/__main__.py`, `scene/scene.py` | `module_loader.py`, `window.py`, timeline state restore |
+| Change which plays a reload skips | `phanimlib/scene/fast_forward.py`, `scene/code_changes.py` | `_engine/carry.py`, `TimelineCarrier` in `crates/phanim-python/src/timeline.rs`; `tests/tools/check_fast_forward.py` |
 | Add a CLI/config option | `phanimlib/config.py` | `default_config.yml` and its consumer |
 
 ## Tests and development tools
@@ -208,6 +212,8 @@ array/frame comparison plus `python_reference()` and `shared_renderer()`.
 - **Scene/timeline/UI:** `test_timeline.py`, `test_timeline_rust.py`,
   `test_timeline_frames.py` (every recorded frame against the video's),
   `test_reload.py` (the hot reload loop on a window without a surface),
+  `test_fast_forward.py` (skipped plays against a run in full; all example
+  scenes: `tests/tools/check_fast_forward.py`),
   `test_camera_frame.py`, `test_camera_keyframes.py`, `test_camera_follow.py`,
   `test_window_rust.py`, `test_sounds.py`.
 - **GPU/rendering:** `test_renderer_rust.py`, `test_shadows.py`, `test_pbr_quality.py`, `test_voxel_gi.py`,

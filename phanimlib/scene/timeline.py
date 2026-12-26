@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from bisect import bisect_left
 from dataclasses import dataclass
+import random
 import time
 from typing import TYPE_CHECKING
 
@@ -35,6 +36,15 @@ class TimelineSegment:
     # What the segment starts from. The frame at that time still shows the end of
     # the segment before, as the video does.
     start_state: SceneState | None = None
+    # The random numbers at the start, and whether the segment used any
+    random_state: tuple | None = None
+    used_random: bool = False
+
+
+def get_random_state() -> tuple:
+    """The state of `random` and of NumPy, in a form that can be compared."""
+    name, keys, *rest = np.random.get_state()
+    return random.getstate(), name, keys.tobytes(), *rest
 
 
 @dataclass
@@ -89,6 +99,7 @@ class SceneTimeline:
         self._active_segment_start_frame: int = 0
         self._active_segment_label: str = ""
         self._active_segment_start_state: SceneState | None = None
+        self._active_segment_random_state: tuple | None = None
         self._play_anchor_time: float = 0.0
         self._play_wall_start: float = 0.0
         self._audio_player = None
@@ -224,6 +235,7 @@ class SceneTimeline:
         self._active_segment_start_frame = max(0, len(self.frames) - 1)
         self._active_segment_label = label
         self._active_segment_start_state = self._current_state()
+        self._active_segment_random_state = get_random_state()
         slide = self._active_slide
         if slide is not None and abs(slide.start_time - self.scene.time) < 1e-9:
             # Mobjects are usually added after the marker, so the slide starts
@@ -255,6 +267,8 @@ class SceneTimeline:
                         start_frame=start_frame,
                         end_frame=max(0, len(self.frames) - 1),
                         start_state=start_state,
+                        random_state=self._active_segment_random_state,
+                        used_random=self._active_segment_random_state != get_random_state(),
                     )
                 )
             self._active_segment_start_time = None
@@ -470,6 +484,14 @@ class SceneTimeline:
         state = self._capture_state(self.frames[-1].state if self.frames else None)
         self.frames.append(TimelineFrame(time=t, state=state, in_video=not force))
         self.frame_times.append(t)
+        self.current_index = len(self.frames) - 1
+
+    def take_frames(self, states: list[SceneState]) -> None:
+        """Add frames of the video which were recorded by the scene before a reload."""
+        self.frames.extend(
+            TimelineFrame(time=state.time, state=state, in_video=True) for state in states
+        )
+        self.frame_times.extend(state.time for state in states)
         self.current_index = len(self.frames) - 1
 
     # Transport controls
