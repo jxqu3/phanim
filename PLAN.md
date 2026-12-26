@@ -360,7 +360,7 @@ Recorded on 2026-12-25 with `benchmarks/bench_raster_pbr.py`. All numbers are in
 - A surface moved by a style, also one which reads time, casts the shadow of what is seen.
 - Error against ray-traced soft shadows is lower than today for all three lights.
 - `ShadowGolden` is re-recorded; its key shadow stays in place.
-- B-81 and the shadow entry in 7.5 of `BUGS.md` are removed, and the entry on displaced surfaces is reduced to ray tracing and sorting.
+- B-81 and the raster shadow limitation are removed from `BUGS.md`, and the entry on displaced surfaces (B-99) is reduced to ray tracing and sorting.
 
 ### Results of phase 3
 
@@ -628,7 +628,7 @@ Pictures: `phase4b.png`, `phase4b_leaks.png` (8 times brighter) and `phase4b_tra
 1. Surfaces with `transmission` above 0 leave the scene pass. They are drawn from far to near, after all other depth-tested draws of the scene and before what is fixed in frame.
 2. The multisampled color is resolved and copied, with a blurred pyramid, before each layer. Objects beyond the limit of layers share the first copy.
 3. 2D mobjects whose center is nearer than the glass are drawn after it, as strokes write no depth.
-4. Send glTF BLEND surfaces through the same sorted path, without refraction. This settles the BLEND entry in 7.4 of `BUGS.md`.
+4. Send glTF BLEND surfaces through the same sorted path, without refraction. This settles B-93 in `BUGS.md`.
 5. With quality off there is one layer.
 
 **Why:** glass has to read what is behind it, and a pass cannot read its own target.
