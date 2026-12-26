@@ -2,7 +2,7 @@
 Primarily adding reflections, improved GI, adding transmissive materials and refraction.
 Also fixing some of the bugs in BUGS.md
 
-**Status:** Phases 0 to 4A are done. The pictures of phase 4A wait for the user at gate 4A. Phase 4B is next.
+**Status:** Phases 0 to 4B are done. Phase 4B waits at gate 4B for the user to decide: go or no-go for voxels.
 
 | Phase | Size | Status |
 | --- | --- | --- |
@@ -10,8 +10,8 @@ Also fixing some of the bugs in BUGS.md
 | 1. Better BRDF and specular antialiasing | M | done |
 | 2. Environment lighting from the skybox | L | done |
 | 3. Shadows for all three lights | M | done |
-| 4A. Quality presets, prepass and GTAO | M | done, at the gate |
-| 4B. Voxel prototype: go or no-go on leaks and speed | M | not started |
+| 4A. Quality presets, prepass and GTAO | M | done |
+| 4B. Voxel prototype: go or no-go on leaks and speed | M | done, at the gate |
 | 4C. Full voxel GI; SSGI and SSAO removed | L | not started |
 | 5. Reflections (screen, voxels, sky) | L | not started |
 | 6. Glass with refraction | L | not started |
@@ -503,6 +503,32 @@ Recorded on 2026-12-25 with `benchmarks/bench_raster_pbr.py`. All numbers are in
 - Cornell box: lower error than SSGI.
 - The voxel passes with everything moving are within twice their budget, on medium on the development GPU and on low on the integrated one.
 - **If it fails:** stop, and choose between two-sided voxels, a finer volume, GI only inside a given `gi_bounds`, and doing without voxels. Without them, 4C shrinks to replacing SSAO, SSGI stays, and 5.3 falls back to the sky.
+
+### Results of phase 4B
+
+Pictures: `phase4b.png`, `phase4b_leaks.png` (8 times brighter) and `phase4b_tradeoff.png` in `benchmarks/reference/raster/`. Errors are RMS of 255. "Leak" is the light that bounces into the dark room as a share of what bounces into the lit one; the path-traced reference has exactly 0.
+
+| Gate | Medium | Low | One color per voxel (medium) |
+| --- | --- | --- | --- |
+| Leak, wall along an axis | 2.4% | 2.0% | 28% |
+| Leak, wall turned by 30 degrees | 5.1% | 4.7% | 25% |
+| `cornell`, SSGI has 32.5 | 12.4 | 12.3 | 19.0 |
+| `lamps`, SSGI has 112.4 | 36.0 | 42.0 | 36.0 |
+| Voxels, RTX 4060, 1080p, twice the budget is 2.0 ms | 0.7 to 1.0 ms | 0.2 ms | the same |
+| Prepass, GTAO and cones, twice the budget is 2.2 ms | 0.8 to 1.9 ms | 0.7 to 1.5 ms | the same |
+| Memory of the volume | 142 MiB | 18 MiB | about 94 MiB, computed |
+
+- **Leaks:** the dark room is shown at 4 of 255 on average, and at 8 behind the turned wall, but at up to 44 in the 1% closest to the dividing wall. The limits in `tests/test_voxel_gi.py`, 3% and 5%, come from these measurements in a similar room.
+- **Integrated GPU, low, misses the budget:** voxels take 0.7 to 3.6 ms, and prepass, GTAO and cones 2.1 to 5.0 ms. Whole frames take 10 to 13 ms, but `helmet` takes 20.5 ms, of which 14.4 ms are there without voxels. The cones cost most, and are paid even when nothing moves.
+- **Small bright lamps look bad:** `lamps` has blotches, a fine grid and dark patches on the sphere, at 1080p too. Twice as many cones do not help. Wider samples (`FOOTPRINT` 0.5, `WIDEST` 0.25) remove most of it, but leak 5.6% and 10.1%, with errors of 38.4 in `lamps` and 13.0 in `cornell`. Lighting directly from emissive surfaces in 4C would avoid the choice.
+- **Brightness:** against a path-traced single bounce, `cornell` has 92% of the bounced light and an error of 4.3. Most of the 12.4 is therefore light that bounces more than once, which 4C adds on high only.
+- **Other scenes:** the references of `shadows`, `mirrors`, `glass` and `helmet` are ray traced without a diffuse bounce, so they cannot judge GI. `shadows` goes from 1.35 to 4.9 for that reason. `metals` goes from 8.7 to 9.6; its reference has all bounces, and the cause was not looked into.
+- **Compile time** (`helmet`, medium, with a warm driver cache): the first frame takes 370 ms instead of 325, and the first after a reload of all shaders 67 ms instead of 39.
+- **One odd measurement:** `wall` once showed 2.7 ms for its voxels in a whole benchmark run. A second run and seven runs in other orders gave 0.75, which is what the baseline has. The reason is not known.
+- **Changed from the plan:** voxels have two sides from the start, since one color leaks ten times as much. There are 6 narrow cones for each texel, in different directions over a 4x4 pattern, with a blur over one period, instead of six wide ones: those let walls through and showed lamps as blobs. What blocks along a cone adds up instead of being multiplied, and the surface that a cone starts from is taken out.
+- **Changed from the plan, memory:** one cube takes 142 MiB on medium, of which 88 are the sums. The table in 4A.1 has 96 MB for two cubes. Cubes that are filled one after the other could share the sums.
+- **Limits:** a frame binds one more texture, so a material has 9 of its own left on the smallest devices, instead of 10.
+- **Tests:** `tests/test_voxel_gi.py`, also run on the integrated GPU, and cargo tests for the voxel variants and the range of the sums. All goldens are unchanged. The volume is only reachable through the private `Camera._voxel_volume`.
 
 ## Phase 4C: Full voxel GI
 

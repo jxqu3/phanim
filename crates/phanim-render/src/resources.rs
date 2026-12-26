@@ -1,13 +1,17 @@
 //! Texture, image and sampler resource store.
 
 use std::collections::HashMap;
+use std::path::Path;
 
 use wgpu::{
-    AddressMode, Device, Extent3d, FilterMode, MipmapFilterMode, Origin3d, Queue, Sampler,
-    SamplerDescriptor, TexelCopyBufferLayout, TexelCopyTextureInfo, Texture, TextureDescriptor,
-    TextureDimension, TextureFormat, TextureUsages, TextureView, TextureViewDescriptor,
-    TextureViewDimension,
+    AddressMode, CommandEncoderDescriptor, Device, Extent3d, FilterMode, MipmapFilterMode,
+    Origin3d, Queue, Sampler, SamplerDescriptor, TexelCopyBufferLayout, TexelCopyTextureInfo,
+    Texture, TextureDescriptor, TextureDimension, TextureFormat, TextureUsages, TextureView,
+    TextureViewDescriptor, TextureViewDimension,
 };
+
+use crate::material::ShaderCaches;
+use crate::texture_mips::{TextureMips, level_count};
 
 /// One row of the shared texture-kind table.
 ///
@@ -123,11 +127,18 @@ pub struct TextureUpload {
     pub width: u32,
     pub height: u32,
     pub layers: u32,
+    /// Whether it is read with smaller levels, see [`ResourceStore::draw_mips`].
+    pub mips: bool,
 }
 
 pub struct ResourceStore {
     pub textures: HashMap<String, GpuTexture>,
     pub samplers: HashMap<String, Sampler>,
+    /// Built when a texture first needs it.
+    mips: Option<TextureMips>,
+    /// Textures whose smaller levels are out of date. Those which had none before come with the
+    /// texture they replace, whose pixels they still lack.
+    pending_mips: Vec<(String, Option<Texture>)>,
 }
 
 /// Minimum side of the RT hit texture array layers. Larger source textures
@@ -402,15 +413,18 @@ impl ResourceStore {
         Self {
             textures: HashMap::new(),
             samplers: HashMap::new(),
+            mips: None,
+            pending_mips: Vec::new(),
         }
     }
 
     pub fn clear(&mut self) {
         self.textures.clear();
+        self.pending_mips.clear();
     }
 
-    pub fn sampler_key(filter: &str, wrap: &str) -> String {
-        format!("{filter}|{wrap}")
+    pub fn sampler_key(filter: &str, wrap: &str, mips: bool) -> String {
+        format!("{filter}|{wrap}|{mips}")
     }
 
     fn address_mode(mode: &str) -> Result<AddressMode, String> {
@@ -429,8 +443,9 @@ impl ResourceStore {
         device: &Device,
         filter: &str,
         wrap: &str,
+        mips: bool,
     ) -> Result<Sampler, String> {
-        let key = Self::sampler_key(filter, wrap);
+        let key = Self::sampler_key(filter, wrap, mips);
         if let Some(sampler) = self.samplers.get(&key) {
             return Ok(sampler.clone());
         }
@@ -453,9 +468,14 @@ impl ResourceStore {
             address_mode_w: AddressMode::ClampToEdge,
             mag_filter: mode,
             min_filter: mode,
-            mipmap_filter: MipmapFilterMode::Nearest,
+            mipmap_filter: if mips {
+                MipmapFilterMode::Linear
+            } else {
+                MipmapFilterMode::Nearest
+            },
             lod_min_clamp: 0.0,
-            lod_max_clamp: 32.0,
+            // Another drawing may have asked for the smaller levels of the same texture
+            lod_max_clamp: if mips { 32.0 } else { 0.0 },
             compare: None,
             anisotropy_clamp: 1,
             border_color: None,
@@ -479,6 +499,7 @@ impl ResourceStore {
             * upload.height as usize
             * upload.layers as usize
             * pixel_size as usize;
+        let mips = upload.mips && level_count(upload.width, upload.height) > 1;
         let recreate = match self.textures.get(&upload.key) {
             Some(tex) => {
                 tex.kind != upload.kind
@@ -488,7 +509,12 @@ impl ResourceStore {
             }
             None => true,
         };
-        if recreate {
+        let without_mips = self
+            .textures
+            .get(&upload.key)
+            .filter(|tex| !recreate && mips && tex.texture.mip_level_count() == 1)
+            .map(|tex| (tex.texture.clone(), tex.version, tex.pixels_len, tex.opaque));
+        if recreate || without_mips.is_some() {
             let most = device.limits().max_texture_dimension_2d;
             if upload.width.max(upload.height) > most {
                 return Err(format!(
@@ -503,13 +529,22 @@ impl ResourceStore {
                     height: upload.height.max(1),
                     depth_or_array_layers: upload.layers.max(1),
                 },
-                mip_level_count: 1,
+                mip_level_count: if mips {
+                    level_count(upload.width, upload.height)
+                } else {
+                    1
+                },
                 sample_count: 1,
                 dimension: TextureDimension::D2,
                 format: upload.kind.spec().format,
                 usage: TextureUsages::TEXTURE_BINDING
                     | TextureUsages::COPY_DST
-                    | TextureUsages::COPY_SRC,
+                    | TextureUsages::COPY_SRC
+                    | if mips {
+                        TextureUsages::RENDER_ATTACHMENT
+                    } else {
+                        TextureUsages::empty()
+                    },
                 view_formats: &[],
                 texture_binding_view_dimension: Some(upload.kind.view_dimension()),
             });
@@ -518,6 +553,15 @@ impl ResourceStore {
                 dimension: Some(upload.kind.view_dimension()),
                 ..Default::default()
             });
+            let (old, version, pixels_len, opaque) = match without_mips {
+                Some((old, version, pixels_len, opaque)) => {
+                    (Some(old), version, pixels_len, opaque)
+                }
+                None => (None, upload.version, 0, false),
+            };
+            if old.is_some() {
+                self.pending_mips.push((upload.key.clone(), old));
+            }
             let entry = GpuTexture {
                 texture,
                 view,
@@ -525,9 +569,9 @@ impl ResourceStore {
                 height: upload.height,
                 layers: upload.layers,
                 kind: upload.kind,
-                version: upload.version,
-                pixels_len: 0,
-                opaque: false,
+                version,
+                pixels_len,
+                opaque,
             };
             self.textures.insert(upload.key.clone(), entry);
         }
@@ -573,6 +617,11 @@ impl ResourceStore {
                     },
                 );
                 entry.pixels_len = bytes.len();
+                if entry.texture.mip_level_count() > 1 {
+                    // Replaces a copy of older pixels, which would undo this one
+                    self.pending_mips.retain(|(key, _)| *key != upload.key);
+                    self.pending_mips.push((upload.key.clone(), None));
+                }
                 // Only the ray-tracing atlas asks, and it takes this kind only.
                 entry.opaque = upload.kind == TextureKind::default() && alpha_is_full(bytes);
             }
@@ -583,6 +632,42 @@ impl ResourceStore {
             ));
         }
         Ok(entry)
+    }
+
+    /// Draw the smaller levels of textures that got new pixels, before a frame reads them.
+    pub fn draw_mips(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        shader_dir: &Path,
+        caches: &mut ShaderCaches,
+    ) -> Result<(), String> {
+        if self.pending_mips.is_empty() {
+            return Ok(());
+        }
+        if self.mips.is_none() {
+            let format = TextureKind::default().spec().format;
+            self.mips = Some(TextureMips::new(device, shader_dir, caches, format)?);
+        }
+        let mips = self.mips.as_ref().unwrap();
+        let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor {
+            label: Some("phanim texture levels"),
+        });
+        for (key, old) in self.pending_mips.drain(..) {
+            let Some(GpuTexture { texture, .. }) = self.textures.get(&key) else {
+                continue;
+            };
+            if let Some(old) = old {
+                encoder.copy_texture_to_texture(
+                    old.as_image_copy(),
+                    texture.as_image_copy(),
+                    old.size(),
+                );
+            }
+            mips.encode(device, &mut encoder, texture);
+        }
+        queue.submit([encoder.finish()]);
+        Ok(())
     }
 
     pub fn remove_unused(

@@ -91,6 +91,9 @@ class World:
     lights: list[tuple[np.ndarray, np.ndarray]] = field(default_factory=list)
     # An equirectangular picture of linear light, laid out as Skybox has it
     sky: np.ndarray | None = None
+    # How many surfaces a path meets at most: 1 for direct light alone, 2 for light that
+    # bounces once
+    bounces: int = MAX_BOUNCES
 
 
 @dataclass
@@ -275,7 +278,7 @@ def trace(world, origins, directions, rng):
         for shape in world.shapes
     ])
     is_ball = np.array([isinstance(shape, Ball) for shape in world.shapes])
-    for bounce in range(MAX_BOUNCES):
+    for bounce in range(world.bounces):
         distance, index = closest(world, origins, directions)
         missed = index < 0
         if world.sky is not None and missed.any():

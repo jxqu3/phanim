@@ -303,6 +303,27 @@ class TexturedSurfaceTests(unittest.TestCase):
             whole.data["im_coords"], textured.data["im_coords"]
         )
 
+    @unittest.skipUnless(HAS_GPU, "no GPU adapter available")
+    def test_far_surfaces_average_their_texels(self):
+        # Lines one texel wide, many of them within each pixel
+        lines = np.zeros((512, 512, 3), dtype=np.uint8)
+        lines[:, ::2] = 255
+        with tempfile.TemporaryDirectory() as temporary:
+            path = str(Path(temporary) / "lines.png")
+            Image.fromarray(lines).save(path)
+            camera = Camera(resolution=(160, 90))
+            floor = TexturedSurface(Square3D(side_length=6, resolution=(2, 2)), path)
+            floor.set_shading(0, 0, 0)
+
+            def contrast():
+                return frame(camera, floor)[30:60, 60:100].std()
+
+            # An image has no smaller levels, so its texture gets them afterwards
+            frame(camera, ImageMobject(path))
+            self.assertLess(contrast(), 3)
+            floor.set_texture_filter("nearest")
+            self.assertGreater(contrast(), 30)
+
 
 def frame(camera: Camera, *mobjects: Mobject) -> np.ndarray:
     camera.capture(*mobjects)
@@ -641,7 +662,7 @@ class RustRendererTests(unittest.TestCase):
             }
             with patch.dict(os.environ, PHANIM_GPU_TIER="minimum"):
                 camera = Camera(resolution=(16, 9))
-            with self.assertRaisesRegex(Exception, "20 textures.*Extra18.*allows 10"):
+            with self.assertRaisesRegex(Exception, "20 textures.*Extra18.*allows 9"):
                 camera.capture(picture)
             picture.image.close()
 

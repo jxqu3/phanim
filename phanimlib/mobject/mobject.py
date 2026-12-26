@@ -2491,7 +2491,8 @@ class Mobject(object):
         """
         How the images this is drawn with are read between their pixels. The default is
         "linear", but "nearest" can be used to take the nearest pixel, e.g. for scaled
-        up pixel art.
+        up pixel art. With "linear", 3D surfaces that are far away read smaller versions
+        of their images (mipmaps), so that these do not shimmer.
         """
         check_texture_filter(texture_filter)
         for mob in self.get_family(recurse):

@@ -3,7 +3,7 @@
 //! The prepass draws the normals and depths of opaque surfaces, and `ambient_occlusion.wgsl`
 //! finds from them how much of that light is blocked nearby. The scene pass reads the result,
 //! so that every material can apply it to its own indirect light, see
-//! `pbr_ambient_visibility` in `pbr.wgsl`.
+//! `pbr_read_screen` in `pbr.wgsl`.
 
 use std::path::Path;
 
@@ -126,6 +126,11 @@ impl ScreenGi {
     /// Which way the surfaces face, and how far away they are.
     pub fn normals(&self) -> &TextureView {
         &self.targets.normals
+    }
+
+    /// Only how far away they are, exactly.
+    pub fn depths(&self) -> &TextureView {
+        &self.targets.depths
     }
 
     /// Whether the last frame drew any of this.

@@ -106,6 +106,7 @@ class RustEngineRenderer:
             str, tuple[tuple[int, int] | None, int, int, np.ndarray]
         ] = {}
         self._rt_warned: set[str] = set()
+        self._voxels_warned: set[str] = set()
         self._sky_warned: set[str] = set()
         self._environment_id: tuple[Mobject, int] | None = None
         # uid -> (data version, lowest and highest corner) of what cast shadows last
@@ -165,7 +166,8 @@ class RustEngineRenderer:
         ``"noise"`` and ``"unshadowed"``, which need no history, are what the
         à-trous denoiser was given: the variance of ray-traced colors (one channel),
         and those colors with nothing in the way of the lights. ``"visibility"`` is what
-        ambient occlusion lets through (one channel). None if the frame kept
+        ambient occlusion lets through (one channel), and ``"bounced"`` the light of
+        other surfaces, with how much of the sky is seen. None if the frame kept
         no such buffer. See ``Camera.temporal_history``,
         and ``temporal_surface.wgsl`` and ``rt_accumulate.wgsl`` for the channels.
         """
@@ -716,13 +718,54 @@ class RustEngineRenderer:
         quality = PBR_QUALITIES[camera._shown_pbr_quality()]
         strength = state.ao if reads_it and quality.ao_slices > 0 else 0.0
         camera.gpu.lighting_uniforms["ao_strength"] = strength
-        if strength <= 0:
+        if strength <= 0 and camera.gpu.lighting_uniforms["gi_strength"] <= 0:
             return None
         # In the units of the view matrix, where every frame has the same height
         radius = AUTOMATIC_AO_RADIUS * FRAME_HEIGHT
         if state.ao_radius is not None:
             radius = state.ao_radius / float(camera.gpu.frame_uniforms["frame_scale"])
         return (quality.full_size, float(radius), quality.ao_slices, quality.ao_steps)
+
+    def _voxel_input(
+        self, reads_it: bool
+    ) -> tuple[tuple[float, float, float], float, int, bool, bytes] | None:
+        """
+        Set the uniforms of light that bounces between voxels, and describe their volume for
+        the engine: its lowest corner, size and voxels along each side, whether walls have
+        two sides, and the frame uniforms to fill it with. To be called after the shadows
+        have theirs.
+        """
+        camera = self.camera
+        volume = camera._voxel_volume
+        quality = PBR_QUALITIES[camera._shown_pbr_quality()]
+        wanted = volume is not None and reads_it and quality.voxels > 0
+        if wanted and not self.native.voxels_supported():
+            self._warn_of_voxels("this GPU cannot fill voxels, so light does not bounce")
+            wanted = False
+        camera.gpu.lighting_uniforms["gi_strength"] = 1.0 if wanted else 0.0
+        if not wanted:
+            return None
+        center = np.array(volume.center, dtype=float)
+        low = center - volume.size / 2
+        # The light in the volume must not change when the camera moves, so it is seen from
+        # a place of its own, and with settings that do not matter there
+        frame = camera.gpu.frame_uniforms.array.copy()
+        frame["view"] = np.eye(4).flatten()
+        frame["camera_position"] = center + [0.0, 0.0, 2 * volume.size]
+        frame["frame_rescale_factors"] = 1.0
+        frame["frame_scale"] = 1.0
+        frame["pixel_size"] = volume.size / quality.voxels
+        frame["exposure"] = 1.0
+        frame["sample_frame"] = 0
+        return (
+            tuple(low.tolist()), float(volume.size), volume.voxels or quality.voxels,
+            volume.two_sided, frame.tobytes(),
+        )
+
+    def _warn_of_voxels(self, message: str) -> None:
+        if message not in self._voxels_warned:
+            self._voxels_warned.add(message)
+            logging.getLogger(__name__).warning("Bounced light: %s.", message)
 
     def draw(self, mobjects: Iterable[Mobject], attachments: Any = None) -> None:
         camera = self.camera
@@ -821,6 +864,7 @@ class RustEngineRenderer:
 
         width, height = camera.pixel_shape
         shadow_lights = self._shadow_inputs(active)
+        voxels = self._voxel_input(reads_screen_gi)
         screen_gi = self._screen_gi_input(reads_screen_gi)
         frame_uniforms = camera.gpu.frame_uniforms.bytes
         evicted_textures = self.native.render_frame(
@@ -840,12 +884,16 @@ class RustEngineRenderer:
             shadow_lights,
             int(camera.render_state.shadow_size(camera._shown_pbr_quality())),
             screen_gi,
+            voxels,
             tone_mapping_index(camera._shown_tone_mapping()),
             float(camera.exposure),
             camera.history_epoch
             if pending_ray_tracing_active and camera._temporal_active()
             else None,
         )
+
+        for message in self.native.take_warnings():
+            self._warn_of_voxels(message)
 
         # Commit only after the frame succeeded.
         self._ray_tracing_active = pending_ray_tracing_active

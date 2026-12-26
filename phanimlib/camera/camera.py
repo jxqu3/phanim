@@ -73,6 +73,8 @@ LIGHTING_UNIFORMS = (
     ("ambient_share", 1),
     # How much ambient occlusion darkens, 0 on frames without it
     ("ao_strength", 1),
+    # What light that bounces is multiplied by, 0 on frames without it
+    ("gi_strength", 1),
     # The shadow maps of the key, fill and rim light: the columns of their matrices, and
     # the settings and depth of lighting._ShadowView. The first setting is 0 without a map.
     ("shadow_columns", 4, 12),
@@ -248,6 +250,9 @@ class Camera(object):
         )
         self.set_tone_mapping(tone_mapping)
         self.set_exposure(exposure)
+        # The cube in which light bounces between surfaces, a VoxelVolume. For trying it out:
+        # there is no public way to ask for it yet, see PLAN.md
+        self._voxel_volume = None
         self.set_pbr_quality(pbr_quality)
         self.animation_time = 0.0
         # Whether ray-traced preview frames vary their noise and are averaged with the

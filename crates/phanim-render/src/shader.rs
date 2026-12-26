@@ -246,6 +246,69 @@ pub fn texture_binding_code(names: &[String], kinds: &[String]) -> String {
     lines.join("\n")
 }
 
+/// A fragment shader cut up around its entry point, which becomes a plain function that a new
+/// one calls.
+struct FragmentEntry<'a> {
+    before: &'a str,
+    /// As they are written, each with its attribute if it has one.
+    parameters: Vec<&'a str>,
+    /// The body, and all that comes after.
+    after: &'a str,
+}
+
+impl<'a> FragmentEntry<'a> {
+    /// `None` if `fs_main` does not return one color.
+    fn find(source: &'a str) -> Option<Self> {
+        const ENTRY: &str = "fn fs_main(";
+        const RESULT: &str = "-> @location(0) vec4f";
+        let name = source.find(ENTRY)?;
+        let attribute = source[..name].rfind("@fragment")?;
+        let result = name + source[name..].find(RESULT)?;
+        let parameters = source[name + ENTRY.len()..result]
+            .trim_end()
+            .strip_suffix(')')?;
+
+        // Split at the commas between parameters, not those of an attribute.
+        let mut depth = 0;
+        let parameters = parameters
+            .split(|c: char| {
+                depth += i32::from(c == '(') - i32::from(c == ')');
+                c == ',' && depth == 0
+            })
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+            .collect();
+        Some(Self {
+            before: &source[..attribute],
+            parameters,
+            after: &source[result + RESULT.len()..],
+        })
+    }
+
+    /// The source with `fs_main_color` in place of the entry point.
+    fn as_function(&self) -> Option<String> {
+        let plain: Option<Vec<&str>> = self.parameters.iter().map(|p| undecorated(p)).collect();
+        Some(format!(
+            "{}fn fs_main_color({}) -> vec4f{}",
+            self.before,
+            plain?.join(", "),
+            self.after,
+        ))
+    }
+}
+
+/// A parameter without its attribute: `front: bool` of `@builtin(front_facing) front: bool`.
+fn undecorated(parameter: &str) -> Option<&str> {
+    match parameter.strip_prefix('@') {
+        Some(attribute) => Some(attribute.rsplit_once(')')?.1.trim()),
+        None => Some(parameter),
+    }
+}
+
+fn parameter_name(parameter: &str) -> Option<&str> {
+    Some(undecorated(parameter)?.split_once(':')?.0.trim())
+}
+
 /// A PBR surface shader that also writes to the targets of the à-trous denoiser:
 /// how noisy its color is (`pbr_rt_noise`), and that color with nothing in the way
 /// of its lights (`pbr_rt_unshadowed`). A surface that is not ray traced writes 0
@@ -254,46 +317,19 @@ pub fn texture_binding_code(names: &[String], kinds: &[String]) -> String {
 /// `fs_main` becomes a plain function that the new entry point calls. Both blend
 /// like the color, by the alpha in the last channel.
 pub fn noise_variant(source: &str) -> Option<String> {
-    const ENTRY: &str = "fn fs_main(";
-    const RESULT: &str = "-> @location(0) vec4f";
-    let name = source.find(ENTRY)?;
-    let attribute = source[..name].rfind("@fragment")?;
-    let result = name + source[name..].find(RESULT)?;
-    let parameters = source[name + ENTRY.len()..result]
-        .trim_end()
-        .strip_suffix(')')?;
-
-    // Split at the commas between parameters, not those of an attribute.
-    let mut depth = 0;
-    let mut plain = Vec::new();
-    for part in parameters.split(|c: char| {
-        depth += i32::from(c == '(') - i32::from(c == ')');
-        c == ',' && depth == 0
-    }) {
-        // `@builtin(front_facing) front_facing: bool`
-        let declared = match part.trim().strip_prefix('@') {
-            Some(attribute) => attribute.rsplit_once(')')?.1.trim(),
-            None => part.trim(),
-        };
-        if !declared.is_empty() {
-            plain.push(declared);
-        }
-    }
-    let arguments: Option<Vec<&str>> = plain
-        .iter()
-        .map(|declared| Some(declared.split_once(':')?.0.trim()))
-        .collect();
+    let entry = FragmentEntry::find(source)?;
+    let arguments: Option<Vec<&str>> = entry.parameters.iter().map(|p| parameter_name(p)).collect();
 
     let ray_traced = source.contains("var<private> pbr_rt_noise: f32");
     let mut variant = format!(
-        "{}fn fs_main_color({}) -> vec4f{}\n\n\
+        "{}\n\n\
          struct NoisyColor {{\n    \
              @location(0) color: vec4f,\n    \
              @location(1) noise: vec4f,\n    \
              @location(2) unshadowed: vec4f,\n\
          }}\n\n\
          @fragment\n\
-         fn fs_main({parameters}) -> NoisyColor {{\n    \
+         fn fs_main({}) -> NoisyColor {{\n    \
              let color = fs_main_color({});\n    \
              let noise = {} * color.a * color.a;\n    \
              let unshadowed = {} * color.a;\n    \
@@ -301,9 +337,8 @@ pub fn noise_variant(source: &str) -> Option<String> {
                  color, vec4f(noise, 0.0, 0.0, color.a), vec4f(unshadowed, color.a),\n    \
              );\n\
          }}\n",
-        &source[..attribute],
-        plain.join(", "),
-        &source[result + RESULT.len()..],
+        entry.as_function()?,
+        entry.parameters.join(", "),
         arguments?.join(", "),
         if ray_traced { "pbr_rt_noise" } else { "0.0" },
         if ray_traced {
@@ -327,6 +362,122 @@ pub fn noise_variant(source: &str) -> Option<String> {
             );
     }
     Some(variant)
+}
+
+/// The shader of a surface that stores its color in a voxel volume in place of returning it, on
+/// both of its sides. `store` is `inserts/voxel_store.wgsl`. `None` if the vertex shader does
+/// not hand on a `point` and a normal, or `fs_main` does not return one color.
+///
+/// Both entry points become plain functions that new ones call, so the material's own code
+/// decides the color, whatever it does.
+pub fn voxel_variant(source: &str, store: &str) -> Option<String> {
+    const VERTEX: &str = "fn vs_main(";
+    const LIGHTING: &str = "///// INSERT PBR RAY TRACING LIGHTING /////";
+    let entry = FragmentEntry::find(source)?;
+    let code = entry.as_function()?;
+
+    let name = code.find(VERTEX)?;
+    let attribute = code[..name].rfind("@vertex")?;
+    let brace = name + code[name..].find('{')?;
+    let (parameters, output) = code[name + VERTEX.len()..brace].split_once("->")?;
+    let index = parameters.trim().strip_suffix(')')?.trim_end_matches(',');
+    if !index.contains("vertex_index") || index.contains(',') {
+        return None;
+    }
+    let output = output.trim();
+    let position = struct_member(&code, output, |member| {
+        member.contains("@builtin(position)")
+    })?;
+    let vector = |name: &str| {
+        struct_member(&code, output, |member| {
+            let member = member.split_whitespace().collect::<String>();
+            member.ends_with(&format!("{name}:vec3f"))
+        })
+    };
+    let point = vector(")point")?;
+    let normal = vector(")normal").or_else(|| vector("normal"))?;
+
+    // Which side is seen means nothing along the axis of a voxel, so each is asked for
+    let is_side = |parameter: &&&str| parameter.contains("front_facing");
+    let own: Vec<&str> = (entry.parameters.iter())
+        .filter(|parameter| !is_side(parameter))
+        .copied()
+        .collect();
+    let [input] = own[..] else {
+        return None;
+    };
+    let input = parameter_name(input)?;
+    let shade = |side: &str| -> Option<String> {
+        let arguments: Option<Vec<&str>> = (entry.parameters.iter())
+            .map(|parameter| {
+                if is_side(&parameter) {
+                    Some(side)
+                } else {
+                    parameter_name(parameter)
+                }
+            })
+            .collect();
+        Some(format!("fs_main_color({})", arguments?.join(", ")))
+    };
+    // A shader which culls discards the second side, after the first one is stored
+    let other_side = if entry.parameters.iter().any(|parameter| is_side(&parameter)) {
+        format!(
+            "\n        voxel_store({}, {input}.{point}, -normal);",
+            shade("false")?
+        )
+    } else {
+        String::new()
+    };
+
+    let variant = format!(
+        "{}fn vs_main_surface({}) -> {output} {}\n{store}\n\
+         @vertex\n\
+         fn vs_main(\n    \
+             @builtin(vertex_index) index: u32, @builtin(instance_index) axis: u32,\n\
+         ) -> {output} {{\n    \
+             var out = vs_main_surface(index);\n    \
+             out.{position} = voxel_position(out.{point}, axis);\n    \
+             return out;\n\
+         }}\n\n\
+         @fragment\n\
+         fn fs_main({}) {{\n    \
+             let triangle = cross(dpdx({input}.{point}), dpdy({input}.{point}));\n    \
+             if (voxel_is_best_view({input}.{position}.z, triangle)) {{\n        \
+                 let flat_normal = pbr_safe_normal(triangle, vec3f(0.0, 0.0, 1.0));\n        \
+                 let turned = dot(flat_normal, {input}.{normal}) < 0.0;\n        \
+                 let normal = select(flat_normal, -flat_normal, turned);\n        \
+                 voxel_store({}, {input}.{point}, normal);{other_side}\n    \
+             }}\n\
+         }}\n",
+        &code[..attribute],
+        undecorated(index.trim())?,
+        &code[brace..],
+        own.join(", "),
+        shade("true")?,
+    );
+    Some(
+        variant
+            .replace(
+                LIGHTING,
+                "return pbr_voxel_lighting(albedo, point, normal_in);",
+            )
+            .replace(
+                "const PBR_SOFT_SHADOWS: bool = true;",
+                "const PBR_SOFT_SHADOWS: bool = false;",
+            ),
+    )
+}
+
+/// The name of the first member of a struct whose declaration fits.
+fn struct_member<'a>(code: &'a str, name: &str, fits: impl Fn(&str) -> bool) -> Option<&'a str> {
+    let (_, members) = code.split_once(&format!("struct {name} {{"))?;
+    let member = members
+        .split_once('}')?
+        .0
+        .lines()
+        .find(|member| fits(member.trim().trim_end_matches(',')))?;
+    let (declared, _) = member.rsplit_once(':')?;
+    declared.rsplit([' ', ')']).next()
 }
 
 /// Parse and validate a WGSL module with naga.
@@ -397,7 +548,7 @@ mod tests {
         (
             "// LIGHTING_UNIFORMS".to_string(),
             "    sky_light: f32,\n    sky_cover: f32,\n    ambient_share: f32,\n    \
-             ao_strength: f32,\n    \
+             ao_strength: f32,\n    gi_strength: f32,\n    \
              shadow_columns: array<vec4f, 12>,\n    shadow_settings: array<vec4f, 3>,\n    \
              shadow_depth: array<vec4f, 3>,"
                 .to_string(),
@@ -712,6 +863,23 @@ mod tests {
                 &[],
             ),
             ("upscale.wgsl", &empty_data, &plain_uniforms, &[], &[], &[]),
+            ("voxels.wgsl", &empty_data, &plain_uniforms, &[], &[], &[]),
+            (
+                "voxel_cones.wgsl",
+                &empty_data,
+                &plain_uniforms,
+                &[],
+                &[],
+                &[],
+            ),
+            (
+                "voxel_surface.wgsl",
+                &surface_layout,
+                &surface_u,
+                &[],
+                &[],
+                &[],
+            ),
             (
                 "ambient_occlusion.wgsl",
                 &empty_data,
@@ -721,6 +889,7 @@ mod tests {
                 &[],
             ),
         ];
+        let store = read_shader_file("inserts/voxel_store.wgsl", &dir).unwrap();
         for (file, data, uniforms, textures, kinds, replacements) in shaders {
             let names: Vec<String> = textures.iter().map(|s| s.to_string()).collect();
             let kinds: Vec<String> = kinds.iter().map(|s| s.to_string()).collect();
@@ -734,6 +903,8 @@ mod tests {
                 "shadow_mips.wgsl",
                 "upscale.wgsl",
                 "ambient_occlusion.wgsl",
+                "voxels.wgsl",
+                "voxel_cones.wgsl",
             ]
             .contains(file)
             {
@@ -744,6 +915,26 @@ mod tests {
             let code = build_shader_source(file, &dir, data, uniforms, &names, &kinds, &reps)
                 .unwrap_or_else(|e| panic!("{file}: {e}"));
             validate_wgsl(&code).unwrap_or_else(|e| panic!("{file}: {e}"));
+            // Every shader of a surface bounces light
+            if [
+                "surface.wgsl",
+                "textured_surface.wgsl",
+                "gltf_surface.wgsl",
+                "voxel_surface.wgsl",
+            ]
+            .contains(file)
+            {
+                let variant = voxel_variant(&code, &store).unwrap();
+                assert!(variant.contains("return pbr_voxel_lighting("));
+                assert!(variant.contains("const PBR_SOFT_SHADOWS: bool = false;"));
+                assert_eq!(
+                    variant
+                        .matches("        voxel_store(fs_main_color(")
+                        .count(),
+                    if *file == "voxel_surface.wgsl" { 1 } else { 2 },
+                );
+                validate_wgsl(&variant).unwrap_or_else(|e| panic!("voxels of {file}: {e}"));
+            }
         }
     }
 
@@ -838,6 +1029,42 @@ mod tests {
         let noisy = noise_variant(&plain).unwrap();
         assert!(noisy.contains("let noise = 0.0 * color.a"));
         validate_wgsl(&noisy).unwrap();
+    }
+
+    #[test]
+    fn planets_and_stars_have_voxel_variants_and_odd_shaders_have_none() {
+        let store = read_shader_file("inserts/voxel_store.wgsl", &shader_dir()).unwrap();
+        for file in ["planet.wgsl", "star.wgsl"] {
+            // Their uniforms are laid out in Python, so test_voxel_gi.py draws them
+            let source = read_shader_file(file, &shader_dir()).unwrap();
+            let variant = voxel_variant(&source, &store).unwrap();
+            assert_eq!(variant.matches("voxel_store(fs_main_color(in)").count(), 1);
+        }
+        let source = read_shader_file("surface.wgsl", &shader_dir()).unwrap();
+        for (old, new) in [
+            (
+                "    @location(2) point: vec3f,",
+                "    @location(2) place: vec3f,",
+            ),
+            ("-> @location(0) vec4f", "-> TwoColors"),
+            (
+                "    in: VertexOutput,",
+                "    in: VertexOutput, @builtin(sample_index) i: u32,",
+            ),
+        ] {
+            assert!(source.contains(old));
+            assert!(voxel_variant(&source.replace(old, new), &store).is_none());
+        }
+    }
+
+    #[test]
+    fn voxel_sums_do_not_overflow() {
+        let source = read_shader_file("inserts/voxel_volume.wgsl", &shader_dir()).unwrap();
+        let constant = |name| u64::from(int_constant(&source, name).unwrap());
+        let most = constant("VOXEL_MOST_FRAGMENTS") * constant("VOXEL_STEPS");
+        assert!(most * constant("VOXEL_BRIGHTEST") <= u64::from(u32::MAX));
+        // Normals are signed
+        assert!(most <= i32::MAX as u64);
     }
 
     #[test]

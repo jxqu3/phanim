@@ -19,7 +19,9 @@ pub mod shared_buffer;
 pub mod surface;
 pub mod targets;
 mod temporal;
+mod texture_mips;
 pub mod timing;
+pub mod voxels;
 
 pub use acceleration::*;
 pub use device::{GpuTier, open_device};

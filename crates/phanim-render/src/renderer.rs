@@ -37,6 +37,7 @@ use crate::surface::{SurfaceOrder, order_surface};
 use crate::targets::{RenderTargets, TargetLayout};
 use crate::temporal::{DrawHistory, TemporalDraw, TemporalHistory};
 use crate::timing::GpuTimer;
+use crate::voxels::{VoxelInput, Voxels};
 
 const FRAMES_BEFORE_BUNDLING: u32 = 2;
 const DEFAULT_UNIFORM_BLOCKS: u64 = 256;
@@ -85,7 +86,7 @@ pub struct TextureInput<'a> {
 }
 
 impl TextureInput<'_> {
-    fn upload(&self) -> TextureUpload {
+    fn upload(&self, mips: bool) -> TextureUpload {
         TextureUpload {
             key: self.key.to_string(),
             kind: self.kind,
@@ -93,6 +94,7 @@ impl TextureInput<'_> {
             width: self.width,
             height: self.height,
             layers: self.layers,
+            mips: mips && self.kind == TextureKind::default(),
         }
     }
 }
@@ -152,6 +154,8 @@ pub struct FrameInput<'a> {
     pub shadow_resolution: u32,
     /// What to find out on the screen before the scene is drawn, if anything.
     pub screen_gi: Option<ScreenGiInput>,
+    /// The volume in which light bounces, if any. It needs `screen_gi` too.
+    pub voxels: Option<VoxelInput<'a>>,
     /// The tone curve, a `TONE_MAPPING_*` constant of tonemap.wgsl.
     pub tone_mapping: u32,
     /// What light is multiplied by before the tone curve.
@@ -366,6 +370,7 @@ fn create_frame_bind_group(
     lighting_buffer: &Buffer,
     environment: &Environment,
     screen_gi: &ScreenGi,
+    voxels: &Voxels,
 ) -> BindGroup {
     device.create_bind_group(&BindGroupDescriptor {
         label: Some("phanim frame bind group"),
@@ -427,6 +432,10 @@ fn create_frame_bind_group(
             BindGroupEntry {
                 binding: 11,
                 resource: BindingResource::TextureView(screen_gi.normals()),
+            },
+            BindGroupEntry {
+                binding: 12,
+                resource: BindingResource::TextureView(voxels.bounced()),
             },
         ],
     })
@@ -512,6 +521,9 @@ pub struct Renderer {
     shadow_layers: [ShadowLayer; SHADOW_LAYERS],
     shadow_batches: Vec<SurfaceDraw>,
     screen_gi: ScreenGi,
+    voxels: Voxels,
+    /// What Python has yet to tell the user, see `take_warnings`.
+    warnings: Vec<String>,
     mobject_layout: BindGroupLayout,
     ray_tracing_layout: Option<BindGroupLayout>,
     ray_tracing_bind_group: Option<BindGroup>,
@@ -668,6 +680,16 @@ impl Renderer {
                     },
                     count: None,
                 },
+                BindGroupLayoutEntry {
+                    binding: 12,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let frame_buffer = create_frame_buffer(&device);
@@ -721,6 +743,7 @@ impl Renderer {
         let brdf_table = BrdfTable::new(&device, &queue, &shader_dir)?;
         let environment = Environment::new(&device, &shader_dir)?;
         let screen_gi = ScreenGi::new(&device);
+        let voxels = Voxels::new(&device);
         // Takes its real size with the first frame
         let lighting_buffer = create_lighting_buffer(&device, 16);
         let frame_bind_group = create_frame_bind_group(
@@ -734,6 +757,7 @@ impl Renderer {
             &lighting_buffer,
             &environment,
             &screen_gi,
+            &voxels,
         );
         let mobject_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("phanim mobject layout"),
@@ -841,6 +865,8 @@ impl Renderer {
             shadow_layers,
             shadow_batches: Vec::new(),
             screen_gi,
+            voxels,
+            warnings: Vec::new(),
             mobject_layout,
             ray_tracing_layout,
             ray_tracing_bind_group: None,
@@ -890,6 +916,7 @@ impl Renderer {
         }
         self.environment.reload(&self.shader_dir)?;
         self.screen_gi.reload(&self.shader_dir)?;
+        self.voxels.reload(&self.shader_dir)?;
         self.brdf_table
             .reload(&self.device, &self.queue, &self.shader_dir)
     }
@@ -920,8 +947,9 @@ impl Renderer {
     }
 
     /// Wait for the last frame and return `(section, milliseconds)` pairs:
-    /// `accel`, `shadow`, `sky` (on frames that draw it again), `prepass` and `ao` (on
-    /// frames with ambient occlusion), `scene`, `temporal`
+    /// `accel`, `shadow`, `sky` (on frames that draw it again), `voxels` (on frames that
+    /// fill them again), `prepass` and `ao` (on frames with ambient occlusion), `cones` (on
+    /// frames with voxels), `scene`, `temporal`
     /// (on frames with a history) and `post` (which holds the RT denoise).
     /// Empty while timing is off.
     pub fn gpu_timings(&self) -> Result<Vec<(&'static str, f64)>, String> {
@@ -1045,7 +1073,9 @@ impl Renderer {
             &self.lighting_buffer,
             &self.environment,
             &self.screen_gi,
+            &self.voxels,
         );
+        self.voxels.frame_bind_group = None;
         self.bundling.invalidate();
     }
 
@@ -1072,6 +1102,9 @@ impl Renderer {
             if light.layer >= SHADOW_LAYERS || light.frame_uniforms.len() != FRAME_UNIFORM_SIZE {
                 return Err("the view of a shadow map does not fit the renderer".to_string());
             }
+        }
+        if let Some(input) = &frame.voxels {
+            input.check()?;
         }
         self.ensure_shadow_target(!frame.shadow_lights.is_empty(), frame.shadow_resolution)?;
         let width = frame.width.max(1);
@@ -1175,7 +1208,17 @@ impl Renderer {
             frame.screen_gi.as_ref(),
             (width, height),
         )?;
-        if new_views {
+        let new_voxel_view = self.voxels.prepare(
+            &self.device,
+            &self.queue,
+            &self.shader_dir,
+            &mut self.caches,
+            &self.frame_buffer,
+            frame.voxels.as_ref(),
+            &self.screen_gi,
+            new_views,
+        )?;
+        if new_views || new_voxel_view {
             self.rebind_frame();
         }
 
@@ -1397,11 +1440,12 @@ impl Renderer {
             let input = &frame.draws[index];
             let mut keys = Vec::new();
             let mut versions = Vec::new();
+            let mips = self.reads_mips(input);
             for texture in &input.textures {
                 let entry = self.resources.upload_texture(
                     &self.device,
                     &self.queue,
-                    &texture.upload(),
+                    &texture.upload(mips),
                     texture.pixels,
                 )?;
                 keys.push(texture.key.to_string());
@@ -1409,7 +1453,7 @@ impl Renderer {
                 active_texture_keys.insert(texture.key.to_string());
             }
             self.resources
-                .sampler(&self.device, input.texture_filter, input.texture_wrap)?;
+                .sampler(&self.device, input.texture_filter, input.texture_wrap, mips)?;
             let state = self.draws.get_mut(&input.id).unwrap();
             state.texture_keys = keys;
             state.texture_versions = versions;
@@ -1420,13 +1464,13 @@ impl Renderer {
                 self.resources.upload_texture(
                     &self.device,
                     &self.queue,
-                    &texture.upload(),
+                    &texture.upload(false),
                     texture.pixels,
                 )?;
                 active_texture_keys.insert(texture.key.to_string());
             }
             self.resources
-                .sampler(&self.device, sky.texture_filter, sky.texture_wrap)?;
+                .sampler(&self.device, sky.texture_filter, sky.texture_wrap, false)?;
             let material = self
                 .materials
                 .get(sky.material_key)
@@ -1446,6 +1490,12 @@ impl Renderer {
                 self.rebind_frame();
             }
         }
+        self.resources.draw_mips(
+            &self.device,
+            &self.queue,
+            &self.shader_dir,
+            &mut self.caches,
+        )?;
         let evicted_textures = self.resources.remove_unused(&active_texture_keys);
         if !evicted_textures.is_empty() {
             for state in self.draws.values_mut() {
@@ -1612,8 +1662,15 @@ impl Renderer {
                 .shared_buffers
                 .get(&BufferKey::Data(data_size))
                 .ok_or_else(|| "data buffer missing for textured material".to_string())?;
+            // A texture is replaced when it gets smaller levels for another drawing
+            let levels: u32 = keys
+                .iter()
+                .filter_map(|key| self.resources.textures.get(key))
+                .map(|texture| texture.texture.mip_level_count())
+                .sum();
+            let mips = self.reads_mips(input);
             let signature = format!(
-                "{}|{}|{}|{}|{}",
+                "{}|{}|{mips}|{levels}|{}|{}|{}",
                 input.texture_filter,
                 input.texture_wrap,
                 keys.join(","),
@@ -1637,7 +1694,8 @@ impl Renderer {
                 .buffer
                 .as_ref()
                 .ok_or_else(|| "data buffer not allocated".to_string())?;
-            let sampler_key = ResourceStore::sampler_key(input.texture_filter, input.texture_wrap);
+            let sampler_key =
+                ResourceStore::sampler_key(input.texture_filter, input.texture_wrap, mips);
             let sampler = self
                 .resources
                 .samplers
@@ -1742,6 +1800,35 @@ impl Renderer {
             prepass_draws = self.build_surface_draws(frame, &order, |material, _| {
                 material.prepass_pipeline.as_ref()
             });
+        }
+
+        // The volume is kept likewise. Its light changes with the shadows too.
+        let mut voxel_draws = None;
+        if let Some(input) = frame.voxels.as_ref().filter(|_| self.voxels.is_active()) {
+            self.ensure_voxel_pipelines(frame)?;
+            let (surfaces, reads_time) = self.voxel_signature(frame, &order);
+            if self.voxels.needs_filling(input, surfaces, reads_time) {
+                self.queue
+                    .write_buffer(&self.voxels.frame_buffer, 0, input.frame_uniforms);
+                if self.voxels.frame_bind_group.is_none() {
+                    self.voxels.frame_bind_group = Some(create_frame_bind_group(
+                        &self.device,
+                        &self.frame_layout,
+                        &self.voxels.frame_buffer,
+                        &self.shadow_samplers,
+                        &self.shadow_view,
+                        &self.shadow_nearest,
+                        &self.brdf_table,
+                        &self.lighting_buffer,
+                        &self.environment,
+                        &self.screen_gi,
+                        &self.voxels,
+                    ));
+                }
+                voxel_draws = Some(self.build_surface_draws(frame, &order, |material, _| {
+                    material.voxel_pipeline.as_ref()
+                }));
+            }
         }
 
         // Hardware ray tracing only sees depth-tested, non-fixed 3D surfaces
@@ -2058,7 +2145,7 @@ impl Renderer {
                 multiview_mask: None,
             });
             pass.set_bind_group(0, &layer.bind_group, &[]);
-            record_surface_draws(&mut pass, &self.shadow_batches);
+            record_surface_draws(&mut pass, &self.shadow_batches, 1);
             drop(pass);
             if let (true, Some(mips), Some(passes)) = (soft, &self.shadow_mips, &layer.level_passes)
             {
@@ -2074,10 +2161,20 @@ impl Renderer {
         if let Some(timer) = self.timer.as_mut().filter(|_| drew_sky) {
             timer.mark(&mut encoder, "sky");
         }
+        if let (Some(draws), Some(bind_group)) = (&voxel_draws, &self.voxels.frame_bind_group) {
+            self.voxels.encode_volume(&mut encoder, |pass| {
+                pass.set_bind_group(0, bind_group, &[]);
+                // One instance for each axis
+                record_surface_draws(pass, draws, 3);
+            });
+            if let Some(timer) = &mut self.timer {
+                timer.mark(&mut encoder, "voxels");
+            }
+        }
         if self.screen_gi.is_active() {
             self.screen_gi.encode_prepass(&mut encoder, |pass| {
                 pass.set_bind_group(0, &self.shadow_frame_bind_group, &[]);
-                record_surface_draws(pass, &prepass_draws);
+                record_surface_draws(pass, &prepass_draws, 1);
             });
             if let Some(timer) = &mut self.timer {
                 timer.mark(&mut encoder, "prepass");
@@ -2085,6 +2182,12 @@ impl Renderer {
             self.screen_gi.encode_visibility(&mut encoder);
             if let Some(timer) = &mut self.timer {
                 timer.mark(&mut encoder, "ao");
+            }
+            if self.voxels.is_active() {
+                self.voxels.encode_cones(&mut encoder);
+                if let Some(timer) = &mut self.timer {
+                    timer.mark(&mut encoder, "cones");
+                }
             }
         }
         {
@@ -2602,6 +2705,82 @@ impl Renderer {
         Ok(())
     }
 
+    fn ensure_voxel_pipelines(&mut self, frame: &FrameInput) -> Result<(), String> {
+        let Some(store_layout) = &self.voxels.store_layout else {
+            return Ok(());
+        };
+        for input in frame.draws.iter().filter(|input| input.depth_test) {
+            let material = self.materials.get_mut(input.material_key);
+            if let Some(material) = material.filter(|m| m.desc.kind == DrawingKind::Surface) {
+                self.warnings.extend(material.ensure_voxel_pipeline(
+                    &self.device,
+                    &self.shader_dir,
+                    &mut self.caches,
+                    &self.frame_layout,
+                    &self.mobject_layout,
+                    store_layout,
+                    &self.voxels.store_source,
+                )?);
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether a drawing reads smaller levels of its textures: surfaces do, which may be far
+    /// away, unless they were asked to show the texels as they are.
+    fn reads_mips(&self, input: &DrawInput) -> bool {
+        input.texture_filter == "linear"
+            && self
+                .materials
+                .get(input.material_key)
+                .is_some_and(|material| material.desc.kind == DrawingKind::Surface)
+    }
+
+    /// Hash of all that decides which light the surfaces of a voxel volume send out, but for
+    /// the uniforms of the pass itself, and whether any of them reads the time.
+    fn voxel_signature(&self, frame: &FrameInput, order: &[usize]) -> (u64, bool) {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let mut reads_time = false;
+        shadow_signature(frame, order, &self.materials).hash(&mut hasher);
+        for light in &frame.shadow_lights {
+            (light.layer, light.key).hash(&mut hasher);
+        }
+        for &index in order {
+            let input = &frame.draws[index];
+            let Some(material) = self.materials.get(input.material_key) else {
+                continue;
+            };
+            if !input.depth_test || material.voxel_pipeline.is_none() {
+                continue;
+            }
+            input.id.hash(&mut hasher);
+            input.data_version.hash(&mut hasher);
+            input.uniform_version.hash(&mut hasher);
+            input.material_key.hash(&mut hasher);
+            for texture in &input.textures {
+                (texture.key, texture.version).hash(&mut hasher);
+            }
+            reads_time |= material.voxels_read_time;
+        }
+        (hasher.finish(), reads_time)
+    }
+
+    /// Whether light can bounce in a voxel volume on this GPU.
+    pub fn voxels_supported(&self) -> bool {
+        self.voxels.store_layout.is_some()
+    }
+
+    /// Bytes on the GPU of the voxel volume, 0 if the last frame had none.
+    pub fn voxel_bytes(&self) -> u64 {
+        self.voxels.bytes()
+    }
+
+    /// What went wrong in the last frames without stopping them, once.
+    pub fn take_warnings(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.warnings)
+    }
+
     /// List what a pass ahead of the scene draws: every opaque, depth-tested,
     /// non-fixed-in-frame surface which `pipeline` has one for, with no sorting (depth
     /// order does not matter).
@@ -2797,8 +2976,8 @@ impl Renderer {
 
     /// Read back a texture of the last frame's motion data or history, as its
     /// width, height and bytes. `None` if the frame had none.
-    /// `"noise"` and `"unshadowed"` (see `NoiseTargets`) and `"visibility"` (see
-    /// `screen_gi.rs`) need no history. The rows of those with one channel are padded to
+    /// `"noise"` and `"unshadowed"` (see `NoiseTargets`), `"visibility"` (see
+    /// `screen_gi.rs`) and `"bounced"` (see `voxels.rs`) need no history. The rows of those with one channel are padded to
     /// four bytes.
     pub fn temporal_buffer(&self, name: &str) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
         let texture = match (name, &self.temporal) {
@@ -2812,6 +2991,10 @@ impl Renderer {
                 .screen_gi
                 .is_active()
                 .then(|| self.screen_gi.visibility().texture()),
+            ("bounced", _) => self
+                .voxels
+                .is_active()
+                .then(|| self.voxels.bounced().texture()),
             (_, Some(temporal)) => temporal.texture(name)?,
             _ => None,
         };
@@ -3011,12 +3194,12 @@ fn record_batches<R: Recorder>(
     }
 }
 
-fn record_surface_draws(pass: &mut RenderPass<'_>, draws: &[SurfaceDraw]) {
+fn record_surface_draws(pass: &mut RenderPass<'_>, draws: &[SurfaceDraw], instances: u32) {
     for draw in draws {
         pass.set_pipeline(&draw.pipeline);
         pass.set_bind_group(1, &draw.uniform_bg, &[draw.uniform_offset]);
         pass.set_bind_group(2, &draw.resource_bg, &[draw.data_offset]);
-        pass.draw(0..draw.vertices, 0..1);
+        pass.draw(0..draw.vertices, 0..instances);
     }
 }
 

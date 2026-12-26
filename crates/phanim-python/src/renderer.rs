@@ -11,6 +11,7 @@ use phanim_render::renderer::{
 };
 use phanim_render::resources::TextureKind;
 use phanim_render::screen_gi::ScreenGiInput;
+use phanim_render::voxels::VoxelInput;
 use phanim_window::scaler::{FrameScaler, ScalerShaders, Upscaler};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -465,7 +466,7 @@ impl RustRenderer {
         width, height, samples, background, frame_uniforms, lighting_uniforms,
         environment, effects, draws,
         bundle=true, together=true, shadow_lights=Vec::new(), shadow_resolution=2048,
-        screen_gi=None,
+        screen_gi=None, voxels=None,
         tone_mapping=0, exposure=1.0, history_epoch=None
     ))]
     #[allow(clippy::type_complexity)]
@@ -485,6 +486,7 @@ impl RustRenderer {
         shadow_lights: Vec<(usize, Vec<u8>, u64, bool)>,
         shadow_resolution: u32,
         screen_gi: Option<(bool, f32, u32, u32)>,
+        voxels: Option<([f32; 3], f32, u32, bool, Vec<u8>)>,
         tone_mapping: u32,
         exposure: f32,
         history_epoch: Option<u64>,
@@ -552,6 +554,15 @@ impl RustRenderer {
                 slices,
                 steps,
             }),
+            voxels: voxels
+                .as_ref()
+                .map(|(low, size, count, two_sided, frame_uniforms)| VoxelInput {
+                    low: *low,
+                    size: *size,
+                    count: *count,
+                    two_sided: *two_sided,
+                    frame_uniforms,
+                }),
             tone_mapping,
             exposure,
             history_epoch,
@@ -562,6 +573,21 @@ impl RustRenderer {
     fn get_frame_bytes<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
         let bytes = catch_string(|| self.inner.get_frame_bytes())?;
         Ok(PyBytes::new(py, &bytes))
+    }
+
+    /// Whether light can bounce in a voxel volume on this GPU.
+    fn voxels_supported(&self) -> bool {
+        self.inner.voxels_supported()
+    }
+
+    /// Bytes on the GPU of the voxel volume, 0 if the last frame had none.
+    fn voxel_bytes(&self) -> u64 {
+        self.inner.voxel_bytes()
+    }
+
+    /// What went wrong in the last frames without stopping them, once.
+    fn take_warnings(&mut self) -> Vec<String> {
+        self.inner.take_warnings()
     }
 
     /// `(width, height, bytes)` of a texture of the last frame's motion data or

@@ -69,6 +69,24 @@ def to_mods(names: Sequence[str]) -> int:
     return sum(MOD_NAMES.get(name, 0) for name in names)
 
 
+def _merge_pointer_moves(events: Sequence[tuple[str, dict]]) -> list[tuple[str, dict]]:
+    """
+    Keeps only the last of each run of pointer moves with the same buttons and modifiers.
+
+    A mouse can report 1000 moves a second and handling one moves the camera, so handling
+    each made a slow frame collect more moves and get slower still. No movement is lost,
+    since on_pointer_move measures it from the last position it saw.
+    """
+    merged: list[tuple[str, dict]] = []
+    for event_type, event in events:
+        if event_type == "pointer_move" and merged and merged[-1][0] == event_type:
+            last = merged[-1][1]
+            if (last["buttons"], last["modifiers"]) == (event["buttons"], event["modifiers"]):
+                merged.pop()
+        merged.append((event_type, event))
+    return merged
+
+
 class _RustCanvasShim:
     """Minimal canvas shim for callers using ``window.canvas.set_title``."""
 
@@ -291,7 +309,7 @@ class Window(object):
         """
         if self._rust is None:
             return
-        for event_type, event in self._rust.poll_events():
+        for event_type, event in _merge_pointer_moves(self._rust.poll_events()):
             if event_type == "wake":
                 # The overlay took an input event; the scene still needs a frame.
                 self.note_event()

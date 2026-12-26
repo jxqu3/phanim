@@ -36,23 +36,23 @@
         },
         "ssgi": {
           "error": {
-            "rms": 32.57,
-            "detail": 0.907
+            "rms": 32.52,
+            "detail": 0.914
           },
           "gpu_ms": {
             "still": {
               "accel": 0.002,
               "shadow": 0.001,
-              "scene": 0.388,
-              "post": 16.005,
-              "total": 16.391
+              "scene": 0.49,
+              "post": 16.953,
+              "total": 17.425
             },
             "moving": {
               "accel": 0.002,
               "shadow": 0.041,
-              "scene": 0.393,
-              "post": 15.857,
-              "total": 16.323
+              "scene": 0.458,
+              "post": 16.26,
+              "total": 16.766
             }
           }
         },
@@ -91,20 +91,20 @@
             "still": {
               "accel": 0.002,
               "shadow": 0.002,
-              "prepass": 0.024,
-              "ao": 0.307,
-              "scene": 0.824,
-              "post": 0.026,
-              "total": 1.183
+              "prepass": 0.019,
+              "ao": 0.281,
+              "scene": 0.791,
+              "post": 0.024,
+              "total": 1.117
             },
             "moving": {
               "accel": 0.002,
-              "shadow": 0.109,
-              "prepass": 0.024,
-              "ao": 0.31,
-              "scene": 0.823,
-              "post": 0.026,
-              "total": 1.295
+              "shadow": 0.098,
+              "prepass": 0.023,
+              "ao": 0.281,
+              "scene": 0.79,
+              "post": 0.024,
+              "total": 1.215
             }
           }
         },
@@ -131,6 +131,93 @@
               "scene": 0.829,
               "post": 0.026,
               "total": 2.75
+            }
+          }
+        },
+        "voxels": {
+          "error": {
+            "rms": 12.44,
+            "detail": 0.934
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.002,
+              "shadow": 0.002,
+              "prepass": 0.02,
+              "ao": 0.282,
+              "cones": 1.291,
+              "scene": 0.8,
+              "post": 0.024,
+              "total": 2.42
+            },
+            "moving": {
+              "accel": 0.002,
+              "shadow": 0.098,
+              "voxels": 1.019,
+              "prepass": 0.026,
+              "ao": 0.282,
+              "cones": 1.29,
+              "scene": 0.806,
+              "post": 0.023,
+              "total": 3.543
+            }
+          }
+        },
+        "voxels_low": {
+          "error": {
+            "rms": 12.31,
+            "detail": 0.932
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.002,
+              "shadow": 0.002,
+              "prepass": 0.019,
+              "ao": 0.185,
+              "cones": 1.107,
+              "scene": 0.803,
+              "post": 0.024,
+              "total": 2.142
+            },
+            "moving": {
+              "accel": 0.002,
+              "shadow": 0.097,
+              "voxels": 0.219,
+              "prepass": 0.026,
+              "ao": 0.184,
+              "cones": 1.104,
+              "scene": 0.8,
+              "post": 0.024,
+              "total": 2.456
+            }
+          }
+        },
+        "voxels_one_sided": {
+          "error": {
+            "rms": 19.01,
+            "detail": 0.955
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.002,
+              "shadow": 0.002,
+              "prepass": 0.019,
+              "ao": 0.28,
+              "cones": 1.294,
+              "scene": 0.801,
+              "post": 0.023,
+              "total": 2.426
+            },
+            "moving": {
+              "accel": 0.002,
+              "shadow": 0.097,
+              "voxels": 1.015,
+              "prepass": 0.026,
+              "ao": 0.283,
+              "cones": 1.293,
+              "scene": 0.808,
+              "post": 0.023,
+              "total": 3.551
             }
           }
         }
@@ -165,18 +252,18 @@
           },
           "gpu_ms": {
             "still": {
-              "accel": 0.002,
+              "accel": 0.001,
               "shadow": 0.001,
-              "scene": 0.26,
-              "post": 23.929,
-              "total": 24.193
+              "scene": 0.314,
+              "post": 23.394,
+              "total": 23.713
             },
             "moving": {
               "accel": 0.002,
-              "shadow": 0.048,
-              "scene": 0.274,
-              "post": 24.209,
-              "total": 24.531
+              "shadow": 0.001,
+              "scene": 0.311,
+              "post": 25.967,
+              "total": 26.28
             }
           }
         },
@@ -215,20 +302,20 @@
             "still": {
               "accel": 0.002,
               "shadow": 0.002,
-              "prepass": 0.024,
-              "ao": 0.337,
-              "scene": 0.527,
+              "prepass": 0.023,
+              "ao": 0.339,
+              "scene": 0.572,
               "post": 0.023,
-              "total": 0.913
+              "total": 0.963
             },
             "moving": {
               "accel": 0.002,
               "shadow": 0.002,
               "prepass": 0.024,
-              "ao": 0.337,
-              "scene": 0.527,
+              "ao": 0.343,
+              "scene": 0.572,
               "post": 0.023,
-              "total": 0.914
+              "total": 0.966
             }
           }
         },
@@ -255,6 +342,93 @@
               "scene": 0.535,
               "post": 0.023,
               "total": 2.725
+            }
+          }
+        },
+        "voxels": {
+          "error": {
+            "rms": 36.02,
+            "detail": 0.525
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.002,
+              "shadow": 0.002,
+              "prepass": 0.023,
+              "ao": 0.346,
+              "cones": 1.477,
+              "scene": 0.585,
+              "post": 0.025,
+              "total": 2.46
+            },
+            "moving": {
+              "accel": 0.001,
+              "shadow": 0.001,
+              "voxels": 0.846,
+              "prepass": 0.028,
+              "ao": 0.345,
+              "cones": 1.478,
+              "scene": 0.593,
+              "post": 0.025,
+              "total": 3.324
+            }
+          }
+        },
+        "voxels_low": {
+          "error": {
+            "rms": 41.97,
+            "detail": 0.516
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.001,
+              "shadow": 0.002,
+              "prepass": 0.024,
+              "ao": 0.228,
+              "cones": 1.246,
+              "scene": 0.586,
+              "post": 0.024,
+              "total": 2.109
+            },
+            "moving": {
+              "accel": 0.001,
+              "shadow": 0.001,
+              "voxels": 0.198,
+              "prepass": 0.028,
+              "ao": 0.228,
+              "cones": 1.245,
+              "scene": 0.585,
+              "post": 0.024,
+              "total": 2.312
+            }
+          }
+        },
+        "voxels_one_sided": {
+          "error": {
+            "rms": 36.02,
+            "detail": 0.525
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.002,
+              "shadow": 0.002,
+              "prepass": 0.024,
+              "ao": 0.342,
+              "cones": 1.476,
+              "scene": 0.585,
+              "post": 0.024,
+              "total": 2.455
+            },
+            "moving": {
+              "accel": 0.001,
+              "shadow": 0.001,
+              "voxels": 0.845,
+              "prepass": 0.028,
+              "ao": 0.345,
+              "cones": 1.477,
+              "scene": 0.594,
+              "post": 0.024,
+              "total": 3.316
             }
           }
         }
@@ -284,23 +458,23 @@
         },
         "ssgi": {
           "error": {
-            "rms": 24.04,
-            "detail": 0.643
+            "rms": 8.72,
+            "detail": 0.816
           },
           "gpu_ms": {
             "still": {
               "accel": 0.002,
               "shadow": 0.001,
-              "scene": 0.541,
-              "post": 14.799,
-              "total": 15.337
+              "scene": 0.393,
+              "post": 8.294,
+              "total": 8.707
             },
             "moving": {
-              "accel": 0.001,
-              "shadow": 0.029,
-              "scene": 0.328,
-              "post": 8.216,
-              "total": 8.573
+              "accel": 0.002,
+              "shadow": 0.001,
+              "scene": 0.376,
+              "post": 8.445,
+              "total": 8.824
             }
           }
         },
@@ -339,20 +513,20 @@
             "still": {
               "accel": 0.002,
               "shadow": 0.002,
-              "prepass": 0.055,
-              "ao": 0.288,
-              "scene": 1.392,
-              "post": 0.044,
-              "total": 1.783
+              "prepass": 0.029,
+              "ao": 0.151,
+              "scene": 0.806,
+              "post": 0.024,
+              "total": 1.013
             },
             "moving": {
               "accel": 0.002,
               "shadow": 0.002,
-              "prepass": 0.055,
-              "ao": 0.29,
-              "scene": 1.422,
-              "post": 0.045,
-              "total": 1.822
+              "prepass": 0.029,
+              "ao": 0.152,
+              "scene": 0.804,
+              "post": 0.024,
+              "total": 1.012
             }
           }
         },
@@ -379,6 +553,93 @@
               "scene": 1.05,
               "post": 0.032,
               "total": 2.255
+            }
+          }
+        },
+        "voxels": {
+          "error": {
+            "rms": 9.61,
+            "detail": 0.815
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.001,
+              "shadow": 0.002,
+              "prepass": 0.029,
+              "ao": 0.153,
+              "cones": 0.563,
+              "scene": 0.822,
+              "post": 0.024,
+              "total": 1.599
+            },
+            "moving": {
+              "accel": 0.001,
+              "shadow": 0.001,
+              "voxels": 0.861,
+              "prepass": 0.033,
+              "ao": 0.158,
+              "cones": 0.564,
+              "scene": 0.845,
+              "post": 0.024,
+              "total": 2.492
+            }
+          }
+        },
+        "voxels_low": {
+          "error": {
+            "rms": 9.8,
+            "detail": 0.815
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.002,
+              "shadow": 0.002,
+              "prepass": 0.028,
+              "ao": 0.115,
+              "cones": 0.535,
+              "scene": 0.816,
+              "post": 0.024,
+              "total": 1.519
+            },
+            "moving": {
+              "accel": 0.001,
+              "shadow": 0.001,
+              "voxels": 0.223,
+              "prepass": 0.032,
+              "ao": 0.113,
+              "cones": 0.535,
+              "scene": 0.816,
+              "post": 0.024,
+              "total": 1.778
+            }
+          }
+        },
+        "voxels_one_sided": {
+          "error": {
+            "rms": 9.61,
+            "detail": 0.815
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.001,
+              "shadow": 0.002,
+              "prepass": 0.028,
+              "ao": 0.154,
+              "cones": 0.584,
+              "scene": 0.815,
+              "post": 0.024,
+              "total": 1.609
+            },
+            "moving": {
+              "accel": 0.001,
+              "shadow": 0.001,
+              "voxels": 0.858,
+              "prepass": 0.032,
+              "ao": 0.152,
+              "cones": 0.568,
+              "scene": 0.822,
+              "post": 0.024,
+              "total": 2.465
             }
           }
         }
@@ -408,23 +669,23 @@
         },
         "ssgi": {
           "error": {
-            "rms": 3.9,
-            "detail": 0.992
+            "rms": 2.23,
+            "detail": 0.988
           },
           "gpu_ms": {
             "still": {
-              "accel": 0.002,
+              "accel": 0.001,
               "shadow": 0.001,
-              "scene": 0.462,
-              "post": 18.202,
-              "total": 18.662
+              "scene": 1.576,
+              "post": 18.487,
+              "total": 20.065
             },
             "moving": {
               "accel": 0.002,
-              "shadow": 0.045,
-              "scene": 0.478,
-              "post": 18.201,
-              "total": 18.724
+              "shadow": 0.292,
+              "scene": 1.564,
+              "post": 18.114,
+              "total": 20.185
             }
           }
         },
@@ -461,22 +722,22 @@
           },
           "gpu_ms": {
             "still": {
-              "accel": 0.002,
-              "shadow": 0.002,
-              "prepass": 0.022,
-              "ao": 0.315,
-              "scene": 1.76,
-              "post": 0.027,
-              "total": 2.128
+              "accel": 0.001,
+              "shadow": 0.001,
+              "prepass": 0.024,
+              "ao": 0.291,
+              "scene": 1.659,
+              "post": 0.025,
+              "total": 1.999
             },
             "moving": {
-              "accel": 0.002,
-              "shadow": 0.325,
-              "prepass": 0.022,
-              "ao": 0.322,
-              "scene": 1.744,
-              "post": 0.026,
-              "total": 2.439
+              "accel": 0.001,
+              "shadow": 0.333,
+              "prepass": 0.024,
+              "ao": 0.288,
+              "scene": 1.659,
+              "post": 0.025,
+              "total": 2.33
             }
           }
         },
@@ -503,6 +764,93 @@
               "scene": 1.666,
               "post": 0.023,
               "total": 3.71
+            }
+          }
+        },
+        "voxels": {
+          "error": {
+            "rms": 4.86,
+            "detail": 0.97
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.001,
+              "shadow": 0.001,
+              "prepass": 0.024,
+              "ao": 0.292,
+              "cones": 0.986,
+              "scene": 1.678,
+              "post": 0.025,
+              "total": 3.004
+            },
+            "moving": {
+              "accel": 0.001,
+              "shadow": 0.333,
+              "voxels": 0.856,
+              "prepass": 0.026,
+              "ao": 0.291,
+              "cones": 0.985,
+              "scene": 1.681,
+              "post": 0.025,
+              "total": 4.198
+            }
+          }
+        },
+        "voxels_low": {
+          "error": {
+            "rms": 4.94,
+            "detail": 0.969
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.001,
+              "shadow": 0.001,
+              "prepass": 0.025,
+              "ao": 0.193,
+              "cones": 0.835,
+              "scene": 1.56,
+              "post": 0.025,
+              "total": 2.64
+            },
+            "moving": {
+              "accel": 0.001,
+              "shadow": 0.332,
+              "voxels": 0.202,
+              "prepass": 0.026,
+              "ao": 0.191,
+              "cones": 0.835,
+              "scene": 1.571,
+              "post": 0.025,
+              "total": 3.394
+            }
+          }
+        },
+        "voxels_one_sided": {
+          "error": {
+            "rms": 3.28,
+            "detail": 0.979
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.001,
+              "shadow": 0.001,
+              "prepass": 0.025,
+              "ao": 0.293,
+              "cones": 0.987,
+              "scene": 1.672,
+              "post": 0.025,
+              "total": 3.003
+            },
+            "moving": {
+              "accel": 0.001,
+              "shadow": 0.333,
+              "voxels": 0.856,
+              "prepass": 0.026,
+              "ao": 0.289,
+              "cones": 0.987,
+              "scene": 1.681,
+              "post": 0.025,
+              "total": 4.452
             }
           }
         }
@@ -537,18 +885,18 @@
           },
           "gpu_ms": {
             "still": {
-              "accel": 0.002,
+              "accel": 0.001,
               "shadow": 0.001,
-              "scene": 0.493,
-              "post": 22.2,
-              "total": 22.692
+              "scene": 0.605,
+              "post": 21.62,
+              "total": 22.229
             },
             "moving": {
               "accel": 0.002,
-              "shadow": 0.048,
-              "scene": 0.51,
-              "post": 22.238,
-              "total": 22.795
+              "shadow": 0.049,
+              "scene": 0.605,
+              "post": 21.579,
+              "total": 22.238
             }
           }
         },
@@ -588,19 +936,19 @@
               "accel": 0.002,
               "shadow": 0.002,
               "prepass": 0.027,
-              "ao": 0.329,
-              "scene": 0.957,
-              "post": 0.024,
-              "total": 1.339
+              "ao": 0.33,
+              "scene": 1.03,
+              "post": 0.023,
+              "total": 1.413
             },
             "moving": {
               "accel": 0.002,
-              "shadow": 0.104,
-              "prepass": 0.028,
-              "ao": 0.329,
-              "scene": 0.955,
-              "post": 0.024,
-              "total": 1.441
+              "shadow": 0.105,
+              "prepass": 0.029,
+              "ao": 0.33,
+              "scene": 1.029,
+              "post": 0.023,
+              "total": 1.518
             }
           }
         },
@@ -627,6 +975,93 @@
               "scene": 0.97,
               "post": 0.025,
               "total": 3.232
+            }
+          }
+        },
+        "voxels": {
+          "error": {
+            "rms": 24.3,
+            "detail": 0.419
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.001,
+              "shadow": 0.002,
+              "prepass": 0.027,
+              "ao": 0.332,
+              "cones": 1.436,
+              "scene": 1.043,
+              "post": 0.024,
+              "total": 2.865
+            },
+            "moving": {
+              "accel": 0.002,
+              "shadow": 0.105,
+              "voxels": 0.929,
+              "prepass": 0.032,
+              "ao": 0.331,
+              "cones": 1.434,
+              "scene": 1.052,
+              "post": 0.024,
+              "total": 3.908
+            }
+          }
+        },
+        "voxels_low": {
+          "error": {
+            "rms": 24.23,
+            "detail": 0.421
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.002,
+              "shadow": 0.002,
+              "prepass": 0.027,
+              "ao": 0.22,
+              "cones": 1.208,
+              "scene": 1.041,
+              "post": 0.024,
+              "total": 2.524
+            },
+            "moving": {
+              "accel": 0.002,
+              "shadow": 0.105,
+              "voxels": 0.228,
+              "prepass": 0.032,
+              "ao": 0.22,
+              "cones": 1.209,
+              "scene": 1.042,
+              "post": 0.024,
+              "total": 2.861
+            }
+          }
+        },
+        "voxels_one_sided": {
+          "error": {
+            "rms": 24.23,
+            "detail": 0.407
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.002,
+              "shadow": 0.002,
+              "prepass": 0.027,
+              "ao": 0.332,
+              "cones": 1.435,
+              "scene": 1.044,
+              "post": 0.024,
+              "total": 2.865
+            },
+            "moving": {
+              "accel": 0.002,
+              "shadow": 0.105,
+              "voxels": 0.928,
+              "prepass": 0.032,
+              "ao": 0.332,
+              "cones": 1.437,
+              "scene": 1.053,
+              "post": 0.024,
+              "total": 3.921
             }
           }
         }
@@ -661,18 +1096,18 @@
           },
           "gpu_ms": {
             "still": {
-              "accel": 0.001,
+              "accel": 0.002,
               "shadow": 0.001,
-              "scene": 0.469,
-              "post": 22.686,
-              "total": 23.157
+              "scene": 0.589,
+              "post": 22.201,
+              "total": 22.791
             },
             "moving": {
               "accel": 0.002,
-              "shadow": 0.033,
-              "scene": 0.52,
-              "post": 23.003,
-              "total": 23.563
+              "shadow": 0.034,
+              "scene": 0.59,
+              "post": 22.004,
+              "total": 22.626
             }
           }
         },
@@ -711,20 +1146,20 @@
             "still": {
               "accel": 0.002,
               "shadow": 0.002,
-              "prepass": 0.035,
-              "ao": 0.445,
-              "scene": 1.324,
-              "post": 0.031,
-              "total": 1.838
+              "prepass": 0.025,
+              "ao": 0.33,
+              "scene": 1.069,
+              "post": 0.023,
+              "total": 1.45
             },
             "moving": {
               "accel": 0.001,
-              "shadow": 0.122,
-              "prepass": 0.035,
-              "ao": 0.449,
-              "scene": 1.325,
-              "post": 0.031,
-              "total": 1.961
+              "shadow": 0.091,
+              "prepass": 0.027,
+              "ao": 0.33,
+              "scene": 1.069,
+              "post": 0.023,
+              "total": 1.539
             }
           }
         },
@@ -751,6 +1186,93 @@
               "scene": 1.335,
               "post": 0.031,
               "total": 4.273
+            }
+          }
+        },
+        "voxels": {
+          "error": {
+            "rms": 21.8,
+            "detail": 0.94
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.002,
+              "shadow": 0.002,
+              "prepass": 0.024,
+              "ao": 0.331,
+              "cones": 1.287,
+              "scene": 1.082,
+              "post": 0.023,
+              "total": 2.75
+            },
+            "moving": {
+              "accel": 0.002,
+              "shadow": 0.092,
+              "voxels": 0.711,
+              "prepass": 0.027,
+              "ao": 0.329,
+              "cones": 1.287,
+              "scene": 1.093,
+              "post": 0.023,
+              "total": 3.562
+            }
+          }
+        },
+        "voxels_low": {
+          "error": {
+            "rms": 21.71,
+            "detail": 0.942
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.002,
+              "shadow": 0.002,
+              "prepass": 0.025,
+              "ao": 0.218,
+              "cones": 1.067,
+              "scene": 1.076,
+              "post": 0.024,
+              "total": 2.416
+            },
+            "moving": {
+              "accel": 0.002,
+              "shadow": 0.091,
+              "voxels": 0.177,
+              "prepass": 0.03,
+              "ao": 0.217,
+              "cones": 1.071,
+              "scene": 1.079,
+              "post": 0.024,
+              "total": 2.69
+            }
+          }
+        },
+        "voxels_one_sided": {
+          "error": {
+            "rms": 21.8,
+            "detail": 0.933
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.002,
+              "shadow": 0.002,
+              "prepass": 0.025,
+              "ao": 0.331,
+              "cones": 1.288,
+              "scene": 1.081,
+              "post": 0.023,
+              "total": 2.753
+            },
+            "moving": {
+              "accel": 0.002,
+              "shadow": 0.091,
+              "voxels": 0.703,
+              "prepass": 0.03,
+              "ao": 0.329,
+              "cones": 1.286,
+              "scene": 1.093,
+              "post": 0.023,
+              "total": 3.561
             }
           }
         }
@@ -780,23 +1302,23 @@
         },
         "ssgi": {
           "error": {
-            "rms": 9.64,
-            "detail": 0.946
+            "rms": 9.55,
+            "detail": 0.942
           },
           "gpu_ms": {
             "still": {
-              "accel": 0.001,
-              "shadow": 0.001,
-              "scene": 0.553,
-              "post": 17.611,
-              "total": 18.17
+              "accel": 0.002,
+              "shadow": 0.002,
+              "scene": 1.109,
+              "post": 17.365,
+              "total": 18.497
             },
             "moving": {
-              "accel": 0.001,
-              "shadow": 0.063,
-              "scene": 0.602,
-              "post": 17.327,
-              "total": 17.994
+              "accel": 0.002,
+              "shadow": 0.121,
+              "scene": 1.105,
+              "post": 17.068,
+              "total": 18.498
             }
           }
         },
@@ -833,22 +1355,22 @@
           },
           "gpu_ms": {
             "still": {
-              "accel": 0.001,
-              "shadow": 0.001,
-              "prepass": 0.066,
-              "ao": 0.454,
-              "scene": 2.369,
-              "post": 0.04,
-              "total": 2.944
+              "accel": 0.002,
+              "shadow": 0.002,
+              "prepass": 0.05,
+              "ao": 0.272,
+              "scene": 1.505,
+              "post": 0.024,
+              "total": 1.859
             },
             "moving": {
-              "accel": 0.001,
-              "shadow": 0.22,
-              "prepass": 0.065,
-              "ao": 0.463,
-              "scene": 2.377,
-              "post": 0.041,
-              "total": 3.167
+              "accel": 0.002,
+              "shadow": 0.121,
+              "prepass": 0.051,
+              "ao": 0.272,
+              "scene": 1.498,
+              "post": 0.024,
+              "total": 1.971
             }
           }
         },
@@ -877,9 +1399,376 @@
               "total": 4.212
             }
           }
+        },
+        "voxels": {
+          "error": {
+            "rms": 8.1,
+            "detail": 0.97
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.001,
+              "shadow": 0.002,
+              "prepass": 0.05,
+              "ao": 0.274,
+              "cones": 0.958,
+              "scene": 1.519,
+              "post": 0.024,
+              "total": 2.834
+            },
+            "moving": {
+              "accel": 0.002,
+              "shadow": 0.118,
+              "voxels": 0.74,
+              "prepass": 0.047,
+              "ao": 0.278,
+              "cones": 0.958,
+              "scene": 1.529,
+              "post": 0.024,
+              "total": 3.696
+            }
+          }
+        },
+        "voxels_low": {
+          "error": {
+            "rms": 8.34,
+            "detail": 0.97
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.001,
+              "shadow": 0.002,
+              "prepass": 0.051,
+              "ao": 0.183,
+              "cones": 0.816,
+              "scene": 1.452,
+              "post": 0.024,
+              "total": 2.532
+            },
+            "moving": {
+              "accel": 0.002,
+              "shadow": 0.118,
+              "voxels": 0.195,
+              "prepass": 0.047,
+              "ao": 0.182,
+              "cones": 0.818,
+              "scene": 1.452,
+              "post": 0.024,
+              "total": 2.839
+            }
+          }
+        },
+        "voxels_one_sided": {
+          "error": {
+            "rms": 8.51,
+            "detail": 0.97
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.001,
+              "shadow": 0.002,
+              "prepass": 0.05,
+              "ao": 0.275,
+              "cones": 0.961,
+              "scene": 1.519,
+              "post": 0.024,
+              "total": 2.834
+            },
+            "moving": {
+              "accel": 0.002,
+              "shadow": 0.119,
+              "voxels": 0.74,
+              "prepass": 0.047,
+              "ao": 0.275,
+              "cones": 0.957,
+              "scene": 1.523,
+              "post": 0.024,
+              "total": 3.688
+            }
+          }
         }
       },
-      "tier": "full"
+      "tier": "full",
+      "wall": {
+        "ssgi": {
+          "error": {
+            "rms": 42.0,
+            "detail": 0.44
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.002,
+              "shadow": 0.001,
+              "scene": 0.527,
+              "post": 20.289,
+              "total": 20.819
+            },
+            "moving": {
+              "accel": 0.002,
+              "shadow": 0.05,
+              "scene": 0.526,
+              "post": 20.202,
+              "total": 20.786
+            }
+          }
+        },
+        "medium": {
+          "error": {
+            "rms": 40.68,
+            "detail": 0.424
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.002,
+              "shadow": 0.002,
+              "prepass": 0.026,
+              "ao": 0.324,
+              "scene": 1.053,
+              "post": 0.024,
+              "total": 1.431
+            },
+            "moving": {
+              "accel": 0.002,
+              "shadow": 0.108,
+              "prepass": 0.027,
+              "ao": 0.324,
+              "scene": 1.052,
+              "post": 0.023,
+              "total": 1.532
+            }
+          }
+        },
+        "voxels": {
+          "error": {
+            "rms": 22.48,
+            "detail": 0.464
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.002,
+              "shadow": 0.002,
+              "prepass": 0.024,
+              "ao": 0.326,
+              "cones": 1.405,
+              "scene": 1.064,
+              "post": 0.024,
+              "total": 2.844
+            },
+            "moving": {
+              "accel": 0.002,
+              "shadow": 0.106,
+              "voxels": 0.745,
+              "prepass": 0.029,
+              "ao": 0.325,
+              "cones": 1.4,
+              "scene": 1.072,
+              "post": 0.024,
+              "total": 3.702
+            }
+          },
+          "leak": 0.0244
+        },
+        "voxels_low": {
+          "error": {
+            "rms": 22.5,
+            "detail": 0.465
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.002,
+              "shadow": 0.002,
+              "prepass": 0.024,
+              "ao": 0.217,
+              "cones": 1.163,
+              "scene": 1.055,
+              "post": 0.024,
+              "total": 2.488
+            },
+            "moving": {
+              "accel": 0.001,
+              "shadow": 0.106,
+              "voxels": 0.182,
+              "prepass": 0.029,
+              "ao": 0.215,
+              "cones": 1.163,
+              "scene": 1.056,
+              "post": 0.024,
+              "total": 2.777
+            }
+          },
+          "leak": 0.0197
+        },
+        "voxels_one_sided": {
+          "error": {
+            "rms": 35.42,
+            "detail": 0.41
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.002,
+              "shadow": 0.002,
+              "prepass": 0.024,
+              "ao": 0.327,
+              "cones": 1.403,
+              "scene": 1.062,
+              "post": 0.024,
+              "total": 2.842
+            },
+            "moving": {
+              "accel": 0.002,
+              "shadow": 0.106,
+              "voxels": 0.742,
+              "prepass": 0.03,
+              "ao": 0.325,
+              "cones": 1.403,
+              "scene": 1.07,
+              "post": 0.024,
+              "total": 3.701
+            }
+          },
+          "leak": 0.2823
+        }
+      },
+      "turned_wall": {
+        "ssgi": {
+          "error": {
+            "rms": 41.99,
+            "detail": 0.439
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.002,
+              "shadow": 0.001,
+              "scene": 0.526,
+              "post": 20.214,
+              "total": 20.744
+            },
+            "moving": {
+              "accel": 0.002,
+              "shadow": 0.05,
+              "scene": 0.527,
+              "post": 20.145,
+              "total": 20.721
+            }
+          }
+        },
+        "medium": {
+          "error": {
+            "rms": 40.68,
+            "detail": 0.424
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.002,
+              "shadow": 0.002,
+              "prepass": 0.025,
+              "ao": 0.324,
+              "scene": 1.052,
+              "post": 0.023,
+              "total": 1.426
+            },
+            "moving": {
+              "accel": 0.001,
+              "shadow": 0.106,
+              "prepass": 0.026,
+              "ao": 0.324,
+              "scene": 1.052,
+              "post": 0.023,
+              "total": 1.531
+            }
+          }
+        },
+        "voxels": {
+          "error": {
+            "rms": 22.44,
+            "detail": 0.456
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.002,
+              "shadow": 0.002,
+              "prepass": 0.024,
+              "ao": 0.327,
+              "cones": 1.386,
+              "scene": 1.063,
+              "post": 0.024,
+              "total": 2.828
+            },
+            "moving": {
+              "accel": 0.002,
+              "shadow": 0.106,
+              "voxels": 0.72,
+              "prepass": 0.029,
+              "ao": 0.322,
+              "cones": 1.39,
+              "scene": 1.07,
+              "post": 0.024,
+              "total": 3.669
+            }
+          },
+          "leak": 0.0506
+        },
+        "voxels_low": {
+          "error": {
+            "rms": 22.67,
+            "detail": 0.452
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.002,
+              "shadow": 0.002,
+              "prepass": 0.024,
+              "ao": 0.218,
+              "cones": 1.151,
+              "scene": 1.056,
+              "post": 0.024,
+              "total": 2.479
+            },
+            "moving": {
+              "accel": 0.001,
+              "shadow": 0.106,
+              "voxels": 0.177,
+              "prepass": 0.029,
+              "ao": 0.216,
+              "cones": 1.152,
+              "scene": 1.056,
+              "post": 0.024,
+              "total": 2.762
+            }
+          },
+          "leak": 0.0471
+        },
+        "voxels_one_sided": {
+          "error": {
+            "rms": 34.47,
+            "detail": 0.413
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.002,
+              "shadow": 0.002,
+              "prepass": 0.025,
+              "ao": 0.327,
+              "cones": 1.388,
+              "scene": 1.064,
+              "post": 0.024,
+              "total": 2.827
+            },
+            "moving": {
+              "accel": 0.002,
+              "shadow": 0.106,
+              "voxels": 0.72,
+              "prepass": 0.029,
+              "ao": 0.322,
+              "cones": 1.386,
+              "scene": 1.07,
+              "post": 0.024,
+              "total": 3.66
+            }
+          },
+          "leak": 0.2503
+        }
+      }
     },
     "NVIDIA GeForce RTX 4060 Laptop GPU, raster": {
       "gpu": "NVIDIA GeForce RTX 4060 Laptop GPU",
@@ -1718,19 +2607,19 @@
               "accel": 0.002,
               "shadow": 0.002,
               "prepass": 0.083,
-              "ao": 0.497,
-              "scene": 2.367,
+              "ao": 0.506,
+              "scene": 2.663,
               "post": 0.343,
-              "total": 3.303
+              "total": 3.606
             },
             "moving": {
-              "accel": 0.007,
-              "shadow": 1.872,
-              "prepass": 0.163,
-              "ao": 0.531,
-              "scene": 2.342,
-              "post": 0.343,
-              "total": 5.31
+              "accel": 0.002,
+              "shadow": 1.498,
+              "prepass": 0.089,
+              "ao": 0.51,
+              "scene": 2.626,
+              "post": 0.344,
+              "total": 5.053
             }
           }
         },
@@ -1785,6 +2674,35 @@
               "total": 10.685
             }
           }
+        },
+        "voxels_low": {
+          "error": {
+            "rms": 12.31,
+            "detail": 0.932
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.002,
+              "shadow": 0.002,
+              "prepass": 0.203,
+              "ao": 0.751,
+              "cones": 4.036,
+              "scene": 3.716,
+              "post": 0.489,
+              "total": 9.226
+            },
+            "moving": {
+              "accel": 0.008,
+              "shadow": 1.881,
+              "voxels": 1.842,
+              "prepass": 0.197,
+              "ao": 0.755,
+              "cones": 4.029,
+              "scene": 3.66,
+              "post": 0.489,
+              "total": 12.912
+            }
+          }
         }
       },
       "lamps": {
@@ -1797,20 +2715,20 @@
             "still": {
               "accel": 0.002,
               "shadow": 0.002,
-              "prepass": 0.117,
-              "ao": 0.636,
-              "scene": 1.531,
-              "post": 0.097,
-              "total": 2.385
+              "prepass": 0.119,
+              "ao": 0.817,
+              "scene": 1.922,
+              "post": 0.093,
+              "total": 2.979
             },
             "moving": {
-              "accel": 0.007,
-              "shadow": 0.007,
-              "prepass": 0.259,
-              "ao": 2.106,
-              "scene": 1.525,
-              "post": 0.099,
-              "total": 4.029
+              "accel": 0.002,
+              "shadow": 0.002,
+              "prepass": 0.119,
+              "ao": 0.808,
+              "scene": 1.919,
+              "post": 0.092,
+              "total": 2.944
             }
           }
         },
@@ -1865,6 +2783,35 @@
               "total": 10.362
             }
           }
+        },
+        "voxels_low": {
+          "error": {
+            "rms": 41.96,
+            "detail": 0.516
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.002,
+              "shadow": 0.002,
+              "prepass": 0.109,
+              "ao": 0.604,
+              "cones": 4.12,
+              "scene": 2.407,
+              "post": 0.216,
+              "total": 7.508
+            },
+            "moving": {
+              "accel": 0.007,
+              "shadow": 0.007,
+              "voxels": 2.447,
+              "prepass": 0.114,
+              "ao": 0.601,
+              "cones": 4.091,
+              "scene": 2.356,
+              "post": 0.215,
+              "total": 9.932
+            }
+          }
         }
       },
       "metals": {
@@ -1877,20 +2824,20 @@
             "still": {
               "accel": 0.002,
               "shadow": 0.002,
-              "prepass": 0.275,
-              "ao": 0.485,
-              "scene": 4.638,
-              "post": 0.214,
-              "total": 5.622
+              "prepass": 0.094,
+              "ao": 0.297,
+              "scene": 4.292,
+              "post": 0.184,
+              "total": 4.887
             },
             "moving": {
               "accel": 0.002,
-              "shadow": 0.002,
-              "prepass": 0.275,
-              "ao": 0.489,
-              "scene": 4.668,
-              "post": 0.214,
-              "total": 5.642
+              "shadow": 0.003,
+              "prepass": 0.113,
+              "ao": 0.948,
+              "scene": 5.12,
+              "post": 0.185,
+              "total": 6.558
             }
           }
         },
@@ -1945,6 +2892,35 @@
               "total": 9.795
             }
           }
+        },
+        "voxels_low": {
+          "error": {
+            "rms": 9.8,
+            "detail": 0.815
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.002,
+              "shadow": 0.002,
+              "prepass": 0.158,
+              "ao": 0.379,
+              "cones": 1.518,
+              "scene": 6.767,
+              "post": 0.217,
+              "total": 9.092
+            },
+            "moving": {
+              "accel": 0.007,
+              "shadow": 0.007,
+              "voxels": 2.158,
+              "prepass": 0.245,
+              "ao": 0.389,
+              "cones": 1.511,
+              "scene": 6.344,
+              "post": 0.212,
+              "total": 10.934
+            }
+          }
         }
       },
       "shadows": {
@@ -1955,22 +2931,22 @@
           },
           "gpu_ms": {
             "still": {
-              "accel": 0.007,
-              "shadow": 0.007,
-              "prepass": 0.24,
-              "ao": 1.97,
-              "scene": 5.56,
-              "post": 0.402,
-              "total": 8.224
+              "accel": 0.002,
+              "shadow": 0.002,
+              "prepass": 0.087,
+              "ao": 0.603,
+              "scene": 5.602,
+              "post": 0.148,
+              "total": 6.424
             },
             "moving": {
-              "accel": 0.009,
-              "shadow": 4.385,
-              "prepass": 0.196,
-              "ao": 0.78,
-              "scene": 5.466,
-              "post": 0.403,
-              "total": 11.214
+              "accel": 0.007,
+              "shadow": 3.003,
+              "prepass": 0.09,
+              "ao": 0.554,
+              "scene": 5.568,
+              "post": 0.148,
+              "total": 9.393
             }
           }
         },
@@ -2025,6 +3001,35 @@
               "total": 15.505
             }
           }
+        },
+        "voxels_low": {
+          "error": {
+            "rms": 4.94,
+            "detail": 0.969
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.007,
+              "shadow": 0.007,
+              "prepass": 0.166,
+              "ao": 1.904,
+              "cones": 2.809,
+              "scene": 5.954,
+              "post": 0.148,
+              "total": 10.944
+            },
+            "moving": {
+              "accel": 0.008,
+              "shadow": 2.974,
+              "voxels": 0.709,
+              "prepass": 0.089,
+              "ao": 0.506,
+              "cones": 2.72,
+              "scene": 5.939,
+              "post": 0.148,
+              "total": 13.054
+            }
+          }
         }
       },
       "mirrors": {
@@ -2035,22 +3040,22 @@
           },
           "gpu_ms": {
             "still": {
-              "accel": 0.007,
-              "shadow": 0.007,
-              "prepass": 0.23,
-              "ao": 2.215,
-              "scene": 3.375,
-              "post": 0.449,
-              "total": 6.265
+              "accel": 0.002,
+              "shadow": 0.002,
+              "prepass": 0.17,
+              "ao": 0.83,
+              "scene": 4.171,
+              "post": 0.156,
+              "total": 5.319
             },
             "moving": {
               "accel": 0.007,
-              "shadow": 1.588,
-              "prepass": 0.231,
-              "ao": 0.832,
-              "scene": 3.302,
-              "post": 0.449,
-              "total": 6.426
+              "shadow": 1.326,
+              "prepass": 0.248,
+              "ao": 1.293,
+              "scene": 4.116,
+              "post": 0.155,
+              "total": 7.15
             }
           }
         },
@@ -2105,6 +3110,35 @@
               "total": 12.199
             }
           }
+        },
+        "voxels_low": {
+          "error": {
+            "rms": 24.23,
+            "detail": 0.421
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.003,
+              "shadow": 0.003,
+              "prepass": 0.157,
+              "ao": 2.205,
+              "cones": 3.953,
+              "scene": 4.453,
+              "post": 0.188,
+              "total": 11.027
+            },
+            "moving": {
+              "accel": 0.007,
+              "shadow": 1.347,
+              "voxels": 1.43,
+              "prepass": 0.114,
+              "ao": 0.606,
+              "cones": 3.944,
+              "scene": 4.388,
+              "post": 0.189,
+              "total": 12.029
+            }
+          }
         }
       },
       "glass": {
@@ -2116,21 +3150,21 @@
           "gpu_ms": {
             "still": {
               "accel": 0.002,
-              "shadow": 0.003,
-              "prepass": 0.259,
-              "ao": 1.698,
-              "scene": 3.558,
-              "post": 0.535,
-              "total": 6.163
+              "shadow": 0.002,
+              "prepass": 0.106,
+              "ao": 0.609,
+              "scene": 4.154,
+              "post": 0.183,
+              "total": 5.117
             },
             "moving": {
               "accel": 0.007,
-              "shadow": 1.263,
-              "prepass": 0.29,
-              "ao": 1.145,
-              "scene": 3.504,
-              "post": 0.535,
-              "total": 6.774
+              "shadow": 1.062,
+              "prepass": 0.192,
+              "ao": 1.463,
+              "scene": 4.075,
+              "post": 0.185,
+              "total": 7.046
             }
           }
         },
@@ -2185,6 +3219,35 @@
               "total": 12.348
             }
           }
+        },
+        "voxels_low": {
+          "error": {
+            "rms": 21.71,
+            "detail": 0.942
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.003,
+              "shadow": 0.002,
+              "prepass": 0.192,
+              "ao": 1.991,
+              "cones": 3.384,
+              "scene": 4.592,
+              "post": 0.206,
+              "total": 10.521
+            },
+            "moving": {
+              "accel": 0.008,
+              "shadow": 1.156,
+              "voxels": 1.401,
+              "prepass": 0.101,
+              "ao": 0.631,
+              "cones": 3.271,
+              "scene": 4.498,
+              "post": 0.205,
+              "total": 11.263
+            }
+          }
         }
       },
       "helmet": {
@@ -2195,22 +3258,22 @@
           },
           "gpu_ms": {
             "still": {
-              "accel": 0.008,
-              "shadow": 0.008,
-              "prepass": 1.307,
-              "ao": 1.177,
-              "scene": 8.422,
-              "post": 0.663,
-              "total": 11.59
+              "accel": 0.007,
+              "shadow": 0.007,
+              "prepass": 1.091,
+              "ao": 1.475,
+              "scene": 11.048,
+              "post": 0.203,
+              "total": 13.826
             },
             "moving": {
-              "accel": 0.01,
-              "shadow": 1.724,
-              "prepass": 1.269,
-              "ao": 0.846,
-              "scene": 8.387,
-              "post": 0.663,
-              "total": 12.925
+              "accel": 0.009,
+              "shadow": 1.583,
+              "prepass": 1.071,
+              "ao": 0.526,
+              "scene": 11.003,
+              "post": 0.211,
+              "total": 14.405
             }
           }
         },
@@ -2265,9 +3328,154 @@
               "total": 18.879
             }
           }
+        },
+        "voxels_low": {
+          "error": {
+            "rms": 8.38,
+            "detail": 0.967
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.007,
+              "shadow": 0.008,
+              "prepass": 1.093,
+              "ao": 1.132,
+              "cones": 2.564,
+              "scene": 11.256,
+              "post": 0.205,
+              "total": 16.315
+            },
+            "moving": {
+              "accel": 0.009,
+              "shadow": 1.589,
+              "voxels": 3.566,
+              "prepass": 1.024,
+              "ao": 0.508,
+              "cones": 2.53,
+              "scene": 11.062,
+              "post": 0.204,
+              "total": 20.5
+            }
+          }
         }
       },
-      "tier": "full"
+      "tier": "full",
+      "wall": {
+        "low": {
+          "error": {
+            "rms": 40.68,
+            "detail": 0.424
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.002,
+              "shadow": 0.002,
+              "prepass": 0.096,
+              "ao": 0.625,
+              "scene": 3.824,
+              "post": 0.138,
+              "total": 4.713
+            },
+            "moving": {
+              "accel": 0.002,
+              "shadow": 0.628,
+              "prepass": 0.099,
+              "ao": 0.622,
+              "scene": 3.739,
+              "post": 0.14,
+              "total": 5.264
+            }
+          }
+        },
+        "voxels_low": {
+          "error": {
+            "rms": 22.5,
+            "detail": 0.465
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.002,
+              "shadow": 0.002,
+              "prepass": 0.098,
+              "ao": 0.647,
+              "cones": 3.602,
+              "scene": 4.243,
+              "post": 0.18,
+              "total": 8.806
+            },
+            "moving": {
+              "accel": 0.007,
+              "shadow": 1.327,
+              "voxels": 1.457,
+              "prepass": 0.099,
+              "ao": 0.669,
+              "cones": 3.591,
+              "scene": 4.248,
+              "post": 0.181,
+              "total": 11.569
+            }
+          },
+          "leak": 0.0197
+        }
+      },
+      "turned_wall": {
+        "low": {
+          "error": {
+            "rms": 40.67,
+            "detail": 0.424
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.002,
+              "shadow": 0.002,
+              "prepass": 0.097,
+              "ao": 0.594,
+              "scene": 3.807,
+              "post": 0.124,
+              "total": 4.622
+            },
+            "moving": {
+              "accel": 0.007,
+              "shadow": 1.325,
+              "prepass": 0.203,
+              "ao": 1.07,
+              "scene": 3.718,
+              "post": 0.124,
+              "total": 6.541
+            }
+          }
+        },
+        "voxels_low": {
+          "error": {
+            "rms": 22.63,
+            "detail": 0.452
+          },
+          "gpu_ms": {
+            "still": {
+              "accel": 0.003,
+              "shadow": 0.003,
+              "prepass": 0.132,
+              "ao": 2.134,
+              "cones": 4.136,
+              "scene": 4.438,
+              "post": 0.18,
+              "total": 11.086
+            },
+            "moving": {
+              "accel": 0.007,
+              "shadow": 1.325,
+              "voxels": 1.28,
+              "prepass": 0.117,
+              "ao": 0.781,
+              "cones": 4.121,
+              "scene": 4.418,
+              "post": 0.182,
+              "total": 12.284
+            }
+          },
+          "leak": 0.0467
+        }
+      }
     }
   }
 }

@@ -14,7 +14,7 @@ use crate::pipeline::{NoiseTarget, PipelineState, build_pipeline};
 use crate::resources::TextureKind;
 use crate::shader::{
     ShaderLayout, build_shader_source, build_shader_source_with_directives, frame_uniforms_read,
-    noise_variant,
+    noise_variant, validate_wgsl, voxel_variant,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,12 +108,17 @@ pub struct Material {
     pub temporal_pipeline: Option<RenderPipeline>,
     /// Built by `ensure_prepass_pipeline` when a frame first needs it.
     pub prepass_pipeline: Option<RenderPipeline>,
+    /// Built by `ensure_voxel_pipeline` when a frame first needs it, if it can be.
+    pub voxel_pipeline: Option<RenderPipeline>,
+    tried_voxels: bool,
+    /// Whether the light this surface sends out changes with the time alone.
+    pub voxels_read_time: bool,
 }
 
 /// The textures of the frame bind group, the shadow map with its nearest depths, the BRDF table,
-/// the sky, and the visibility of the screen with its normals, which count against the same limit
-/// as a material's own. Ray tracing adds its atlas.
-const FRAME_TEXTURES: u32 = 6;
+/// the sky, and the visibility of the screen with its normals and its bounced light, which count
+/// against the same limit as a material's own. Ray tracing adds its atlas.
+const FRAME_TEXTURES: u32 = 7;
 
 /// The main module of a PBR surface, writing to the noise target too. Only made
 /// for frames that have one, see `ensure_noise_module`.
@@ -126,6 +131,8 @@ const SHADOW_MODULE: &str = "shadow";
 const SHADOW_CUTOUT_MODULE: &str = "shadow_cutout";
 /// The module of the prepass, see `screen_gi.rs`.
 const PREPASS_MODULE: &str = "prepass";
+/// What bounces light in place of a shader that cannot, see `Material::ensure_voxel_pipeline`.
+const VOXEL_FALLBACK: &str = "voxel_surface.wgsl";
 /// Most frames never draw these, so they are not compiled with the others.
 const LATE_MODULES: [&str; 4] = [
     TEMPORAL_MODULE,
@@ -296,6 +303,9 @@ impl Material {
             styled_vertices,
             temporal_pipeline: None,
             prepass_pipeline: None,
+            voxel_pipeline: None,
+            tried_voxels: false,
+            voxels_read_time: false,
         })
     }
 
@@ -471,6 +481,77 @@ impl Material {
             device, &layout, &module,
         ));
         Ok(())
+    }
+
+    /// Build the pipeline that fills voxels with what this material looks like. Returns what
+    /// to tell the user if its own shader cannot do that.
+    #[allow(clippy::too_many_arguments)]
+    pub fn ensure_voxel_pipeline(
+        &mut self,
+        device: &Device,
+        shader_dir: &Path,
+        caches: &mut ShaderCaches,
+        frame_layout: &BindGroupLayout,
+        mobject_layout: &BindGroupLayout,
+        store_layout: &BindGroupLayout,
+        store: &str,
+    ) -> Result<Option<String>, String> {
+        let main = self.desc.modules.iter().find(|m| m.name == "main");
+        let (false, Some(main)) = (self.tried_voxels, main) else {
+            return Ok(None);
+        };
+        // Without what ray tracing inserts, which binds the same group
+        let build = |filename: &str| {
+            build_shader_source(
+                filename,
+                shader_dir,
+                &self.data_layout,
+                &self.uniform_layout,
+                &self.desc.texture_names,
+                &self.desc.texture_kinds,
+                &main.replacements,
+            )
+        };
+        let usable = |source: &String| validate_wgsl(source).is_ok();
+        let own_source = build(&main.filename)?;
+        let mut source = voxel_variant(&own_source, store).filter(usable);
+        let mut warning = None;
+        if source.is_none() {
+            if self.data_layout.field("rgba").is_some() {
+                let plain = build(VOXEL_FALLBACK)?;
+                source = voxel_variant(&plain, store).filter(usable);
+            }
+            let instead = if source.is_some() {
+                "it bounces light in the colors of its vertices"
+            } else {
+                "it bounces no light"
+            };
+            warning = Some(format!(
+                "{} has no fragment shader that returns one color for a point, so {instead}",
+                main.filename
+            ));
+        }
+        let mut pipeline = None;
+        if let Some(source) = &source {
+            let layout = crate::pipeline::pipeline_layout(
+                device,
+                frame_layout,
+                mobject_layout,
+                &self.resource_layout,
+                Some(store_layout),
+            );
+            let module = caches.module(device, source)?;
+            pipeline = Some(crate::pipeline::build_voxel_pipeline(
+                device, &layout, &module,
+            ));
+        }
+        self.voxels_read_time = source
+            .iter()
+            .flat_map(|source| frame_uniforms_read(source))
+            .any(|name| name == "time");
+        self.voxel_pipeline = pipeline;
+        self.tried_voxels = true;
+        Ok(warning)
     }
 
     /// Build the hit-shading material record for one RT instance.

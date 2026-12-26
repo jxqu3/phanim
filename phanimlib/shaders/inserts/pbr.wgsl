@@ -26,6 +26,9 @@ const PBR_SHADOW_SEARCH_TAPS: i32 = 16;
 const PBR_SHADOW_NARROWINGS: i32 = 4;
 // Half-shadows are not wider than those of something at this share of the distance
 const PBR_SHADOW_NEAREST: f32 = 0.25;
+// The voxel shader of a material turns this off, see shader::voxel_variant: a voxel is wider
+// than the edge of most shadows
+const PBR_SOFT_SHADOWS: bool = true;
 // The most that normals varying within a pixel add to alpha squared.
 const PBR_MOST_WIDENING: f32 = 0.18;
 
@@ -45,11 +48,19 @@ const PBR_MOST_WIDENING: f32 = 0.18;
 // prepass.wgsl. They hold nothing while lighting.ao_strength is 0.
 @group(0) @binding(10) var screen_visibility: texture_2d<f32>;
 @group(0) @binding(11) var screen_normals: texture_2d<f32>;
+// What voxel_cones.wgsl has found at the same places. It holds nothing while
+// lighting.gi_strength is 0.
+@group(0) @binding(12) var screen_bounced: texture_2d<f32>;
 
 // The normal before normal mapping, for shaders that have one. See pbr_horizon.
 var<private> pbr_surface_normal: vec3f = vec3f(0.0);
 // How much reflections vary within this pixel, in the units of alpha squared
 var<private> pbr_reflection_spread: f32 = 0.0;
+// How much light from all around, and from the sky, gets here past other surfaces, and the light
+// of these that a white, diffuse surface reflects. See pbr_read_screen.
+var<private> pbr_open: f32 = 1.0;
+var<private> pbr_sky_open: f32 = 1.0;
+var<private> pbr_bounced_light: vec3f = vec3f(0.0);
 
 ///// INSERT PBR RAY TRACING /////
 
@@ -72,7 +83,8 @@ fn pbr_sky_diffuse(n: vec3f) -> vec3f {
 
 /* All light that comes from no lamp, for the diffuse term. */
 fn pbr_indirect_light(normal: vec3f) -> vec3f {
-    return pbr_ambient_light() + pbr_sky_diffuse(normal);
+    return pbr_ambient_light() * pbr_open + pbr_sky_diffuse(normal) * pbr_sky_open
+        + pbr_bounced_light;
 }
 
 /* Whether what this surface shows stays in place on it, so that ray-traced
@@ -373,22 +385,23 @@ fn pbr_ambient(
         * (vec3f(1.0) - reflectance);
     let reflection = reflect(-view_dir, normal);
     return diffuse + reflectance * pbr_environment(reflection, roughness)
-        * pbr_horizon(reflection);
+        * pbr_horizon(reflection) * pbr_open;
 }
 
-/* How much of the light from all around reaches a point, which nearby things on the screen may
-block. Only texels of the prepass that show the same surface count, or there would be halos
-around whatever is in front. */
-fn pbr_ambient_visibility(point: vec3f, normal_in: vec3f) -> f32 {
-    if (lighting.ao_strength <= 0.0 || mob.is_fixed_in_frame > 0.0) {
-        return 1.0;
+/* Read what was found on the screen about the light that reaches a point from all around: how
+much nearby things block, and what bounces off them. Only texels of the prepass that show the
+same surface count, or there would be halos around whatever is in front. */
+fn pbr_read_screen(point: vec3f, normal_in: vec3f) {
+    let has_bounced = lighting.gi_strength > 0.0;
+    if ((lighting.ao_strength <= 0.0 && !has_bounced) || mob.is_fixed_in_frame > 0.0) {
+        return;
     }
     let mapped = all(pbr_surface_normal == vec3f(0.0));
     let normal = select(pbr_surface_normal, normal_in, mapped);
     let scaled = (frame.view * vec4f(point, 1.0)).xyz * frame.frame_rescale_factors;
     let w = 1.0 - scaled.z;
     if (w <= 1e-4) {
-        return 1.0;
+        return;
     }
     let uv = vec2f(0.5 + 0.5 * scaled.x / w, 0.5 - 0.5 * scaled.y / w);
     let size = vec2i(textureDimensions(screen_visibility));
@@ -402,6 +415,7 @@ fn pbr_ambient_visibility(point: vec3f, normal_in: vec3f) -> f32 {
     // between two other surfaces
     for (var ring = 0; ring < 2; ring++) {
         var sum = 0.0;
+        var bounced = vec4f(0.0);
         var weights = 0.0;
         for (var y = -ring; y <= 1 + ring; y++) {
             for (var x = -ring; x <= 1 + ring; x++) {
@@ -419,14 +433,22 @@ fn pbr_ambient_visibility(point: vec3f, normal_in: vec3f) -> f32 {
                 let weight = near.x * near.y * (0.05 + facing * facing * facing * facing)
                     * screen_same_surface(place, view_normal, other, texel_size);
                 sum += weight * textureLoad(screen_visibility, texel, 0).r;
+                if (has_bounced) {
+                    bounced += weight * textureLoad(screen_bounced, texel, 0);
+                }
                 weights += weight;
             }
         }
         if (weights > 1e-3) {
-            return mix(1.0, sum / weights, lighting.ao_strength);
+            pbr_open = mix(1.0, sum / weights, lighting.ao_strength);
+            pbr_sky_open = pbr_open;
+            if (has_bounced) {
+                pbr_bounced_light = bounced.rgb / weights * lighting.gi_strength;
+                pbr_sky_open = bounced.a / weights;
+            }
+            return;
         }
     }
-    return 1.0;
 }
 
 /* How much of a light reaches a point, from the light's raster shadow map. The normal has
@@ -448,7 +470,7 @@ fn pbr_shadow(light: u32, point: vec3f, normal_in: vec3f, light_position: vec3f)
     );
     let texel = 1.0 / f32(textureDimensions(shadow_map).x);
     let softness = max(frame.shadow_softness, 0.0);
-    let is_soft = settings.z > 0.0;
+    let is_soft = PBR_SOFT_SHADOWS && settings.z > 0.0;
     let rings = select(clamp(ceil(softness), 0.0, 4.0), 0.0, is_soft);
 
     // Look up the shadow a little above the surface, as far as the depth of a slanted surface
@@ -640,11 +662,12 @@ fn pbr_lighting_ex(
     pbr_measure_reflection(reflect(-view_dir, normal));
 
     let visibility = pbr_shadows(point, normal);
+    pbr_read_screen(point, normal);
     let color = pbr_light_sum(
         albedo, metallic, pbr_highlight_roughness(normal, roughness), f0, point, normal, view_dir,
         vec3f(visibility.x), vec3f(visibility.y), vec3f(visibility.z), vec3f(1.0), 0.0, false,
     ) + pbr_ambient(albedo, metallic, roughness, f0, normal, view_dir)
-        * ambient_scale * pbr_ambient_visibility(point, normal);
+        * ambient_scale;
     return color;
 }
 

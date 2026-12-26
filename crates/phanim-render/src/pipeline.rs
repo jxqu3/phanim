@@ -632,6 +632,50 @@ pub fn build_prepass_pipeline(
     build_surface_data_pipeline(device, layout, module, "phanim prepass pipeline", formats)
 }
 
+/// What the voxel pass draws into, which no shader writes to.
+pub const VOXEL_TARGET_FORMAT: TextureFormat = TextureFormat::R8Unorm;
+/// Several, so that triangles between the centers of pixels are drawn too.
+pub const VOXEL_TARGET_SAMPLES: u32 = 4;
+
+/// The pass of `shader::voxel_variant`, which only writes to its storage buffer.
+pub fn build_voxel_pipeline(
+    device: &Device,
+    layout: &PipelineLayout,
+    module: &ShaderModule,
+) -> RenderPipeline {
+    device.create_render_pipeline(&RenderPipelineDescriptor {
+        label: Some("phanim voxel pipeline"),
+        layout: Some(layout),
+        vertex: VertexState {
+            module,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: PrimitiveState {
+            topology: PrimitiveTopology::TriangleList,
+            ..Default::default()
+        },
+        depth_stencil: None,
+        multisample: MultisampleState {
+            count: VOXEL_TARGET_SAMPLES,
+            ..Default::default()
+        },
+        fragment: Some(FragmentState {
+            module,
+            entry_point: Some("fs_main"),
+            compilation_options: Default::default(),
+            targets: &[Some(ColorTargetState {
+                format: VOXEL_TARGET_FORMAT,
+                blend: None,
+                write_mask: ColorWrites::empty(),
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
 fn build_surface_data_pipeline(
     device: &Device,
     layout: &PipelineLayout,

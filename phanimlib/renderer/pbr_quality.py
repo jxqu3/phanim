@@ -17,14 +17,27 @@ class PBRQuality(NamedTuple):
     # The lines ambient occlusion searches through each texel, and the steps to each side
     ao_slices: int
     ao_steps: int
+    # How many voxels light bounces between, along each side of their cube
+    voxels: int
+
+
+class VoxelVolume(NamedTuple):
+    """The cube that light bounces in, see ``Camera._voxel_volume``."""
+
+    center: tuple[float, float, float]
+    size: float
+    # Overrides the quality's
+    voxels: int | None = None
+    # Whether both sides of a wall keep their own colors. Only turned off to compare.
+    two_sided: bool = True
 
 
 # "off" only has shadows if they are turned on by themselves
 PBR_QUALITIES = {
-    "off": PBRQuality(2048, 128, False, 0, 0),
-    "low": PBRQuality(1024, 32, False, 1, 4),
-    "medium": PBRQuality(2048, 64, False, 2, 6),
-    "high": PBRQuality(2048, 128, True, 3, 6),
+    "off": PBRQuality(2048, 128, False, 0, 0, 0),
+    "low": PBRQuality(1024, 32, False, 1, 4, 64),
+    "medium": PBRQuality(2048, 64, False, 2, 6, 128),
+    "high": PBRQuality(2048, 128, True, 3, 6, 128),
 }
 
 # How large a light without a radius is with any quality but "off", as a share of its distance

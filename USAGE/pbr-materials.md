@@ -111,6 +111,13 @@ and videos keep the legacy lighting, so their appearance does not change.
 path uses the scene's key/fill/rim lights from `camera.set_lighting(...)` plus
 ambient light and the light of a skybox, and shades surfaces per fragment.
 
+## Textures
+
+Textures of 3D surfaces, such as those of glTF models and `TexturedSurface`, get
+mipmaps by themselves: smaller versions which are read when the surface is far away.
+They do not shimmer then, and draw faster. To see the texels as they are, for example
+for pixel art, use `surface.set_texture_filter("nearest")`.
+
 ## Showcases
 
 `example_scenes/pbr.py PBRGallery` is the PBR showcase, and

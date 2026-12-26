@@ -98,6 +98,38 @@ class WindowRustTests(unittest.TestCase):
         self.assertTrue(window.undrawn_event)
         self.assertEqual(received, [("seek", 0.5)])
 
+    def test_queued_pointer_moves_are_handled_once_without_losing_movement(self):
+        from types import SimpleNamespace
+
+        import numpy as np
+
+        from phanimlib.window import Window
+
+        def move(x, buttons=()):
+            return ("pointer_move", {"x": x, "y": 0.0, "buttons": list(buttons), "modifiers": []})
+
+        key = {"key": "d", "modifiers": []}
+        events = [
+            move(1.0), move(3.0), ("key_down", key), move(4.0), move(9.0), ("key_up", key),
+            move(10.0), move(12.0, [1]), move(15.0, [1]),
+        ]
+        calls = []
+        window = object.__new__(Window)
+        window._rust = SimpleNamespace(poll_events=lambda: events, logical_size=lambda: (100, 0))
+        window.pressed_keys = set()
+        window.pointer_position = np.zeros(2)
+        window.pixel_coords_to_space_coords = lambda x, y, relative=False: x
+        window.scene = SimpleNamespace(
+            on_mouse_motion=lambda point, d_point: calls.append(("move", d_point)),
+            on_mouse_drag=lambda point, d_point, *args: calls.append(("drag", d_point)),
+            on_key_press=lambda *args: calls.append("press"),
+            on_key_release=lambda *args: calls.append("release"),
+        )
+        window.poll_events()
+        self.assertEqual(calls, [
+            ("move", 3.0), "press", ("move", 6.0), "release", ("move", 1.0), ("drag", 5.0),
+        ])
+
     def test_render_toggles_stay_with_the_window(self):
         from types import SimpleNamespace
 

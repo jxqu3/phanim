@@ -3,7 +3,9 @@
 Every scene is timed at 1080p, still and with one object moving, as GPU milliseconds per
 section, and compared at a small size with a reference in ``reference/raster/``. The
 settings are ``plain``, ``ssgi`` with the effects of ``PBRGallery``, and the qualities of
-``Camera.set_pbr_quality``.
+``Camera.set_pbr_quality``. Those in ``VOXEL_SETTINGS`` also let light bounce, and are only
+measured if they are named after ``--write``. ``wall`` and ``turned_wall`` show how much of it
+leaks into a dark room.
 
 The references do not depend on the raster code. Shadows, mirrors, glass and the helmet
 come from the ray tracer, averaged over many seeds. Bounced light and reflections of the
@@ -50,6 +52,7 @@ from phanimlib.mobject.three_dimensions import Sphere, Square3D, TriangularPrism
 from phanimlib.mobject.types.image_mobject import Skybox
 from phanimlib.mobject.types.three_d_model import GLTFModel
 from phanimlib.renderer.lighting import Light
+from phanimlib.renderer.pbr_quality import VoxelVolume
 from phanimlib.renderer.postprocess import SSAO, SSGI, RTDenoise
 from phanimlib.utils.color import _written_to_linear, color_to_rgb
 
@@ -76,6 +79,8 @@ class SceneParts:
     # Which ray-traced effects belong to the reference
     ray_traced: dict = field(default_factory=dict)
     group: PBRGroup | None = None
+    # Where light bounces in the settings with voxels: a center and a size
+    volume: tuple = ((0, 0, 0), 10.0)
 
 
 def linear(color) -> tuple:
@@ -159,7 +164,7 @@ def cornell(size) -> SceneParts:
     world = pt.World(
         make.shapes, [(key.position, _written_to_linear(key.color) * key.intensity)]
     )
-    return SceneParts(camera, make.mobs, mover, 0.8, world)
+    return SceneParts(camera, make.mobs, mover, 0.8, world, volume=((0, 0, 2), 4.25))
 
 
 def lamps(size) -> SceneParts:
@@ -172,7 +177,9 @@ def lamps(size) -> SceneParts:
     make.ball([-1.9, 1.2, 0.35], 0.35, "#000000", glow="#ffb060", strength=8.0)
     make.ball([1.9, -0.6, 0.12], 0.12, "#000000", glow="#60a0ff", strength=40.0)
     mover = make.ball([0.5, -0.5, 1.8], 0.12, "#000000", glow="#ff60a0", strength=30.0)
-    return SceneParts(camera, make.mobs, mover, 2.0, pt.World(make.shapes))
+    return SceneParts(
+        camera, make.mobs, mover, 2.0, pt.World(make.shapes), volume=((0, 0, 1.5), 6.25)
+    )
 
 
 def sky_picture() -> np.ndarray:
@@ -310,6 +317,33 @@ def helmet(size) -> SceneParts | None:
     )
 
 
+def wall(size, turn=0.0) -> SceneParts:
+    """Two rooms with a wall without thickness between them, and a lamp in only one.
+    Whatever light is in the other has leaked."""
+    cosine, sine = np.cos(np.deg2rad(turn)), np.sin(np.deg2rad(turn))
+    x, y, z = np.array([[cosine, sine, 0], [-sine, cosine, 0], [0, 0, 1]]) * 1.5
+    lamp = Light(-x + 1.7 * z, intensity=2.2, shadow_target=[0, 0, 0], shadow_angle=75)
+    camera = make_camera(size, 3.6, z, 90, turn, key=lamp, ambient_intensity=0.0)
+    make = Builder()
+    for room in (-x, x):
+        make.quad(room, x, y, "#d0d0d0")
+        make.quad(room + 2 * z, x, y, "#d0d0d0")
+        make.quad(room + y + z, x, z, "#d0d0d0")
+        make.quad(2 * room + z, y, z, "#d0d0d0")
+    make.quad(z, y, z, "#d0d0d0")
+    mover = make.ball(-0.6 * x + 0.3 * z, 0.45, "#d0d0d0")
+    make.ball(0.6 * x + 0.3 * z, 0.45, "#d0d0d0")
+    world = pt.World(
+        make.shapes, [(lamp.position, _written_to_linear(lamp.color) * lamp.intensity)]
+    )
+    volume = ((0, 0, 1.5), 6.25 if turn == 0 else 7.0)
+    return SceneParts(camera, make.mobs, mover, 1.0, world, volume=volume)
+
+
+def turned_wall(size) -> SceneParts:
+    return wall(size, 30.0)
+
+
 SCENES: dict[str, Callable] = {
     "cornell": cornell,
     "lamps": lamps,
@@ -318,6 +352,8 @@ SCENES: dict[str, Callable] = {
     "mirrors": mirrors,
     "glass": glass,
     "helmet": helmet,
+    "wall": wall,
+    "turned_wall": turned_wall,
 }
 
 
@@ -329,6 +365,19 @@ def add_gallery_effects(camera) -> None:
     camera.add_post_processing_effect(SSAO(**settings))
 
 
+def voxels(quality, **settings) -> Callable:
+    def turn_on(camera, volume):
+        camera.set_pbr_quality(quality)
+        camera._voxel_volume = VoxelVolume(*volume, **settings)
+    return turn_on
+
+
+# What light that bounces between voxels does to the camera and the scene's volume
+VOXEL_SETTINGS: dict[str, Callable] = {
+    "voxels_low": voxels("low"),
+    "voxels": voxels("medium"),
+    "voxels_one_sided": voxels("medium", two_sided=False),
+}
 # What each setting does to the camera
 SETTINGS: dict[str, Callable] = {
     "plain": lambda camera: None,
@@ -351,7 +400,10 @@ def build(name, size, ray_traced=False, setting="plain"):
     )
     if ray_traced:
         scene.group.set_pbr(**scene.ray_traced)
-    SETTINGS[setting](scene.camera)
+    if setting in VOXEL_SETTINGS:
+        VOXEL_SETTINGS[setting](scene.camera, scene.volume)
+    else:
+        SETTINGS[setting](scene.camera)
     return scene, Group(*sky, scene.group)
 
 
@@ -408,6 +460,19 @@ def error(name, setting, picture_name=None) -> dict | None:
     return quality(pixels, reference, np.ones(reference.shape[:2], dtype=bool))
 
 
+def leak(name, setting) -> float:
+    """How much light bounces into the dark room of `wall`, as a share of what bounces in the
+    lit one next to it."""
+    lights = []
+    for one in (setting, "medium"):
+        scene, drawn = build(name, COMPARED_SIZE, setting=one)
+        lights.append(linear_pixels(scene.camera, drawn))
+    bounced, middle = lights[0] - lights[1], COMPARED_SIZE[0] // 2
+    # Without the edge of the wall itself, which stands in the middle
+    lit, dark = bounced[:, middle - 260:middle - 10], bounced[:, middle + 10:middle + 260]
+    return round(float(dark.mean() / lit.mean()), 4)
+
+
 def timings(name, setting) -> dict:
     scene, drawn = build(name, TIMED_SIZE, setting=setting)
     renderer = scene.camera.renderer
@@ -452,6 +517,9 @@ def run(settings=tuple(SETTINGS), pictures=False) -> dict:
                 }
                 for setting in settings
             }
+            if name in ("wall", "turned_wall"):
+                for setting in set(settings) & set(VOXEL_SETTINGS):
+                    results[name][setting]["leak"] = leak(name, setting)
     results["tier"] = os.environ.get("PHANIM_GPU_TIER") or "full"
     return results
 
@@ -464,7 +532,8 @@ def main() -> None:
         return
     pictures = ARGUMENTS == ["--pictures"]
     write = ARGUMENTS[:1] == ["--write"]
-    if ARGUMENTS and not pictures and not (write and set(ARGUMENTS[1:]) <= set(SETTINGS)):
+    known = {*SETTINGS, *VOXEL_SETTINGS}
+    if ARGUMENTS and not pictures and not (write and set(ARGUMENTS[1:]) <= known):
         raise SystemExit(__doc__)
     results = run(ARGUMENTS[1:] if write and ARGUMENTS[1:] else tuple(SETTINGS), pictures)
     print_json("raster_pbr", results)

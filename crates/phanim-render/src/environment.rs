@@ -481,7 +481,7 @@ impl Environment {
             resource: self.records.as_entire_binding(),
         }];
         if !input.textures.is_empty() {
-            let key = ResourceStore::sampler_key(input.texture_filter, input.texture_wrap);
+            let key = ResourceStore::sampler_key(input.texture_filter, input.texture_wrap, false);
             let sampler = resources.samplers.get(&key);
             entries.push(BindGroupEntry {
                 binding: 1,
