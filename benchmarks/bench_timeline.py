@@ -262,6 +262,25 @@ def run_case(name: str, mode: str, ends_path: str | None = None) -> dict:
                 timeline.seek_frame(index)
                 times.append((time.perf_counter() - start) * 1000)
             result[key] = round(statistics.median(times), 2)
+        # The same as the window does it, up to where the picture is drawn
+        camera = scene.camera
+        for key, indices in (
+            ("playback_show_ms", range(middle, min(middle + 30, count))),
+            ("scrub_show_ms", [(index * 7919) % count for index in range(30)]),
+        ):
+            times = []
+            with timeline.browsing():
+                for index in indices:
+                    start = time.perf_counter()
+                    timeline.seek_frame(index)
+                    state = timeline.shown_state
+                    if state is None:
+                        continue
+                    camera._place_recorded_frame(state)
+                    with camera._using_settings_of(state):
+                        camera.renderer._recorded.collect(state, camera.renderer._collect_copied)
+                    times.append((time.perf_counter() - start) * 1000)
+            result[key] = round(statistics.median(times), 2)
     if ends_path is not None:
         result["plays"] = scene.num_plays
         result["jumped"] = jumped
@@ -379,6 +398,8 @@ def measure_scene(name: str, repeats: int = 1) -> dict:
             ),
             "playback_seek_ms": statistics.median(r["playback_seek_ms"] for r in runs["record"]),
             "jump_seek_ms": statistics.median(r["jump_seek_ms"] for r in runs["record"]),
+            "playback_show_ms": statistics.median(r["playback_show_ms"] for r in runs["record"]),
+            "scrub_show_ms": statistics.median(r["scrub_show_ms"] for r in runs["record"]),
             "snapshot_mb": recorded["snapshot_mb"],
         }
         reloads = {key: runs["reload"][0][key] for key in ("plays", "jumped", "restarts")}

@@ -60,6 +60,8 @@ The preview steps the scene at the fps of the video (60 by default, `--fps` or `
 
 A recorded frame is shown as it was: updaters do not run while you scrub, play back or pause. Scenes with controls (sliders, checkboxes and other mobjects that listen to the mouse) and scenes with `always_update_mobjects=True` keep updating while they rest on their last frame.
 
+Scrubbing and playback draw the recorded frames directly, so they stay fast with thousands of mobjects. The mobjects themselves only move to the frame on screen when something needs them there: `self.seek(...)`, `self.embed()`, undo, or selecting in an `InteractiveScene`. Scenes with controls, with `always_update_mobjects=True`, or with a mouse or key handler of their own, such as `on_mouse_press`, always have their mobjects at the frame on screen.
+
 At the moment one animation ends and the next begins, the timeline shows the end of the first, as the video does. Jumping with `[` and `]` shows what the next animation starts from.
 
 ### Window size and the video's edges

@@ -24,6 +24,7 @@ from phanimlib.scene import fast_forward, reload
 from phanimlib.scene.reload import SourceWatcher
 from phanimlib.scene.scene import Scene
 from phanimlib.utils.directories import get_shader_dir
+from phanimlib.utils.rate_functions import smooth
 from phanimlib.window import Window
 
 HELPER = "phanim_reload_test_helper"
@@ -263,6 +264,36 @@ class HotReloadTests(unittest.TestCase):
 
         self.preview(user)
 
+    def test_scrubbing_during_a_live_run_does_not_disturb_it(self):
+        def user(window):
+            yield from self.until(
+                lambda: window.scene is not None and len(window.scene.timeline.frames) > 10
+            )
+            scene, timeline = window.scene, window.scene.timeline
+            self.assertTrue(timeline.is_live)
+            timeline.pause()
+            yield
+            yield
+            dot, now = scene.mobjects[-1], scene.time
+            place, count = dot.get_x(), len(timeline.frames)
+            for index in (2, 7, 4):
+                timeline.seek_frame(index)
+                yield
+                self.assertIs(timeline.shown_state, timeline.frames[index].state)
+                self.assertEqual((dot.get_x(), scene.time), (place, now))
+            timeline.play()
+            yield from self.until(lambda: not timeline.is_live)
+            self.assertGreater(len(timeline.frames), count)
+            self.assertEqual(timeline.frame_times, sorted(set(timeline.frame_times)))
+            self.assertAlmostEqual(timeline.end_time, 0.6)
+            for index in (4, count, len(timeline.frames) - 1):
+                scene.seek(timeline.frame_times[index])
+                expected = smooth(timeline.frame_times[index] / 0.6)
+                self.assertAlmostEqual(dot.get_x(), expected, places=5)
+
+        self.save(scene_code(1, run_time=0.6))
+        self.preview(user)
+
     def test_failing_edits_keep_the_old_preview(self):
         self.save(scene_code(1))
         failures = {
@@ -378,7 +409,7 @@ class HotReloadTests(unittest.TestCase):
             self.assertEqual(reports[-1], (None, 1, 1, 0))
             dot = window.scene.mobjects[-1]
             window.scene.timeline.pause()
-            window.scene.timeline.seek(0)
+            window.scene.seek(0)
             self.assertAlmostEqual(dot.get_x(), 0, places=5)
 
             old = window.scene

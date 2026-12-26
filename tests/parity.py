@@ -359,7 +359,9 @@ def scene_differences(expected: dict, actual: dict, tolerance: float = 0.0) -> l
     return lines
 
 
-def record_with_truth(scene_class, *, fps: int = 10, **kwargs) -> tuple:
+def record_with_truth(
+    scene_class, *, fps: int = 10, resolution: tuple[int, int] | None = None, **kwargs,
+) -> tuple:
     """Run a scene without drawing and return it with the state of every video frame.
 
     The states are copied at the moment the frame would be written, so they do not
@@ -367,7 +369,7 @@ def record_with_truth(scene_class, *, fps: int = 10, **kwargs) -> tuple:
     """
     truth = {}
     scene = scene_class(
-        camera_config={"fps": fps},
+        camera_config={"fps": fps} | ({"resolution": resolution} if resolution else {}),
         file_writer_config={"write_to_movie": False, "quiet": True},
         **kwargs,
     )

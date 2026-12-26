@@ -90,6 +90,13 @@ class CameraFollow:
         return self
 
 
+# What the window calls when the user does something
+_INPUT_HANDLERS = (
+    "on_mouse_motion", "on_mouse_drag", "on_mouse_press", "on_mouse_release",
+    "on_mouse_scroll", "on_key_press", "on_key_release",
+)
+
+
 class Scene(object):
     random_seed: int = 0
     pan_sensitivity: float = 0.5
@@ -395,6 +402,7 @@ class Scene(object):
             # Embed is only relevant for interactive development with a Window
             return
         self._go_live()
+        self.timeline.give_shown_state()
         self.show_animation_progress = show_animation_progress
         self.stop_skipping()
         self.update_frame(force_draw=True)
@@ -412,6 +420,7 @@ class Scene(object):
     # Only these methods should touch the camera
 
     def get_image(self) -> Image:
+        self.timeline.give_shown_state()
         if self.window is None:
             return self.camera.get_image()
         # A window has the camera drawing at its size, so the frame has to be drawn again
@@ -426,6 +435,7 @@ class Scene(object):
 
     def update_frame(self, dt: float = 0, force_draw: bool = False) -> None:
         self.check_for_source_reload()
+        self.timeline.give_shown_state()
         self.increment_time(dt)
         self._progress_background_animations(dt)
         self.update_mobjects(dt)
@@ -584,7 +594,8 @@ class Scene(object):
 
         self._capture_frame()
 
-        if self.window and not self.skip_animations:
+        # The loops of the timeline keep their own pace, and the scene's clock stands still
+        if self.window and not self.skip_animations and self.timeline.shown_state is None:
             vt = self.time - self.virtual_animation_start_time
             self._wait_until(self.real_animation_start_time + vt)
 
@@ -595,6 +606,9 @@ class Scene(object):
             # The overlay outlines the video's part of the view, which a resize changes
             self.camera.resize_target()
             self.window.set_overlay_state(self.timeline.overlay_state())
+        if self.timeline.shown_state is not None:
+            self.camera.capture_state(self.timeline.shown_state)
+            return
         self.camera.animation_time = self.time
         self.camera.capture(*mobjects)
 
@@ -636,6 +650,19 @@ class Scene(object):
     def should_update_mobjects(self) -> bool:
         return self.always_update_mobjects or any(
             mob.has_updaters() for mob in self.mobjects
+        )
+
+    def _needs_shown_state(self) -> bool:
+        """
+        Whether something besides the camera may react to the user in a frame of the past, so
+        that the mobjects have to be as they were in it.
+        """
+        if self.always_update_mobjects or any(EVENT_DISPATCHER.event_listners.values()):
+            return True
+        # The library's own handlers ask for the state themselves, see give_shown_state
+        return any(
+            not getattr(type(self), name).__module__.startswith("phanimlib.scene.")
+            for name in _INPUT_HANDLERS
         )
 
     def _responds_to_input(self) -> bool:
@@ -923,6 +950,8 @@ class Scene(object):
         self.update_skipping_status()
         if record_segment:
             self.timeline.begin_segment(description)
+        else:
+            self.timeline.give_shown_state()
 
         if not self.skip_animations:
             self.file_writer.begin_animation()
@@ -985,7 +1014,8 @@ class Scene(object):
             # on top of whatever the animations just interpolated
             self.update_mobjects(dt)
             self.timeline.record_frame()
-            self.draw_frame(dt)
+            with self.timeline.browsing():
+                self.draw_frame(dt)
             self.emit_frame()
             self.timeline.handle_live_playback()
 
@@ -1273,10 +1303,12 @@ class Scene(object):
     def previous_slide(self, play: bool = False) -> bool:
         return self.timeline_controller.previous_slide(play=play)
     def get_state(self) -> SceneState:
+        self.timeline.give_shown_state()
         return SceneState(self)
 
     @affects_mobject_list
     def restore_state(self, scene_state: SceneState):
+        self.timeline.shown_state = None
         scene_state.restore_scene(self)
 
     def save_state(self) -> None:
@@ -1574,6 +1606,13 @@ class SceneState():
             )
         return self._copies
 
+    def find_node(self, mobject: Mobject):
+        """The record of a mobject the scene held directly, or None."""
+        for mob, entry in zip(self._roots, self._entries):
+            if mob is mobject:
+                return None if isinstance(entry, Mobject) else entry
+        return None
+
     def release(self) -> None:
         """Drop what was recorded. Copies which are still in use keep their part."""
         self._roots = self._entries = ()
@@ -1601,6 +1640,7 @@ class SceneState():
             self.mobjects_match(state)
             and self.effect_states == state.effect_states
             and self.render_state == state.render_state
+            and self._ray_traced == state._ray_traced
         )
 
     def n_changes(self, state: SceneState):

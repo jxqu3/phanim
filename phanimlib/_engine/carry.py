@@ -259,6 +259,8 @@ class Carrier:
         state._roots = tuple(roots)
         state._entries = tuple(nodes)
         state._copies = None
+        traced = map(self._nodes.paired, old._ray_traced)
+        state._ray_traced = frozenset(handle for handle in traced if handle is not None)
         return state
 
     def _stranger(self, handle: int) -> int:
@@ -266,9 +268,7 @@ class Carrier:
         A handle for a member which was only there between the two ends, as the digits of a
         changing number are. It belongs to no mobject, so that a restore makes a stand-in.
         """
-        core = _storage.core()
-        fresh = int(core.storage_create_handle())
-        core.storage_release_handle(fresh)
+        fresh = _storage.unused_handle()
         self._strangers[handle] = fresh
         return fresh
 
@@ -301,6 +301,7 @@ class Carrier:
                 return None
         new.dtypes = record.dtypes
         new.defaults = record.defaults
+        new.look = None
         # The live arrays are paired with these once the mobject is restored to them
         return _phanim.TimelineAttributes(new, [], old.watched, old.generic)
 

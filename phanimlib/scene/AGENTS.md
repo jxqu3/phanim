@@ -23,6 +23,11 @@ code that snapshots and restores scene state. Snapshot shell mechanics live in
   by the state between two plays; that one is the segment's or slide's
   `start_state`. Never run scene updaters on a restored frame.
   `tests/test_timeline_frames.py` holds both.
+- Playback and scrubbing in the window draw recorded states (`SceneTimeline.shown_state`)
+  and leave the scene at its last frame, `scene.time` included. Code which can run
+  meanwhile (window events, anything called from `draw_frame`) and wants the mobjects as
+  they are on screen calls `timeline.give_shown_state()` first. Whatever lets a scene
+  react to the user in a frame of the past belongs in `Scene._needs_shown_state`.
 - `camera.fps` is the video's and sets how the scene steps. The preview window
   loops at `timeline.WINDOW_FPS`; use `SceneTimeline._frame_dt()` for pacing.
 - An updater also runs on the copies an animation makes of its mobject, before

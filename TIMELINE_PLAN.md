@@ -1,6 +1,6 @@
 # Plan: an instant timeline and hot reload
 
-**Status:** Confirmed on 2026-12-26. Phases 0 to 3 are done, and gate 3 is passed, although the target for the whole replay was missed in five of the seven example scenes measured. Phase 4 is built and waits at gate 4: the edit tests are clean on every example scene, and four of the seven scenes measured reload in under 2 s. `CoordinateSystemExample` and `StylesExample` are at the edge of that, `PBRGallery` cannot skip anything, and a real window was not tested.
+**Status:** Confirmed on 2026-12-26. Phases 0 to 3 are done, and gate 3 is passed, although the target for the whole replay was missed in five of the seven example scenes measured. Phase 4 is done and the user passed gate 4. Phase 5 is built and waits at gate 5: a recorded frame is ready to draw in under 0.5 ms in every scene measured, and looks the same as the restored scene on all golden scenes. Scrubbing in a real window, including ray-traced and voxel scenes, is left to the user.
 
 | Phase | Size | Status |
 | --- | --- | --- |
@@ -8,8 +8,8 @@
 | 1. A preview that shows the right scene | S-M | done |
 | 2. Reloads that keep the old preview | M | done |
 | 3. Nearly free recording | L | done |
-| 4. Fast-forward unchanged plays | M-L | at the gate |
-| 5. Scrubbing without touching the scene | L | not started |
+| 4. Fast-forward unchanged plays | M-L | done |
+| 5. Scrubbing without touching the scene | L | at the gate |
 | 6. Building ahead | M | not started |
 | 7. Faster replays | M | not started |
 | 8. Memory budget | M | not started |
@@ -116,7 +116,7 @@ Goals to check at the gates, not measurements.
 | Recording a frame, about 400 members, few moving | 11 ms | 0.3 ms | 3 |
 | Replay compared with no recording | 3.6 times as long in `OpeningManimExample`, 8.4 times in `GraphExample` | at most 15% longer | 3 |
 | Save to the new picture, with an edit in the last play | the whole replay, 4 to 27 s | under 2 s in the scenes above, except where `dt` updaters or `play_bg` run throughout | 4 |
-| CPU time of a scrub or playback frame, before drawing | 1 to 29 ms | under 1 ms | 5 |
+| CPU time of a scrub or playback frame, before drawing | 1 to 29 ms (0.1 to 1.8 ms after phase 3) | under 1 ms | 5 |
 
 ---
 
@@ -463,6 +463,33 @@ What differs from the text above:
 **Why this way:** always restoring in the background would be simpler to reason about, but costs what this phase removes.
 
 **Gate 5:** scrub target reached. Drawing a record gives the same pixels as drawing the restored scene, on all golden scenes. The user scrubs in a real window, including ray-traced and voxel scenes.
+
+**Result:** measured on 2026-12-26 at 60 fps, median of 30 frames. "Seek" restores the scene, as every playback frame did before. "Show" finds the recorded frame and lists what to draw, up to where the renderer takes over.
+
+| Scene | Members | Seek, playing | Show, playing | Seek, jumping | Show, jumping |
+| --- | --- | --- | --- | --- | --- |
+| `OpeningManimExample` | 596 | 0.72 ms | 0.19 ms | 0.48 ms | 0.14 ms |
+| `AnimatingMethods` | 202 | 0.46 ms | 0.20 ms | 0.47 ms | 0.20 ms |
+| `GraphExample` | 122 | 0.09 ms | 0.03 ms | 0.16 ms | 0.06 ms |
+| `SurfaceExample` | 137 | 0.19 ms | 0.34 ms | 0.32 ms | 0.42 ms |
+| `CoordinateSystemExample` | 253 | 0.28 ms | 0.07 ms | 1.45 ms | 0.22 ms |
+| `StylesExample` | 178 | 1.68 ms | 0.46 ms | 2.68 ms | 0.13 ms |
+| `PBRGallery` | 29 | 0.54 ms | 0.08 ms | 0.52 ms | 0.08 ms |
+| `ManyMembersScene` | 2013 | 0.51 ms | 0.42 ms | 0.52 ms | 0.42 ms |
+
+- "Show" also covers listing the mobjects, which came on top of a seek before, so the two columns do not measure quite the same. `SurfaceExample` is the one scene where "show" is the larger number.
+- Pixels of recorded and restored states are equal on all 24 golden scenes with an animation added, on a voxel scene and on one which changes lights, exposure, sky and effects (`tests/test_golden_renders.py`). By hand: 30 of the 31 example scenes at up to eight frames each, and frames taken over by a reload in six scenes. The 31st is the next point.
+- **The restored scene is wrong in `PosterizeExample`, not the record.** The record equals the video. Restoring a state brings back the settings of effects but not the list of them, so the scene shows an effect before it was added. This is older than this phase and still true after `Scene.seek()`.
+- Live drawing did not get slower: 1.8 to 1.2 ms of CPU for much text, 7.6 to 6.0 ms for 800 shapes.
+- **Not tested yet:** a real window.
+
+What differs from the text above:
+
+- Display lists are not stored with the frame. The records of phase 3 already hold everything, so the list is made from them when a frame is drawn. Recording costs nothing more, and frames taken over by a reload work without a path of their own.
+- The last frame is always the scene itself, not a record. The live run goes on from there, and a finished scene can be changed there.
+- Records are only drawn from the loops of the window. Without one, and in `embed()`, seeking restores the scene as before.
+- The scene is still restored at every frame if something could react to the user there: mouse or key listeners, own `on_mouse_*` or `on_key_*` methods, `always_update_mobjects`, or a selection. Those scenes gain nothing.
+- Types which are recorded as copies, such as `FieldLines`, are drawn from the copy.
 
 ---
 

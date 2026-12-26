@@ -131,7 +131,8 @@ theme, glTF), `custom_config.yml`, `skybox.png`, `test.wav`, `downloads/`,
   `keyframes.py` (`CameraKeyframe`, `CameraKeyframeTrack`).
 - **`renderer/`** — Python bridge/descriptors; GPU work is in `phanim-render`:
   - `rust_backend.py` (`RustEngineRenderer`: display lists, materials,
-    textures, effects, readback), `drawing.py` (`Drawing`, `SurfaceDrawing`,
+    textures, effects, readback), `display_list.py` (`DrawItem`: what is drawn of a live or
+    recorded mobject, `RecordedItems`), `drawing.py` (`Drawing`, `SurfaceDrawing`,
     `VDrawing`), `texture.py` (`ImageFile`, `LayeredPixels`, filters).
   - `lighting.py` (`Light`, `shadow_view_projection`), `pbr_quality.py` (what each level of
     `Camera.set_pbr_quality` turns on), `postprocess.py`
@@ -176,7 +177,7 @@ theme, glTF), `custom_config.yml`, `skybox.png`, `test.wav`, `downloads/`,
 | Change camera behavior | `phanimlib/camera/` | `scene/controllers.py`, `renderer/rust_backend.py`, `window.py` |
 | Add a post-processing effect | `phanimlib/renderer/postprocess.py` | `crates/phanim-render/src/postprocess.rs`, `camera/camera.py`, `scene/timeline.py` |
 | Change a shader | `phanimlib/shaders/*.wgsl` (or `inserts/`, `postprocess/`) | `renderer/shader_source.py`, `uniform_block.py`; `crates/phanim-render/src/{shader,pipeline}.rs` |
-| Change timeline playback/seeking | `phanimlib/scene/timeline.py` | `scene/scene.py`, `utils/sounds.py`, `crates/phanim-window/src/overlay/` |
+| Change timeline playback/seeking | `phanimlib/scene/timeline.py` | `scene/scene.py`, `Camera.capture_state`, `renderer/display_list.py`, `utils/sounds.py`, `crates/phanim-window/src/overlay/` |
 | Change zones | `phanimlib/scene/zone.py` | `scene/controllers.py` (`ZoneManager`), timeline restore |
 | Change audio | `phanimlib/utils/sounds.py` | `scene/scene_file_writer.py`, `scene/timeline.py` |
 | Change LaTeX/Typst | `utils/tex_file_writing.py`, `utils/typst_file_writing.py` | `crates/phanim-import/src/`, `mobject/svg/` |

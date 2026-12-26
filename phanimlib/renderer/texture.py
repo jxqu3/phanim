@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from itertools import count
+
 import numpy as np
 
 from typing import TYPE_CHECKING
@@ -60,17 +62,22 @@ class ImageFile(TextureSource):
         return "2d-light" if self.holds_light() else "2d"
 
 
+# Versions of pixels which are not shared. No two get the same one, except for a copy, so a
+# recorded frame and the live mobject can be drawn in turn.
+_versions = count(1)
+
+
 class LayeredPixels(TextureSource):
     """Pixels as a stack of layers, one picked per draw by the shader."""
 
     def __init__(self, layers: np.ndarray, key: Any = None):
         self.layers = layers
         self.key = key
-        self.version = 0
+        self.version = 0 if key is not None else next(_versions)
 
     def set_layers(self, layers: np.ndarray) -> None:
         self.layers = layers
-        self.version += 1
+        self.version = self.version + 1 if self.key is not None else next(_versions)
 
     def sharing_key(self) -> Any:
         return self.key

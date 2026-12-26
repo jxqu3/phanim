@@ -196,6 +196,13 @@ def new_handle(obj) -> int:
     return handle
 
 
+def unused_handle() -> int:
+    """A handle which belongs to no mobject and never will."""
+    handle = int(core().storage_create_handle())
+    core().storage_release_handle(handle)
+    return handle
+
+
 def register_handle(handle: int, obj) -> None:
     _registry[int(handle)] = obj
     weakref.finalize(obj, _release_handle, int(handle))

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from bisect import bisect_left
+from contextlib import contextmanager
 from dataclasses import dataclass
 import random
 import time
@@ -90,6 +91,9 @@ class SceneTimeline:
         self.is_live: bool = False
         self.manually_paused: bool = False
         self.is_scrubbing: bool = False
+        # The recorded state on screen, where that is not the state the scene is in
+        self.shown_state: SceneState | None = None
+        self._browsing = 0
         # When set, frames before this scene time are not recorded. Fast reload
         # uses it to replay construct() without snapshotting the part before
         # the old playhead.
@@ -355,7 +359,7 @@ class SceneTimeline:
                 slide.end_frame, 0, len(self.frames) - 1,
             ))
         if slide.end_state is not None:
-            self.scene.restore_state(slide.end_state)
+            self._put_state(slide.end_state)
         elif self.frames:
             self.seek_frame(
                 min(slide.end_frame, len(self.frames) - 1),
@@ -421,6 +425,8 @@ class SceneTimeline:
         """
         if not self.enabled or self.scene.skip_animations:
             return
+        # Whoever records another state goes on from the one on screen
+        self.give_shown_state()
         if self._record_from is not None:
             if self.scene.time < self._record_from - 1e-9:
                 return
@@ -493,6 +499,38 @@ class SceneTimeline:
         )
         self.frame_times.extend(state.time for state in states)
         self.current_index = len(self.frames) - 1
+
+    # What is on screen
+
+    @contextmanager
+    def browsing(self):
+        """
+        Draw recorded states by themselves for the length of the block, for the loops in which
+        nothing but the user moves the playhead. Elsewhere a seek changes the scene at once.
+        """
+        self._browsing += 1
+        try:
+            yield
+        finally:
+            self._browsing -= 1
+
+    def _put_state(self, state: SceneState) -> None:
+        """Show a state at the playhead.
+
+        The scene itself takes on the last one. There the live run goes on, and there the
+        user may change a finished scene.
+        """
+        if self._browsing and not self.at_end and not self.scene._needs_shown_state():
+            self.shown_state = state
+        else:
+            self.shown_state = None
+            self.scene.restore_state(state)
+
+    def give_shown_state(self) -> None:
+        """Put the scene in the state on screen, for whoever wants to read or change it."""
+        state, self.shown_state = self.shown_state, None
+        if state is not None:
+            self.scene.restore_state(state)
 
     # Transport controls
 
@@ -638,7 +676,7 @@ class SceneTimeline:
         self.current_index = index
         # Updaters must not run here: the state already holds what they did, and
         # the Python values they read are those of the end of the scene.
-        self.scene.restore_state(state)
+        self._put_state(state)
         if reset_play_clock:
             # A jump. Playback also seeks, from frame to frame, but keeps its clock.
             self.scene.camera.reset_history()
@@ -698,6 +736,8 @@ class SceneTimeline:
         camera = getattr(self.scene, "camera", None)
         renderer = getattr(camera, "renderer", None)
         ray_tracing = bool(getattr(renderer, "ray_tracing_active", False))
+        shown = {} if self.shown_state is None else self.shown_state.render_state
+        pbr_quality = shown.get("pbr_quality", getattr(camera, "pbr_quality", "off"))
         expand_x, expand_y = (
             camera._get_view_expansion() if camera is not None else (1.0, 1.0)
         )
@@ -725,9 +765,9 @@ class SceneTimeline:
             "toggles_visible": self.enabled and self.show_overlay,
             "video_extent": (1.0 / expand_x, 1.0 / expand_y),
             "render_scale": camera._preview_render_scale() if camera is not None else 1.0,
-            "tone_mapping": getattr(camera, "tone_mapping", None),
+            "tone_mapping": shown.get("tone_mapping", getattr(camera, "tone_mapping", None)),
             "ray_tracing_available": bool(getattr(renderer, "ray_tracing_wanted", False)),
-            "effects_available": getattr(camera, "pbr_quality", "off") != "off" or any(
+            "effects_available": pbr_quality != "off" or any(
                 not isinstance(effect, RTDenoise)
                 for effect in getattr(camera, "post_processing_effects", ())
             ),
@@ -818,7 +858,7 @@ class SceneTimeline:
                 # Rest on the whole slide, with what was added after its last animation
                 end_state = self.slides[self.current_slide].end_state
                 if end_state is not None:
-                    self.scene.restore_state(end_state)
+                    self._put_state(end_state)
             if pause_at_limit:
                 self.is_playing = False
                 self._sync_audio(playing=False)
@@ -839,11 +879,16 @@ class SceneTimeline:
         if self.is_playing and self.at_end:
             return
 
+        self._reset_play_clock()
+        with self.browsing():
+            self._browse_live_run()
+        self._sync_live_frontier_clock()
+
+    def _browse_live_run(self) -> None:
+        """Let the user go back in time until playback has caught up with the live run."""
         from phanimlib.scene.scene import EndScene
 
         frame_dt = self._frame_dt()
-        self._reset_play_clock()
-
         while not (self.is_playing and self.at_end):
             if self.scene._end_scene_requested:
                 self.scene._end_scene_requested = False
@@ -860,21 +905,20 @@ class SceneTimeline:
                 self._draw_idle_frame()
             self._pace_frame(loop_start, frame_dt)
 
-        self._sync_live_frontier_clock()
-
     def step_interact(self) -> None:
         """Runs one iteration of Scene.interact()."""
         self.scene.check_for_source_reload()
         frame_dt = self._frame_dt()
         loop_start = time.time()
 
-        if self.is_playing and self.frames:
-            self._play_on()
-        elif self._still_frame_moves():
+        if not self.is_playing and self._still_frame_moves():
             self.scene.update_frame(frame_dt)
             return
-        else:
-            self._draw_idle_frame()
+        with self.browsing():
+            if self.is_playing and self.frames:
+                self._play_on()
+            else:
+                self._draw_idle_frame()
 
         self._pace_frame(loop_start, frame_dt)
 
@@ -884,16 +928,17 @@ class SceneTimeline:
         Returns whether it may have changed the scene.
         """
         index = self.current_index
-        if self.is_playing and self.frames:
-            self._play_on()
-        elif self._still_frame_moves():
+        if not self.is_playing and self._still_frame_moves():
             self.scene.increment_time(dt)
             self.scene.update_mobjects(dt)
             self._sync_live_frontier_clock()
             self.scene.draw_frame(force_draw=True)
             return True
-        else:
-            self._draw_idle_frame()
+        with self.browsing():
+            if self.is_playing and self.frames:
+                self._play_on()
+            else:
+                self._draw_idle_frame()
         return self.current_index != index
 
     def _play_on(self) -> None:

@@ -52,6 +52,8 @@ CURSOR_KEY = manim_config.key_bindings.cursor
 # For keyboard interactions
 
 ARROW_SYMBOLS: list[int] = [Keys.LEFT, Keys.UP, Keys.RIGHT, Keys.DOWN]
+# These only move the playhead, see Scene.on_key_press
+TRANSPORT_KEYS: list[str] = [*" p0,.[]", *map(chr, (Keys.TAB, Keys.HOME, Keys.END))]
 
 # Note, a lot of the functionality here is still buggy and very much a work in progress.
 
@@ -232,7 +234,18 @@ class InteractiveScene(Scene):
     def _responds_to_input(self) -> bool:
         return len(self.selection) > 0 or super()._responds_to_input()
 
+    def _needs_shown_state(self) -> bool:
+        tools = self.get_timeline_ignored_mobjects()
+        return (
+            self.is_selecting
+            or self.is_grabbing
+            or len(self.selection) > 0
+            or any(mob in tools and mob is not self.selection_highlight for mob in self.mobjects)
+            or super()._needs_shown_state()
+        )
+
     def get_state(self):
+        self.timeline.give_shown_state()
         return SceneState(self, ignore=[
             self.selection_highlight,
             self.selection_rectangle,
@@ -500,6 +513,8 @@ class InteractiveScene(Scene):
             char = chr(symbol)
         except OverflowError:
             return
+        if symbol not in ARROW_SYMBOLS and char not in TRANSPORT_KEYS:
+            self.timeline.give_shown_state()
         if char == SELECT_KEY and not (modifiers & Mods.ANY):
             self.enable_selection()
         if char == UNSELECT_KEY:

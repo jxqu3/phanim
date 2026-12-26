@@ -902,5 +902,328 @@
         }
       }
     }
+  },
+  "phase5": {
+    "recorded_at": "2026-12-26T14:13:29.178623+00:00",
+    "machine": {
+      "platform": "Windows-11-10.0.26100-SP0",
+      "system": "Windows",
+      "machine": "AMD64",
+      "processor": "AMD64 Family 25 Model 68 Stepping 1, AuthenticAMD",
+      "cpu_count": 16,
+      "python": "3.12.14",
+      "python_implementation": "CPython"
+    },
+    "replay": {
+      "OpeningManimExample": {
+        "frames": 1321,
+        "members": 596,
+        "replay_s": 6.64,
+        "replay_without_recording_s": 5.62,
+        "recording_per_frame_ms": 0.77,
+        "playback_seek_ms": 0.72,
+        "jump_seek_ms": 0.48,
+        "playback_show_ms": 0.19,
+        "scrub_show_ms": 0.14,
+        "snapshot_mb": 238.5,
+        "reload": {
+          "replay_s": 1.47,
+          "plays": 11,
+          "jumped": 10,
+          "restarts": 0
+        },
+        "jump_still": {
+          "replay_s": 1.12,
+          "plays": 10,
+          "jumped": 10,
+          "ends": 10,
+          "ends_differing": 0,
+          "largest_differences": {},
+          "random_state_differs": 0,
+          "time_error_s": 2.3447910280083306e-13
+        },
+        "jump_all": {
+          "replay_s": 1.15,
+          "plays": 10,
+          "jumped": 10,
+          "ends": 10,
+          "ends_differing": 0,
+          "largest_differences": {},
+          "random_state_differs": 0,
+          "time_error_s": 2.3447910280083306e-13
+        }
+      },
+      "AnimatingMethods": {
+        "frames": 1141,
+        "members": 202,
+        "replay_s": 2.84,
+        "replay_without_recording_s": 2.45,
+        "recording_per_frame_ms": 0.33,
+        "playback_seek_ms": 0.46,
+        "jump_seek_ms": 0.47,
+        "playback_show_ms": 0.2,
+        "scrub_show_ms": 0.2,
+        "snapshot_mb": 135.9,
+        "reload": {
+          "replay_s": 0.92,
+          "plays": 12,
+          "jumped": 11,
+          "restarts": 0
+        },
+        "jump_still": {
+          "replay_s": 0.59,
+          "plays": 11,
+          "jumped": 11,
+          "ends": 11,
+          "ends_differing": 0,
+          "largest_differences": {},
+          "random_state_differs": 0,
+          "time_error_s": 2.2737367544323206e-13
+        },
+        "jump_all": {
+          "replay_s": 0.57,
+          "plays": 11,
+          "jumped": 11,
+          "ends": 11,
+          "ends_differing": 0,
+          "largest_differences": {},
+          "random_state_differs": 0,
+          "time_error_s": 2.2737367544323206e-13
+        }
+      },
+      "GraphExample": {
+        "frames": 1081,
+        "members": 122,
+        "replay_s": 0.68,
+        "replay_without_recording_s": 0.5,
+        "recording_per_frame_ms": 0.16,
+        "playback_seek_ms": 0.09,
+        "jump_seek_ms": 0.16,
+        "playback_show_ms": 0.03,
+        "scrub_show_ms": 0.06,
+        "snapshot_mb": 7.5,
+        "reload": {
+          "replay_s": 0.27,
+          "plays": 14,
+          "jumped": 13,
+          "restarts": 0
+        },
+        "jump_still": {
+          "replay_s": 0.28,
+          "plays": 13,
+          "jumped": 10,
+          "ends": 13,
+          "ends_differing": 0,
+          "largest_differences": {},
+          "random_state_differs": 0,
+          "time_error_s": 1.1368683772161603e-13
+        },
+        "jump_all": {
+          "replay_s": 0.24,
+          "plays": 13,
+          "jumped": 13,
+          "ends": 13,
+          "ends_differing": 3,
+          "largest_differences": {
+            "Dot data.point": "4.77e-07"
+          },
+          "random_state_differs": 0,
+          "time_error_s": 1.3145040611561853e-13
+        }
+      },
+      "SurfaceExample": {
+        "frames": 1447,
+        "members": 137,
+        "replay_s": 2.2,
+        "replay_without_recording_s": 1.79,
+        "recording_per_frame_ms": 0.29,
+        "playback_seek_ms": 0.19,
+        "jump_seek_ms": 0.32,
+        "playback_show_ms": 0.34,
+        "scrub_show_ms": 0.42,
+        "snapshot_mb": 305.7,
+        "reload": {
+          "replay_s": 1.33,
+          "plays": 11,
+          "jumped": 5,
+          "restarts": 0
+        },
+        "jump_still": {
+          "replay_s": 1.08,
+          "plays": 10,
+          "jumped": 5,
+          "ends": 10,
+          "ends_differing": 0,
+          "largest_differences": {},
+          "random_state_differs": 0,
+          "time_error_s": 1.5987211554602254e-14
+        },
+        "jump_all": {
+          "replay_s": 1.08,
+          "plays": 10,
+          "jumped": 5,
+          "ends": 10,
+          "ends_differing": 0,
+          "largest_differences": {},
+          "random_state_differs": 0,
+          "time_error_s": 1.5987211554602254e-14
+        }
+      },
+      "CoordinateSystemExample": {
+        "frames": 842,
+        "members": 253,
+        "replay_s": 20.57,
+        "replay_without_recording_s": 18.08,
+        "recording_per_frame_ms": 2.95,
+        "playback_seek_ms": 0.28,
+        "jump_seek_ms": 1.45,
+        "playback_show_ms": 0.07,
+        "scrub_show_ms": 0.22,
+        "snapshot_mb": 19.6,
+        "reload": {
+          "replay_s": 2.02,
+          "plays": 14,
+          "jumped": 13,
+          "restarts": 0
+        },
+        "jump_still": {
+          "replay_s": 18.14,
+          "plays": 13,
+          "jumped": 5,
+          "ends": 13,
+          "ends_differing": 0,
+          "largest_differences": {},
+          "random_state_differs": 0,
+          "time_error_s": 1.4210854715202004e-14
+        },
+        "jump_all": {
+          "replay_s": 0.78,
+          "plays": 13,
+          "jumped": 13,
+          "ends": 13,
+          "ends_differing": 2,
+          "largest_differences": {
+            "DashedLine end": "8.88e-16",
+            "Dot data.point": "1.43e-06"
+          },
+          "random_state_differs": 0,
+          "time_error_s": 2.042810365310288e-13
+        }
+      },
+      "StylesExample": {
+        "frames": 691,
+        "members": 178,
+        "replay_s": 18.59,
+        "replay_without_recording_s": 17.71,
+        "recording_per_frame_ms": 1.28,
+        "playback_seek_ms": 1.68,
+        "jump_seek_ms": 2.68,
+        "playback_show_ms": 0.46,
+        "scrub_show_ms": 0.13,
+        "snapshot_mb": 13.6,
+        "reload": {
+          "replay_s": 1.63,
+          "plays": 8,
+          "jumped": 7,
+          "restarts": 0
+        },
+        "jump_still": {
+          "replay_s": 17.64,
+          "plays": 7,
+          "jumped": 4,
+          "ends": 7,
+          "ends_differing": 0,
+          "largest_differences": {},
+          "random_state_differs": 0,
+          "time_error_s": 1.3322676295501878e-14
+        },
+        "jump_all": {
+          "replay_s": 0.39,
+          "plays": 7,
+          "jumped": 7,
+          "ends": 7,
+          "ends_differing": 0,
+          "largest_differences": {},
+          "random_state_differs": 0,
+          "time_error_s": 4.618527782440651e-14
+        }
+      },
+      "PBRGallery": {
+        "frames": 361,
+        "members": 29,
+        "replay_s": 2.5,
+        "replay_without_recording_s": 2.18,
+        "recording_per_frame_ms": 0.91,
+        "playback_seek_ms": 0.54,
+        "jump_seek_ms": 0.52,
+        "playback_show_ms": 0.08,
+        "scrub_show_ms": 0.08,
+        "snapshot_mb": 882.2,
+        "reload": {
+          "replay_s": 2.83,
+          "plays": 2,
+          "jumped": 0,
+          "restarts": 0
+        },
+        "jump_still": {
+          "replay_s": 2.21,
+          "plays": 1,
+          "jumped": 0,
+          "ends": 1,
+          "ends_differing": 0,
+          "largest_differences": {},
+          "random_state_differs": 0,
+          "time_error_s": 0.0
+        },
+        "jump_all": {
+          "replay_s": 2.2,
+          "plays": 1,
+          "jumped": 0,
+          "ends": 1,
+          "ends_differing": 0,
+          "largest_differences": {},
+          "random_state_differs": 0,
+          "time_error_s": 0.0
+        }
+      },
+      "ManyMembersScene": {
+        "frames": 121,
+        "members": 2013,
+        "replay_s": 1.58,
+        "replay_without_recording_s": 1.42,
+        "recording_per_frame_ms": 1.31,
+        "playback_seek_ms": 0.51,
+        "jump_seek_ms": 0.52,
+        "playback_show_ms": 0.42,
+        "scrub_show_ms": 0.42,
+        "snapshot_mb": 1.1,
+        "reload": {
+          "replay_s": 1.59,
+          "plays": 2,
+          "jumped": 1,
+          "restarts": 0
+        },
+        "jump_still": {
+          "replay_s": 1.44,
+          "plays": 1,
+          "jumped": 1,
+          "ends": 1,
+          "ends_differing": 0,
+          "largest_differences": {},
+          "random_state_differs": 0,
+          "time_error_s": 0.0
+        },
+        "jump_all": {
+          "replay_s": 1.43,
+          "plays": 1,
+          "jumped": 1,
+          "ends": 1,
+          "ends_differing": 0,
+          "largest_differences": {},
+          "random_state_differs": 0,
+          "time_error_s": 0.0
+        }
+      }
+    }
   }
 }

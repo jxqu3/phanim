@@ -304,6 +304,11 @@ impl TimelineNode {
     fn blob(&self, field: u8) -> PyResult<&Blob> {
         Ok(&self.fields[field_from_u8(field)? as usize])
     }
+
+    /// A buffer to draw from, kept alive without the node.
+    pub(crate) fn shared_blob(&self, field: Field) -> Arc<Blob> {
+        Arc::clone(&self.fields[field as usize])
+    }
 }
 
 /// Take over which members had an attribute assigned.
@@ -517,6 +522,30 @@ pub fn timeline_capture<'py>(
             Ok((!node.get().generic).then_some(node))
         })
         .collect()
+}
+
+/// The members of recorded roots, in the order in which `MobjectStore::family` gives
+/// those of live ones: parents first, and each once for every root.
+#[pyfunction]
+pub fn timeline_family<'py>(
+    py: Python<'py>,
+    roots: Vec<Bound<'py, TimelineNode>>,
+) -> Vec<Bound<'py, TimelineNode>> {
+    let mut family = Vec::new();
+    let mut seen: HashSet<u64> = HashSet::new();
+    let mut stack: Vec<&Py<TimelineNode>> = Vec::new();
+    for root in &roots {
+        seen.clear();
+        stack.push(root.as_unbound());
+        while let Some(node) = stack.pop() {
+            let member = node.get();
+            if seen.insert(member.handle) {
+                family.push(node.bind(py).clone());
+                stack.extend(member.children.iter().rev());
+            }
+        }
+    }
+    family
 }
 
 /// The handle of the mobject which shows a recorded member.

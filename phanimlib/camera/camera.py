@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import math
 from contextlib import contextmanager
 
@@ -7,6 +8,7 @@ import numpy as np
 from PIL import Image
 from scipy.spatial.transform import Rotation
 
+from phanimlib._engine.frames import describe
 from phanimlib.camera.camera_frame import CameraFrame
 from phanimlib.camera.render_state import RenderState as _RenderState
 from phanimlib.constants import ASPECT_RATIO as _ASPECT_RATIO
@@ -30,6 +32,7 @@ if TYPE_CHECKING:
     from phanimlib.mobject.types.image_mobject import Skybox
     from phanimlib.typing import ManimColor, Vect3
     from phanimlib._presenter import Presenter
+    from phanimlib.scene.scene import SceneState
 
 
 # The camera's uniforms travel as one block for the whole frame, read by every shader from the
@@ -276,11 +279,13 @@ class Camera(object):
         # camera frame stored in timeline snapshots.
         self._preview_frame = self.frame.copy() if window is not None else None
         self._preview_view_offset = np.identity(4)
-        self._preview_frame_source_version = (
-            (self.frame.data.version, self.frame.uniforms.version)
-            if self._preview_frame is not None
-            else None
-        )
+        # Where the camera was in the recorded state on screen, if there is one. The scene's
+        # own frame stays where it is meanwhile, see capture_state.
+        self._recorded_frame: Optional[CameraFrame] = None
+        self._recorded_pose = None
+        self._recorded_settings: tuple[dict, _RenderState] | None = None
+        self._recorded_skies: dict[Mobject, Mobject] = {}
+        self._preview_frame_source_version = self._get_frame_version()
         self.init_renderer()
         self.post_processing_effects: list[PostProcessingEffect] = []
         # Kept as a compatibility handle for callers that inspect the former bloom slot.
@@ -295,18 +300,27 @@ class Camera(object):
             config["frame_shape"] = (FRAME_HEIGHT * width / height, FRAME_HEIGHT)
         self.frame = CameraFrame(**config)
 
+    def _get_shown_frame(self) -> CameraFrame:
+        """Where the scene's camera is in the picture on screen."""
+        return self.frame if self._recorded_pose is None else self._recorded_frame
+
+    def _get_frame_version(self) -> tuple:
+        frame = self._get_shown_frame()
+        return (frame is self.frame, frame.data.version, frame.uniforms.version)
+
     def get_preview_frame(self) -> CameraFrame:
         """Return the live-view camera, separated from the timeline camera state."""
+        shown_frame = self._get_shown_frame()
         if self._preview_frame is None:
-            return self.frame
+            return shown_frame
 
-        source_version = (self.frame.data.version, self.frame.uniforms.version)
+        source_version = self._get_frame_version()
         if source_version != self._preview_frame_source_version:
-            self._preview_frame.become(self.frame, match_updaters=False)
-            self._preview_frame.euler_axes = self.frame.euler_axes
-            self._preview_frame.default_orientation = self.frame.default_orientation
+            self._preview_frame.become(shown_frame, match_updaters=False)
+            self._preview_frame.euler_axes = shown_frame.euler_axes
+            self._preview_frame.default_orientation = shown_frame.default_orientation
             if not np.allclose(self._preview_view_offset, np.identity(4), atol=1e-12):
-                view = self._preview_view_offset @ self.frame.get_view_matrix().copy()
+                view = self._preview_view_offset @ shown_frame.get_view_matrix().copy()
                 self._set_frame_from_view_matrix(self._preview_frame, view)
             self._preview_frame_source_version = source_version
         return self._preview_frame
@@ -318,15 +332,12 @@ class Camera(object):
         if preview_frame is None:
             preview_frame = self._preview_frame
         try:
-            base_view = self.frame.get_view_matrix().copy()
+            base_view = self._get_shown_frame().get_view_matrix().copy()
             preview_view = preview_frame.get_view_matrix().copy()
             self._preview_view_offset = preview_view @ np.linalg.inv(base_view)
         except np.linalg.LinAlgError:
             self._preview_view_offset = np.identity(4)
-        self._preview_frame_source_version = (
-            self.frame.data.version,
-            self.frame.uniforms.version,
-        )
+        self._preview_frame_source_version = self._get_frame_version()
 
     def get_preview_view_offset(self) -> np.ndarray:
         """Return a copy of the live camera-navigation transform."""
@@ -698,15 +709,80 @@ class Camera(object):
 
     # Rendering
     def capture(self, *mobjects: Mobject) -> None:
+        self._begin_capture()
+        self._recorded_pose = None
+        self.refresh_uniforms()
+        self.renderer.draw(mobjects, None)
+        if self.window is not None:
+            self._present_rust_frame()
+
+    def capture_state(self, state: SceneState) -> None:
+        """
+        Draw a state the timeline recorded, as the scene would look if it was restored to
+        it. Neither its mobjects nor the settings of this camera change.
+        """
+        self._begin_capture()
+        self._place_recorded_frame(state)
+        with self._using_settings_of(state):
+            self.refresh_uniforms()
+            self.renderer.draw_state(state)
+        # Handles events, which should find the scene's own settings
+        if self.window is not None:
+            self._present_rust_frame()
+
+    def _begin_capture(self) -> None:
         if self._before_capture is not None:
             self._before_capture()
         self.resize_target()
         if self._temporal_active():
             self._sample_frame = self._sample_frame % _SAMPLE_FRAMES + 1
-        self.refresh_uniforms()
-        self.renderer.draw(mobjects, None)
-        if self.window is not None:
-            self._present_rust_frame()
+
+    def _place_recorded_frame(self, state: SceneState) -> None:
+        node = state.find_node(self.frame)
+        if node is self._recorded_pose:
+            return
+        self._recorded_pose = node
+        if node is None:
+            # The scene did not hold the camera frame then, so it was not recorded
+            return
+        if self._recorded_frame is None:
+            self._recorded_frame = self.frame.copy()
+            self._recorded_frame.clear_updaters()
+        frame, recorded = self._recorded_frame, describe(node)
+        frame.set_points(recorded.data["point"])
+        frame.uniforms.match(recorded.uniforms)
+        frame.euler_axes = recorded.euler_axes
+        frame.default_orientation = recorded.default_orientation
+
+    @contextmanager
+    def _using_settings_of(self, state: SceneState):
+        """Give this camera the settings and effects of a recorded state for a block."""
+        known = self._recorded_settings
+        if known is None or known[0] is not state.render_state:
+            known = self._recorded_settings = (
+                state.render_state,
+                _RenderState.recorded(state.render_state, self._recorded_skies),
+            )
+        own = (self.render_state, self.post_processing_effects, self.animation_time)
+        self.render_state = known[1]
+        self.post_processing_effects = self._get_recorded_effects(state)
+        self.animation_time = state.time
+        try:
+            yield
+        finally:
+            self.render_state, self.post_processing_effects, self.animation_time = own
+
+    def _get_recorded_effects(self, state: SceneState) -> list[PostProcessingEffect]:
+        effects = []
+        for effect, settings in state.effect_states:
+            effect = copy.copy(effect)
+            effect._restore_timeline_state(settings)
+            effects.append(effect)
+        # Those without settings to record are not part of a state, so the scene's are used
+        for index, effect in enumerate(self.post_processing_effects):
+            if effect._timeline_state() is None:
+                effects.insert(index, effect)
+        return effects
 
     def add_post_processing_effect(self, effect: PostProcessingEffect) -> PostProcessingEffect:
         """Append an effect to the full-frame post-processing chain."""

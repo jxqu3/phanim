@@ -1,16 +1,24 @@
-# Code review: bugs, bottlenecks and structure
+# Bugs, bottlenecks and structure
+This file is a log of the current unresolved bugs and errors present in the project.
+These are divided in three types: 
+**Correctness bugs**: those that affect funtionality. (logic errors, crashes, bad visuals...)
+**Performance bottlenecks**: those that slow the project down (bad algorithms, wrong approaches...)
+**Structure and design debt**: problems with how the code/project is structured,
+  files that hold too much responsibility, bad decisions that worsen future code, etc.
 
-A pass over the fork's own code: the wgpu renderer (`phanimlib/renderer/`), the new
-shaders, shader styles, fractals, Typst, video, the preview timeline and the window.
-Upstream ManimGL code was only read where the fork changes it.
+## Bug structure
+Every reported bug should contain this structure:
+### L-XX (L is a letter and XX is a number): (bug title)
+**File(s):** `relative/path/of/the/file/or/files/from/the/project/root`
+**Problem:** An explaination of what the problem is
+**Cause:** The cause of the problem
+**Fix:** A proposed fix. More than one fix can be proposed if considered relevant, but add a recommendation and a reasoning on why it's the recommended fix.
+**Size:** How hard to implement or otherwise complex is the fix.
+S: Small (a few lines), M: Medium (some restructuring is needed), L: Large (a big refactoring or change is necessary), XL: Extra Large (fixing it requires a big restructuring of an entire core system)
+**Severity:** How much the problem affects the user experience/How prioritary is a fix
+**Notes:** Other useful information (ej: the bug was found during Phase X of plan Y)
 
-The correctness bugs small enough to be a few lines are fixed, and are no longer listed.
-Each entry which is left says what is wrong, what the fix looks like, roughly how big
-it is (S = a few lines, M = a function or a file, L = a design change), and its
-severity (0–10, where 0 = resolved/stale or trivial, 10 = critical).
-
-Effort is not the same as importance: the first section has the bugs that produce wrong
-output or crash, the second the ones that cost time.
+When a bug is fixed, it must be removed from this file and added to `archive/OLD_BUGS.md`.
 
 ---
 

@@ -1,8 +1,11 @@
 //! PyO3 bindings for the Rust wgpu renderer.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1};
+use phanim_core::storage::Field;
+use phanim_core::timeline::Blob;
 use phanim_render::environment::EnvironmentInput;
 use phanim_render::material::{DrawingKind, MaterialDesc, ModuleSpec};
 use phanim_render::postprocess::{EffectDesc, GiKind};
@@ -18,6 +21,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyAnyMethods, PyBytes};
 
 use crate::bridge::catch_string;
+use crate::timeline::TimelineNode;
 
 struct ParsedTexture {
     key: String,
@@ -29,12 +33,27 @@ struct ParsedTexture {
     pixels: Option<Vec<u8>>,
 }
 
+/// The bytes of a buffer: a copy of a live one, or a recorded one, which cannot change.
+enum Buffer {
+    Copied(Vec<u8>),
+    Recorded(Arc<Blob>),
+}
+
+impl Buffer {
+    fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Copied(bytes) => bytes,
+            Self::Recorded(blob) => blob.bytes(),
+        }
+    }
+}
+
 struct ParsedDraw {
     id: u64,
     material_key: String,
-    data: Option<Vec<u8>>,
+    data: Option<Buffer>,
     data_version: u64,
-    uniforms: Option<Vec<u8>>,
+    uniforms: Option<Buffer>,
     uniform_version: u64,
     depth_test: bool,
     stroke_behind: bool,
@@ -98,14 +117,21 @@ fn optional_bytes(obj: &Bound<'_, PyAny>) -> PyResult<Option<Vec<u8>>> {
     Ok(Some(slice.to_vec()))
 }
 
-fn optional_uniform_bytes(obj: &Bound<'_, PyAny>) -> PyResult<Option<Vec<u8>>> {
+/// What to upload for a drawing: None, the handle of a live mobject, the node of a
+/// recorded one, or an array of bytes.
+fn optional_buffer(obj: &Bound<'_, PyAny>, field: Field) -> PyResult<Option<Buffer>> {
     if obj.is_none() {
         return Ok(None);
     }
-    if let Ok(handle) = obj.extract::<u64>() {
-        return crate::storage::field_bytes_for_render(handle, 1);
+    if let Ok(node) = obj.cast::<TimelineNode>() {
+        return Ok(Some(Buffer::Recorded(node.get().shared_blob(field))));
     }
-    optional_bytes(obj)
+    let copied = if let Ok(handle) = obj.extract::<u64>() {
+        crate::storage::field_bytes_for_render(handle, field as u8)?
+    } else {
+        optional_bytes(obj)?
+    };
+    Ok(copied.map(Buffer::Copied))
 }
 
 fn parse_textures(list: &Bound<'_, PyAny>) -> PyResult<Vec<ParsedTexture>> {
@@ -139,9 +165,9 @@ fn parse_draws(list: &Bound<'_, PyAny>) -> PyResult<Vec<ParsedDraw>> {
         let item = item?;
         let id: u64 = item.get_item(0)?.extract()?;
         let material_key: String = item.get_item(1)?.extract()?;
-        let data = optional_bytes(&item.get_item(2)?)?;
+        let data = optional_buffer(&item.get_item(2)?, Field::Data)?;
         let data_version: u64 = item.get_item(3)?.extract()?;
-        let uniforms = optional_uniform_bytes(&item.get_item(4)?)?;
+        let uniforms = optional_buffer(&item.get_item(4)?, Field::Uniforms)?;
         let uniform_version: u64 = item.get_item(5)?.extract()?;
         let depth_test: bool = item.get_item(6)?.extract()?;
         let stroke_behind: bool = item.get_item(7)?.extract()?;
@@ -505,9 +531,9 @@ impl RustRenderer {
             inputs.push(DrawInput {
                 id: draw.id,
                 material_key: &draw.material_key,
-                data: draw.data.as_deref(),
+                data: draw.data.as_ref().map(Buffer::bytes),
                 data_version: draw.data_version,
-                uniforms: draw.uniforms.as_deref(),
+                uniforms: draw.uniforms.as_ref().map(Buffer::bytes),
                 uniform_version: draw.uniform_version,
                 depth_test: draw.depth_test,
                 stroke_behind: draw.stroke_behind,

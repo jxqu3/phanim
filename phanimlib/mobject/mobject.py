@@ -143,12 +143,16 @@ def _pbr_direction(value) -> np.ndarray:
     return direction / length
 
 
-def _pbr_eligible(mob: Mobject) -> bool:
-    """Whether a mobject takes part in PBR: a 3D surface, not fixed in frame."""
+def _is_3d_surface(mob: Mobject) -> bool:
     eligible = getattr(mob, "pbr_eligible", None)
     if eligible is None:
         eligible = issubclass(mob.drawing_class, SurfaceDrawing)
-    return bool(eligible) and not mob.is_fixed_in_frame()
+    return bool(eligible)
+
+
+def _pbr_eligible(mob: Mobject) -> bool:
+    """Whether a mobject takes part in PBR: a 3D surface, not fixed in frame."""
+    return _is_3d_surface(mob) and not mob.is_fixed_in_frame()
 
 
 def _pbr_group_eligible(mob: Mobject) -> bool:
@@ -3831,6 +3835,9 @@ class PBRGroup(Group):
     ``Mobject.clear_ray_tracing_settings`` drops those overrides again.
     """
 
+    # Whether any group has held a surface yet, so that other scenes need not look for one
+    _was_used = False
+
     def __init__(
         self,
         *mobjects,
@@ -3936,6 +3943,7 @@ class PBRGroup(Group):
 
     def _bind_rt(self, member: Mobject) -> None:
         """Bind this group's RT settings, even around a material override."""
+        PBRGroup._was_used = True
         stack = getattr(member, "_rt_stack", None)
         if stack is None:
             stack = []

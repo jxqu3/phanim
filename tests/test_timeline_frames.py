@@ -15,6 +15,7 @@ from phanimlib.mobject.changing import TracedPath
 from phanimlib.mobject.geometry import Dot, Square
 from phanimlib.mobject.types.vectorized_mobject import VGroup
 from phanimlib.mobject.value_tracker import ValueTracker
+from phanimlib.scene.interactive_scene import SELECT_KEY, InteractiveScene
 from phanimlib.scene.scene import Scene
 from phanimlib.utils.rate_functions import linear
 from tests.parity import record_with_truth, scene_differences, scene_state, shared_renderer
@@ -296,6 +297,7 @@ class TimelineFrameTests(unittest.TestCase):
                 patch("phanimlib.scene.timeline.time.sleep"):
             timeline.step_interact()
         self.assertFalse(timeline.is_playing)
+        timeline.give_shown_state()
         self.assertEqual([type(mob) for mob in scene.mobjects[1:]], [Square, Square])
         self.assertTrue(timeline.next_slide(play=True))
         self.assertEqual([type(mob) for mob in scene.mobjects[1:]], [Dot])
@@ -320,6 +322,66 @@ class TimelineFrameTests(unittest.TestCase):
         self.addCleanup(scene.handle.remove_mouse_drag_listner, ignore)
         scene.timeline._draw_idle_frame()
         self.assertAlmostEqual(scene.follower.get_x(), 1)
+
+    def browse(self, scene_class=None):
+        """A finished scene whose user is looking at its past, and the dot which moves in it."""
+        class MovingDotScene(scene_class or Scene):
+            def construct(self):
+                self.dot = Dot()
+                self.add(self.dot)
+                self.play(self.dot.animate.shift(RIGHT), run_time=0.5, rate_func=linear)
+
+        scene, _ = record_with_truth(MovingDotScene)
+        with scene.timeline.browsing():
+            scene.timeline.seek_frame(1)
+        return scene, scene.dot
+
+    def test_browsing_leaves_the_scene_alone(self):
+        scene, dot = self.browse()
+        timeline = scene.timeline
+        self.assertIs(timeline.shown_state, timeline.frames[1].state)
+        self.assertEqual((dot.get_x(), scene.time), (1, 0.5))
+        # The last frame is the scene itself
+        with timeline.browsing():
+            timeline.step(-1)
+            timeline.seek_to_end()
+        self.assertIsNone(timeline.shown_state)
+        self.assertEqual(dot.get_x(), 1)
+
+    def test_whoever_needs_the_scene_gets_the_frame_on_screen(self):
+        def record(scene):
+            scene.timeline.record_frame(force=True)
+
+        for use in (Scene.get_state, Scene.save_state, Scene.pre_play, record, Scene.update_frame):
+            with self.subTest(use=use.__name__):
+                scene, dot = self.browse()
+                use(scene)
+                self.assertIsNone(scene.timeline.shown_state)
+                self.assertAlmostEqual(dot.get_x(), 0.2, places=5)
+        scene, dot = self.browse()
+        with scene.timeline.browsing():
+            scene.seek(0.3)
+        self.assertAlmostEqual(dot.get_x(), 0.6, places=5)
+
+    def test_scenes_which_react_to_the_user_are_kept_at_the_playhead(self):
+        class ClickableScene(Scene):
+            def on_mouse_press(self, point, button, mods):
+                super().on_mouse_press(point, button, mods)
+
+        self.assertIsNone(self.browse(ClickableScene)[0].timeline.shown_state)
+        scene, dot = self.browse(InteractiveScene)
+        self.assertIsNotNone(scene.timeline.shown_state)
+        scene.on_key_press(ord("."), 0)
+        self.assertAlmostEqual(dot.get_x(), 0.4, places=5)
+        with scene.timeline.browsing():
+            scene.on_key_press(ord(","), 0)
+            self.assertIsNotNone(scene.timeline.shown_state)
+            # Selecting works on the mobjects themselves, and so does moving them
+            scene.on_key_press(ord(SELECT_KEY), 0)
+            self.assertAlmostEqual(dot.get_x(), 0.2, places=5)
+            scene.add_to_selection(dot)
+            scene.timeline.seek_frame(3)
+            self.assertAlmostEqual(dot.get_x(), 0.6, places=5)
 
     def test_depth_test(self):
         self.check(DepthTestScene)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass, field, fields
 
 import numpy as np
@@ -60,6 +61,23 @@ def _thaw(value: Any) -> Any:
                 held.set_array(np.frombuffer(content, dtype=held.dtype).copy())
         return mobject
     return np.array(value, dtype=float)
+
+
+def _thaw_copy(value: Any, copies: dict[Mobject, Mobject]) -> Any:
+    """
+    A frozen setting to read from, with a light or mobject of its own. ``copies`` keeps those
+    of the mobjects, so that a sky which fades is not loaded again for every frame.
+    """
+    if isinstance(value, tuple):
+        if isinstance(value[0], Light):
+            return _thaw((copy.copy(value[0]), value[1]))
+        if isinstance(value[0], Point):
+            return Point(value[1])
+        if isinstance(value[0], Mobject):
+            if value[0] not in copies:
+                copies[value[0]] = value[0].copy()
+            return _thaw((copies[value[0]], value[1]))
+    return _thaw(value)
 
 
 @dataclass(eq=False)
@@ -121,6 +139,13 @@ class RenderState:
                 setattr(self, name, _thaw(value))
             self.background_rgba = list(self.background_rgba)
         self._snapshot = snapshot
+
+    @classmethod
+    def recorded(
+        cls, snapshot: dict[str, Any], copies: dict[Mobject, Mobject]
+    ) -> RenderState:
+        """The settings of a snapshot, apart from those the camera has now."""
+        return cls(**{name: _thaw_copy(value, copies) for name, value in snapshot.items()})
 
     def key_position(self) -> np.ndarray:
         if self.use_legacy_key_position:

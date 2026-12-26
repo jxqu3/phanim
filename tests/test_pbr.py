@@ -457,10 +457,11 @@ class PBRGroupTests(unittest.TestCase):
         previous = hardware_capability("ray_tracing")
         set_hardware_capability("ray_tracing", True)
         try:
-            renderer = SimpleNamespace(_rt_warned=set())
-            self.assertTrue(RustEngineRenderer._ray_tracing_for(renderer, sphere))
-            self.assertFalse(RustEngineRenderer._ray_tracing_for(renderer, vector))
-            self.assertFalse(RustEngineRenderer._ray_tracing_for(renderer, fixed))
+            renderer = RustEngineRenderer.__new__(RustEngineRenderer)
+            renderer._rt_warned = set()
+            self.assertTrue(renderer._live_item(sphere, sphere.drawing_class, 1).ray_traced)
+            self.assertFalse(renderer._live_item(vector, vector.drawing_class, 1).ray_traced)
+            self.assertFalse(renderer._live_item(fixed, fixed.drawing_class, 1).ray_traced)
         finally:
             if previous is None:
                 from phanimlib._engine import _HARDWARE_CAPABILITIES

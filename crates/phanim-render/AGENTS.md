@@ -12,6 +12,11 @@ together" tripwire is in the repository root `AGENTS.md`.
   `TEXTURE_KINDS`. Python and Rust read these from the source
   (`_shader_int_constant`, `int_constant`); never copy the value. A cargo test
   checks that the declarations other code reads still exist.
+- Live mobjects and recorded states both reach the engine as `DrawItem`s
+  (`renderer/display_list.py`). What drawing newly reads of a mobject goes into the item in
+  both `_live_item` and `_recorded_item`. What the preview can switch off is decided in
+  `RustEngineRenderer._submit`, never when recording. A buffer's version must never return
+  with other content: recorded ones count from `_RECORDED_VERSIONS`, live ones by writes.
 - Merged draw runs regroup only on a stale bundle, a changed uniform version or
   an invalidated draw; anything `can_follow` compares must trigger one.
 - Strokes test depth (`LessEqual`) but write none, so they do not occlude later

@@ -23,6 +23,9 @@ Engine wrappers and snapshot storage. Read before changing
 - Nodes are Python objects for the garbage collector. Holding attributes in plain
   Rust structures instead would leak whole scenes. Do not call into Python or drop
   a Python reference while a lock of `timeline.rs` is held.
+- The renderer draws these nodes without the mobjects (`renderer/display_list.py`). What it
+  reads of the attributes is kept on their record (`AttributeRecord.look`), so it may not
+  depend on buffers, on other mobjects or on the preview's switches.
 - `snapshot.py` is the previous implementation, kept for the check mode.
 - `_engine/geometry.py` fast paths return `None` to fall back to Python; keep
   input dtype behaviour.

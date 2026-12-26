@@ -34,7 +34,8 @@ uv run python benchmarks/bench_import.py
 - `bench_timeline.py`: `SceneState` recording and timeline seek restore on a
   busy scene with 60 shapes, plus static-heavy snapshot payload bytes per frame.
   `--scenes [NAME ...]` replays example scenes instead, each run in its own process: with
-  and without recording, seeks, memory, a reload after an edit to the last play, and what
+  and without recording, seeks, showing a recorded frame as the window does (up to where it is
+  drawn), memory, a reload after an edit to the last play, and what
   a reload could gain by jumping plays and how far their ends then differ. `--write`
   saves this to `timeline_baseline.json` under `--label`. All scenes take about 5 minutes per `--repeats`.
 - `bench_reload.py`: hot reload from a save to the first new picture, split into steps,

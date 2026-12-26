@@ -37,8 +37,8 @@ use crate::storage::{
 };
 use crate::timeline::{
     TimelineAttributes, TimelineCarrier, TimelineNode, timeline_capture, timeline_changed_trees,
-    timeline_held, timeline_is_stand_in, timeline_resolve, timeline_restore, timeline_stand_in,
-    timeline_stats,
+    timeline_family, timeline_held, timeline_is_stand_in, timeline_resolve, timeline_restore,
+    timeline_stand_in, timeline_stats,
 };
 use crate::window::{
     RustWindow, RustWindowModel, window_clamp_monitor_index, window_default_size,
@@ -140,6 +140,7 @@ fn _phanim(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(timeline_changed_trees, m)?)?;
     m.add_function(wrap_pyfunction!(timeline_held, m)?)?;
     m.add_function(wrap_pyfunction!(timeline_is_stand_in, m)?)?;
+    m.add_function(wrap_pyfunction!(timeline_family, m)?)?;
     m.add_function(wrap_pyfunction!(timeline_resolve, m)?)?;
     m.add_function(wrap_pyfunction!(timeline_restore, m)?)?;
     m.add_function(wrap_pyfunction!(timeline_stand_in, m)?)?;

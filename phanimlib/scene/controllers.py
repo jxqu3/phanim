@@ -133,7 +133,8 @@ class SceneRuntime:
                 self.progress_background_animations(dt)
                 scene.update_mobjects(dt)
                 scene.timeline.record_frame()
-                scene.draw_frame(dt)
+                with scene.timeline.browsing():
+                    scene.draw_frame(dt)
                 scene.emit_frame()
                 scene.timeline.handle_live_playback()
                 if stop_condition is not None and stop_condition():
@@ -142,7 +143,10 @@ class SceneRuntime:
 
 
 class TimelineController:
-    """Transport, slide markers and timeline-facing scene helpers."""
+    """Transport, slide markers and timeline-facing scene helpers.
+
+    Scene code calls these, and expects the mobjects at the time it asked for.
+    """
 
     def __init__(self, scene: Scene):
         self.scene = scene
@@ -162,9 +166,11 @@ class TimelineController:
 
     def rewind(self, duration: float | None = None) -> None:
         self.timeline.rewind(duration)
+        self.timeline.give_shown_state()
 
     def seek(self, target_time: float) -> None:
         self.timeline.seek(target_time)
+        self.timeline.give_shown_state()
 
     def add_slide(
         self,
@@ -191,10 +197,14 @@ class TimelineController:
         return slide
 
     def next_slide(self, play: bool = True) -> bool:
-        return self.timeline.next_slide(play=play)
+        found = self.timeline.next_slide(play=play)
+        self.timeline.give_shown_state()
+        return found
 
     def previous_slide(self, play: bool = False) -> bool:
-        return self.timeline.previous_slide(play=play)
+        found = self.timeline.previous_slide(play=play)
+        self.timeline.give_shown_state()
+        return found
 
 
 class CameraGestures:

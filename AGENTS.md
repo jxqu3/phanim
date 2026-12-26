@@ -189,6 +189,7 @@ it from the index) instead of growing a single file.
   These plans should be divided in phases, subphases, and steps. Each phase and subphase needs to explain how it will be done, why it will be done, and why it will be done that way.
 - **Do not refactor, reformat, or "clean up"** code outside the exact scope of the requested task. Preserve existing architectural quirks, naming conventions, and workarounds, even if they seem suboptimal, unless one of those tasks is specifically requested.
 - If you encounter a complex issue that requires deep architectural changes, **stop and explain the trade-offs** rather than guessing or writing speculative code.
+- If you encounter an older bug during your work, fix it if it's directly related to your task. If not, add it to BUGS.md following its style guide and report it to the user.
 
 ### After doing a change
 

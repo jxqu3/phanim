@@ -11,6 +11,7 @@ previous implementation in ``snapshot.py``.
 
 from __future__ import annotations
 
+import operator
 import os
 import weakref
 from collections import OrderedDict
@@ -21,7 +22,7 @@ import numpy as np
 from phanimlib import _phanim
 from phanimlib._engine import storage as _storage
 from phanimlib._engine.snapshot import SnapshotArray
-from phanimlib.mobject.mobject import Mobject
+from phanimlib.mobject.mobject import Mobject, PBRGroup, _pbr_ray_tracing_group
 
 if TYPE_CHECKING:
     from typing import Any, Iterable
@@ -106,7 +107,7 @@ class AttributeRecord:
 
     __slots__ = (
         "type", "source", "values", "compared", "watched", "extra",
-        "dtypes", "defaults",
+        "dtypes", "defaults", "look",
     )
 
     def __init__(self, mob: Mobject, last: AttributeRecord | None = None):
@@ -114,6 +115,8 @@ class AttributeRecord:
         self.source = weakref.ref(mob)
         self.values: dict[str, Any] = {}
         self.compared = 0
+        # How the renderer draws it, see `renderer/display_list.py`
+        self.look = None
         known = {} if last is None else last.values
         for name, value in mob.__dict__.items():
             if name in _NOT_RECORDED:
@@ -289,10 +292,47 @@ def init_state(
         mob.copy() if node is None else node for mob, node in zip(roots, nodes)
     )
     state._copies = None
+    state._ray_traced = _find_ray_traced(scene)
     if CHECK:
         from phanimlib._engine import timeline_check
 
         timeline_check.check_state(state, scene, ignore, reference_state)
+
+
+def _find_ray_traced(scene: Scene) -> frozenset[int]:
+    """
+    The handles of the members in the scope of a group which traces rays. That group does not
+    have to be in the scene itself, so the nodes cannot tell.
+    """
+    if not PBRGroup._was_used:
+        return frozenset()
+    revision = int(_storage.core().storage_tree_revision())
+    roots = tuple(scene.mobjects)
+    known = scene.__dict__.get("_known_ray_traced")
+    if (
+        known is not None
+        and known[0] == revision
+        and len(known[1]) == len(roots)
+        and all(map(operator.is_, known[1], roots))
+        and all(group.ray_tracing == mode for group, mode in known[2])
+    ):
+        return known[3]
+    groups: dict[int, PBRGroup] = {}
+    traced = set()
+    for root in roots:
+        for mob in root.get_family():
+            group = _pbr_ray_tracing_group(mob)
+            if group is None:
+                continue
+            groups[id(group)] = group
+            if group.ray_tracing != "off":
+                traced.add(mob._engine_handle)
+    found = frozenset(traced)
+    if known is not None and known[3] == found:
+        found = known[3]
+    modes = [(group, group.ray_tracing) for group in groups.values()]
+    scene._known_ray_traced = (revision, roots, modes, found)
+    return found
 
 
 def entries_match(left: tuple, right: tuple) -> bool:
@@ -371,6 +411,11 @@ def _new_copy(node, children: list[Mobject]) -> Mobject:
     # children by identity rather than position
     attributes["_snapshot_source"] = record.source
     return copied
+
+
+def describe(node) -> Mobject:
+    """A read-only copy of one member without its children, to look things up in."""
+    return _new_copy(node, [])
 
 
 def _name_copies(node, copied: Mobject, copies: dict[int, Mobject]) -> None:
