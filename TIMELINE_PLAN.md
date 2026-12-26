@@ -1,0 +1,534 @@
+# Plan: an instant timeline and hot reload
+
+**Status:** Proposed, revised on 2026-12-26. Nothing is implemented. Waiting for the user to confirm the plan.
+
+| Phase | Size | Status |
+| --- | --- | --- |
+| 0. Baseline and safety net | S | not started |
+| 1. A preview that shows the right scene | S-M | not started |
+| 2. Reloads that keep the old preview | M | not started |
+| 3. Nearly free recording | L | not started |
+| 4. Fast-forward unchanged plays | M-L | not started |
+| 5. Scrubbing without touching the scene | L | not started |
+| 6. Building ahead | M | not started |
+| 7. Faster replays | M | not started |
+| 8. Memory budget | M | not started |
+| 9. Resume at the edit (optional) | L | parked |
+
+Phases land one at a time and each is an improvement by itself. Work stops at every gate for the user. The plan is complete without phase 9, which is only taken up if gate 8 shows that phase 4 is not enough.
+
+What needs what:
+
+- Phase 2 needs phase 1. Phase 4 needs phases 2 and 3. Phase 6 needs phase 5. Phase 8 needs phase 3.
+- Phase 5 needs phase 3, and waits for a gap in `PLAN.md` (see there).
+- Phase 7 only needs phase 0. Its two small fixes (7.1) can land at any time.
+
+The order puts what is felt at every save first: no freeze (2), then a short wait (3 and 4). The large change to the renderer (5) comes after.
+
+## Goal
+
+- Saving a file updates the preview as close to instantly as the scene allows, and the preview never goes blank or freezes meanwhile.
+- Scrubbing and playback cost almost no CPU time, however many mobjects there are.
+- A frame in the preview holds the same scene as the same frame of the video. Only the known quality shortcuts of the preview (render scale, ray-tracing samples and so on) may differ.
+
+## Where the time goes
+
+Measured on 2026-12-25 on the development machine, without a window and with drawing off, as during a hot reload. Re-measured on 2026-12-26 for five scenes, with the same picture. "No recording" is the same replay with the timeline disabled.
+
+| Scene | Frames | Replay today | No recording | Recording, per frame | One seek | Snapshots |
+| --- | --- | --- | --- | --- | --- | --- |
+| `OpeningManimExample` | 1321 | 20.0 s | 5.5 s | 11.0 ms | 13 ms | 238 MB |
+| `AnimatingMethods` | 1141 | 12.2 s | 2.4 s | 8.6 ms | 7 ms | 136 MB |
+| `GraphExample` | 1081 | 3.9 s | 0.5 s | 3.2 ms | 4 ms | 8 MB |
+| `SurfaceExample` | 1447 | 7.2 s | 1.9 s | 3.6 ms | 4 ms | 306 MB |
+| `CoordinateSystemExample` | 841 | 27.2 s | 20.1 s | 8.4 ms | 29 ms | 20 MB |
+| `StylesExample` | 691 | 21.5 s | 18.1 s | 5.0 ms | 6 ms | 14 MB |
+| `PBRGallery` | 361 | 4.3 s | 2.3 s | 5.5 ms | 2 ms | 882 MB |
+
+What this says:
+
+1. **Recording is most of the replay in most scenes, and it is Python, not copying.** In a profile of `OpeningManimExample`, `init_state` takes 33 of 45 s. `_subtree_can_reuse` and the attribute comparison under it take 20 s. The Rust call that stores the bytes takes 1.4 s.
+   - Every frame walks every member of the scene to find out that most did not change.
+   - `_build_shell_tree` calls `_subtree_can_reuse` again at every level, so a deep tree with one moving leaf is compared many times. Remembering the answers within a frame is not enough, though: tried on `OpeningManimExample` and `GraphExample`, it saved about 15%. Switching off Python's garbage collector saved 4 to 9%.
+2. **A seek writes into every live mobject.** `restore_scene` runs `become` over the whole scene, once per playback frame. At 60 fps a frame has 16.7 ms, and `CoordinateSystemExample` needs 29 ms before anything is drawn.
+3. **Some scenes are slow without recording.** This is the floor of any full replay. Phase 4 avoids most full replays, phase 7 lowers the floor.
+4. **The window is not the problem.** A new `Camera` takes 0.65 s without a window, but the preview reuses the window's renderer and pipelines, so this should not apply to reloads. Phase 0 checks it.
+
+## Where the preview is wrong
+
+| Problem | Evidence |
+| --- | --- |
+| **Scrubbing shows a state the scene never had.** `seek_frame` restores the frame and then calls `update_mobjects(0)`, which runs the updaters again with today's Python values rather than those of that frame | Measured: a dot whose updater reads `self.x` is up to 3.0 units off, because every frame shows the last value |
+| **An updater without `dt` that moves things steps once more at every seek** | Measured: off by one step |
+| **Pausing changes the scene.** While `construct()` runs, a pause draws idle frames that also call `update_mobjects(0)`, on the live scene | Read in `_draw_idle_frame`, not measured |
+| **The preview always simulates at 60 fps** (`Scene.__init__`), whatever fps the video has | Measured: an updater that steps per frame ends at 0.62 units at 60 fps and 0.32 at 30 fps. An integrator ends at -0.922 and -0.933 |
+| **Changes between two plays show one frame early.** `begin_segment` and `end_segment` record again at the time of the last frame and overwrite it, so it no longer holds what the video got | Measured: 9 frames differ in `GraphExample`, 6 in `SurfaceExample`, 4 in `OpeningManimExample`, 0 in `AnimatingMethods`, all of them at the end of a play |
+| **Saving an imported file does nothing.** Only the scene file is watched | Read in `check_for_source_reload` |
+
+`skip_animations` is no shortcut for reloading, although it is far faster than a replay without recording (5 times in `OpeningManimExample`, 23 times in `CoordinateSystemExample`): an updater that integrates an animated `ValueTracker` ends at 2.0 instead of 1.008. Skipping only the plays where it is safe does work, see below.
+
+## What a reload can skip
+
+A play can be jumped straight to its end if nothing in it depends on the frames between. Measured on 2026-12-26 without recording, comparing the points and uniforms of every mobject at the end of every play with a full run:
+
+| Scene | Full | Jump plays without updaters | Also jump plays whose updaters take no `dt` |
+| --- | --- | --- | --- |
+| `OpeningManimExample` | 6.7 s | 1.3 s | not run, every play is jumped already |
+| `AnimatingMethods` | 2.7 s | 0.7 s | not run, every play is jumped already |
+| `CoordinateSystemExample` | 20 to 25 s | no gain | 0.9 to 1.1 s, 2 of 13 ends differ |
+| `StylesExample` | 23 to 24 s | no gain | 0.6 s |
+| `GraphExample` | 0.5 s | 0.4 s | 0.2 s, 3 of 13 ends differ |
+| `SurfaceExample` | 1.9 s | 1.2 s | 1.3 s |
+| `PBRGallery` | 2.4 s | no gain | no gain |
+
+- Without updaters, all 65 ends are equal byte by byte.
+- The five ends that differ are rounding: one `Dot` each, off by at most 0.0000015 units.
+- Each pair ran in one process, full run first, so the second run had warm caches. Python attributes were not compared. Phase 0 repeats the measurement without these two flaws.
+
+## Decisions
+
+Chosen by the user:
+
+| Topic | Decision |
+| --- | --- |
+| Resume at the edit | A separate, optional last phase |
+| Order and fast-forward | The order above, with phase 4 as the main way to a fast reload |
+
+Proposed, and confirmed together with this plan:
+
+| Topic | Proposal | Reason |
+| --- | --- | --- |
+| Which plays to jump | Those without updaters, and those whose updaters take no `dt`. A setting limits it to the first kind | The second kind is what makes `CoordinateSystemExample` and `StylesExample` fast. It can miss an updater that counts its own calls in a Python variable, see 4.3 |
+| First launch | Play at once at normal speed, and build the rest ahead in the spare time | You can scrub ahead, and a slow stretch no longer stutters if it was built in time |
+| Preview fps | The fps of the video | The preview then simulates the very frames the video has |
+| Memory | Every frame stays exact. Past 2 GB (configurable), compress frames far from the playhead, then move them to a temporary file | Dropping frames would need a replay to get them back |
+
+## Targets
+
+Goals to check at the gates, not measurements.
+
+| What | Today | Target | Phase |
+| --- | --- | --- | --- |
+| Save to the first sign of the reload | at least 200 ms | under 80 ms | 2 |
+| Longest freeze during a reload | the whole replay | one frame of the scene, or one slow statement in `construct()` | 2 |
+| Recording a frame, about 400 members, few moving | 11 ms | 0.3 ms | 3 |
+| Replay compared with no recording | 3.6 times as long in `OpeningManimExample`, 8.4 times in `GraphExample` | at most 15% longer | 3 |
+| Save to the new picture, with an edit in the last play | the whole replay, 4 to 27 s | under 2 s in the scenes above, except where `dt` updaters or `play_bg` run throughout | 4 |
+| CPU time of a scrub or playback frame, before drawing | 1 to 29 ms | under 1 ms | 5 |
+
+---
+
+## Phase 0. Baseline and safety net
+
+**Why:** the later phases replace code that decides what the user sees. Speed and correctness both need a check that runs in a minute, before anything changes.
+
+### 0.1 Benchmark
+
+**How:**
+1. Extend `benchmarks/bench_timeline.py` with the table above: replay with and without recording, cost per frame, seek time and memory, for a fixed list of example scenes plus one synthetic scene of 2000 static and 10 moving members.
+2. Add a reload benchmark with a real window: from the save to the first new picture, split into detection, import, `Scene` creation, replay and restore. Run it by hand, since it opens a window.
+3. Add the fast-forward measurement above, with each run in a process of its own and Python attributes compared too.
+4. Save today's numbers as `benchmarks/timeline_baseline.json`.
+
+**Why this way:** the existing benchmark uses 60 squares at 10 fps, which hides the costs found here. The window path is the one part not measured yet.
+
+### 0.2 Correctness tests
+
+**How:**
+1. Add a helper to `tests/parity.py` that records a scene and keeps, for every frame, a plain copy of points, uniforms, camera pose and render state at the moment it would be written to the video.
+2. Add a test that compares every recorded frame with that truth after seeking in a mixed order. Scenes: an updater that reads Python state, one that steps per call, one with random numbers, an integrator, `TracedPath`, `play_bg`, zones, reordered children, and mobjects added and removed between two plays.
+3. Mark the cases that fail today as expected failures. Phase 1 removes the marks.
+
+**Why this way:** it compares scene state rather than pixels, so it runs without a GPU-dependent tolerance and points at the wrong mobject directly.
+
+**Gate 0:** baseline recorded; the failures listed under "Where the preview is wrong" are reproduced by tests.
+
+---
+
+## Phase 1. A preview that shows the right scene
+
+**Why:** small changes, independent of the rest, and they define what "correct" means for the faster code.
+
+### 1.1 No updaters on recorded frames
+
+**How:**
+1. Remove `update_mobjects(0)` from `seek_frame` and `show_slide`. A frame of a play or wait is recorded after its updaters ran, so it already holds their result. A state recorded between plays (1.3) may be one updater step behind. Show it as it is: an extra step on the live scene would make the preview differ from the video. The camera keyframe track is covered too, since the camera frame is part of the snapshot.
+2. In `_draw_idle_frame`, stop updating mobjects while a recorded frame is shown or the live run is paused.
+3. Keep updating where the user interacts with a live scene: `embed()`, scenes of at most one frame (controls, `always_update_mobjects`), `hold_loop`.
+
+**Why this way:** saving the Python values that updaters read would also work, but they can be anything. Not running the updater needs no knowledge of them.
+
+### 1.2 The video's fps
+
+**How:**
+1. Stop forcing `camera_config["fps"] = 60` when there is a window.
+2. Separate the two meanings of fps: scene time steps use the video's fps, the window loop keeps its own rate, so mouse navigation and the HUD stay at 60 Hz with a 24 fps video. This touches `_frame_dt`, `_pace_frame`, `hold_loop` and the embed loop.
+
+**Why this way:** a preview at 60 fps that skips to the nearest video frame would be smoother, but it simulates something else than the video. The default stays 60 fps, so most users see no change.
+
+### 1.3 One frame per video frame
+
+**How:**
+1. Stop overwriting the last frame of a play when the next one begins. The state after `add`, `remove` or `Animation.begin()` is kept on the segment as its `start_state`.
+2. Playback and scrubbing show frames only. Jumping to a segment or slide shows its `start_state`, so a `ShowCreation` still starts empty instead of flashing the finished object.
+3. The last state of the scene gets a frame of its own only if it differs from the last video frame, so changes after the last play stay visible.
+4. Going back in time during a live run (`record_frame` with an earlier time) cuts frames, segments and slides as today.
+
+**Why this way:** two different states exist at that moment, and both are needed: the video shows the first, a jump to the next play wants the second. Recording only one always gets the other wrong.
+
+**Gate 1:** all tests of 0.2 pass without expected failures. The user scrubs a scene of their own and compares it with a render.
+
+---
+
+## Phase 2. Reloads that keep the old preview
+
+**Why:** a blank or frozen window is what makes a reload feel slow, and a mistake in the code should not cost you the working preview. A reload builds a new `Scene` with mobjects of its own, so the old scene can stay alive and draw itself meanwhile. This needs neither faster recording nor a new way to draw.
+
+### 2.1 Reload beside the old scene
+
+**How:**
+1. On a save, stop the old `construct()` as today, but keep the old scene with its timeline, camera and audio. Split `tear_down` so that this does not release them.
+2. Import the new code and build the new scene. While it builds, `draw_frame` already returns early. There, call one function, `pump()`: it handles window events and, if something changed on screen, draws the old scene. You can scrub it meanwhile.
+3. Switch when the whole new scene is built, and restore the playhead, or the new end if the scene became shorter. Switching as soon as the playhead is reached would freeze the preview while the rest is built. Phase 6 makes that possible.
+4. If the new code fails, on import or while running, keep the old scene fully usable, show the error in the title and the terminal, and wait for the next save. This replaces `wait_for_source_change` whenever there is an old scene.
+5. If another save arrives, drop the unfinished build and start again.
+6. If the old and new timeline together exceed 2 GB, drop the old one and leave its last picture on screen. Phase 8 replaces this rule.
+
+**Shared state to separate.** These assume that only one scene exists:
+
+| What | Change |
+| --- | --- |
+| `Window.init_for_scene`, called in `Scene.__init__`, sends window events to the new scene at once | Call it at the switch |
+| A new `Camera` calls `new_generation()` on the renderer it shares with the old one | Do it at the switch. If `construct()` needs an image before that, switch early |
+| Drawing ids are numbered per camera, so two cameras would use the same ids | Only the camera that is on screen may draw |
+| `manim_config.run.current_scene`, `reload_state` | Set at the switch, or passed to the new scene directly |
+| Mobjects created in a module that was not reloaded belong to both scenes. Restoring a frame of the old one would change the new one | Notice it when the new scene adds a mobject the old timeline knows. Then freeze the old picture instead of scrubbing it |
+
+**Why this way:** waiting for display lists (phase 5) would give a cleaner split, but would hold back the most visible improvement behind the two largest phases. It relies on phase 1: if a seek still ran updaters, scrubbing the old scene would draw random numbers and change variables that the new scene uses.
+
+### 2.2 Notice changes sooner
+
+**How:**
+1. Watch every user module the scene imported, using the list `ModuleLoader` already makes.
+2. Shorten the fixed 200 ms wait: reload once the file has not changed between two checks 30 ms apart and it compiles.
+3. Do nothing if the syntax tree is the same as before, as after editing a comment. `F5` still forces a reload.
+
+**Why this way:** polling a few files is cheap and needs no new dependency. The compile check catches files that are only partly written.
+
+**Gate 2:** in a real window: no freeze while a long scene reloads, a failing edit (syntax, import, and an error in the middle of `construct()`) keeps the old preview, and slides, sound, `embed()` and presenter mode still work.
+
+---
+
+## Phase 3. Nearly free recording
+
+**Why:** this is the largest cost of a replay. A frame should cost what changed, not what exists.
+
+### 3.1 One Rust call captures the frame
+
+**How:**
+1. Add `timeline_capture(roots)` to `phanim-python`, on top of `MobjectStore` and a new `phanim-core::timeline`. The live buffers and the tree already belong to Rust, so nothing has to be collected in Python.
+2. For every member, compare each live buffer with the blob of the previous frame, byte by byte. If equal, reuse the blob. If not, store a new one.
+3. Store a frame as a list of member records in a tree with structural sharing: an unchanged subtree is one shared pointer.
+4. Give blobs ids that only ever count up. Today freed ids are reused, and phase 5 uses the id as a version number.
+5. Keep content hashing only for a changed buffer, and only if phase 0's scenes show it saves memory, for example in looping motion. Replace the byte-wise FNV with a faster hash.
+
+**Why this way:**
+- The version counters would be cheaper still, but a write through a view (`mob.data["point"][::2] = ...`) is not counted. Comparing bytes is always right, and comparing a few MB in Rust should take well under a millisecond.
+- A list per frame without sharing would be simpler, but costs memory and time for every static member.
+
+### 3.2 Python attributes by revision
+
+**How:**
+1. `Mobject.__setattr__` already sees every assignment. Let it add the mobject to a set of changed mobjects, except for bookkeeping that animations write at every frame (`_is_animating`, `_needs_new_bounding_box`, `skip_box_interpolation` and the like). Split `_SNAPSHOT_SKIP_ATTRS` into bookkeeping and attributes that affect drawing; only the first kind is left out.
+2. At capture, build a new immutable attribute record only for mobjects in that set. All others share their previous record.
+3. ndarray attributes can change in place, so list them per mobject and compare them at every capture. The bounding box is left out and marked for recomputing on restore.
+4. Other values that change in place (textures, `updaters`, style slots, `shader_code_replacements`) get the same treatment as today, but only for mobjects that have any.
+5. Code that writes to `__dict__` or uses `object.__setattr__` must mark the mobject. Search for all of them.
+
+**Why this way:** comparing attributes is the most expensive part today. Assignments go through one method, so tracking them is exact except for changes in place, which are listed.
+
+### 3.3 Keep `SceneState` working
+
+**How:**
+1. `SceneState` holds the frame record. `mobjects_to_copies` becomes a property that builds the snapshot shells from the record when someone asks: undo, checkpoints, `n_changes`, tests.
+2. Restore works from the record directly and only touches members whose blob or attribute record differs from what they hold.
+3. Types with a copy hook of their own (`_node_native` returns False) keep the generic copy path. List them in a test, so that a new one is noticed.
+4. Keep the rules in `phanimlib/scene/AGENTS.md` and `_engine/AGENTS.md`: identity of children, zones, effects, render state.
+
+**Why this way:** undo, slides and checkpoints all use `SceneState`. Keeping its interface means they need no change.
+
+### 3.4 Check mode
+
+**How:** an environment variable runs the old capture beside the new one and raises on the first difference. The tests of 0.2 and all example scenes run with it once per gate. Remove the old path after gate 5.
+
+The old comparison ignores everything in `_SNAPSHOT_SKIP_ATTRS`, also attributes that change the picture, such as `depth_test`, `textures` and `texture_filter`. There the new capture is right and the old one wrong. List these cases in the check instead of copying the mistake.
+
+**Why this way:** a missed change is silent. Comparing with the old code on real scenes finds it at the frame where it happens.
+
+**Gate 3:** recording targets reached; check mode is clean on every example scene.
+
+---
+
+## Phase 4. Fast-forward unchanged plays
+
+**Why:** after phase 3 a reload still runs everything the scene does, 5 to 20 s in the slower examples. Most edits are near the playhead, and everything before them gives the same frames as last time. Those frames are already recorded.
+
+**The idea:** `construct()` always runs from the top, so all Python state is built by the user's own code. Only the frames inside an unchanged play are left out: the play jumps to its end, its old frames are reused, and its end is compared with the recording.
+
+### 4.1 Find the first play that may differ
+
+**How:**
+1. Compare the old and new syntax trees, without comments and line numbers. In `construct()`, take the first top-level statement that differs.
+2. For changes elsewhere, list the changed functions, classes and constants, in imported user modules too. A statement is affected if it can reach one of those names through the functions it uses. Attributes are matched by name alone, which errs on the side of running in full.
+3. A change in a class body affects the first statement that can create one.
+4. Run everything in full if anything is in doubt: `getattr` with a computed name, `eval`, `exec` or `globals()` in reach, a changed `setup()`, scene class attributes or base class, or changed module-level code that is not a definition.
+5. When a play starts, find the line `construct()` is at from the call stack. From the first affected statement on, nothing is jumped any more.
+
+**Why this way:** comparing states alone is not enough. A new `rate_func` changes the middle of a play and leaves both ends the same. Watching at run time which functions a statement calls would be more precise, but slows every replay.
+
+### 4.2 Jump a play
+
+**How:**
+1. A `play` or `wait` before the first affected statement is jumped if the old timeline has it complete at the same position, with the same kind and run time, and its start state is equal.
+2. It is run in full if there are updaters that take `dt`, background animations, a `stop_condition`, `embed()`, presenter mode, or an animation class that overrides the frame loop or keeps state between frames (a class attribute says so; check the classes in `phanimlib/animation/`).
+3. Jumping calls `begin()`, one step at the end time, and `finish()`, so everything around it (adding, removing, slides, sound) happens as usual.
+4. Set the scene time to the recorded one. Adding the run time in one step rounds differently than adding it frame by frame.
+5. Do not jump on the first launch: there is nothing to compare with and there are no frames to reuse.
+
+**Why this way:** the play methods already have a path that steps once, used by `skip_animations`. Its error is that it is used where frames matter. Here it is used only where they do not.
+
+### 4.3 Check the end
+
+**How:**
+1. After the jump, compare the live scene with the recorded end of the play: tree, points, uniforms, attributes, camera, render state and effects, and the state of `random` and NumPy, which is stored with every segment for this.
+2. Equal byte by byte: go on.
+3. Points and uniforms within a small tolerance, everything else equal: write the recorded bytes into the live mobjects, then go on. Start with one part in a million of the scene's size and confirm it on the example scenes. Rounding then cannot add up from play to play.
+4. Anything else: start the build again and run this play in full. Remember it for the session, so the next save does not try it again. The old preview stays on screen meanwhile, thanks to phase 2.
+
+**Why this way:** an updater without `dt` can still depend on how often it was called. That cannot be read from its code, but it nearly always shows in the result. What this check cannot see is an updater that changes only a Python variable, such as a counter read in a later play. The setting in "Decisions" and `F5` are for that.
+
+### 4.4 Reuse the old frames
+
+**How:**
+1. The new timeline takes over the frame records of a jumped play. They are shared, not copied.
+2. The records belong to the old mobjects. At both ends of the play, pair old and new mobjects by their place in the tree, which 4.3 found to be equal, and keep the pairs with the segment. A restore translates through them, so `seek()`, `embed()` and undo reach the new mobjects. The camera frame and the effects are paired as well.
+3. If a mobject in one of the play's frames has no partner, because it existed only during the play, run the play in full.
+4. Pairs go from the oldest recording straight to the newest scene, so ten reloads do not make a chain of ten.
+
+**Why this way:** recording the frames again would mean running them again. Translating at restore costs nothing until someone seeks.
+
+### 4.5 Trust
+
+**How:**
+1. `F5` always runs in full. The setting `timeline.fast_forward` is `all`, `no_updaters` or `off`.
+2. The log says in one line what happened: `Reused 11 of 13 plays, from line 84 on in full` or `Full replay: getattr with a computed name (line 31)`.
+3. A test mode makes a series of edits to every example scene (change a number, insert, delete and move a statement, change a helper, change a `rate_func`), reloads, and compares every frame with a full run.
+4. Any error while jumping or pairing leads to a full run.
+5. `--fast-reload` keeps working, but is documented as no longer needed. It exists because recording was expensive, and it gives up scrubbing before the playhead. Remove it only if the user asks.
+
+**Why this way:** the danger is a preview that is subtly wrong with no sign of it. It must be easy to rule out for the user and tested on all scenes, not on a few made for it.
+
+**What it does not help with:** an edit to the first lines, scenes where a `dt` updater or `play_bg` runs throughout, and `construct()` itself, which still creates every mobject. With the jumps included, that took 0.2 to 1.3 s in the scenes where every play could be jumped.
+
+**Gate 4:** the edit tests are clean on every example scene, and the reload target is reached. The user edits a scene of their own and decides whether `all` stays the default.
+
+---
+
+## Phase 5. Scrubbing without touching the scene
+
+**Why:** showing a recorded frame today means writing it into the live Python scene and reading it out again. If the renderer can draw the record itself, a seek costs almost nothing, and the timeline can show one moment while `construct()` works on another. Phase 6 needs exactly that.
+
+**Order:** `PLAN.md` phases 4C to 6 change the same files (`rust_backend.py`, `renderer.rs`). Start this phase between two phases of that plan, not during one.
+
+### 5.1 Split drawing in two
+
+**How:**
+1. Split `RustEngineRenderer.draw` into `collect`, which turns mobjects into a display list, and `submit`, which sends a display list to Rust. No change in behavior.
+2. The list holds what `draw` reads from mobjects now: uid, material, flags, z order, textures, sky, voxel volume, whether screen GI and ray tracing are wanted.
+3. Whatever depends on the preview's switches (ray tracing, effects, tone curve, quality) is decided in `submit`, so toggling them works on a recorded frame.
+
+**Why this way:** live drawing, written frames and playback then share one path, so a new renderer feature cannot work in one and be missing in the other.
+
+### 5.2 Record display lists
+
+**How:**
+1. Capture stores the display list with the frame. It is built again only when the tree, an attribute record or a texture changed (including `depth_test`, `texture_filter` and shader replacements, see 3.2); otherwise the previous one is shared.
+2. Each entry refers to its blobs, and the blob id is the version. Rust uploads only blobs the GPU does not hold yet.
+3. Store the camera pose, render state, effect settings and scene time with it.
+4. Drawing computes the frame uniforms from that pose plus the mouse-navigation offset, so moving the view on a paused frame still works.
+5. Textures that change over time (`VideoFrames`) store which image they show. If that is not possible, the frame is marked as needing the live scene.
+
+6. Frames reused by phase 4 keep their display lists, since these no longer refer to mobjects.
+7. Drawing ids must be unique in the whole process, not per camera, so that lists from before a reload can still be drawn.
+
+**Why this way:** resolving colors, points and materials ahead would make bigger records. Blobs are already in the layout the shaders read.
+
+### 5.3 Playback and scrubbing use them
+
+**How:**
+1. The timeline gets a playhead of its own. Playback, scrubbing and stepping draw records and leave the scene alone.
+2. Whoever needs the live scene asks for it, and only then is the frame restored: the public `Scene.seek()`, `embed()`, undo, and selecting mobjects in `InteractiveScene`.
+3. `reset_history()` is still called on jumps and not during playback.
+
+**Why this way:** always restoring in the background would be simpler to reason about, but costs what this phase removes.
+
+**Gate 5:** scrub target reached. Drawing a record gives the same pixels as drawing the restored scene, on all golden scenes. The user scrubs in a real window, including ray-traced and voxel scenes.
+
+---
+
+## Phase 6. Building ahead
+
+**Why:** after phase 5 the picture no longer depends on where `construct()` is. The preview can show one moment while the scene is being built at another.
+
+### 6.1 Build ahead on first launch
+
+**How:**
+1. The frame loops in `progress_through_animations` and `wait` record a frame, then call `pump()` from phase 2. If the next picture is due, it handles window events and draws the frame at the playhead. Otherwise it returns at once.
+2. Playback starts with the first frame. If it reaches the end of what is built, it waits there and continues by itself.
+3. The transport bar shows how much is built. Scrubbing works anywhere in it.
+4. Sound added later joins the running audio player.
+5. Some calls need the user at that very moment: `embed()`, `presenter_mode`, and `wait` with a `stop_condition`. There, building stops until playback has caught up, then runs live as today.
+6. Scenes that react to the mouse in `construct()` can opt out with a class attribute.
+
+**Why this way:** a second thread would keep the window smooth during slow statements, but Python scene code is not thread-safe and the GIL limits the gain. One slow statement still blocks the window, as it does now.
+
+### 6.2 The rest of a reload
+
+**How:** switch as soon as the new timeline reaches the playhead, instead of at the end as in 2.1. The part behind it is built as on a first launch. The old preview during a reload is drawn from its records too, and the old scene can be released at once. This removes the case of mobjects shared by two scenes.
+
+**Why this way:** one loop then serves the first launch and the reload.
+
+**Gate 6:** in a real window: scrubbing and playback stay smooth while a long scene is being built, and slides, sound, `embed()` and presenter mode still work.
+
+---
+
+## Phase 7. Faster replays
+
+**Why:** with recording nearly free, the scene's own Python time is what is left. It also decides how fast videos render and how far ahead phase 6 can build.
+
+### 7.1 Known hot spots
+
+**How:** fix these, measured with a profiler, which inflates the times:
+
+| Where | Found in | Fix |
+| --- | --- | --- |
+| Hatching of `ColoredPencilStyle`, `_make_hatches` | 18 of 32 s in `StylesExample` | Rebuild only when the outline or the style changed. Look at a Rust version if that is not enough |
+| `Mobject.become` and `copy` | 21 and 16 of 38 s in `CoordinateSystemExample` (they overlap) | Skip members that are already equal; keep the submobjects instead of replacing them |
+| `_descriptor(dtype)` in `_engine/storage.py`, which builds JSON for every attached array | About 3 of 38 s in `CoordinateSystemExample` | Cache it by dtype |
+| `refresh_links` | About 2 of 38 s in `CoordinateSystemExample` | Update only the links that changed |
+
+The `_descriptor` cache and the hatching fix are small and independent of everything else. They can land right after phase 0.
+
+### 7.2 Look again
+
+**How:** profile the five slowest scenes after 7.1 and fix what stands out. Stop when no single function takes more than about 10%.
+
+**Why this way:** these are improvements inside existing functions. Moving animations to Rust would go further, but is a project of its own and would limit what Python scenes can do.
+
+**Gate 7:** the numbers with and without the changes, for every example scene. Goldens unchanged.
+
+---
+
+## Phase 8. Memory budget
+
+**Why:** `PBRGallery` uses 882 MB for 6 seconds, because moving surfaces give new points for every frame. A minute of that does not fit in memory. Two timelines during a reload double it.
+
+### 8.1 Measure and compress
+
+**How:**
+1. Count the bytes of live blobs, and show them in the `F12` panel.
+2. Try LZ4 on the blobs of three heavy scenes, plain and as the difference from the previous frame. Record size and speed, then choose.
+3. Past the budget, a Rust thread compresses blobs, farthest from the playhead first. It works on Rust memory only and never needs the GIL.
+4. Both timelines count toward the budget during a reload. This replaces rule 6 of 2.1.
+5. Decompress ahead of the playhead during playback.
+
+### 8.2 Spill to disk
+
+**How:** if compressed blobs still exceed the budget, write them to one temporary file, deleted at exit. The budget is `timeline.memory_budget_mb` in the configuration.
+
+**Why this way:** every frame stays exact, and scenes below the budget pay nothing. Storing transforms instead of points would shrink `PBRGallery` much more, but needs a change in how mobjects move. It is worth its own plan if compression turns out poor.
+
+**Gate 8:** `PBRGallery` stretched to 60 s stays within the budget and still plays smoothly. **The user decides whether phase 9 is still worth doing**, looking at how fast reloads are by then.
+
+---
+
+## Phase 9. Resume at the edit (optional, parked)
+
+**Why:** phase 4 leaves two costs: `construct()` still creates every mobject before the edit, and plays with `dt` updaters or `play_bg` still run in full. Continuing from a saved state avoids both.
+
+**Why it is parked:** it rewrites `construct()`, saves everything reachable from the scene and patches live classes, to win what is probably a second or less in most scenes. Take it up only if scenes with `dt` updaters stay too slow after phase 7.
+
+**Size:** an estimated 1000 to 1500 lines of Python in a module of its own, `phanimlib/scene/resume.py`, plus tests. Little or no Rust.
+
+**What it does not help with:** an edit to the first lines reruns everything, and an edit inside a loop restarts at the top of that loop.
+
+### 9.1 A `construct()` that can continue
+
+**How:**
+1. Compile `construct()` from its syntax tree with a guard around each top-level statement, so that it can start at statement `k`.
+2. Declare its local variables as `nonlocal` in an outer function, so they live in cells that belong to us. New code gets the old cells.
+3. A call to a helper method such as `self.part_two()` is one statement at first. Resuming inside helper methods can be added later.
+
+**Why this way:** lambdas and updaters made before the edit hold references to those cells, so they see new values as if nothing had happened. A prototype confirmed this with a lambda, a nested function that uses `nonlocal`, a list comprehension and `super()`. Running each statement with `exec` in a dict is simpler but breaks `nonlocal` and `super()`.
+
+### 9.2 Checkpoints
+
+**How:**
+1. Between two statements, walk everything reachable from the scene, the locals, closures and the globals of user modules, and note the content of every object that can change: `__dict__`, lists, dicts, sets, cells, arrays. Arrays go to the blob store, so unchanged ones are shared.
+2. Include the state of `random` and NumPy, event listeners, sound and running background animations.
+3. Restoring writes the content back into the same objects. Mobject links and versions go through the Rust store, so the renderer notices.
+4. If the walk meets an object it does not know (an open file, a running generator, a library object without a readable state), there is no checkpoint here. Reloads use an earlier one.
+5. Take a checkpoint only if at least 250 ms of replay passed since the last.
+
+**Why this way:** copying the state would give new objects, and closures would still point at the old ones. Writing back in place keeps every reference valid. The walk took 1 to 41 ms in eight example scenes (770 to 27,760 objects), and saving the contents will add to that, hence the 250 ms. Forking the process is not available on Windows.
+
+### 9.3 Find the first affected statement
+
+**How:**
+1. Use the comparison of 4.1, and its rules for when to run in full.
+2. Replace only the changed definitions inside the existing modules, so that old objects keep matching their classes.
+3. Resume from the last checkpoint before the affected statement. Cut the timeline, slides and sound there. Frames before it are kept as they are.
+
+**Why this way:** both phases ask the same question, so there should be one answer in the code.
+
+### 9.4 Trust
+
+**How:**
+1. `F5` always replays in full. A setting turns resuming off.
+2. The log says in one line what happened: `Resumed at line 84` or `Full replay: getattr with a computed name (line 31)`.
+3. The edit tests of 4.5 run with resuming on.
+4. If restoring or patching raises an error, replay in full.
+
+**Why this way:** the danger of this phase is a preview that is subtly wrong with no sign of it. It must be easy to rule out for the user and tested on all scenes, not on a few made for it.
+
+**Gate 9:** the edit tests are clean on every example scene, and saving to the new picture takes 0.3 s plus the statements that must run again. If the comparison keeps finding differences, leave the phase off by default or drop it. Nothing else depends on it.
+
+---
+
+## After each phase
+
+1. Run the checks in the root `AGENTS.md`. Phases 3, 5 and 8 touch Rust, and phase 4 may for the comparison; phase 5 also needs the goldens.
+2. Update the status table and write the new benchmark numbers beside the old ones.
+3. Update what changed for users in `USAGE/preview-and-hot-reload.md`, and `STRUCTURE.md` for new files.
+4. Move rules that a test cannot hold into the nested `AGENTS.md` files. Remove those that no longer apply, such as the shell rules after phase 3.
+5. After phase 3, remove P-02 from `BUGS.md`.
+
+## Risks
+
+| Risk | Phase | Answer |
+| --- | --- | --- |
+| A change to a mobject is missed and an old value is shown | 3 | Buffers are compared byte by byte; attributes run in check mode against the old code |
+| A scene relied on updaters running during a seek | 1 | Live and interactive scenes still update. Listed in the release notes |
+| New renderer features read mobjects and are missing in playback | 5 | One path for live drawing and playback, compared on the goldens |
+| Building ahead breaks scenes that expect real time | 6 | Automatic for `embed()`, presenter mode and `stop_condition`; an opt-out for the rest |
+| The old scene and the one being built disturb each other | 2 | The table in 2.1, only one camera draws, and seeking runs no updaters since phase 1 |
+| Old and new timeline together use too much memory | 2, 8 | Drop the old one past 2 GB until phase 8, then both count toward the budget |
+| A jumped play leaves a wrong state | 4 | Every end is compared with the recording, `F5`, a setting, and frame-by-frame tests |
+| Resuming gives a wrong preview | 9 | Full replay when in doubt, `F5`, and frame-by-frame tests. The phase is optional |
+
+## Not part of this plan
+
+- Quality differences between the preview and the video.
+- Running `construct()` in another thread or process.
+- Reloading by itself when an image, sound or model file changes without a code change. `F5` covers it.
+- Moving animations or updaters to the GPU.

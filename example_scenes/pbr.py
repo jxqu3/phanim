@@ -53,6 +53,7 @@ class PBRGallery(ThreeDScene):
     gallery without ray tracing. This is meant to showcase SSGI and SSAO."""
 
     def construct(self):
+        self.camera.set_pbr_quality("medium")
         self.add(SpaceSkybox(star_density=1.2, nebula_strength=1.5, twinkle=0.3))
         self.add_bloom(threshold=0.39, intensity=0.9, radius=5)
         self.camera.set_lighting(
@@ -62,7 +63,6 @@ class PBRGallery(ThreeDScene):
             fill=Light([6, -4, 3], color="#8fb8ff", intensity=0.5, radius=0.6),
             rim=Light([0, 4.5, 6], color="#ff8fd0", intensity=0.8, radius=0.5),
         )
-        self.camera.set_pbr_quality("medium")
         # Look into the room from the front-right, above the floor.
         self.frame.set_height(8.5)
         self.camera_face(
