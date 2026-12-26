@@ -44,7 +44,7 @@ preview startup.
   1.97.1 toolchain.
 - `crates/` — Rust workspace:
   - `phanim-core` — pure numerics: `math`, `bezier`, `color`, `geometry`,
-    `layout`, `storage`, `timeline`, `snapshot`, `error`, rayon `field_lines`,
+    `layout`, `storage`, `timeline`, `error`, rayon `field_lines`,
     marching-cubes `implicit`, and `radiance` (`.hdr` pictures).
   - `phanim-expr` — expression IR evaluator (general and flat-bytecode
     vector-field paths).
@@ -84,9 +84,7 @@ theme, glTF), `custom_config.yml`, `skybox.png`, `test.wav`, `downloads/`,
   `import_gltf.py` (import bridges), `layout.py` (layout descriptors + WGSL
   layout code), `frames.py` (recording and restoring scene states for the
   timeline, undo and checkpoints), `carry.py` (`Carrier`: compares states of two
-  scenes and gives the frames of one to the other), `timeline_check.py` and `snapshot.py` (check
-  mode and the previous implementation it compares with; both go after gate 5
-  of `TIMELINE_PLAN.md`),
+  scenes and gives the frames of one to the other),
   `storage.py` (`MobjectStore` bridge, NumPy views, handles, tree proxies).
 - **`scene/`** — `scene.py` (`Scene` public API: construct, play/wait/play_bg,
   add/remove, camera, zones, slides, sound, themes, reload), `controllers.py`
@@ -197,10 +195,11 @@ theme, glTF), `custom_config.yml`, `skybox.png`, `test.wav`, `downloads/`,
 
 Run CPU tests with `uv run python -m unittest discover -s tests`. `tests/` uses
 `unittest`; GPU/tool-dependent cases skip cleanly. `parity.py` provides
-array/frame comparison plus `python_reference()` and `shared_renderer()`.
+array/frame comparison plus `shared_renderer()`. `tests/tools/check_gpu.py`
+runs the whole suite on a machine with a GPU and lists what was skipped.
 
 - **Engine/math:** `test_core_math.py`, `test_geometry_rust.py`,
-  `test_import_rust.py`, `test_engine_info.py`, `test_engine_expr.py`,
+  `test_import_rust.py`, `test_engine_expr.py`,
   `test_engine_storage.py`, `test_public_api.py` (fixture
   `tests/fixtures/public_api.json`; regenerate only for deliberate API changes
   with `tests/tools/record_public_api.py`).

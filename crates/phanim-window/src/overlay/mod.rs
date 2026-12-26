@@ -41,6 +41,8 @@ pub struct OverlayState {
     /// Whether the last presented scene frame used a ray-traced PBR material.
     pub ray_tracing: bool,
     pub scene_title: String,
+    /// Whether the timeline is still being built, so that it gets longer.
+    pub building: bool,
     /// Whether the render toggles and the video outline are shown.
     pub toggles_visible: bool,
     pub ray_tracing_toggle: Toggle,

@@ -7,6 +7,7 @@ public API keep the same names and behavior.
 from __future__ import annotations
 
 import math
+from contextlib import nullcontext
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -123,23 +124,29 @@ class SceneRuntime:
                 log.info(note)
             scene.hold_loop()
         elif stop_condition is not None or not scene._jump_play(duration):
-            time_progression = scene.get_wait_time_progression(duration, stop_condition)
-            last_t = 0
-            for t in time_progression:
-                scene.check_for_source_reload()
-                dt = t - last_t
-                last_t = t
-                scene.increment_time(dt)
-                self.progress_background_animations(dt)
-                scene.update_mobjects(dt)
-                scene.timeline.record_frame()
-                with scene.timeline.browsing():
-                    scene.draw_frame(dt)
-                scene.emit_frame()
-                scene.timeline.handle_live_playback()
-                if stop_condition is not None and stop_condition():
-                    break
+            # A condition may ask for what the user does, so the scene waits for them
+            with scene.timeline.live() if stop_condition is not None else nullcontext():
+                self._run_wait(duration, stop_condition)
         scene.post_play()
+
+    def _run_wait(self, duration: float, stop_condition: Callable[[], bool] | None) -> None:
+        scene = self.scene
+        time_progression = scene.get_wait_time_progression(duration, stop_condition)
+        last_t = 0
+        for t in time_progression:
+            scene.check_for_source_reload()
+            dt = t - last_t
+            last_t = t
+            scene.increment_time(dt)
+            self.progress_background_animations(dt)
+            scene.update_mobjects(dt)
+            scene.timeline.record_frame()
+            with scene.timeline.browsing():
+                scene.draw_frame(dt)
+            scene.emit_frame()
+            scene.timeline.handle_live_playback()
+            if stop_condition is not None and stop_condition():
+                break
 
 
 class TimelineController:
@@ -156,19 +163,24 @@ class TimelineController:
         return self.scene.timeline
 
     def pause(self) -> None:
+        self.timeline.stop_building_ahead()
         self.timeline.pause()
 
     def resume(self) -> None:
+        self.timeline.stop_building_ahead()
         self.timeline.play()
 
     def toggle_playback(self) -> None:
+        self.timeline.stop_building_ahead()
         self.timeline.toggle_play()
 
     def rewind(self, duration: float | None = None) -> None:
+        self.timeline.stop_building_ahead()
         self.timeline.rewind(duration)
         self.timeline.give_shown_state()
 
     def seek(self, target_time: float) -> None:
+        self.timeline.stop_building_ahead()
         self.timeline.seek(target_time)
         self.timeline.give_shown_state()
 

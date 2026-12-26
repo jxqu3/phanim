@@ -2,57 +2,51 @@ import unittest
 from unittest.mock import patch
 
 import numpy as np
+from scipy.spatial.transform import Rotation
 
-from phanimlib import _engine
 from phanimlib.mobject.geometry import Circle, Square
 from phanimlib.mobject.mobject import Mobject
 from phanimlib.mobject.style import ColoredPencilStyle
 from phanimlib.mobject.types.vectorized_mobject import VMobject
 from phanimlib.utils.iterables import resize_with_interpolation
 from phanimlib.utils.structured_array import StructuredArray
-from tests.parity import python_reference
+
+
+def box(points):
+    """Lower corner, center and upper corner of the points."""
+    lower, upper = points.min(0), points.max(0)
+    return np.array([lower, (lower + upper) / 2, upper])
 
 
 class GeometryKernelTests(unittest.TestCase):
-    def _assert_same_mobject(self, left, right, tol=1e-5):
-        self.assertEqual(len(left.get_family()), len(right.get_family()))
-        for a, b in zip(left.get_family(), right.get_family()):
-            np.testing.assert_allclose(a.get_points(), b.get_points(), atol=tol)
-            np.testing.assert_allclose(
-                a.get_bounding_box(), b.get_bounding_box(), atol=tol
-            )
-
-    def test_transforms_match_python_reference(self):
+    def test_transforms_match_numpy(self):
         rng = np.random.default_rng(7)
         points = rng.normal(size=(31, 3))
         angle = 0.73
         axis = np.array([0.2, -0.4, 0.9])
         matrix = np.array([[1.2, 0.3, -0.1], [0.0, 0.8, 0.4], [0.2, 0.0, 1.1]])
         vector = np.array([0.4, -1.1, 0.25])
+        factors = np.array([1.7, 0.6, 2.1])
+        target = np.array([-0.3, 0.9, 0.1])
 
-        self.assertEqual(_engine.subsystem_engine("field_lines"), "rust")
-        self.assertTrue(hasattr(_engine._extension(), "geometry_transform_points"))
-        rust = Square()
-        rust.set_points(points)
-        rust.shift(vector)
-        rust.rotate(angle, axis)
-        rust.apply_matrix(matrix)
-        rust.scale(np.array([1.7, 0.6, 2.1]))
-        rust.move_to(np.array([-0.3, 0.9, 0.1]))
-        rust.center()
-
-        with python_reference():
-            reference = Square()
-            reference.set_points(points)
-            reference.shift(vector)
-            reference.rotate(angle, axis)
-            reference.apply_matrix(matrix)
-            reference.scale(np.array([1.7, 0.6, 2.1]))
-            reference.move_to(np.array([-0.3, 0.9, 0.1]))
-            reference.center()
-
-        self._assert_same_mobject(rust, reference)
-        np.testing.assert_allclose(rust.get_center(), reference.get_center(), atol=1e-5)
+        mob = Square()
+        mob.set_points(points)
+        mob.shift(vector)
+        expected = points + vector
+        mob.rotate(angle, axis)
+        rotation = Rotation.from_rotvec(angle * axis / np.linalg.norm(axis)).as_matrix()
+        expected = box(expected)[1] + (expected - box(expected)[1]) @ rotation.T
+        mob.apply_matrix(matrix)
+        expected = expected @ matrix.T
+        mob.scale(factors)
+        expected = box(expected)[1] + (expected - box(expected)[1]) * factors
+        np.testing.assert_allclose(mob.get_points(), expected, atol=1e-5)
+        mob.move_to(target)
+        np.testing.assert_allclose(mob.get_center(), target, atol=1e-5)
+        mob.center()
+        expected -= box(expected)[1]
+        np.testing.assert_allclose(mob.get_points(), expected, atol=1e-5)
+        np.testing.assert_allclose(mob.get_bounding_box(), box(expected), atol=1e-5)
 
     def test_group_transform_and_bounds(self):
         rng = np.random.default_rng(19)
@@ -62,23 +56,14 @@ class GeometryKernelTests(unittest.TestCase):
             child = Circle()
             child.set_points(points)
             group.add(child)
-        group.shift(np.array([1.0, 2.0, -0.5]))
-        rust_box = group.get_bounding_box().copy()
-        rust_scale = group.copy().scale(0.35)
-
-        with python_reference():
-            group = Mobject()
-            for points in children_points:
-                child = Circle()
-                child.set_points(points)
-                group.add(child)
-            group.shift(np.array([1.0, 2.0, -0.5]))
-            py_box = group.get_bounding_box().copy()
-            py_scale = group.copy().scale(0.35)
-
-        np.testing.assert_allclose(rust_box, py_box, atol=1e-5)
+        shift = np.array([1.0, 2.0, -0.5])
+        group.shift(shift)
+        expected = box(np.vstack(children_points) + shift)
+        np.testing.assert_allclose(group.get_bounding_box(), expected, atol=1e-5)
         np.testing.assert_allclose(
-            rust_scale.get_bounding_box(), py_scale.get_bounding_box(), atol=1e-5
+            group.copy().scale(0.35).get_bounding_box(),
+            expected[1] + 0.35 * (expected - expected[1]),
+            atol=1e-5,
         )
 
     def test_looks_identical_and_structured_array_blend(self):
@@ -98,53 +83,45 @@ class GeometryKernelTests(unittest.TestCase):
         out.array[:] = 0
         out.prepare_interpolation(a, b)
         out.interpolate(a, b, 0.25)
-        rust_values = out["point"].copy()
-        with python_reference():
-            out.interpolate(a, b, 0.25)
-            py_values = out["point"].copy()
-        np.testing.assert_allclose(rust_values, py_values, rtol=0, atol=1e-6)
+        np.testing.assert_allclose(out["point"], 0.75 * a["point"] + 0.25 * b["point"], rtol=0, atol=1e-6)
 
-    def test_resize_with_interpolation_matches_reference(self):
+    def test_resize_with_interpolation_matches_numpy(self):
         rng = np.random.default_rng(4)
         array = rng.normal(size=(7, 3))
-        rust = resize_with_interpolation(array, 17)
-        with python_reference():
-            reference = resize_with_interpolation(array, 17)
-        np.testing.assert_allclose(rust, reference, atol=1e-12)
+        positions = np.linspace(0, 6, 17)
+        expected = np.column_stack([np.interp(positions, np.arange(7), column) for column in array.T])
+        np.testing.assert_allclose(resize_with_interpolation(array, 17), expected, atol=1e-12)
         constant = np.ones((4, 2)) * 3.0
         np.testing.assert_allclose(resize_with_interpolation(constant, 9), np.ones((9, 2)) * 3.0)
 
     def test_corners_and_partial_curve_paths(self):
         rng = np.random.default_rng(31)
         corners = rng.normal(size=(9, 3))
-        rust = VMobject()
-        rust.set_points_as_corners(corners)
-        rust_path = rust.get_points().copy()
-        rust_partial = VMobject()
-        rust_partial.pointwise_become_partial(rust, 0.2, 0.77)
-        rust_partial_points = rust_partial.get_points().copy()
-        with python_reference():
-            reference = VMobject()
-            reference.set_points_as_corners(corners)
-            py_path = reference.get_points().copy()
-            py_partial = VMobject()
-            py_partial.pointwise_become_partial(reference, 0.2, 0.77)
-            py_partial_points = py_partial.get_points().copy()
-        np.testing.assert_allclose(rust_path, py_path, atol=1e-6)
-        np.testing.assert_allclose(rust_partial_points, py_partial_points, atol=1e-5)
 
-    def test_colored_pencil_hatching_matches_reference(self):
-        rust = Circle(fill_opacity=1)
-        ColoredPencilStyle(spacing=0.25, crosshatch=True).apply(rust)
-        rust_layers = [layer.get_points().copy() for layer in rust.submobjects[0].submobjects]
-        with python_reference():
-            reference = Circle(fill_opacity=1)
-            ColoredPencilStyle(spacing=0.25, crosshatch=True).apply(reference)
-            py_layers = [layer.get_points().copy() for layer in reference.submobjects[0].submobjects]
-        self.assertEqual(len(rust_layers), len(py_layers))
-        for left, right in zip(rust_layers, py_layers):
-            self.assertEqual(left.shape, right.shape)
-            np.testing.assert_allclose(left, right, atol=1e-4)
+        def on_path(positions):
+            return np.column_stack([np.interp(positions, np.arange(9), column) for column in corners.T])
+
+        path = VMobject()
+        path.set_points_as_corners(corners)
+        # Eight straight curves, so each handle is halfway between its corners
+        np.testing.assert_allclose(path.get_points(), on_path(np.arange(17) / 2), atol=1e-6)
+        partial = VMobject()
+        partial.pointwise_become_partial(path, 0.2, 0.77)
+        anchors = np.clip(np.arange(9), 0.2 * 8, 0.77 * 8)
+        positions = np.interp(np.arange(17) / 2, np.arange(9), anchors)
+        np.testing.assert_allclose(partial.get_points(), on_path(positions), atol=1e-5)
+
+    def test_colored_pencil_hatching_stays_inside_of_the_shape(self):
+        for crosshatch, count in ((False, 1), (True, 2)):
+            with self.subTest(crosshatch=crosshatch):
+                circle = Circle(fill_opacity=1)
+                ColoredPencilStyle(spacing=0.25, crosshatch=crosshatch).apply(circle)
+                layers = circle.submobjects[0].submobjects
+                self.assertEqual(len(layers), count)
+                for layer in layers:
+                    radii = np.linalg.norm(layer.get_points(), axis=1)
+                    self.assertGreater(len(radii), 0)
+                    self.assertLessEqual(radii.max(), 1.0 + 1e-3)
 
 
 class GeometryDefaultsTests(unittest.TestCase):

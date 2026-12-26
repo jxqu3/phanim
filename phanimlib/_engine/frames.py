@@ -4,15 +4,11 @@ A state is one Rust ``TimelineNode`` for every root of the scene. Rust walks the
 tree, compares the buffers and shares what did not change, so Python code only runs for
 members which had an attribute assigned, see ``Mobject.__setattr__``. A restore goes the
 same way back and leaves alone what already holds the recorded values.
-
-Set ``PHANIM_CHECK_TIMELINE=1`` to compare every state with the live scene and with the
-previous implementation in ``snapshot.py``.
 """
 
 from __future__ import annotations
 
 import operator
-import os
 import weakref
 from collections import OrderedDict
 from typing import TYPE_CHECKING
@@ -21,14 +17,11 @@ import numpy as np
 
 from phanimlib import _phanim
 from phanimlib._engine import storage as _storage
-from phanimlib._engine.snapshot import SnapshotArray
 from phanimlib.mobject.mobject import Mobject, PBRGroup, _pbr_ray_tracing_group
 
 if TYPE_CHECKING:
     from typing import Any, Iterable
     from phanimlib.scene.scene import Scene, SceneState
-
-CHECK = os.environ.get("PHANIM_CHECK_TIMELINE", "") not in ("", "0")
 
 _MISSING = object()
 _SIMPLE = (str, int, float, bool, type(None))
@@ -294,10 +287,6 @@ def init_state(
     )
     state._copies = None
     state._ray_traced = _find_ray_traced(scene)
-    if CHECK:
-        from phanimlib._engine import timeline_check
-
-        timeline_check.check_state(state, scene, ignore, reference_state)
 
 
 def _find_ray_traced(scene: Scene) -> frozenset[int]:
@@ -350,29 +339,123 @@ def entries_match(left: tuple, right: tuple) -> bool:
 # Copies of recorded members ---------------------------------------------------
 
 
-class RecordedArray(SnapshotArray):
+class RecordedArray:
     """Read-only view of the buffer a node holds."""
 
     def __init__(self, node, field: int, record: AttributeRecord):
-        dtype = record.dtypes[field]
-        super().__init__(
-            node.blob_id(field),
-            dtype,
-            node.blob_len(field) // dtype.itemsize,
-            record.defaults[field],
-            uniforms=field == 1,
-        )
         self._node = node
         self._field = field
+        # Buffers with equal ids hold equal bytes
+        self._snapshot_blob_id = node.blob_id(field)
+        self._dtype = np.dtype(record.dtypes[field])
+        self._length = node.blob_len(field) // self._dtype.itemsize
+        self._uniforms = field == 1
+        self.defaults = record.defaults[field].copy()
+        self.version = 1
+        self.skip_interpolation = False
+        self.blend_in_one_pass = False
+        self._array: np.ndarray | None = None
+        self._floats: np.ndarray | None = None
+        self._bytes: np.ndarray | None = None
 
-    def _read(self) -> bytes:
-        return self._node.blob_bytes(self._field)
+    def _materialize(self) -> np.ndarray:
+        if self._array is None:
+            raw = self._node.blob_bytes(self._field)
+            array = np.frombuffer(raw, dtype=self._dtype, count=self._length)
+            self._array = array
+            self._floats = array.view(np.float32)
+            self._bytes = array.view(np.uint8)
+        return self._array
 
     def holds(self, array: np.ndarray) -> bool:
+        """Whether an array has the same bytes."""
         return self._node.blob_equals(self._field, _flat_bytes(array))
 
     def write_into(self, destination: np.ndarray) -> bool:
+        """Copy the bytes over an array. False if it has another size."""
         return self._node.copy_blob_into(self._field, destination)
+
+    @property
+    def array(self) -> np.ndarray:
+        return self._materialize()
+
+    @property
+    def floats(self) -> np.ndarray:
+        self._materialize()
+        return self._floats
+
+    @property
+    def bytes(self) -> np.ndarray:
+        self._materialize()
+        return self._bytes
+
+    @property
+    def dtype(self) -> np.dtype:
+        return self._dtype
+
+    def __len__(self) -> int:
+        return self._length
+
+    def __contains__(self, key: str) -> bool:
+        return key in self._dtype.names
+
+    def keys(self):
+        return tuple(name for name in self._dtype.names if not name.startswith("_"))
+
+    def __getitem__(self, key):
+        if self._uniforms and isinstance(key, str):
+            return self.array[key][0]
+        return self.array[key]
+
+    def update(self, values=None, **kwargs) -> None:
+        # Recorded arrays are read-only; `match` copies values out of them.
+        return None
+
+    def copy(self):
+        """A writable copy, for a member which is made from a recorded one."""
+        if self._uniforms:
+            from phanimlib.renderer.uniform_block import Uniforms
+
+            result = Uniforms(self._dtype)
+        else:
+            from phanimlib.utils.structured_array import StructuredArray
+
+            result = StructuredArray(self._dtype, self._length)
+        result.array[:] = self.array
+        result.defaults[:] = self.defaults
+        result.version = self.version
+        return result
+
+
+def restore_array(live: Mobject, recorded: RecordedArray, *, uniforms: bool) -> bool:
+    """Write a recorded buffer into a live mobject. False where the layout differs."""
+    target = live.uniforms if uniforms else live.data
+    if target.dtype != recorded.dtype:
+        return False
+    if len(target) != len(recorded):
+        if uniforms:
+            # Uniform blocks are always one row, but a different layout is
+            # handled by the regular `match` path.
+            return False
+        live.resize_points(len(recorded))
+        target = live.data
+    destination = target.bytes.reshape(-1)
+    # A new version makes the renderer upload the array again, so an array which
+    # already holds the recorded bytes keeps its version. Most of a scene is static
+    # from one playback frame to the next.
+    if recorded.holds(destination):
+        return True
+    if not np.shares_memory(destination, target.array):
+        destination = destination.copy()
+    if not recorded.write_into(np.ascontiguousarray(destination)):
+        return False
+    # `np.ascontiguousarray` may copy if the destination view was not
+    # contiguous. `StructuredArray.bytes` is contiguous in practice, so write
+    # through the original view when they share memory.
+    if not np.shares_memory(destination, target.array):
+        target.bytes[:] = destination
+    target.note_change()
+    return True
 
 
 def _flat_bytes(array: np.ndarray) -> np.ndarray:

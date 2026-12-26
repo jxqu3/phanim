@@ -1,6 +1,6 @@
 # Plan: an instant timeline and hot reload
 
-**Status:** Confirmed on 2026-12-26. Phases 0 to 3 are done, and gate 3 is passed, although the target for the whole replay was missed in five of the seven example scenes measured. Phase 4 is done and the user passed gate 4. Phase 5 is built and waits at gate 5: a recorded frame is ready to draw in under 0.5 ms in every scene measured, and looks the same as the restored scene on all golden scenes. Scrubbing in a real window, including ray-traced and voxel scenes, is left to the user.
+**Status:** Confirmed on 2026-12-26. Phases 0 to 3 are done, and gate 3 is passed, although the target for the whole replay was missed in five of the seven example scenes measured. Phase 4 is done and the user passed gate 4. Phase 5 is done and the user passed gate 5; the previous capture path and the check mode are removed. Phase 6 is built and waits at gate 6: it is tested on a window without a surface, and a real window is left to the user.
 
 | Phase | Size | Status |
 | --- | --- | --- |
@@ -9,8 +9,8 @@
 | 2. Reloads that keep the old preview | M | done |
 | 3. Nearly free recording | L | done |
 | 4. Fast-forward unchanged plays | M-L | done |
-| 5. Scrubbing without touching the scene | L | at the gate |
-| 6. Building ahead | M | not started |
+| 5. Scrubbing without touching the scene | L | done |
+| 6. Building ahead | M | at the gate |
 | 7. Faster replays | M | not started |
 | 8. Memory budget | M | not started |
 | 9. Resume at the edit (optional) | L | parked |
@@ -516,6 +516,17 @@ What differs from the text above:
 **Why this way:** one loop then serves the first launch and the reload.
 
 **Gate 6:** in a real window: scrubbing and playback stay smooth while a long scene is being built, and slides, sound, `embed()` and presenter mode still work.
+
+**Result:** `SceneTimeline.detached` marks a playhead which moves apart from the scene, and `SceneTimeline.pump` serves it from the frame loops. `tests/test_reload.py` covers building ahead, the early switch, `wait_until` and errors on both sides of the playhead. **Not tested yet:** a real window, sound, a real `embed()` shell, and how smooth it stays; nothing was measured.
+
+What differs from the text above:
+
+- Slides mode is not built ahead: it presents a slide once the whole scene is there, as before. Neither are `-n`, `-e`, `-w`, presenter mode and skipped scenes.
+- `self.pause()`, `self.seek(...)` and the like in `construct()` also wait for playback, and the scene stays live from there on.
+- A window event cannot change mobjects while the scene is built ahead: undo and the tools of `InteractiveScene` wait. Mouse and key listeners still act, on the scene at the end of the build, which is what `build_ahead = False` is for.
+- The old scene is not released at once. Its window and sound are, but its timeline is kept until the build ends, for phase 4 to take plays from. A build which is interrupted passes it on.
+- The transport bar shows a `+` after the total time until the scene is built.
+- An error after the switch leaves what was built of the new scene on screen, not the old preview, which is gone by then. The same holds on a first launch.
 
 ---
 

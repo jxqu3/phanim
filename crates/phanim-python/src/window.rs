@@ -202,7 +202,7 @@ impl RustWindow {
         ray_tracing=false, scene_title=String::new(), toggles_visible=false,
         ray_tracing_toggle=(true, false), effects_toggle=(true, false),
         render_scale=1.0, tone_mappings=Vec::new(), tone_mapping=0,
-        video_extent=(1.0, 1.0)
+        video_extent=(1.0, 1.0), building=false
     ))]
     #[allow(clippy::too_many_arguments)]
     fn set_overlay_state(
@@ -225,6 +225,7 @@ impl RustWindow {
         tone_mappings: Vec<String>,
         tone_mapping: usize,
         video_extent: (f64, f64),
+        building: bool,
     ) -> PyResult<()> {
         let host = self.host()?;
         let toggle = |(enabled, available)| Toggle { enabled, available };
@@ -240,6 +241,7 @@ impl RustWindow {
             frame_count,
             ray_tracing,
             scene_title,
+            building,
             toggles_visible,
             ray_tracing_toggle: toggle(ray_tracing_toggle),
             effects_toggle: toggle(effects_toggle),

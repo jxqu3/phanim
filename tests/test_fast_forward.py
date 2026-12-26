@@ -103,7 +103,7 @@ class FastForwardTests(unittest.TestCase):
         _, truth = record_with_truth(load_scene(new, "Example"))
         scene = reload_code(old, new, "Example")
         self.assertEqual(scene.used.num_jumped, reused)
-        self.assertEqual(scene._reload_state.get("restarts", 0), restarts)
+        self.assertEqual(scene.used.restarts, restarts)
         self.assertEqual(frame_differences(scene, truth, 1e-5), {})
         return old, scene
 

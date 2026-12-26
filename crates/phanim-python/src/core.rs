@@ -640,9 +640,10 @@ pub fn gil_check_spin(py: Python<'_>, count: u64) -> u64 {
         Ok(py.detach(move || {
             let mut acc = 0_u64;
             for value in 0..count {
-                acc = acc.wrapping_add(value);
+                // Without this the loop is compiled to a formula and takes no time
+                acc = acc.wrapping_add(std::hint::black_box(value));
             }
-            std::hint::black_box(acc)
+            acc
         }))
     })
     .unwrap_or(0)

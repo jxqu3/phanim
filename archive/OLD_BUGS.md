@@ -75,3 +75,13 @@ The status should say whether the bug was explicitly fixed or instead went stale
 **Size:** M
 **Severity:** 5/10
 **Status:** fixed by `phanimlib/camera/render_state.py`.
+
+### B-103: Clippy fails on the Python bindings with `extension-module`
+**File(s):** `crates/phanim-python/src/field_lines.rs`
+**Problem:** `cargo clippy -p phanim-python --features extension-module --all-targets -- -D warnings`, a step of `.github/workflows/build.yml`, fails with ten errors. The local gate in `AGENTS.md` does not run it, so it goes unnoticed.
+**Cause:** nine very complex return types and one loop which indexes by a counter.
+**Fix:** name the tuples with `type` aliases and iterate over `fills`. Also add the command to the gate in `AGENTS.md` (recommended, or it breaks again).
+**Size:** S
+**Severity:** 5/10
+**Notes:** found while running the gate of the test cleanup plan.
+**Status:** fixed as proposed: the return tuples have `type` aliases, the loop iterates over `fills`, and the command is in the gate of `AGENTS.md`.

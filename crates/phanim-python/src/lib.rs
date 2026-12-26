@@ -35,21 +35,9 @@ mod python;
 #[cfg(feature = "extension-module")]
 mod renderer;
 #[cfg(feature = "extension-module")]
-mod snapshot;
 #[cfg(feature = "extension-module")]
 mod storage;
 #[cfg(feature = "extension-module")]
 mod timeline;
 #[cfg(feature = "extension-module")]
 mod window;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn versions_are_not_empty() {
-        assert!(!binding_version().is_empty());
-        assert!(!linked_core_version().is_empty());
-    }
-}

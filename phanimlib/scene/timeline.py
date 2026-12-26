@@ -15,6 +15,8 @@ if TYPE_CHECKING:
 # How often the preview window handles events and shows a new picture. The scene
 # itself steps at the fps of the video, which can be another.
 WINDOW_FPS = 60
+# While a build is waited for, sound goes on once this much is built past the playhead
+_AUDIO_LEAD_SECONDS = 0.25
 
 
 @dataclass
@@ -94,6 +96,16 @@ class SceneTimeline:
         # The recorded state on screen, where that is not the state the scene is in
         self.shown_state: SceneState | None = None
         self._browsing = 0
+        # Set while the playhead moves on its own, apart from the scene: that one is being
+        # built ahead, or is kept from before a reload. It is then never written into, and
+        # every picture is a recorded state.
+        self.detached: bool = False
+        # Set while `pump` draws
+        self._pumping = False
+        self._next_pump = 0.0
+        self._pumped_frames = 0
+        # Whether playback waits for the build to get further
+        self._waiting = False
         # When set, frames before this scene time are not recorded. Fast reload
         # uses it to replay construct() without snapshotting the part before
         # the old playhead.
@@ -124,7 +136,7 @@ class SceneTimeline:
                 # supported output device or the optional sounddevice package.
                 self._audio_unavailable = True
                 return
-        should_play = self.is_playing if playing is None else playing
+        should_play = self.is_playing and not self._waiting if playing is None else playing
         if getattr(self.scene, "_reload_state", None) is not None:
             should_play = False
         self._audio_player.set_position(self.current_time, should_play)
@@ -143,9 +155,8 @@ class SceneTimeline:
     def audio_changed(self) -> None:
         """Refresh the preview stream after the scene soundtrack is edited."""
         if self._audio_player is not None:
-            self._audio_player.close()
-            self._audio_player = None
-        self._sync_audio(playing=self.is_playing)
+            self._audio_player.set_segment(self.scene.file_writer.audio_segment)
+        self._sync_audio()
 
     def close_audio(self) -> None:
         if self._audio_player is not None:
@@ -180,6 +191,17 @@ class SceneTimeline:
     def at_end(self) -> bool:
         return len(self.frames) > 0 and self.current_index >= len(self.frames) - 1
 
+    @property
+    def building(self) -> bool:
+        """Whether construct() runs ahead of the playhead."""
+        return self.detached and self.is_live
+
+    def _follow(self, index: int) -> None:
+        """Put the playhead on a frame which was just recorded, unless it moves on its own."""
+        if self.detached:
+            index = max(0, min(self.current_index, len(self.frames) - 1))
+        self.current_index = index
+
     # Recording lifecycle
 
     def begin_recording(self) -> None:
@@ -190,6 +212,7 @@ class SceneTimeline:
         self._sync_audio(playing=not self.scene.slides_mode)
         if self.enabled and not self.scene.skip_animations:
             self.record_frame(force=True)
+        self._reset_play_clock()
 
     def record_from(self, time_value: float) -> None:
         """Skip recording frames before `time_value`, then record normally.
@@ -226,10 +249,26 @@ class SceneTimeline:
             self._record_final_state()
         self._close_active_slide()
         self.is_live = False
+        if self.detached:
+            self._attach_finished_scene()
+            return
         self.is_playing = False
         self._sync_audio(playing=False)
         if self.frames:
             self.current_index = len(self.frames) - 1
+
+    def _attach_finished_scene(self) -> None:
+        """Join playhead and scene once it is built. Playback goes on where it is."""
+        self.detached = False
+        self._waiting = False
+        if self.at_end or not self.frames:
+            # The scene itself is what the last frame shows
+            self.shown_state = None
+        else:
+            with self.browsing():
+                self._put_state(self.shown_state or self.frames[self.current_index].state)
+        self._sync_audio()
+        self._note_window_event()
 
     def begin_segment(self, label: str = "") -> None:
         if not self.enabled or self.scene.skip_animations:
@@ -414,7 +453,7 @@ class SceneTimeline:
         if last.in_video and not state._looks_like(last.state):
             self.frames.append(TimelineFrame(time=last.time, state=state))
             self.frame_times.append(last.time)
-            self.current_index = len(self.frames) - 1
+            self._follow(len(self.frames) - 1)
 
     def record_frame(self, force: bool = False) -> None:
         """Record the scene at its current time.
@@ -440,7 +479,7 @@ class SceneTimeline:
             idx = bisect_left(self.frame_times, t)
             in_video = self.frame_times[idx] == t and self.frames[idx].in_video
             if in_video and idx == len(self.frames) - 1:
-                self.current_index = idx
+                self._follow(idx)
                 return
             if in_video and force:
                 del self.frames[idx + 1:]
@@ -484,13 +523,13 @@ class SceneTimeline:
             ):
                 self._active_segment_start_time = t
                 self._active_segment_start_frame = last
-            self.current_index = last
+            self._follow(last)
             return
 
         state = self._capture_state(self.frames[-1].state if self.frames else None)
         self.frames.append(TimelineFrame(time=t, state=state, in_video=not force))
         self.frame_times.append(t)
-        self.current_index = len(self.frames) - 1
+        self._follow(len(self.frames) - 1)
 
     def take_frames(self, states: list[SceneState]) -> None:
         """Add frames of the video which were recorded by the scene before a reload."""
@@ -498,7 +537,7 @@ class SceneTimeline:
             TimelineFrame(time=state.time, state=state, in_video=True) for state in states
         )
         self.frame_times.extend(state.time for state in states)
-        self.current_index = len(self.frames) - 1
+        self._follow(len(self.frames) - 1)
 
     # What is on screen
 
@@ -518,16 +557,23 @@ class SceneTimeline:
         """Show a state at the playhead.
 
         The scene itself takes on the last one. There the live run goes on, and there the
-        user may change a finished scene.
+        user may change a finished scene. A detached playhead leaves the scene alone.
         """
-        if self._browsing and not self.at_end and not self.scene._needs_shown_state():
+        if self.detached or (
+            self._browsing and not self.at_end and not self.scene._needs_shown_state()
+        ):
             self.shown_state = state
         else:
             self.shown_state = None
             self.scene.restore_state(state)
 
     def give_shown_state(self) -> None:
-        """Put the scene in the state on screen, for whoever wants to read or change it."""
+        """Put the scene in the state on screen, for whoever wants to read or change it.
+
+        With a detached playhead the scene stays as it is: scene code wants it that way.
+        """
+        if self.detached:
+            return
         state, self.shown_state = self.shown_state, None
         if state is not None:
             self.scene.restore_state(state)
@@ -762,6 +808,7 @@ class SceneTimeline:
             ],
             "frame_index": self.current_index,
             "frame_count": len(self.frames),
+            "building": self.building,
             "ray_tracing": ray_tracing,
             "scene_title": type(self.scene).__name__,
             # Unlike the transport bar, these also serve a scene of one still frame
@@ -800,7 +847,9 @@ class SceneTimeline:
         """
         scene = self.scene
         still_frame = len(self.frames) <= 1
-        if not self.is_live and (still_frame or self.at_end and scene._responds_to_input()):
+        if not (self.is_live or self.detached) and (
+            still_frame or self.at_end and scene._responds_to_input()
+        ):
             scene.update_mobjects(0)
             return
         for mobject in scene.get_timeline_ignored_mobjects():
@@ -844,7 +893,18 @@ class SceneTimeline:
         elapsed = (time.time() - self._play_wall_start) * self.playback_speed
         target_time = self._play_anchor_time + elapsed
         reached = target_time >= limit_time
-        if not reached:
+        if self._waiting and limit_time - target_time > _AUDIO_LEAD_SECONDS:
+            self._waiting = False
+            self._sync_audio()
+        if reached and self.building:
+            # Wait here, and go on by itself once there is more
+            if not self.at_end:
+                self.seek_frame(limit_index, sync_audio=False, reset_play_clock=False)
+            self._reset_play_clock()
+            if not self._waiting:
+                self._waiting = True
+                self._sync_audio(playing=False)
+        elif not reached:
             index = self._nearest_frame(target_time)
             # The window can be faster than the video. And a segment which was
             # jumped to keeps showing its start until its first frame is due.
@@ -871,6 +931,9 @@ class SceneTimeline:
     def handle_live_playback(self) -> None:
         """Handles pause, rewind, and catch-up playback while construct() is running."""
         if not self.enabled or self.scene.window is None or not self.frames:
+            return
+        if self.building:
+            # The user moves about while construct() goes on, see `pump`
             return
         if self.scene._reload_state is not None:
             # Nobody is watching, so where construct() pauses or seeks it goes on at once
@@ -908,6 +971,74 @@ class SceneTimeline:
                 self._draw_idle_frame()
             self._pace_frame(loop_start, frame_dt)
 
+    # Building ahead
+
+    def pump(self) -> None:
+        """
+        While construct() runs ahead of the playhead: handle the window's events and draw
+        what is at the playhead, if a new picture is due. Returns at once otherwise.
+        """
+        from phanimlib.scene.scene import EndScene
+
+        start = time.monotonic()
+        if self._pumping or start < self._next_pump:
+            return
+        if len(self.frames) != self._pumped_frames:
+            # The transport bar shows how much is built, also while paused
+            self._pumped_frames = len(self.frames)
+            self._note_window_event()
+        self._pumping = True
+        try:
+            if self.frames and self.shown_state is None:
+                self.shown_state = self.frames[self.current_index].state
+            with self.browsing():
+                if self.is_playing and self.frames:
+                    self._play_on()
+                else:
+                    self._draw_idle_frame()
+        finally:
+            self._pumping = False
+        end = time.monotonic()
+        # Leave the build at least half of the time
+        self._next_pump = end + max(self._frame_dt(), end - start)
+        if self.scene.is_window_closing():
+            raise EndScene()
+
+    def stop_building_ahead(self) -> None:
+        """
+        Let the scene go on together with the user from here, once playback has caught up
+        with it. For what needs the user at this very moment.
+        """
+        if not self.detached or self._pumping:
+            return
+        if self.building and self.scene._reload_state is None and self.frames:
+            # What was changed since the last frame is shown before the scene goes live
+            if not self.scene.skip_animations:
+                self._record_final_state()
+            self._reset_play_clock()
+            # As in `pump`, what is drawn here is the recorded state at the playhead
+            self._pumping = True
+            try:
+                with self.browsing():
+                    self._browse_live_run()
+            finally:
+                self._pumping = False
+            self._waiting = False
+            self._sync_live_frontier_clock()
+            self._sync_audio()
+        self.detached = False
+        self.shown_state = None
+
+    @contextmanager
+    def live(self):
+        """Like `stop_building_ahead`, and go on ahead again after the block."""
+        resume = self.building and not self._pumping
+        self.stop_building_ahead()
+        yield
+        if resume and self.is_live:
+            self.detached = True
+            self._reset_play_clock()
+
     def step_interact(self) -> None:
         """Runs one iteration of Scene.interact()."""
         self.scene.check_for_source_reload()
@@ -925,24 +1056,13 @@ class SceneTimeline:
 
         self._pace_frame(loop_start, frame_dt)
 
-    def step_beside_build(self, dt: float) -> bool:
-        """Like ``step_interact``, but without waiting, while another scene is being built.
-
-        Returns whether it may have changed the scene.
-        """
-        index = self.current_index
-        if not self.is_playing and self._still_frame_moves():
-            self.scene.increment_time(dt)
-            self.scene.update_mobjects(dt)
-            self._sync_live_frontier_clock()
-            self.scene.draw_frame(force_draw=True)
-            return True
+    def step_beside_build(self) -> None:
+        """Like ``step_interact``, but without waiting, while another scene is being built."""
         with self.browsing():
             if self.is_playing and self.frames:
                 self._play_on()
             else:
                 self._draw_idle_frame()
-        return self.current_index != index
 
     def _play_on(self) -> None:
         limit_time, limit_index = self._playback_limit()
@@ -962,6 +1082,7 @@ class SceneTimeline:
         """Whether this is a scene of one frame whose updaters go on in real time."""
         return (
             len(self.frames) <= 1
+            and not self.detached
             and not self.manually_paused
             and self.scene.should_update_mobjects()
         )

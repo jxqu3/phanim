@@ -2,6 +2,8 @@
 Primarily adding reflections, improved GI, adding transmissive materials and refraction.
 Also fixing some of the bugs in BUGS.md
 
+A second, separate plan is at the end of this file: test suite cleanup (done).
+
 **Status:** Phases 0 to 4B are done. Phase 4B waits at gate 4B for the user to decide: go or no-go for voxels.
 
 | Phase | Size | Status |
@@ -726,3 +728,101 @@ The expanded preview view still needs these checks in a real window:
 - a skybox scene and a ray-traced scene in a tall window
 - clicking and dragging near the window's edges
 - the video outline with `tab`, on dark and light backgrounds, compared with a written frame
+
+---
+
+# Plan: test suite cleanup
+
+**Status:** all four phases are done and the gate passed: 482 Python tests before, 474 after, none skipped
+on a machine with a GPU. The bindings clippy step, which failed for an older reason (B-103), is fixed.
+
+Fixes the findings of the test review: tests that cannot fail, overlapping tests, low-value
+checks, and render tests which only run when someone remembers to.
+
+Decided by the user: the GPU gap is closed with a local check command (CI stays as it is), and
+the Python fallback code in `phanimlib` stays; only the tests stop comparing against it.
+
+No phase changes what the engine renders or its public API.
+
+## Phase 1: tests that cannot fail
+
+Done first, because these look like guards and are none.
+
+### 1.1 GIL release
+
+How:
+1. `gil_check_spin` (`crates/phanim-python/src/core.rs`): put `black_box` inside the loop. The
+   compiler now replaces the loop with a formula: 800 million turns take 0.0015 ms, so there is
+   no call during which another thread could run.
+2. The test: a thread records `perf_counter()` stamps while the call runs, and at least one has
+   to fall well inside of the call (between 25% and 75% of its duration).
+
+Why that way: counting before and after the call also passes with the GIL held, since the thread
+runs between the two reads. While Rust holds the GIL no Python code runs, so a stamp from the
+middle of the call can only exist if it was released.
+
+Check: remove `py.detach` once, see the test fail, put it back.
+
+### 1.2 Constant checks
+
+How: delete
+- `tests/test_engine_info.py` (constant tables, and a dictionary entry set and read back)
+- the `subsystem_engine` and `hasattr` lines in `test_geometry_rust.py`
+- the second `resample_colors` comparison in `test_core_math.py`
+- the Rust tests `core_version_is_not_empty`, `versions_are_not_empty`,
+  `binding_version_is_not_empty` and `host_status_defaults_closed_only_after_close`
+
+Why: none can fail because of a change to behaviour. Remove `test_engine_info.py` from
+`STRUCTURE.md` too.
+
+## Phase 2: independent expected values
+
+Why: the Python fallbacks rarely run, so agreeing with them says little. NumPy, SciPy and
+geometric properties hold whether or not the fallbacks exist.
+
+How, for each use of `python_reference()`:
+
+| Compared | Expected value |
+| --- | --- |
+| cross, angle, projection, unit normal, rotation between vectors | NumPy and SciPy |
+| transforms, group bounds, blending, resizing, corners | NumPy (`@`, `min`/`max`, `np.interp`) |
+| partial Bezier curves | the part at `t` equals the whole curve at `a + (b - a) t` |
+| smooth handles | points on a parabola, whose handles are known |
+| disjoint boxes | all pairs, written in the test |
+| hex errors | `ValueError` |
+| colormap lookup | the manual lookup which the test already has |
+| layout codes | the expected WGSL written out for one dtype |
+| pencil hatching | inside of the circle, two layers when crosshatched |
+
+Then delete `parity.python_reference()` and replace its note in `AGENTS.md` with: take expected
+values from NumPy, SciPy or a property, not from a fallback.
+
+## Phase 3: overlaps and low value
+
+Why: two copies of a check cost two edits and find one bug.
+
+1. PBR seek: fold member removal into `PBRSnapshotTests`, delete
+   `test_seek_restores_pbr_group_material_and_members`.
+2. SSGI seek: move `test_timeline_restores_ssgi_settings` to the CPU class, add SSAO to its
+   scene, delete `test_timeline_state_round_trip`.
+3. Atoms: one case table over `BohrAtom` and `ThreeDAtom`; keep the 3D placement test.
+4. Star and planet: delete the Star "animations compose" test (same mechanism as Planet's).
+5. Delete the SSGI, SSAO and RTDenoise default checks, and the asserts in the star, planet,
+   physics and SSGI tests which only read a setter's value back. Clamping, validation and the
+   effect tuples stay.
+
+Kept: `test_defaults_keep_the_legacy_path`, which guards old scenes against turning PBR.
+
+## Phase 4: local check command
+
+How: `tests/tools/check_gpu.py` fails at once without a usable GPU, else runs the whole
+`unittest` discovery (goldens included), lists every skipped test with its reason, and exits
+nonzero on a failure. Add it to the Tests section of `AGENTS.md` and to `STRUCTURE.md`.
+
+Why that way: a plain test run passes when GPU tests are skipped, so it cannot tell whether they
+ran. Skips are listed and not failed, since ray tracing and LaTeX depend on the machine.
+
+## Gate
+
+`uv sync --reinstall-package phanimgl`, `cargo fmt --check`, clippy, `cargo test --workspace`,
+then `tests/tools/check_gpu.py`. Report test counts before and after.

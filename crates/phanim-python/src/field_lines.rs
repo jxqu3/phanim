@@ -15,6 +15,19 @@ use crate::expr::ExprProgram;
 
 type TraceArrays = (Vec<Py<PyArray1<f64>>>, Vec<Py<PyArray1<f64>>>);
 
+/// Minimum and maximum magnitude, the seeds which drew, their paths and magnitudes.
+type TracedLines = (f64, f64, Vec<usize>, Vec<Vec<[f64; 3]>>, Vec<Vec<f64>>);
+/// Points and colors of the arrows which found no room, if any.
+type OverflowArrows = Option<(Py<PyAny>, Py<PyAny>)>;
+/// Arrow count and overflow.
+type AppliedLines = (usize, OverflowArrows);
+/// Arrow count, rows needed for all arrows and overflow.
+type AppliedBatch = (usize, usize, OverflowArrows);
+/// Minimum and maximum magnitude, the seeds which drew, arrow count and overflow.
+type RefreshedLines = (f64, f64, Vec<usize>, usize, OverflowArrows);
+/// Minimum and maximum magnitude, arrow count, rows needed and overflow.
+type RefreshedBatch = (f64, f64, usize, usize, OverflowArrows);
+
 #[allow(clippy::too_many_arguments)]
 fn trace_callback_paths(
     py: Python<'_>,
@@ -24,7 +37,7 @@ fn trace_callback_paths(
     affine: &AffineMapping,
     bidirectional: bool,
     min_magnitude_ratio: f64,
-) -> PyResult<(f64, f64, Vec<usize>, Vec<Vec<[f64; 3]>>, Vec<Vec<f64>>)> {
+) -> PyResult<TracedLines> {
     catch_core(|| {
         let mut config = base_config.clone();
         let mut eval = |coords: &[f64], dim: usize, out: &mut Vec<f64>| -> Result<(), String> {
@@ -497,7 +510,7 @@ impl FieldLinesState {
         point_offset: usize,
         stroke_offset: usize,
         width_offset: usize,
-    ) -> PyResult<(f64, f64, Vec<usize>, usize, Option<(Py<PyAny>, Py<PyAny>)>)> {
+    ) -> PyResult<RefreshedLines> {
         let layout = VmLayout {
             item_floats: itemsize / 4,
             point: point_offset,
@@ -603,7 +616,7 @@ impl FieldLinesState {
         stroke_offset: usize,
         width_offset: usize,
         subpath_offset: usize,
-    ) -> PyResult<(f64, f64, usize, usize, Option<(Py<PyAny>, Py<PyAny>)>)> {
+    ) -> PyResult<RefreshedBatch> {
         let layout = VmLayout {
             item_floats: itemsize / 4,
             point: point_offset,
@@ -714,7 +727,7 @@ impl FieldLinesState {
         point_offset: usize,
         stroke_offset: usize,
         width_offset: usize,
-    ) -> PyResult<(f64, f64, Vec<usize>, usize, Option<(Py<PyAny>, Py<PyAny>)>)> {
+    ) -> PyResult<RefreshedLines> {
         let layout = VmLayout {
             item_floats: itemsize / 4,
             point: point_offset,
@@ -906,7 +919,7 @@ impl FieldLinesState {
         stroke_offset: usize,
         width_offset: usize,
         subpath_offset: usize,
-    ) -> PyResult<(f64, f64, usize, usize, Option<(Py<PyAny>, Py<PyAny>)>)> {
+    ) -> PyResult<RefreshedBatch> {
         let layout = VmLayout {
             item_floats: itemsize / 4,
             point: point_offset,
@@ -1347,7 +1360,7 @@ fn apply_field_lines_update(
     local_x: &[f64],
     local_y: &[f64],
     layout: VmLayout,
-) -> PyResult<(usize, Option<(Py<PyAny>, Py<PyAny>)>)> {
+) -> PyResult<AppliedLines> {
     let fixed_line = fixed_line_rgba.unwrap_or((0.0, 0.0, 0.0, 1.0));
     let fixed_line = [fixed_line.0, fixed_line.1, fixed_line.2, fixed_line.3];
     let fixed_arrow = fixed_arrow_rgba.map(|c| [c.0 as f32, c.1 as f32, c.2 as f32, 1.0]);
@@ -1558,7 +1571,7 @@ pub fn field_lines_update(
     point_offset: usize,
     stroke_offset: usize,
     width_offset: usize,
-) -> PyResult<(usize, Option<(Py<PyAny>, Py<PyAny>)>)> {
+) -> PyResult<AppliedLines> {
     let layout = VmLayout {
         item_floats: itemsize / 4,
         point: point_offset,
@@ -1657,8 +1670,7 @@ fn write_batched_arrows_to_bytes(
     }
     let mut cursor = 0usize;
     let mut last_pt = [0.0_f32; 3];
-    for i in 0..arrow_count {
-        let fill = fills[i];
+    for (i, &fill) in fills[..arrow_count].iter().enumerate() {
         let base = i * arrow_points;
         for r in 0..arrow_points {
             let pt = points_flat[base + r];
@@ -1710,7 +1722,7 @@ fn apply_field_lines_batched(
     local_x: &[f64],
     local_y: &[f64],
     layout: VmLayout,
-) -> PyResult<(usize, usize, Option<(Py<PyAny>, Py<PyAny>)>)> {
+) -> PyResult<AppliedBatch> {
     let fixed_line = fixed_line_rgba.unwrap_or((0.0, 0.0, 0.0, 1.0));
     let fixed_line = [
         fixed_line.0 as f32,
@@ -1937,7 +1949,7 @@ pub fn field_lines_update_batched(
     stroke_offset: usize,
     width_offset: usize,
     subpath_offset: usize,
-) -> PyResult<(usize, usize, Option<(Py<PyAny>, Py<PyAny>)>)> {
+) -> PyResult<AppliedBatch> {
     let layout = VmLayout {
         item_floats: itemsize / 4,
         point: point_offset,

@@ -81,7 +81,10 @@ class FastForward:
 
     def __init__(self, scene: Scene, old: Scene):
         self.scene = scene
-        self.old = old
+        # Dropped where memory runs out
+        self.old: Scene | None = old
+        # How often this build had to start again
+        self.restarts: int = manim_config.run.pop("reload_restarts", 0)
         self.num_plays = 0
         self.num_jumped = 0
         self._statement: int | None = None
@@ -100,9 +103,9 @@ class FastForward:
     def for_reload(scene: Scene) -> FastForward | None:
         """What a scene needs to skip plays, if there is an old scene to take them from."""
         kept = scene._kept_preview
-        if kept is None or scene._reload_state is None or not kept.scene.timeline.frames:
+        if kept is None or scene._reload_state is None or not kept.reference.timeline.frames:
             return None
-        return FastForward(scene, kept.scene)
+        return FastForward(scene, kept.reference)
 
     def _find_obstacle(self) -> str | None:
         scene, run_config = self.scene, manim_config.run
@@ -110,7 +113,7 @@ class FastForward:
             return "asked for with F5"
         if get_setting() == "off":
             return "timeline.fast_forward is off"
-        if scene._reload_state.get("restarts", 0) > MAX_RESTARTS:
+        if self.restarts > MAX_RESTARTS:
             return "too many plays ended in another way than before"
         if run_config.fast_reload:
             return "--fast-reload"
@@ -132,8 +135,7 @@ class FastForward:
     def jump(self, run_time: float, animations: Iterable[Animation]) -> bool:
         """Take the frames of the play which is about to run. False if it has to run."""
         self.num_plays += 1
-        kept = self.scene._kept_preview
-        if self.obstacle is not None or kept is None or kept.frozen:
+        if self.obstacle is not None or self.old is None:
             return False
         statement = self._get_statement()
         if statement is None or statement >= self.changes.first_affected:
@@ -267,12 +269,8 @@ class FastForward:
         timeline.take_frames(states)
 
     def _start_again(self) -> None:
-        run_config = manim_config.run
-        restarts = self.scene._reload_state.get("restarts", 0) + 1
-        try:
-            self.scene._restart_preview()
-        finally:
-            run_config.reload_state["restarts"] = restarts
+        manim_config.run.reload_restarts = self.restarts + 1
+        self.scene._restart_preview()
 
     # Telling the user
 

@@ -191,31 +191,34 @@ class HotReloadTests(unittest.TestCase):
         ))
 
     def test_old_preview_can_be_used_until_the_new_one_is_built(self):
-        self.save(scene_code(1))
+        self.save(scene_code(1, run_time=1))
 
         def user(window):
             yield from self.finished(window, 1)
             old = window.scene
             old.timeline.pause()
-            old.timeline.seek(0.1)
-            self.save(scene_code(2, delay=0.02))
+            old.timeline.seek(0.9)
+            self.save(scene_code(2, delay=0.02, run_time=1))
             yield from self.until(lambda: window.kept_preview is not None)
             self.assertIs(window.scene, old)
             self.assertIn("reloading", window.surface.title)
             random.seed(7)
             window.drawn.clear()
-            window.press("Home")
-            yield from self.until(lambda: old.timeline.current_index == 0 and window.drawn)
+            start = old.timeline.current_index
+            window.press(",")
+            window.press(",")
+            yield from self.until(lambda: old.timeline.current_index == start - 2 and window.drawn)
             self.assertIsNotNone(window.kept_preview)
-            window.press(".")
-            window.press(".")
-            yield from self.until(lambda: old.timeline.current_index == 2)
             # Drawn by nobody else
             self.assertEqual(set(window.drawn), {old.camera})
-            yield from self.finished(window, 2)
+            yield from self.until(lambda: window.kept_preview is None)
+            # Taken over once that far, with the rest still to be built
             self.assertIsNot(window.scene, old)
+            self.assertTrue(window.scene.timeline.is_live)
             # Where the user went meanwhile, not where they were at the save
-            self.assertAlmostEqual(window.scene.timeline.current_time, 2 / 60)
+            self.assertEqual(window.scene.timeline.current_index, start - 2)
+            yield from self.finished(window, 2)
+            self.assertEqual(window.scene.timeline.current_index, start - 2)
             self.assertFalse(window.scene.timeline.is_playing)
             self.assertEqual(window.surface.title, "Example")
             window.drawn.clear()
@@ -232,16 +235,12 @@ class HotReloadTests(unittest.TestCase):
             yield from self.finished(window, 1)
             window.scene.timeline.rewind()
             window.scene.timeline.play()
+            old = window.scene
             self.save(scene_code(2, run_time=2, delay=0.001))
-            yield from self.until(lambda: window.kept_preview is not None)
+            yield from self.until(lambda: window.scene is not old and window.scene is not None)
             start = window.scene.timeline.current_time
-            yield from self.until(lambda: (
-                window.kept_preview is None or window.scene.timeline.current_time > start
-            ))
-            self.assertIsNotNone(window.kept_preview)
-            yield from self.finished(window, 2)
+            yield from self.until(lambda: window.scene.timeline.current_time > start)
             self.assertTrue(window.scene.timeline.is_playing)
-            self.assertGreater(window.scene.timeline.current_time, start)
 
         self.preview(user)
 
@@ -272,17 +271,15 @@ class HotReloadTests(unittest.TestCase):
             scene, timeline = window.scene, window.scene.timeline
             self.assertTrue(timeline.is_live)
             timeline.pause()
-            yield
-            yield
-            dot, now = scene.mobjects[-1], scene.time
-            place, count = dot.get_x(), len(timeline.frames)
+            dot, count = scene.mobjects[-1], len(timeline.frames)
             for index in (2, 7, 4):
                 timeline.seek_frame(index)
                 yield
+                self.assertEqual(timeline.current_index, index)
                 self.assertIs(timeline.shown_state, timeline.frames[index].state)
-                self.assertEqual((dot.get_x(), scene.time), (place, now))
-            timeline.play()
+            # The scene is built on meanwhile
             yield from self.until(lambda: not timeline.is_live)
+            self.assertEqual(timeline.current_index, 4)
             self.assertGreater(len(timeline.frames), count)
             self.assertEqual(timeline.frame_times, sorted(set(timeline.frame_times)))
             self.assertAlmostEqual(timeline.end_time, 0.6)
@@ -291,7 +288,48 @@ class HotReloadTests(unittest.TestCase):
                 expected = smooth(timeline.frame_times[index] / 0.6)
                 self.assertAlmostEqual(dot.get_x(), expected, places=5)
 
-        self.save(scene_code(1, run_time=0.6))
+        self.save(scene_code(1, run_time=0.6, delay=0.02))
+        self.preview(user)
+
+    def test_playback_waits_for_the_build_and_goes_on(self):
+        def user(window):
+            yield from self.until(lambda: window.scene and len(window.scene.timeline.frames) > 1)
+            scene, timeline = window.scene, window.scene.timeline
+            yield from self.until(lambda: timeline.at_end)
+            self.assertTrue(timeline.building and timeline.is_playing)
+            reached = timeline.current_index
+            yield from self.until(lambda: timeline.current_index > reached)
+            self.assertIs(window.scene, scene)
+
+        # Built more slowly than it plays
+        self.save(scene_code(1, run_time=0.3, delay=0.02))
+        self.preview(user)
+
+    def test_what_needs_the_user_waits_for_playback(self):
+        def user(window):
+            yield from self.until(lambda: window.scene and len(window.scene.timeline.frames) > 1)
+            scene, timeline = window.scene, window.scene.timeline
+            timeline.pause()
+            timeline.seek_frame(0)
+            # Built up to the call, where it stays until the user has seen all of it
+            yield from self.until(lambda: len(timeline.frames) > 12)
+            for _ in range(10):
+                yield
+            self.assertFalse(hasattr(scene, "asked"))
+            self.assertEqual(timeline.current_index, 0)
+            timeline.play()
+            yield from self.until(lambda: not timeline.is_live)
+            # Asked while the scene was live, and building went on ahead afterwards
+            self.assertEqual(scene.asked, (False, False))
+            self.assertTrue(scene.ahead_again)
+
+        self.save(scene_code(1, extra="""
+            def condition():
+                self.asked = (self.timeline.building, self.timeline.shown_state is not None)
+                return True
+            self.wait_until(condition)
+            self.ahead_again = self.timeline.building
+        """))
         self.preview(user)
 
     def test_failing_edits_keep_the_old_preview(self):
@@ -311,7 +349,8 @@ class HotReloadTests(unittest.TestCase):
             old.timeline.pause()
             for name, code in failures.items():
                 with self.subTest(name):
-                    old.timeline.seek(0.1)
+                    # The new scene takes over once past the playhead, so keep that at the end
+                    old.timeline.seek_to_end()
                     window.surface.title = ""
                     self.save(code)
                     yield from self.until(lambda: "error" in window.surface.title)
@@ -328,6 +367,25 @@ class HotReloadTests(unittest.TestCase):
             self.assertEqual(window.surface.title, "Example")
 
         self.assertIn("half way", self.preview(user))
+
+    def test_an_error_past_the_playhead_keeps_what_was_built(self):
+        self.save(scene_code(1))
+
+        def user(window):
+            yield from self.finished(window, 1)
+            old = window.scene
+            old.timeline.pause()
+            old.timeline.seek(0.05)
+            self.save(scene_code(2, extra="raise RuntimeError('half way')"))
+            yield from self.until(lambda: "error" in window.surface.title)
+            failed = window.scene
+            self.assertIsNot(failed, old)
+            window.press("Home")
+            yield from self.until(lambda: failed.timeline.current_index == 0)
+            self.save(scene_code(3))
+            yield from self.finished(window, 3)
+
+        self.preview(user)
 
     def test_an_error_at_the_start_waits_for_a_save(self):
         self.save("raise RuntimeError('at once')\n")
@@ -393,8 +451,7 @@ class HotReloadTests(unittest.TestCase):
         reports = []
 
         def report(used):
-            restarts = used.scene._reload_state.get("restarts", 0)
-            reports.append((used.obstacle, used.num_jumped, used.num_plays, restarts))
+            reports.append((used.obstacle, used.num_jumped, used.num_plays, used.restarts))
 
         def user(window):
             def shown(last):
@@ -455,7 +512,7 @@ class HotReloadTests(unittest.TestCase):
         self.assertEqual(sizes, [tuple(manim_config.camera.resolution)])
 
     def test_mobjects_of_a_module_which_was_not_reloaded(self):
-        """They are in both scenes, so the old one must not write into them any more."""
+        """They are in both scenes, which the old preview must not mind."""
         self.save("from phanimlib import *\nSHARED = Square()\n", self.folder / f"{HELPER}.py")
 
         def code(version, delay=0.0):
@@ -471,12 +528,18 @@ class HotReloadTests(unittest.TestCase):
             # The first reload runs every module again
             self.save(code(2))
             yield from self.finished(window, 2)
-            window.scene.timeline.play()
-            self.save(code(3, delay=0.01))
+            old = window.scene
+            old.timeline.pause()
+            old.timeline.seek_to_end()
+            self.save(code(3, delay=0.02))
             yield from self.until(lambda: window.kept_preview is not None)
-            kept = window.kept_preview
-            yield from self.until(lambda: kept.frozen)
-            self.assertIsNone(window.scene)
+            # The old scene goes on drawing what it recorded
+            window.drawn.clear()
+            window.press(",")
+            yield from self.until(lambda: window.drawn)
+            self.assertIs(window.scene, old)
+            self.assertIsNotNone(old.timeline.shown_state)
+            self.assertFalse(window.kept_preview.frozen)
             yield from self.finished(window, 3)
             timeline = window.scene.timeline
             timeline.pause()
@@ -571,6 +634,8 @@ class HotReloadTests(unittest.TestCase):
 
         class Shell:
             def __init__(self, scene):
+                # Opened at once, without playing what leads up to it
+                assert scene.timeline.at_end, scene.timeline.current_index
                 embedded.append((scene, scene.window.scene, scene._reload_state))
 
             def launch(self):
@@ -578,7 +643,7 @@ class HotReloadTests(unittest.TestCase):
 
         def user(window):
             yield from self.finished(window, 1)
-            self.save(scene_code(2, extra="self.embed(close_scene_on_exit=False)"))
+            self.save(scene_code(2, run_time=2, extra="self.embed(close_scene_on_exit=False)"))
             yield from self.finished(window, 2)
 
         with patch("phanimlib.scene.scene_embed.InteractiveSceneEmbed", Shell):

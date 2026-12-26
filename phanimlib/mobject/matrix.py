@@ -74,27 +74,6 @@ class Matrix(VMobject):
         # Draw fills together
         self.draw_fills_together_if_disjoint()
 
-    def _snapshot_finish_shell(self, shell, mapping):
-        super()._snapshot_finish_shell(shell, mapping)
-        # Plain lists of shell mobjects: a shell holds no live mobjects, and
-        # building real VGroups would link them into a tree of their own.
-        shell.mob_matrix = [
-            [mapping.get(id(mob), mob) for mob in row] for row in self.mob_matrix
-        ]
-        shell.rows = [
-            [mapping.get(id(mob), mob) for mob in row] for row in self.rows
-        ]
-        shell.columns = [
-            [mapping.get(id(mob), mob) for mob in column] for column in self.columns
-        ]
-        shell.brackets = [
-            [mapping.get(id(mob), mob) for mob in bracket] for bracket in self.brackets
-        ]
-        for attr in ["elements", "ellipses"]:
-            setattr(shell, attr, [
-                mapping.get(id(mob), mob) for mob in getattr(self, attr)
-            ])
-
     def _timeline_extra(self):
         def handles(mobs):
             return [mob._engine_handle for mob in mobs]

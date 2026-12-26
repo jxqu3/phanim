@@ -21,10 +21,6 @@ use crate::import::{
 };
 use crate::layout::{layout_codes, layout_validate};
 use crate::renderer::{RustRenderer, decode_radiance, frame_uniform_size, texture_kinds};
-use crate::snapshot::{
-    snapshot_blob_bytes, snapshot_blob_equals, snapshot_blob_len, snapshot_clear, snapshot_create,
-    snapshot_release, snapshot_restore_blob, snapshot_stats,
-};
 use crate::storage::{
     storage_append_child, storage_append_parent, storage_attach_buffer, storage_buffer_address,
     storage_buffer_len, storage_bump_field_version, storage_children, storage_create_handle,
@@ -125,14 +121,6 @@ fn _phanim(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(import_gltf, m)?)?;
     m.add_function(wrap_pyfunction!(import_clear_gltf_cache, m)?)?;
     m.add_function(wrap_pyfunction!(import_gltf_cache_size, m)?)?;
-    m.add_function(wrap_pyfunction!(snapshot_create, m)?)?;
-    m.add_function(wrap_pyfunction!(snapshot_release, m)?)?;
-    m.add_function(wrap_pyfunction!(snapshot_blob_equals, m)?)?;
-    m.add_function(wrap_pyfunction!(snapshot_restore_blob, m)?)?;
-    m.add_function(wrap_pyfunction!(snapshot_blob_bytes, m)?)?;
-    m.add_function(wrap_pyfunction!(snapshot_blob_len, m)?)?;
-    m.add_function(wrap_pyfunction!(snapshot_stats, m)?)?;
-    m.add_function(wrap_pyfunction!(snapshot_clear, m)?)?;
     m.add_class::<TimelineAttributes>()?;
     m.add_class::<TimelineCarrier>()?;
     m.add_class::<TimelineNode>()?;
@@ -224,15 +212,4 @@ fn _phanim(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(test_panic, m)?)?;
     m.add_function(wrap_pyfunction!(_test_panic, m)?)?;
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn binding_version_is_not_empty() {
-        assert!(!engine_version().is_empty());
-        assert_eq!(ping(), "pong");
-    }
 }

@@ -279,6 +279,7 @@ class Window(object):
             scene_title=str(state.get("scene_title", "")),
             toggles_visible=bool(state.get("toggles_visible", False)),
             video_extent=tuple(state.get("video_extent", (1.0, 1.0))),
+            building=bool(state.get("building", False)),
             ray_tracing_toggle=(
                 self.ray_tracing_enabled, bool(state.get("ray_tracing_available", False)),
             ),

@@ -29,6 +29,12 @@ code that snapshots and restores scene state. Snapshot shell mechanics live in
   meanwhile (window events, anything called from `draw_frame`) and wants the mobjects as
   they are on screen calls `timeline.give_shown_state()` first. Whatever lets a scene
   react to the user in a frame of the past belongs in `Scene._needs_shown_state`.
+- A preview builds ahead of its playhead (`SceneTimeline.detached`): the scene is the
+  frontier of the build, not what is on screen. Nothing the user does may write into it
+  then, or the frames after would hold it; window handlers which change mobjects return
+  while `timeline.detached`. Code of `construct()` which needs the user calls
+  `timeline.live()` or `stop_building_ahead()` first. A new frame loop draws through
+  `Scene.draw_frame`, which pumps the window.
 - `camera.fps` is the video's and sets how the scene steps. The preview window
   loops at `timeline.WINDOW_FPS`; use `SceneTimeline._frame_dt()` for pacing.
 - An updater also runs on the copies an animation makes of its mobject, before
@@ -36,8 +42,9 @@ code that snapshots and restores scene state. Snapshot shell mechanics live in
 - Slides store their own `end_state`. In slides mode, `draw_frame` skips
   drawing while `timeline.is_live`.
 - During a reload two scenes exist (`reload.py`). The old one, the window's
-  `KeptPreview`, keeps drawing while the new one is built, and only one of them
-  may draw. State which assumes a single scene (window, renderer generation,
+  `KeptPreview`, keeps drawing its records while the new one is built up to the
+  playhead, and only one of them may draw. Its mobjects may be the new scene's too.
+  After the switch `FastForward` still holds it, or an older one, for its timeline only. State which assumes a single scene (window, renderer generation,
   event listeners, random numbers, `run.current_scene`) changes hands in
   `KeptPreview.hand_over` or `_in_charge`; add new shared state there. While
   `Scene._reload_state` is set nobody can see or answer the scene, so nothing may

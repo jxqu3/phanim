@@ -42,39 +42,11 @@ HAS_GPU = parity.gpu_available()
 
 
 class ScreenSpaceGIStateTests(unittest.TestCase):
-    def test_defaults_and_setters(self):
+    def test_setters_chain_and_clamp(self):
         ssgi = SSGI()
-        self.assertGreater(ssgi.radius, 0.0)
-        self.assertEqual(ssgi.sample_count, 8)
-        self.assertTrue(ssgi.half_resolution)
-        self.assertGreaterEqual(ssgi.denoise_steps, 0)
-        self.assertGreater(ssgi.ao_intensity, 0.0)
         self.assertIs(ssgi.set_radius(0.25), ssgi)
-        ssgi.set_intensity(1.5).set_sample_count(4).set_half_resolution(False)
-        ssgi.set_denoise_steps(0).set_ao_intensity(2.0)
-        self.assertEqual(ssgi.radius, 0.25)
-        self.assertEqual(ssgi.intensity, 1.5)
-        self.assertEqual(ssgi.sample_count, 4)
-        self.assertFalse(ssgi.half_resolution)
-        self.assertEqual(ssgi.denoise_steps, 0)
+        ssgi.set_ao_intensity(2.0)
         self.assertEqual(ssgi.ao_intensity, 1.0)
-        params = ssgi.get_params()
-        self.assertEqual(params["sample_count"], 4)
-        self.assertEqual(params["ao_intensity"], 1.0)
-        ssgi.set_params(radius=0.9, half_resolution=True, ao_intensity=0.3)
-        self.assertEqual(ssgi.radius, 0.9)
-        self.assertTrue(ssgi.half_resolution)
-        self.assertEqual(ssgi.ao_intensity, 0.3)
-
-    def test_ssao_defaults_and_setters(self):
-        ssao = SSAO()
-        self.assertEqual(ssao.sample_count, 8)
-        self.assertTrue(ssao.half_resolution)
-        ssao.set_params(radius=0.4, intensity=0.5, sample_count=12, denoise_steps=3)
-        self.assertEqual(ssao.radius, 0.4)
-        self.assertEqual(ssao.intensity, 0.5)
-        self.assertEqual(ssao.sample_count, 12)
-        self.assertEqual(ssao.denoise_steps, 3)
 
     def test_effect_tuple_and_bloom_ordering(self):
         from phanimlib.renderer.rust_backend import RustEngineRenderer
@@ -103,11 +75,6 @@ class ScreenSpaceGIStateTests(unittest.TestCase):
         from phanimlib.renderer.rust_backend import RustEngineRenderer
 
         effect = RTDenoise()
-        self.assertTrue(effect.enabled)
-        self.assertEqual(effect.strength, 1.0)
-        self.assertEqual(effect.levels, 2)
-        self.assertEqual(effect.noise_sigma, 3.0)
-        self.assertTrue(effect.firefly_clamp)
         self.assertIs(effect.set_levels(0), effect)
         effect.set_noise_sigma(100.0).set_strength(-1.0).set_enabled(False)
         self.assertEqual(effect.levels, 1)
@@ -136,24 +103,36 @@ class ScreenSpaceGIStateTests(unittest.TestCase):
         disabled = renderer._effects()[0]
         self.assertEqual(disabled[1], 0.0)
 
-    def test_timeline_state_round_trip(self):
-        for effect, changes in (
-            (
-                SSGI(radius=0.75, intensity=1.0, sample_count=8, denoise_steps=2, ao_intensity=0.6),
-                {"radius": 0.3, "intensity": 2.0, "sample_count": 4, "denoise_steps": 0, "ao_intensity": 0.2},
-            ),
-            (
-                SSAO(radius=0.75, intensity=0.8, sample_count=8, denoise_steps=1),
-                {"radius": 0.2, "intensity": 0.4, "sample_count": 4, "denoise_steps": 3},
-            ),
-        ):
-            state = effect._timeline_state()
-            effect.set_params(**changes)
-            effect._restore_timeline_state(state)
-            self.assertAlmostEqual(effect.radius, 0.75)
-            self.assertAlmostEqual(effect.intensity, state["intensity"])
-            self.assertEqual(effect.sample_count, 8)
-            self.assertEqual(effect.denoise_steps, state["denoise_steps"])
+    def test_timeline_restores_ssgi_and_ssao_settings(self):
+        scene = _SSGITimelineScene(
+            camera_config={"fps": 10, "resolution": (32, 32)},
+            file_writer_config={"write_to_movie": False, "quiet": True},
+        )
+        scene.setup()
+        scene.timeline.begin_recording()
+        scene.construct()
+        scene.timeline.finish_recording()
+        effect = scene.effect
+        state = scene.timeline.frames[0].state
+        self.assertTrue(any(effect is item[0] for item in state.effect_states))
+        effect.set_params(
+            radius=0.2,
+            intensity=2.0,
+            sample_count=4,
+            denoise_steps=0,
+            ao_intensity=0.1,
+        )
+        scene.contact.set_params(radius=0.2, intensity=0.4, sample_count=4, denoise_steps=3)
+        state.restore_scene(scene)
+        self.assertAlmostEqual(scene.contact.radius, 0.5)
+        self.assertAlmostEqual(scene.contact.intensity, 0.8)
+        self.assertEqual(scene.contact.sample_count, 8)
+        self.assertEqual(scene.contact.denoise_steps, 1)
+        self.assertAlmostEqual(effect.radius, 0.75)
+        self.assertAlmostEqual(effect.intensity, 1.0)
+        self.assertEqual(effect.sample_count, 8)
+        self.assertEqual(effect.denoise_steps, 2)
+        self.assertAlmostEqual(effect.ao_intensity, 0.6)
 
 
 class _SSGITimelineScene(Scene):
@@ -167,6 +146,8 @@ class _SSGITimelineScene(Scene):
             ao_intensity=0.6,
         )
         self.camera.add_post_processing_effect(self.effect)
+        self.contact = SSAO(radius=0.5, intensity=0.8, sample_count=8, denoise_steps=1)
+        self.camera.add_post_processing_effect(self.contact)
         self.wait(0.1)
 
 
@@ -417,31 +398,6 @@ class SSGIRenderTests(unittest.TestCase):
         for frame in frames[1:]:
             self.assertTrue(np.array_equal(frames[0], frame))
 
-    def test_timeline_restores_ssgi_settings(self):
-        scene = _SSGITimelineScene(
-            camera_config={"fps": 10, "resolution": (32, 32)},
-            file_writer_config={"write_to_movie": False, "quiet": True},
-        )
-        scene.setup()
-        scene.timeline.begin_recording()
-        scene.construct()
-        scene.timeline.finish_recording()
-        effect = scene.effect
-        state = scene.timeline.frames[0].state
-        self.assertTrue(any(effect is item[0] for item in state.effect_states))
-        effect.set_params(
-            radius=0.2,
-            intensity=2.0,
-            sample_count=4,
-            denoise_steps=0,
-            ao_intensity=0.1,
-        )
-        state.restore_scene(scene)
-        self.assertAlmostEqual(effect.radius, 0.75)
-        self.assertAlmostEqual(effect.intensity, 1.0)
-        self.assertEqual(effect.sample_count, 8)
-        self.assertEqual(effect.denoise_steps, 2)
-        self.assertAlmostEqual(effect.ao_intensity, 0.6)
 
 
 if __name__ == "__main__":

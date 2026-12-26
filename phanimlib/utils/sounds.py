@@ -220,6 +220,12 @@ class TimelineAudioPlayer:
             if end < start + frames:
                 self._playing = False
 
+    def set_segment(self, segment: AudioSegment) -> None:
+        """Go on with another soundtrack, as when a sound was added."""
+        segment = segment._resample(self.segment.frame_rate, self.segment.channels)
+        with self._lock:
+            self.segment = segment
+
     def set_position(self, time_seconds: float, playing: bool) -> None:
         position = int(np.clip(time_seconds, 0, self.segment.duration_seconds) * self.segment.frame_rate)
         with self._lock:

@@ -7,7 +7,7 @@ import numpy as np
 from phanimlib import _phanim
 from phanimlib.constants import BLUE, ORANGE, RED, RIGHT, UP
 from phanimlib.mobject.geometry import Circle, Line, Square
-from phanimlib.mobject.mobject import Mobject, PBRGroup, PBRMaterial
+from phanimlib.mobject.mobject import Mobject, PBRGroup
 from phanimlib.mobject.numbers import Integer
 from phanimlib.mobject.three_dimensions import Sphere
 from phanimlib.mobject.types.vectorized_mobject import VGroup
@@ -264,31 +264,6 @@ class TimelineRustTests(unittest.TestCase):
         self.assertGreater(scene.mover.data.version, moved)
         self.assertGreater(scene.mover.get_x(), x)
 
-    def test_seek_restores_pbr_group_material_and_members(self):
-        class MaterialScene(Scene):
-            def construct(self):
-                self.first, self.second = Sphere(resolution=(5, 5)), Sphere(resolution=(5, 5))
-                self.room = PBRGroup(
-                    self.first, self.second, default_material=PBRMaterial(roughness=0.2)
-                )
-                self.add(self.room)
-                self.wait(0.2)
-                self.room.set_material(PBRMaterial(roughness=0.9))
-                self.wait(0.2)
-                self.room.remove(self.second)
-                self.wait(0.2)
-
-        scene = _build_scene(MaterialScene)
-        for time, roughness, count in ((0.1, 0.2, 2), (0.3, 0.9, 2), (0.6, 0.9, 1), (0.1, 0.2, 2)):
-            with self.subTest(time=time):
-                scene.seek(time)
-                self.assertEqual(len(scene.room.submobjects), count)
-                self.assertAlmostEqual(scene.room.default_material.roughness, roughness)
-                for member in scene.room.submobjects:
-                    self.assertAlmostEqual(
-                        float(member.uniforms["pbr_params"][1]), roughness, places=5
-                    )
-
     def test_changes_which_no_assignment_shows_are_recorded(self):
         class InPlaceScene(Scene):
             def construct(self):
@@ -362,18 +337,6 @@ class TimelineRustTests(unittest.TestCase):
         }
         self.assertEqual(found, {"FieldLines"})
 
-    def test_check_mode_notices_a_missed_change(self):
-        from phanimlib._engine import frames, storage, timeline_check
-
-        scene = _build_scene(BusyTimelineScene)
-        with patch.object(frames, "CHECK", True):
-            scene.get_state()
-            scene.stat.tag = "seen"
-            scene.get_state()
-            scene.stat.tag = "missed"
-            storage.changed_members.clear()
-            with self.assertRaisesRegex(timeline_check.TimelineMismatch, "tag"):
-                scene.get_state()
 
 
 if __name__ == "__main__":

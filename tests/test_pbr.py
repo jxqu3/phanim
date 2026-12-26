@@ -583,9 +583,9 @@ class PBRGroupTests(unittest.TestCase):
 
 class PBRSeekScene(Scene):
     def construct(self):
-        self.sphere = small_sphere()
+        self.sphere, self.other = small_sphere(), small_sphere()
         self.group = PBRGroup(
-            self.sphere, default_material=PBRMaterial(metallic=0.2)
+            self.sphere, self.other, default_material=PBRMaterial(metallic=0.2)
         )
         self.add(self.group)
         self.wait(0.5)
@@ -593,6 +593,8 @@ class PBRSeekScene(Scene):
         self.group.set_ray_tracing_settings(ao_samples=24)
         self.wait(0.5)
         self.group.set_ray_tracing_settings(ao_samples=4)
+        self.group.remove(self.other)
+        self.wait(0.5)
 
 
 class PBRSnapshotTests(unittest.TestCase):
@@ -612,7 +614,12 @@ class PBRSnapshotTests(unittest.TestCase):
         self.assertAlmostEqual(scene.sphere.get_pbr()[0], 0.9, places=5)
         self.assertEqual(scene.sphere.uniforms["pbr_rt_samples"][1], 24.0)
         self.assertEqual(scene.group.ray_tracing_settings.ao_samples, 24)
+        self.assertAlmostEqual(scene.group.default_material.metallic, 0.9)
+        self.assertEqual(len(scene.group.submobjects), 2)
+        scene.seek(1.25)
+        self.assertEqual(len(scene.group.submobjects), 1)
         scene.seek(0.25)
+        self.assertEqual(len(scene.group.submobjects), 2)
         self.assertAlmostEqual(scene.sphere.get_pbr()[0], 0.2, places=5)
         self.assertEqual(scene.sphere.uniforms["pbr_rt_samples"][1], 16.0)
 

@@ -22,11 +22,14 @@ However, it is fundamentally different, so ignore the pretraining data concernin
 - After a Rust change, rebuild and verify in this order:
   1. `uv sync --reinstall-package phanimgl`   # rebuild + reinstall the extension
   2. `cargo fmt --check` (run `cargo fmt` to fix, then re-check)
-  3. `cargo clippy --workspace --all-targets -- -D warnings`
+  3. `cargo clippy --workspace --all-targets -- -D warnings`, then
+     `cargo clippy -p phanim-python --features extension-module --all-targets -- -D warnings`
+     (the first does not lint the PyO3 bindings)
   4. `cargo test --workspace`
   5. `uv run python -m unittest discover -s tests`
   6. Only if rendering changed: `uv run python -m unittest tests.test_golden_renders`
-  For Python-only changes, skip steps 1–4 (start on Step 5).
+  For Python-only changes, skip steps 1–4 (start on Step 5). For WGSL-only
+  changes, start on Step 4, since some Rust tests read the shaders.
 
 - To render a scene from a chat, pass `-w` (add `-s` for just the last frame as a
   PNG). Without `-w`, `phanim` opens a preview window and waits until it is closed, even if `-s` is given.
@@ -60,12 +63,15 @@ However, it is fundamentally different, so ignore the pretraining data concernin
   pipeline, structured shape records and caches. `_engine/frames.py` records
   and restores scene states as Rust `TimelineNode` trees. `_engine/expr.py`
   lowers simple field functions to Rust IR and uses callback evaluation for
-  unsupported Python constructs. See `PLAN.md` for what is finished in each
-  phase.
+  unsupported Python constructs. `_engine/storage.py` gives views over the
+  Rust-owned mobject storage, `_engine/carry.py` carries recorded states across a
+  reload, and `_engine/import_gltf.py` and `_engine/field_lines.py` wrap glTF
+  import and field-line tracing.
 - `crates/phanim-core/` is pure Rust with no Python or GPU dependency. It
   holds shared math, bezier, color, geometry, layout and timeline modules (`math`,
   `bezier`, `color`, `geometry`, `layout`, `timeline`, `error`), field-line tracing
-  (`field_lines`), marching cubes (`implicit`), and other shared numerics.
+  (`field_lines`), marching cubes (`implicit`), mobject storage (`storage`),
+  `.hdr` loading (`radiance`) and other shared numerics.
 - `crates/phanim-expr/` evaluates the expression IR; `crates/phanim-import/`
   embeds the Typst compiler and SVG exporter, parses SVG paths/shapes/styles,
   and runs the LaTeX/dvisvgm toolchain; `crates/phanim-render/` owns the wgpu
@@ -129,18 +135,23 @@ Notes:
 `tests/parity.py`, `tests/golden_scenes.py` and `tests/tools/` hold test helpers.
 
 - Prefer extending an existing test or its case table over adding a near copy.
-  Do not test default values, or behaviour a golden or cargo test covers.
+  Do not add tests that cannot fail or are redundant, and do not test default
+  values, or behaviour a golden or cargo test covers.
 - CI has no GPU, so goldens are only checked locally. After any change to how
   scenes render, run `uv run python -m unittest tests.test_golden_renders`. If
   the new look is deliberate, look at the image and re-record it in the same
   change with `uv run python tests/tools/make_goldens.py --only NAME`. Do not
   loosen a tolerance to hide a difference. `GOLDEN_SAMPLES` in
   `golden_scenes.py` pins MSAA, so the `Scene.samples` default does not matter.
-- For the expected side of a Rust-vs-Python comparison use
-  `parity.python_reference()`.
+- Take expected values of math and geometry tests from NumPy, SciPy or a
+  property, not from a Python fallback in `phanimlib`.
 - Creating a `Camera` compiles pipelines and takes most of a second. Test
   classes that build many cameras enter `parity.shared_renderer()`; within it,
   only the newest camera may capture.
+
+CI skips every test which needs a GPU. After a change to the renderer, run
+`uv run python tests/tools/check_gpu.py`, which fails without a GPU, runs the
+whole suite and lists what was skipped.
 
 Benchmarks live in `benchmarks/`; run `uv run python benchmarks/run_benchmarks.py`
 to write `benchmarks/final_rust.json` for comparison with
@@ -157,7 +168,7 @@ them as new findings.
 - `example_scenes/` is the project example scene package, grouped by category (`basics.py`, `math.py`, `text.py`, `animation.py`, `surfaces.py`, `camera.py`, `styles.py`, `physics.py`, `pbr.py`), used to showcase features. Change it only when the task
   needs it. `example_scenes.py` is a compatibility shim that re-exports every scene.
 - `test.py`, `test.wav` and `skybox.png` are untracked or ignored scene assets
-  for local preview testing. Do not delete or otherwise modify them unless explicitly requested.
+  for local preview testing; a checkout may lack some of them. Do not delete or otherwise modify them unless explicitly requested.
 
 ## Release and publishing
 
@@ -184,12 +195,14 @@ it from the index) instead of growing a single file.
 
 - Match the style of the nearest code. Keep new behaviour beside the closest
   existing feature.
-- When a change touches more than one crate,⁢ or both Python and Rust, or adds public API, plan in `PLAN.md` first,⁯ and do not implement until the user confirms. Before writing a plan, ask the user for any design, architectural, and behavioural decisions.
+- When a change adds public API, changes the design, architecture or behaviour across crates or across Python and Rust, or is large, plan in `PLAN.md` first, and do not implement until the user confirms. A small fix within the existing design needs no plan, even if it touches both. Before writing a plan, ask the user for any design, architectural, and behavioural decisions.
 - Update the status at the top of `PLAN.md` after every phase gate.
   These plans should be divided in phases, subphases, and steps. Each phase and subphase needs to explain how it will be done, why it will be done, and why it will be done that way.
 - **Do not refactor, reformat, or "clean up"** code outside the exact scope of the requested task. Preserve existing architectural quirks, naming conventions, and workarounds, even if they seem suboptimal, unless one of those tasks is specifically requested.
 - If you encounter a complex issue that requires deep architectural changes, **stop and explain the trade-offs** rather than guessing or writing speculative code.
 - If you encounter an older bug during your work, fix it if it's directly related to your task. If not, add it to BUGS.md following its style guide and report it to the user.
+
+- For now, the library is in alpha and no one is using it for anything serious. This means, if an improvement can be made by breaking old code, (if it adds value and the user accepted the change) it's beneficial. This also means design and technical debt is unacceptable: report it in BUGS.md, but do not fix it unless it is part of the task.
 
 ### After doing a change
 

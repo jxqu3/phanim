@@ -509,6 +509,8 @@ class InteractiveScene(Scene):
     # Key actions
     def on_key_press(self, symbol: int, modifiers: int) -> None:
         super().on_key_press(symbol, modifiers)
+        if self.timeline.detached:
+            return
         try:
             char = chr(symbol)
         except OverflowError:
@@ -572,6 +574,8 @@ class InteractiveScene(Scene):
 
     def on_key_release(self, symbol: int, modifiers: int) -> None:
         super().on_key_release(symbol, modifiers)
+        if self.timeline.detached:
+            return
         if chr(symbol) == SELECT_KEY:
             self.gather_new_selection()
         if chr(symbol) in GRAB_KEYS:
@@ -637,6 +641,8 @@ class InteractiveScene(Scene):
 
     def on_mouse_motion(self, point: Vect3, d_point: Vect3) -> None:
         super().on_mouse_motion(point, d_point)
+        if self.timeline.detached:
+            return
         self.crosshair.move_to(self.camera.get_preview_frame().to_fixed_frame_point(point))
         if self.is_grabbing:
             self.handle_grabbing(point)
@@ -653,10 +659,14 @@ class InteractiveScene(Scene):
         modifiers: int
     ) -> None:
         super().on_mouse_drag(point, d_point, buttons, modifiers)
+        if self.timeline.detached:
+            return
         self.crosshair.move_to(self.camera.get_preview_frame().to_fixed_frame_point(point))
 
     def on_mouse_release(self, point: Vect3, button: int, mods: int) -> None:
         super().on_mouse_release(point, button, mods)
+        if self.timeline.detached:
+            return
         if self.color_palette in self.mobjects:
             self.choose_color(point)
         else:

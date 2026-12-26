@@ -1,7 +1,5 @@
-import gc
 import unittest
 
-from phanimlib import _phanim
 from phanimlib.mobject.geometry import Square
 from phanimlib.mobject.matrix import Matrix
 from phanimlib.mobject.mobject import Mobject
@@ -25,13 +23,6 @@ def shell_members(container):
 
 
 class MatrixContainerTests(unittest.TestCase):
-    def setUp(self):
-        _phanim.snapshot_clear()
-
-    def tearDown(self):
-        gc.collect()
-        _phanim.snapshot_clear()
-
     def make_matrix(self):
         return BracketlessMatrix([[1.0, 2.0], [3.0, 4.0]])
 

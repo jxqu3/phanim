@@ -41,6 +41,7 @@ from phanimlib.scene.controllers import ZoneManager as _ZoneManager
 from phanimlib.scene.fast_forward import FastForward as _FastForward
 from phanimlib.scene.reload import ERROR_TITLE as _ERROR_TITLE
 from phanimlib.scene.reload import KeptPreview as _KeptPreview
+from phanimlib.scene.reload import allow_collection as _allow_collection
 from phanimlib.scene.reload import get_source_watcher as _get_source_watcher
 from phanimlib.scene.scene_file_writer import SceneFileWriter
 from phanimlib.scene.timeline import SceneTimeline
@@ -112,6 +113,9 @@ class Scene(object):
     pbr_quality = "off"
     # Euler angles, in degrees
     default_frame_orientation = (0, 0)
+    # Whether a preview builds the scene as fast as it can and plays it back meanwhile.
+    # Turn it off where construct() reacts to the user, or runs its own frame loop.
+    build_ahead = True
 
     def __init__(
         self,
@@ -285,10 +289,12 @@ class Scene(object):
                 # before the old playhead are not snapshotted. Recording resumes
                 # there and covers the rest of the scene.
                 self.timeline.record_from(self._reload_state["time"])
+            self.timeline.detached = self._builds_ahead()
             self.timeline.begin_recording()
             self.construct()
             self._finish_background_animations()
             self.timeline.finish_recording()
+            self._end_fast_forward()
             if self._reload_state is not None:
                 # Updated with where the user went during the build
                 reload_state = self._reload_state
@@ -307,9 +313,37 @@ class Scene(object):
                 return
             self.file_writer.ended_with_interrupt = True
             self.timeline.finish_recording()
+        except Exception:
+            # What was built of a scene which is on screen can still be looked at
+            if (
+                self._source_watcher is not None and self.timeline.building
+                and self._reload_state is None and self.timeline.frames
+            ):
+                self._keep()
+            raise
         self.tear_down()
         if getattr(run_config, "current_scene", None) is self:
             run_config.current_scene = None
+
+    def _builds_ahead(self) -> bool:
+        return (
+            self.build_ahead
+            and self.window is not None
+            and self.timeline.enabled
+            and not (self.presenter_mode or self.slides_mode or self.skip_animations)
+            and not self.file_writer.write_to_movie
+            and self.start_at_animation_number is None
+            and self.end_at_animation_number is None
+            and not manim_config.run.embed_line
+        )
+
+    def _end_fast_forward(self) -> None:
+        """Once the scene is built: say what was skipped, and let go of the last one."""
+        if self._fast_forward is None:
+            return
+        self._fast_forward.report()
+        self._fast_forward = None
+        _allow_collection()
 
     def _leave_for_reload(self) -> bool:
         """
@@ -329,14 +363,23 @@ class Scene(object):
             # There is nothing to keep: neither this scene nor another one is on screen
             self._discard()
             return True
-        self.window.kept_preview = _KeptPreview(self)
-        run_config.reload_state = self.window.kept_preview.get_transport()
+        run_config.reload_state = self._keep().get_transport()
         return True
+
+    def _keep(self) -> _KeptPreview:
+        """Leave this scene in the window as the preview, until another one is built."""
+        kept = self.window.kept_preview = _KeptPreview(self)
+        if self._fast_forward is not None and self._fast_forward.old is not None:
+            # This one is not built to the end, so the next is compared with the same as it
+            kept.reference = self._fast_forward.old
+        self._fast_forward = None
+        return kept
 
     def _discard(self) -> None:
         """Tear down a scene whose window another scene goes on using."""
         self._replaced = True
         self._fast_forward = None
+        _allow_collection()
         try:
             self.tear_down()
         except Exception as error:
@@ -401,17 +444,22 @@ class Scene(object):
         if not self.window:
             # Embed is only relevant for interactive development with a Window
             return
+        rebuilding = self._reload_state is not None
         self._go_live()
+        if rebuilding:
+            # The shell was asked for again, not the whole of what leads up to it
+            self.timeline.seek_to_end()
         self.timeline.give_shown_state()
         self.show_animation_progress = show_animation_progress
         self.stop_skipping()
-        self.update_frame(force_draw=True)
-
         # Imported here rather than with the module, since the shell it brings with it is only
         # wanted by a scene which is embedded
         from phanimlib.scene.scene_embed import InteractiveSceneEmbed
 
-        InteractiveSceneEmbed(self).launch()
+        # The shell reads the locals of whoever called this, so it is launched right here
+        with self.timeline.live():
+            self.update_frame(force_draw=True)
+            InteractiveSceneEmbed(self).launch()
 
         # End scene when exiting an embed
         if close_scene_on_exit:
@@ -509,9 +557,6 @@ class Scene(object):
     def _take_screen(self) -> None:
         """Show this scene in the window from now on, rather than the one before a reload."""
         self.camera._before_capture = None
-        if self._fast_forward is not None:
-            self._fast_forward.report()
-            self._fast_forward = None
         if (kept := self._kept_preview) is not None:
             kept.hand_over(self)
             self._show_title()
@@ -525,6 +570,17 @@ class Scene(object):
         manim_config.run.reload_state = None
         self._reload_state = None
         self.timeline._sync_live_frontier_clock()
+
+    def _switch_if_built_far_enough(self) -> None:
+        """End a reload early, once what the user is looking at is built again."""
+        reload_state = self._reload_state
+        kept = self._kept_preview
+        playhead = (kept.get_transport() if kept is not None else reload_state)["time"]
+        # Strictly past it, since the state at a time may still be recorded once more
+        if self.timeline.end_time <= playhead + 1e-9:
+            return
+        self._go_live()
+        self._restore_playhead(reload_state)
 
     def _show_title(self) -> None:
         if self.window is None:
@@ -563,13 +619,18 @@ class Scene(object):
             raise EndScene()
 
         if self._reload_state is not None:
-            # Reconstruct the whole timeline off-screen. Showing frames as soon as
-            # the old playhead is reached makes a paused preview appear to resume
-            # while the remainder of construct() is still running.
+            # Off-screen until the playhead is built again, or to the end where the scene
+            # cannot play back and build at once
             if (kept := self._kept_preview) is not None:
                 kept.pump(self)
             elif self.window is not None:
                 self.window.poll_events()
+            if self.timeline.building:
+                self._switch_if_built_far_enough()
+            return
+
+        if self.timeline.building and not self.timeline._pumping:
+            self.timeline.pump()
             return
 
         if self.window is not None and self.slides_mode and self.timeline.is_live:
@@ -595,7 +656,11 @@ class Scene(object):
         self._capture_frame()
 
         # The loops of the timeline keep their own pace, and the scene's clock stands still
-        if self.window and not self.skip_animations and self.timeline.shown_state is None:
+        timeline = self.timeline
+        if (
+            self.window and not self.skip_animations
+            and timeline.shown_state is None and not timeline.detached
+        ):
             vt = self.time - self.virtual_animation_start_time
             self._wait_until(self.real_animation_start_time + vt)
 
@@ -722,9 +787,6 @@ class Scene(object):
         Mobjects will be displayed, from background to
         foreground in the order with which they are added.
         """
-        kept = self._kept_preview
-        if kept is not None and kept.notice_shared(new_mobjects):
-            self._restart_preview()
         # Removed first, so that whatever is being added is treated as new by the theme below
         self.remove(*new_mobjects)
         for mobject in new_mobjects:
@@ -1485,6 +1547,9 @@ class Scene(object):
         elif char == manim_config.key_bindings.reset:
             # Only the live view is reset, see CameraGestures.reset.
             self.camera_gestures.reset()
+        elif char == "z" and (modifiers & Mods.CTRL_OR_CMD) and self.timeline.detached:
+            # The scene is not the one on screen
+            pass
         elif char == "z" and (modifiers & (Mods.CTRL_OR_CMD | Mods.SHIFT)) == (Mods.CTRL_OR_CMD | Mods.SHIFT):
             self.redo()
         elif char == "z" and (modifiers & Mods.CTRL_OR_CMD):

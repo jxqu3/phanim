@@ -210,23 +210,6 @@ def run_scene(scene_file, scene_name: str, *extra_args, timeout: float | None = 
 
 
 @contextmanager
-def python_reference():
-    """Run the math and geometry wrappers on their Python code, without Rust.
-
-    Use it for the expected side of a Rust-vs-Python comparison. The old
-    ``PHANIM_ENGINE`` variable is ignored, so setting it compares Rust to Rust.
-    """
-    from phanimlib import _engine
-    from phanimlib.utils import bezier, color, space_ops
-
-    with patch.object(_engine, "core", return_value=None), \
-            patch.object(bezier, "_core", return_value=None), \
-            patch.object(color, "_core", return_value=None), \
-            patch.object(space_ops, "_core", return_value=None):
-        yield
-
-
-@contextmanager
 def shared_renderer():
     """Give new cameras the same native renderer, reset for each one.
 
@@ -396,7 +379,7 @@ class _ReloadWindow:
 
     def __init__(self, old):
         self.kept_preview = SimpleNamespace(
-            scene=old, frozen=False,
+            scene=old, reference=old, frozen=False,
             pump=lambda scene: None,
             notice_shared=lambda mobjects: False,
             get_transport=dict,

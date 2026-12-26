@@ -6,15 +6,30 @@ Start a scene without `-w` to open the interactive preview:
 uv run phanim path/to/scenes.py MyScene
 ```
 
-Saving the scene file, or a module of yours that it imports, reloads the preview. The old preview stays on screen while the new one is built, and you can go on playing and scrubbing it. The window's title says `reloading` meanwhile. The new preview then takes over at the time you are at.
+The scene is built as fast as it can be while the preview plays it from the start. You can scrub and pause in everything built so far; the time at the right of the transport bar ends in `+` until the whole scene is built. Playback that catches up with the build waits and goes on by itself.
 
-If the new code fails, whether it does not compile, cannot be imported or stops halfway through `construct()`, the old preview stays and remains usable. The title says so and the terminal shows the error. Save again to retry.
+Saving the scene file, or a module of yours that it imports, reloads the preview. The old preview stays on screen until the new one has got as far as the time you are at, and you can go on playing and scrubbing it. The window's title says `reloading` meanwhile. The new preview then takes over at that time and builds the rest.
+
+If the new code fails, whether it does not compile, cannot be imported or stops in `construct()` before the time you are at, the old preview stays and remains usable. If it stops later than that, what was built of the new scene stays instead. Either way the title says so and the terminal shows the error. Save again to retry.
 
 Edits that only change comments or layout do not reload. Press `F5` to reload anyway, for example after changing an image or a sound file.
 
-The old preview stops at its last picture if both scenes use the same mobjects, such as those made at the top of a module that did not change, or if both timelines together need more than 2 GB. A scene that asks for its own image (`self.get_image()`) or calls `self.embed()` takes the window over at that point.
+If both timelines together need more than 2 GB, the old preview stops at its last picture. A scene that asks for its own image (`self.get_image()`) or calls `self.embed()` takes the window over at that point.
 
 In presenter mode, a reload returns to the pause you were at. In slides mode, it returns to the same slide.
+
+### When the scene waits for you
+
+Some calls need you at that very moment. `self.embed()`, `self.wait_until(...)` (or `self.wait` with a `stop_condition`), and `self.pause()`, `self.seek(...)` and the like inside `construct()` stop the build until playback has caught up, then run at the speed you see them.
+
+In presenter mode and slides mode, with `-n`, `-e` or `-w`, the scene is not built ahead. Turn building ahead off for a scene whose `construct()` reacts to the mouse or keys while it runs, reads the real time, or draws in a frame loop of its own with `self.update_frame(...)`:
+
+```python
+class Follow(Scene):
+    build_ahead = False
+```
+
+Such a scene plays at normal speed while it is built.
 
 ### Plays which did not change
 

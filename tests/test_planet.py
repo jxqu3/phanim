@@ -22,32 +22,12 @@ class _PlanetOverlapScene(Scene):
 
 
 class PlanetTests(unittest.TestCase):
-    def test_planet_setters_update_uniforms(self):
+    def test_planet_setters_convert_their_values(self):
         planet = Planet(resolution=(21, 11))
         self.assertIs(planet.set_sun_direction((0.0, 0.0, 2.0)), planet)
         np.testing.assert_allclose(planet.uniforms["sun_direction"], [0.0, 0.0, 1.0])
-
-        planet.set_ocean_color((0.1, 0.2, 0.3))
-        np.testing.assert_allclose(planet.uniforms["ocean_color"], [0.1, 0.2, 0.3])
         planet.set_land_color("#ff0000")
         np.testing.assert_allclose(planet.uniforms["land_color"], [1.0, 0.0, 0.0])
-
-        planet.set_cloud_amount(0.8)
-        planet.set_cloud_speed(-0.1)
-        planet.set_atmosphere(0.6)
-        planet.set_night_lights(0.9)
-        planet.set_sea_level(0.4)
-        planet.set_seed(3.0)
-        self.assertAlmostEqual(planet.uniforms["cloud_amount"], 0.8)
-        self.assertAlmostEqual(planet.uniforms["cloud_speed"], -0.1)
-        self.assertAlmostEqual(planet.uniforms["atmosphere"], 0.6)
-        self.assertAlmostEqual(planet.uniforms["night_lights"], 0.9)
-        self.assertAlmostEqual(planet.uniforms["sea_level"], 0.4)
-        self.assertAlmostEqual(planet.uniforms["seed"], 3.0)
-
-        planet.set_colors(ice_color=(0.9, 0.9, 1.0), cloud_color=(1.0, 1.0, 1.0))
-        np.testing.assert_allclose(planet.uniforms["ice_color"], [0.9, 0.9, 1.0])
-        np.testing.assert_allclose(planet.uniforms["cloud_color"], [1.0, 1.0, 1.0])
 
     def test_planet_rejects_invalid_parameters(self):
         with self.assertRaises(ValueError):

@@ -42,56 +42,40 @@ class PhysicsMobjectTests(unittest.TestCase):
         self.assertIsNone(blank.label_mobject)
         self.assertEqual(len(blank.submobjects), 1)
 
-    def test_bohr_atom_fields_and_parts(self):
-        atom = BohrAtom(protons=3, neutrons=4, orbitals=[2, 1])
-        self.assertEqual(atom.protons, 3)
-        self.assertEqual(atom.neutrons, 4)
-        self.assertEqual(atom.orbitals, [2, 1])
-        self.assertEqual(len(atom.nucleus), 7)
-        self.assertEqual(len(atom.shells), 2)
-        self.assertEqual(len(atom.electrons), 3)
-        self.assertLess(atom.shell_radii[0], atom.shell_radii[1])
+    def test_atom_parts(self):
+        for atom_class in (BohrAtom, ThreeDAtom):
+            with self.subTest(atom_class.__name__):
+                atom = atom_class(protons=3, neutrons=4, orbitals=[2, 1])
+                self.assertEqual(len(atom.nucleus), 7)
+                self.assertEqual(len(atom.shells), 2)
+                self.assertEqual(len(atom.electrons), 3)
+                self.assertLess(atom.shell_radii[0], atom.shell_radii[1])
+                self.assertEqual(sum(particle.label == "+" for particle in atom.nucleus), 3)
+                if atom_class is ThreeDAtom:
+                    for particle in (*atom.nucleus, *atom.electrons):
+                        self.assertIsInstance(particle, ThreeDParticle)
+                    for shell in atom.shells:
+                        self.assertIsInstance(shell, SurfaceMesh)
 
-        proton_labels = [
-            particle.label for particle in atom.nucleus
-            if particle.label == "+"
+    def test_atom_default_orbitals_and_validation(self):
+        invalid = [
+            {"protons": 0, "neutrons": 0},
+            {"protons": 1, "orbitals": [-1]},
+            {"protons": 1, "nucleon_radius": 0.0},
         ]
-        self.assertEqual(len(proton_labels), 3)
-
-    def test_bohr_atom_default_orbitals_and_validation(self):
-        atom = BohrAtom(protons=3)
-        self.assertEqual(atom.orbitals, [2, 1])
-        self.assertEqual(len(atom.electrons), 3)
-        self.assertIsNotNone(BohrAtom(protons=1).electrons[0].label_mobject)
-
-        with self.assertRaises(ValueError):
-            BohrAtom(protons=0, neutrons=0)
-        with self.assertRaises(ValueError):
-            BohrAtom(protons=1, orbitals=[-1])
-        with self.assertRaises(ValueError):
-            BohrAtom(protons=1, nucleon_radius=0.0)
-
-    def test_three_d_atom_fields_and_parts(self):
-        atom = ThreeDAtom(protons=3, neutrons=4, orbitals=[2, 1])
-        self.assertEqual(atom.protons, 3)
-        self.assertEqual(atom.neutrons, 4)
-        self.assertEqual(atom.orbitals, [2, 1])
-        self.assertEqual(len(atom.nucleus), 7)
-        self.assertEqual(len(atom.shells), 2)
-        self.assertEqual(len(atom.electrons), 3)
-        self.assertLess(atom.shell_radii[0], atom.shell_radii[1])
-        for nucleon in atom.nucleus:
-            self.assertIsInstance(nucleon, ThreeDParticle)
-        for electron in atom.electrons:
-            self.assertIsInstance(electron, ThreeDParticle)
-        for shell in atom.shells:
-            self.assertIsInstance(shell, SurfaceMesh)
-
-        proton_labels = [
-            particle.label for particle in atom.nucleus
-            if particle.label == "+"
+        invalid_3d = [
+            {"protons": 1, "particle_resolution": (0, 4)},
+            {"protons": 1, "shell_resolution": (8, 0)},
         ]
-        self.assertEqual(len(proton_labels), 3)
+        for atom_class, cases in ((BohrAtom, invalid), (ThreeDAtom, invalid + invalid_3d)):
+            with self.subTest(atom_class.__name__):
+                atom = atom_class(protons=3)
+                self.assertEqual(atom.orbitals, [2, 1])
+                self.assertEqual(len(atom.electrons), 3)
+                self.assertIsNotNone(atom_class(protons=1).electrons[0].label_mobject)
+                for arguments in cases:
+                    with self.subTest(**arguments), self.assertRaises(ValueError):
+                        atom_class(**arguments)
 
     def test_three_d_atom_nucleus_and_electrons_are_three_dimensional(self):
         atom = ThreeDAtom(protons=6, neutrons=6, orbitals=[2, 4])
@@ -103,23 +87,6 @@ class PhysicsMobjectTests(unittest.TestCase):
                 any(abs(distance - radius) < 1e-4 for radius in atom.shell_radii),
                 f"electron at {distance} is not on a shell {atom.shell_radii}",
             )
-
-    def test_three_d_atom_default_orbitals_and_validation(self):
-        atom = ThreeDAtom(protons=3)
-        self.assertEqual(atom.orbitals, [2, 1])
-        self.assertEqual(len(atom.electrons), 3)
-        self.assertIsNotNone(ThreeDAtom(protons=1).electrons[0].label_mobject)
-
-        with self.assertRaises(ValueError):
-            ThreeDAtom(protons=0, neutrons=0)
-        with self.assertRaises(ValueError):
-            ThreeDAtom(protons=1, orbitals=[-1])
-        with self.assertRaises(ValueError):
-            ThreeDAtom(protons=1, nucleon_radius=0.0)
-        with self.assertRaises(ValueError):
-            ThreeDAtom(protons=1, particle_resolution=(0, 4))
-        with self.assertRaises(ValueError):
-            ThreeDAtom(protons=1, shell_resolution=(8, 0))
 
 
 if __name__ == "__main__":

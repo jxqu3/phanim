@@ -370,3 +370,12 @@ Sorted by severity, then by ID.
 **Size:** S
 **Severity:** 2/10
 **Notes:** found during the whole-codebase audit.
+
+### S-33: Python fallbacks of the Rust math are kept beside it
+**File(s):** `phanimlib/utils/space_ops.py`, `phanimlib/utils/bezier.py`, `phanimlib/utils/color.py`, `phanimlib/utils/iterables.py`, `phanimlib/_engine/geometry.py`, `phanimlib/_engine/layout.py`
+**Problem:** most functions hold two implementations, and no test compares them any more.
+**Cause:** left from the port to Rust. The extension is required, so the Python code only runs for inputs which the Rust branch turns down.
+**Fix:** let Rust take or refuse those inputs (such as `out` arrays and other dtypes) and delete the Python branches (recommended: one behaviour, much less code). Else keep only the branches which real inputs reach, and test those.
+**Size:** M
+**Severity:** 3/10
+**Notes:** found in the test review; deleting them was left out of the test cleanup plan.

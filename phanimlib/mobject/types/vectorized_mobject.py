@@ -199,14 +199,6 @@ class VMobject(Mobject):
         """
         return super().get_grid(*args, **kwargs).draw_fills_together_if_disjoint()
 
-    def _snapshot_finish_shell(self, shell, mapping):
-        super()._snapshot_finish_shell(shell, mapping)
-        if hasattr(self, "fill_group"):
-            if self.fill_group is None:
-                shell.fill_group = None
-            else:
-                shell.fill_group = mapping.get(id(self.fill_group))
-
     def copy(self, deep: bool = False) -> Self:
         """
         A copy is a group of its own. Left pointing at what it was copied from, its fills

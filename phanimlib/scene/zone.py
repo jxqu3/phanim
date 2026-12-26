@@ -73,10 +73,6 @@ class Zone(Group):
             return self.get_center()
         return self.offset.copy()
 
-    def _snapshot_finish_shell(self, shell, mapping):
-        super()._snapshot_finish_shell(shell, mapping)
-        shell.subzones = dict(self.subzones)
-
     def _snapshot_extra_equal(self, snapshot_mob: Mobject) -> bool:
         if not super()._snapshot_extra_equal(snapshot_mob):
             return False

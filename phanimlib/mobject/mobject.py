@@ -1511,31 +1511,6 @@ class Mobject(object):
         right = snapshot_mob.__dict__
         skip = _SNAPSHOT_SKIP_ATTRS
         simple = (str, int, float, bool, type(None))
-        live_keys = right.get("_snapshot_live_keys")
-        plain_attrs = right.get("_snapshot_plain_attrs")
-        if live_keys is not None and plain_attrs is not None and left.keys() == live_keys:
-            for attr in plain_attrs:
-                left_value = left[attr]
-                right_value = right[attr]
-                if isinstance(left_value, np.ndarray):
-                    if not isinstance(right_value, np.ndarray):
-                        return False
-                    if left_value.dtype != right_value.dtype:
-                        return False
-                    if left_value.shape != right_value.shape:
-                        return False
-                    if not np.array_equal(left_value, right_value):
-                        return False
-                elif isinstance(left_value, simple):
-                    if isinstance(right_value, np.ndarray) or left_value != right_value:
-                        return False
-                else:
-                    return False
-            for attr in right.get("_snapshot_nonsimple_attrs", ()):
-                left_value = left[attr]
-                if isinstance(left_value, np.ndarray) or isinstance(left_value, simple):
-                    return False
-            return True
         missing = object()
         seen = set()
         for attr, left_value in left.items():
@@ -1562,9 +1537,6 @@ class Mobject(object):
             if isinstance(right_value, np.ndarray) or isinstance(right_value, simple):
                 return False
         return True
-
-    def _snapshot_finish_shell(self, shell: Mobject, mapping: dict[int, Mobject]) -> None:
-        """Finish type-specific snapshot shell fields after the tree is linked."""
 
     # What the timeline records of a type beyond its buffers and plain attributes, see
     # _engine/frames.py. A type with such state overrides all of these.
@@ -1743,16 +1715,16 @@ class Mobject(object):
         self.align_family(mobject)
         family1 = self.get_family()
         family2 = mobject.get_family()
-        from phanimlib._engine import snapshot as snapshot_engine
+        from phanimlib._engine.frames import restore_array
 
         for sm1, sm2 in zip(family1, family2):
             if getattr(sm2.data, "_snapshot_blob_id", None) is not None:
-                if not snapshot_engine.restore_data(sm1, sm2.data):
+                if not restore_array(sm1, sm2.data, uniforms=False):
                     sm1._become_data(sm2)
             else:
                 sm1._become_data(sm2)
             if getattr(sm2.uniforms, "_snapshot_blob_id", None) is not None:
-                if not snapshot_engine.restore_uniforms(sm1, sm2.uniforms):
+                if not restore_array(sm1, sm2.uniforms, uniforms=True):
                     sm1.set_uniforms(sm2.uniforms)
             else:
                 sm1.set_uniforms(sm2.uniforms)
@@ -1832,10 +1804,7 @@ class Mobject(object):
                 return False
             if not m1.data.dtype == m2.data.dtype:
                 return False
-            from phanimlib._engine import snapshot as snapshot_engine
-
-            data_blob = getattr(m2.data, "_snapshot_blob_id", None)
-            if data_blob is not None and snapshot_engine.enabled():
+            if getattr(m2.data, "_snapshot_blob_id", None) is not None:
                 equal = m2.data.holds(m1.data.bytes)
             else:
                 equal = geometry.arrays_equal_f32(m1.data.floats, m2.data.floats)
@@ -1845,8 +1814,7 @@ class Mobject(object):
                 return False
             if not m1.uniforms.array.dtype == m2.uniforms.array.dtype:
                 return False
-            uniform_blob = getattr(m2.uniforms, "_snapshot_blob_id", None)
-            if uniform_blob is not None and snapshot_engine.enabled():
+            if getattr(m2.uniforms, "_snapshot_blob_id", None) is not None:
                 equal = m2.uniforms.holds(m1.uniforms.bytes)
             else:
                 equal = geometry.arrays_equal_f32(m1.uniforms.floats, m2.uniforms.floats)
@@ -4120,17 +4088,6 @@ class PBRGroup(Group):
         result._rt_bound = weakref.WeakSet()
         result._sync()
         return result
-
-    def _snapshot_finish_shell(self, shell, mapping):
-        super()._snapshot_finish_shell(shell, mapping)
-        shell.default_material = self.default_material.copy()
-        shell.ray_tracing_settings = (
-            None
-            if self.ray_tracing_settings is None
-            else self.ray_tracing_settings.copy()
-        )
-        shell._bound = weakref.WeakSet()
-        shell._rt_bound = weakref.WeakSet()
 
     def _snapshot_extra_equal(self, snapshot_mob: Mobject) -> bool:
         if not super()._snapshot_extra_equal(snapshot_mob):

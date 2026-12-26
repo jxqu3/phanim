@@ -9,8 +9,7 @@ Engine wrappers and snapshot storage. Read before changing
   Buffers and ndarray attributes are always compared by content. Other attributes
   are only looked at after `Mobject.__setattr__`, so code which writes into
   `__dict__` or changes a list or dict in place has to call
-  `_note_changed_attributes()`. `PHANIM_CHECK_TIMELINE=1` raises at the first
-  frame where a change was missed.
+  `_note_changed_attributes()`.
 - An attribute animations write at every frame belongs in `_UNTRACKED_ATTRS`, if
   it neither changes the picture nor has to be restored.
 - State beyond buffers and plain attributes goes through the `_timeline_extra`
@@ -26,7 +25,6 @@ Engine wrappers and snapshot storage. Read before changing
 - The renderer draws these nodes without the mobjects (`renderer/display_list.py`). What it
   reads of the attributes is kept on their record (`AttributeRecord.look`), so it may not
   depend on buffers, on other mobjects or on the preview's switches.
-- `snapshot.py` is the previous implementation, kept for the check mode.
 - `_engine/geometry.py` fast paths return `None` to fall back to Python; keep
   input dtype behaviour.
 - `try_lower_function` probes programs and returns `None` to keep the Python

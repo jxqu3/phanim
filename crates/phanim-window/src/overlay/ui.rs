@@ -401,8 +401,10 @@ fn transport(
                         ui.add_space(8.0);
                         ui.label(
                             RichText::new(format!(
-                                "{:.1} / {:.1}",
-                                state.current_time, state.total_time
+                                "{:.1} / {:.1}{}",
+                                state.current_time,
+                                state.total_time,
+                                if state.building { "+" } else { "" }
                             ))
                             .monospace()
                             .color(Color32::from_gray(230)),

@@ -817,16 +817,3 @@ impl Drop for WindowHost {
         self.close();
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn host_status_defaults_closed_only_after_close() {
-        let mut status = HostStatus::default();
-        assert!(!status.model.closed);
-        status.model.closed = true;
-        assert!(status.model.closed);
-    }
-}

@@ -2,8 +2,10 @@
 
 ``run_scenes`` in ``__main__.py`` runs the loop. When a save is noticed, the scene on
 screen leaves ``Scene.run`` and stays behind as the window's ``KeptPreview``. The
-new scene is built off-screen and takes the window over in ``Scene._take_screen``. Until
-then it calls ``KeptPreview.pump`` from its frame loops, which keeps the old one usable.
+new scene is built off-screen and takes the window over in ``Scene._take_screen``, once it
+has got as far as the playhead. The rest is built as on a first launch. Until then it calls
+``KeptPreview.pump`` from its frame loops, which plays and scrubs the recorded frames of
+the old one.
 """
 
 from __future__ import annotations
@@ -27,7 +29,6 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from typing import Iterable
-    from phanimlib.mobject.mobject import Mobject
     from phanimlib.scene.scene import Scene
     from phanimlib.window import Window
 
@@ -210,13 +211,20 @@ def wait_for_source_change(window: Window | None) -> bool:
     return False
 
 
+def allow_collection() -> None:
+    """Undo what ``KeptPreview.begin_build`` did to keep the old timeline out of collections."""
+    gc.unfreeze()
+
+
 class KeptPreview:
     """The scene which stays in the window while a reload builds the next one.
 
-    Its timeline can be played and scrubbed as before. Both scenes share the window, the
-    renderer, the event listeners and the random numbers, so each of these belongs to the
-    old scene except while the new one is being built, see ``_in_charge``. Only the old
-    scene draws, until ``hand_over``.
+    Its timeline can be played and scrubbed as before. Only recorded states are drawn and
+    its mobjects are left alone, so the new scene may hold some of them too, as those made
+    in a module which was not reloaded. Both scenes share the window, the renderer, the
+    event listeners and the random numbers, so each of these belongs to the old scene
+    except while the new one is being built, see ``_in_charge``. Only the old scene draws,
+    until ``hand_over``.
     """
 
     def __init__(self, scene: Scene):
@@ -230,18 +238,19 @@ class KeptPreview:
         self._hold = scene._num_holds if self._unfinished and scene.presenter_mode else None
         timeline.stop_recording()
         timeline._sync_live_frontier_clock()
+        timeline.detached = True
+        if timeline.frames and timeline.shown_state is None:
+            timeline.shown_state = timeline.frames[timeline.current_index].state
+        # The scene whose timeline plays are taken from, see fast_forward.py
+        self.reference = scene
         scene.hold_on_wait = False
         scene._source_watcher = None
         self._events: dict | None = None
         self._next_pump = 0.0
-        self._last_pump = 0.0
         self._next_memory_check = 0.0
-        # Set where the new scene uses mobjects of this one, which then cannot be drawn
-        # from its timeline any more. Its last picture stays.
+        # Set where drawing this scene failed. Its last picture stays.
         self.frozen = False
         self._frozen_transport: dict | None = None
-        # Whether this scene may have written into its mobjects since the build began
-        self._touched = False
 
     def get_transport(self) -> dict:
         """Where the user is in the timeline, for the new scene to go on from."""
@@ -273,11 +282,9 @@ class KeptPreview:
         for event_type, listeners in self.scene._earlier_listeners.items():
             fresh.event_listners[event_type] = list(listeners)
         vars(EVENT_DISPATCHER).update(vars(fresh))
-        self._touched = False
         # The old timeline does not change, so collections during the build need not walk
         # it. In a large scene each of them would stop the window for up to a second.
         gc.freeze()
-        self._last_pump = time.monotonic()
         self.window.canvas.set_title(f"{self.scene} — reloading")
 
     @contextmanager
@@ -307,15 +314,12 @@ class KeptPreview:
         else:
             try:
                 with self._in_charge():
-                    self._touched |= scene.timeline.is_playing or scene._responds_to_input()
-                    self._touched |= scene.timeline.step_beside_build(start - self._last_pump)
-                    self._touched |= self.window.has_undrawn_event()
+                    scene.timeline.step_beside_build()
             except EndScene:
                 raise
             except Exception as error:
                 log.warning("The old preview stays as it is until the reload is done: %r", error)
                 self.freeze()
-        self._last_pump = start
         if self.window.is_closing or scene.quit_interaction or scene._end_scene_requested:
             raise EndScene()
         if scene._force_source_reload:
@@ -328,6 +332,8 @@ class KeptPreview:
             self._next_memory_check = end + 0.5
             if self._exceeds_memory():
                 log.info("Both timelines need too much memory; dropping the old preview")
+                if builder._fast_forward is not None:
+                    builder._fast_forward.old = None
                 builder._take_screen()
                 del scene
                 gc.collect()
@@ -344,7 +350,7 @@ class KeptPreview:
         return _phanim.timeline_stats()["live_bytes"] > MEMORY_LIMIT
 
     def freeze(self) -> None:
-        """Leave the last picture on screen and the mobjects alone."""
+        """Leave the last picture on screen."""
         if self.frozen:
             return
         self._frozen_transport = self.get_transport()
@@ -352,22 +358,6 @@ class KeptPreview:
         self.frozen = True
         # Events would seek or change mobjects
         self.window.scene = None
-
-    def notice_shared(self, mobjects: Iterable[Mobject]) -> bool:
-        """
-        Freeze if the new scene adds mobjects which the old one holds as well, as those made
-        in a module which was not reloaded. Returns whether the build has to start again,
-        since the old scene may have changed them meanwhile.
-        """
-        known = self.scene.id_to_mobject_map
-        if self.frozen or not any(
-            known.get(id(member)) is member
-            for mobject in mobjects for member in mobject.get_family()
-        ):
-            return False
-        log.debug("The new scene shares mobjects with the old one, which stays as it is")
-        self.freeze()
-        return self._touched
 
     # How it ends
 
@@ -377,15 +367,17 @@ class KeptPreview:
         transport = self.get_transport()
         if scene._reload_state is not None:
             scene._reload_state.update(transport)
-        self._release()
+        # A build which still takes plays from the old scene keeps it out of collections
+        self._release(unfreeze=scene._fast_forward is None)
         self.window.init_for_scene(scene)
         scene.camera.renderer.new_generation()
         scene.camera.set_preview_view_offset(transport["camera_view_offset"])
         manim_config.run.current_scene = scene
         old._discard()
 
-    def _release(self) -> None:
-        gc.unfreeze()
+    def _release(self, unfreeze: bool = True) -> None:
+        if unfreeze:
+            gc.unfreeze()
         self.window.kept_preview = None
         self.window.scene = None
         self.scene = None
@@ -407,13 +399,13 @@ class KeptPreview:
         self.window.scene = scene
         self.window.note_event()
         self.window.canvas.set_title(ERROR_TITLE)
-        if self.frozen:
-            transport, self._frozen_transport = self._frozen_transport, None
-            self.frozen = False
-            # The failed scene has changed some of the mobjects
-            scene.timeline.seek_frame(scene.timeline.current_index)
-            if transport["is_playing"]:
-                scene.timeline.play()
+        transport, self._frozen_transport = self._frozen_transport, None
+        self.frozen = False
+        scene.timeline.detached = False
+        # The failed scene may have changed mobjects which this one holds as well
+        scene.timeline.seek_frame(scene.timeline.current_index)
+        if transport is not None and transport["is_playing"]:
+            scene.timeline.play()
         scene._source_watcher = get_source_watcher()
         try:
             while not scene.is_window_closing():

@@ -2,6 +2,7 @@ import colorsys
 import copy
 import math
 import threading
+import time
 import unittest
 
 import numpy as np
@@ -24,7 +25,25 @@ from phanimlib.renderer.uniform_block import (
 )
 from phanimlib.utils import bezier, color, space_ops
 from phanimlib._engine import layout as engine_layout
-from tests.parity import python_reference
+
+
+def bernstein(points, t):
+    """The point at t of the Bezier curve with these control points."""
+    n = len(points) - 1
+    return sum(
+        ((1 - t) ** (n - k)) * (t ** k) * math.comb(n, k) * points[k]
+        for k in range(n + 1)
+    )
+
+
+def all_pairs_disjoint(mins, maxs):
+    """``boxes_are_disjoint``, asked of every pair; a flat box is given a little thickness."""
+    thickness = 1e-6 * max((maxs.max(0) - mins.min(0)).max(), 1.0)
+    maxs = np.where(maxs - mins < thickness, mins + thickness, maxs)
+    return not any(
+        np.all(np.minimum(maxs[i], maxs[j]) > np.maximum(mins[i], mins[j]))
+        for i in range(len(mins)) for j in range(i)
+    )
 
 
 class CoreSpaceMathTests(unittest.TestCase):
@@ -70,8 +89,6 @@ class CoreSpaceMathTests(unittest.TestCase):
         batch_b = rng.normal(size=(6, 3))
         self.assertTrue(np.allclose(_phanim.space_cross_batch(batch_a, batch_b).reshape(batch_a.shape), np.cross(batch_a, batch_b), atol=1e-12))
         self.assertTrue(np.allclose(space_ops.cross(batch_a, batch_b), np.cross(batch_a, batch_b), atol=1e-12))
-        with python_reference():
-            self.assertTrue(np.allclose(space_ops.cross(batch_a, batch_b), np.cross(batch_a, batch_b), atol=1e-12))
         c2a = rng.normal(size=(5, 2))
         c2b = rng.normal(size=(5, 2))
         expected2 = c2a[:, 0] * c2b[:, 1] - c2a[:, 1] * c2b[:, 0]
@@ -170,8 +187,9 @@ class CoreSpaceMathTests(unittest.TestCase):
         )
         v1 = np.array([0.2, 0.7, -0.3])
         v2 = np.array([-0.5, 0.1, 0.8])
-        with python_reference():
-            expected_rot_between = space_ops.rotation_between_vectors(v1, v2)
+        axis = np.cross(v1, v2)
+        turn = math.acos(np.dot(v1, v2) / (np.linalg.norm(v1) * np.linalg.norm(v2)))
+        expected_rot_between = Rotation.from_rotvec(turn * axis / np.linalg.norm(axis)).as_matrix()
         self.assertTrue(
             np.allclose(space_ops.rotation_between_vectors(v1, v2), expected_rot_between, atol=1e-12)
         )
@@ -183,10 +201,10 @@ class CoreSpaceMathTests(unittest.TestCase):
             v2 = rng.normal(size=3)
             p = rng.normal(size=3)
             self.assertAlmostEqual(space_ops.angle_of_vector(v1[:2]), math.atan2(v1[1], v1[0]), places=12)
-            with python_reference():
-                expected_angle = space_ops.angle_between_vectors(v1, v2)
-                expected_project = space_ops.project_along_vector(p, v2)
-                expected_normal = space_ops.get_unit_normal(v1, v2, 1e-6)
+            expected_angle = math.acos(np.dot(v1, v2) / (np.linalg.norm(v1) * np.linalg.norm(v2)))
+            expected_project = p - np.dot(p, v2) * v2
+            normal = np.cross(v1, v2)
+            expected_normal = normal / np.linalg.norm(normal)
             self.assertAlmostEqual(space_ops.angle_between_vectors(v1, v2), expected_angle, places=12)
             self.assertTrue(np.allclose(space_ops.project_along_vector(p, v2), expected_project, atol=1e-12))
             self.assertTrue(np.allclose(space_ops.get_unit_normal(v1, v2, 1e-6), expected_normal, atol=1e-12))
@@ -245,7 +263,7 @@ class CoreSpaceMathTests(unittest.TestCase):
             space_ops.line_intersects_path(np.array([0.0, 3.0]), np.array([2.0, 3.0]), path)
         )
 
-    def test_boxes_are_disjoint_matches_python_including_flat_boxes(self):
+    def test_boxes_are_disjoint_including_flat_boxes(self):
         rng = np.random.default_rng(432)
         cases = [
             (np.array([[0.0, 0.0], [1.0, 0.0]], dtype=float), np.array([[1.0, 1.0], [2.0, 1.0]], dtype=float)),
@@ -260,14 +278,20 @@ class CoreSpaceMathTests(unittest.TestCase):
             maxs = mins + sizes
             cases.append((mins, maxs))
         for mins, maxs in cases:
-            with python_reference():
-                expected = space_ops.boxes_are_disjoint(mins, maxs)
+            expected = all_pairs_disjoint(mins, maxs)
             actual = space_ops.boxes_are_disjoint(mins, maxs)
             self.assertEqual(actual, expected)
             self.assertEqual(bool(_phanim.space_boxes_are_disjoint(mins, maxs)), expected)
 
 
 class CoreBezierTests(unittest.TestCase):
+    def assert_part_of_curve(self, part, points, a, b):
+        """``part`` runs over the curve of ``points`` from a to b."""
+        for t in np.linspace(0.0, 1.0, 7):
+            np.testing.assert_allclose(
+                bernstein(part, t), bernstein(points, a + (b - a) * t), atol=1e-10,
+            )
+
     def test_interpolate_mid_inverse_parity(self):
         rng = np.random.default_rng(11)
         for _ in range(10):
@@ -291,32 +315,24 @@ class CoreBezierTests(unittest.TestCase):
         for dim in (2, 3):
             for rows in (2, 3, 5):
                 points = rng.normal(size=(rows, dim))
-                n = rows - 1
                 t = float(rng.uniform(-0.2, 1.2))
-                expected = sum(
-                    ((1 - t) ** (n - k)) * (t ** k) * math.comb(n, k) * points[k]
-                    for k in range(rows)
-                )
+                expected = bernstein(points, t)
                 self.assertTrue(np.allclose(_phanim.bezier_eval_flat(points, t), expected, atol=1e-12))
                 self.assertTrue(np.allclose(bezier.bezier(points)(t), expected, atol=1e-12))
                 a = float(rng.uniform(0.0, 0.6))
                 b = float(rng.uniform(a + 0.01, 1.0))
-                with python_reference():
-                    expected_partial = np.array(bezier.partial_bezier_points(points, a, b))
                 got_partial = _phanim.bezier_partial(points, a, b).reshape(rows, dim)
-                self.assertTrue(np.allclose(got_partial, expected_partial, atol=1e-12))
-                self.assertTrue(np.allclose(np.array(bezier.partial_bezier_points(points, a, b)), expected_partial, atol=1e-12))
-                self.assertTrue(np.allclose(np.array(bezier.partial_bezier_points([row for row in points], a, b)), expected_partial, atol=1e-12))
+                self.assert_part_of_curve(got_partial, points, a, b)
+                for given in (points, [row for row in points]):
+                    self.assert_part_of_curve(np.array(bezier.partial_bezier_points(given, a, b)), points, a, b)
 
             points = rng.normal(size=(3, dim))
             a = float(rng.uniform(0.0, 0.7))
             b = float(rng.uniform(a + 0.01, 1.0))
-            with python_reference():
-                expected_q = np.array(bezier.partial_quadratic_bezier_points(points, a, b))
             got_q = _phanim.bezier_partial_quadratic(points, a, b).reshape(3, dim)
-            self.assertTrue(np.allclose(got_q, expected_q, atol=1e-12))
-            self.assertTrue(np.allclose(np.array(bezier.partial_quadratic_bezier_points(points, a, b)), expected_q, atol=1e-12))
-            self.assertTrue(np.allclose(np.array(bezier.partial_quadratic_bezier_points([row for row in points], a, b)), expected_q, atol=1e-12))
+            self.assert_part_of_curve(got_q, points, a, b)
+            for given in (points, [row for row in points]):
+                self.assert_part_of_curve(np.array(bezier.partial_quadratic_bezier_points(given, a, b)), points, a, b)
 
         arc = bezier.quadratic_bezier_points_for_arc(1.7, 6)
         self.assertEqual(arc.shape, (13, 3))
@@ -329,13 +345,13 @@ class CoreBezierTests(unittest.TestCase):
         self.assertTrue(np.allclose(arc, expected_arc, atol=1e-12))
         self.assertTrue(np.allclose(_phanim.bezier_arc(angle, n).reshape(13, 3), expected_arc, atol=1e-12))
 
-        for _ in range(4):
-            handles_points = rng.normal(size=(6, 2))
-            with python_reference():
-                expected_handles = bezier.approx_smooth_quadratic_bezier_handles(handles_points)
-            got_handles = bezier.approx_smooth_quadratic_bezier_handles(handles_points)
-            self.assertTrue(np.allclose(got_handles, expected_handles, atol=1e-12))
-            self.assertTrue(np.allclose(_phanim.bezier_approx_handles(handles_points).reshape(5, 2), expected_handles, atol=1e-12))
+        # Through evenly spaced points of a parabola the handles are where its tangents meet
+        x = np.arange(6.0)
+        parabola = np.column_stack([x, x ** 2])
+        expected_handles = np.column_stack([x[:-1] + 0.5, x[:-1] * x[1:]])
+        got_handles = bezier.approx_smooth_quadratic_bezier_handles(parabola)
+        self.assertTrue(np.allclose(got_handles, expected_handles, atol=1e-12))
+        self.assertTrue(np.allclose(_phanim.bezier_approx_handles(parabola).reshape(5, 2), expected_handles, atol=1e-12))
 
 
 class CoreColorTests(unittest.TestCase):
@@ -346,12 +362,8 @@ class CoreColorTests(unittest.TestCase):
             self.assertTrue(np.allclose(_phanim.color_hex_to_rgb(text), expected, atol=1e-15))
         for text in ("123456", "#12", "#1234", "#12345678", "#zzzzzz"):
             with self.subTest(text=text):
-                with python_reference():
-                    with self.assertRaises(ValueError) as expected_ctx:
-                        color.hex_to_rgb(text)
-                with self.assertRaises(ValueError) as actual_ctx:
+                with self.assertRaises(ValueError):
                     color.hex_to_rgb(text)
-                self.assertEqual(str(actual_ctx.exception), str(expected_ctx.exception))
         rng = np.random.default_rng(5)
         samples = list(rng.uniform(0.0, 1.0, size=(20, 3))) + [
             np.array([0.0, 0.5, 1.0]),
@@ -409,8 +421,6 @@ class CoreColorTests(unittest.TestCase):
             expected.append(tuple(colors[low] + (colors[high] - colors[low]) * weight))
         expected = np.array(expected)
         self.assertTrue(np.allclose(np.asarray(resample_colors(colors, count)), expected, atol=1e-12))
-        with python_reference():
-            self.assertTrue(np.allclose(np.asarray(resample_colors(colors, count)), expected, atol=1e-12))
         self.assertTrue(np.allclose(_phanim.color_resample(colors, count).reshape(count, 3), expected, atol=1e-12))
 
         hexes = ["#ff0000", "#00ff00", "#0000ff", "#ffffff"]
@@ -423,15 +433,13 @@ class CoreColorTests(unittest.TestCase):
         values = np.array([-0.5, 0.0, 0.1, 0.33, 0.99, 1.0, 2.0])
         function = color.get_colormap_from_colors(hexes)
         mapped = function(values)
-        with python_reference():
-            expected_lookup = function(values)
-        self.assertTrue(np.allclose(mapped, expected_lookup, atol=1e-12))
         clipped = np.clip(values, 0.0, 1.0)
         scaled = clipped * (len(rgbas) - 1)
         indices = scaled.astype(int)
         next_indices = np.clip(indices + 1, 0, len(rgbas) - 1)
         fraction = (scaled % 1)[:, None]
         expected_manual = rgbas[indices] * (1 - fraction) + rgbas[next_indices] * fraction
+        self.assertTrue(np.allclose(mapped, expected_manual, atol=1e-12))
         self.assertTrue(np.allclose(_phanim.color_lookup(rgbas, values).reshape(len(values), 4), expected_manual, atol=1e-12))
 
 
@@ -449,18 +457,23 @@ class CoreLayoutAndBridgeTests(unittest.TestCase):
                 self.assertEqual(field["offset"], dtype.fields[field["name"]][1])
                 self.assertEqual(field["size"], dtype.fields[field["name"]][0].itemsize)
                 self.assertEqual(field["kind"], "f32")
-            data_code, uniform_code = engine_layout.layout_codes(dtype)
-            self.assertEqual(data_code, engine_layout._python_data_layout_code(descriptor))
-            self.assertEqual(uniform_code, engine_layout._python_uniform_block_code(descriptor))
-            self.assertEqual(data_layout_code(dtype), data_code)
-            self.assertEqual(uniform_block_code(dtype), uniform_code)
-            with python_reference():
-                self.assertEqual(data_layout_code(dtype), data_code)
-                self.assertEqual(uniform_block_code(dtype), uniform_code)
-            with self.assertRaises(ValueError):
-                _phanim.layout_validate('{"record_size": 8, "fields": [{"name": "a", "offset": 4, "size": 8, "shape": [2], "kind": "f32"}]}')
-            with self.assertRaises(ValueError):
-                _phanim.layout_validate('{"record_size": 8, "fields": [{"name": "a", "offset": 0, "size": 4, "shape": [1], "kind": "f32"}, {"name": "a", "offset": 4, "size": 4, "shape": [1], "kind": "f32"}]}')
+        self.assertEqual(data_layout_code(dtypes[1]), "\n".join([
+            "const DATA_STRIDE: u32 = 52u;",
+            "const DATA_OFFSET_is_fixed_in_frame: u32 = 0u;",
+            "const DATA_OFFSET__pad1: u32 = 1u;",
+            "const DATA_OFFSET_colors: u32 = 4u;",
+            "const DATA_OFFSET_style_params_extra: u32 = 40u;",
+        ]))
+        self.assertEqual(uniform_block_code(dtypes[1]), "\n".join([
+            "    is_fixed_in_frame: f32,",
+            "    colors: array<vec4f, 9>,",
+            "    style_params_extra: array<vec4f, 3>,",
+        ]))
+        self.assertIn("    shading: vec3f,", uniform_block_code(dtypes[0]))
+        with self.assertRaises(ValueError):
+            _phanim.layout_validate('{"record_size": 8, "fields": [{"name": "a", "offset": 4, "size": 8, "shape": [2], "kind": "f32"}]}')
+        with self.assertRaises(ValueError):
+            _phanim.layout_validate('{"record_size": 8, "fields": [{"name": "a", "offset": 0, "size": 4, "shape": [1], "kind": "f32"}, {"name": "a", "offset": 4, "size": 4, "shape": [1], "kind": "f32"}]}')
 
     def test_array_round_trip_in_place_and_output(self):
         source = np.arange(12.0, dtype=np.float64)
@@ -530,22 +543,28 @@ class CoreLayoutAndBridgeTests(unittest.TestCase):
 
     def test_gil_release_and_threaded_calls(self):
         stop = threading.Event()
-        started = threading.Event()
-        counter = {"value": 0}
+        stamps = []
 
         def worker():
-            started.set()
             while not stop.is_set():
-                counter["value"] += 1
+                stamps.append(time.perf_counter())
+                time.sleep(0.0005)
 
         thread = threading.Thread(target=worker)
         thread.start()
-        started.wait(timeout=2.0)
-        result = _phanim.gil_check_spin(80_000_000)
+        while not stamps:
+            time.sleep(0.001)
+        start = time.perf_counter()
+        _phanim.gil_check_spin(200_000_000)
+        end = time.perf_counter()
         stop.set()
         thread.join(timeout=2.0)
-        self.assertIsInstance(result, int)
-        self.assertGreater(counter["value"], 0)
+        # Stamps next to the ends could be from just before or after the call
+        quarter = (end - start) / 4
+        self.assertTrue(
+            any(start + quarter < stamp < end - quarter for stamp in stamps),
+            f"no other thread ran during a call of {end - start:.3f} s",
+        )
 
         errors = []
 
