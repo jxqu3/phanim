@@ -57,14 +57,14 @@ However, it is fundamentally different, so ignore the pretraining data concernin
   `_engine/geometry.py` wraps the phase Rust geometry kernels (transforms,
   bounds, f32 blending, interpolation, corners and path containment).
   `_engine/import_engine.py` wraps the `phanim-import` Typst/LaTeX/SVG
-  pipeline, structured shape records and caches. `_engine/snapshot.py` wraps
-  the Rust snapshot store and compact metadata shells. `_engine/expr.py`
+  pipeline, structured shape records and caches. `_engine/frames.py` records
+  and restores scene states as Rust `TimelineNode` trees. `_engine/expr.py`
   lowers simple field functions to Rust IR and uses callback evaluation for
   unsupported Python constructs. See `PLAN.md` for what is finished in each
   phase.
 - `crates/phanim-core/` is pure Rust with no Python or GPU dependency. It
-  holds shared math, bezier, color, geometry, layout and snapshot modules (`math`,
-  `bezier`, `color`, `geometry`, `layout`, `snapshot`, `error`), field-line tracing
+  holds shared math, bezier, color, geometry, layout and timeline modules (`math`,
+  `bezier`, `color`, `geometry`, `layout`, `timeline`, `error`), field-line tracing
   (`field_lines`), marching cubes (`implicit`), and other shared numerics.
 - `crates/phanim-expr/` evaluates the expression IR; `crates/phanim-import/`
   embeds the Typst compiler and SVG exporter, parses SVG paths/shapes/styles,

@@ -86,6 +86,15 @@ class Zone(Group):
         # shell taken before a subzone existed would be reused after it did.
         return self.subzones == snapshot_mob.subzones
 
+    def _timeline_extra(self):
+        return dict(self.subzones)
+
+    def _timeline_extra_restore(self, extra) -> None:
+        self.subzones = dict(extra)
+
+    def _timeline_extra_to_copy(self, extra, copies) -> None:
+        self.subzones = dict(extra)
+
     def copy(self, deep: bool = False) -> Zone:
         result = super().copy(deep=deep)
         if not deep:

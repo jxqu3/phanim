@@ -7,6 +7,31 @@
 //! keeping a second copy.
 
 use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hasher};
+
+/// Hashes the ids given out by [`MobjectStore`]. They count up, so spreading
+/// their bits is enough, and recording a frame looks up several per member.
+#[derive(Clone, Copy, Default)]
+pub struct IdHasher(u64);
+
+impl Hasher for IdHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.write_u64(u64::from(*byte));
+        }
+    }
+
+    fn write_u64(&mut self, id: u64) {
+        let spread = (self.0 ^ id).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        self.0 = spread ^ (spread >> 32);
+    }
+}
+
+pub type IdMap<T> = HashMap<u64, T, BuildHasherDefault<IdHasher>>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
@@ -100,8 +125,8 @@ pub struct Entry {
 }
 
 pub struct MobjectStore {
-    buffers: HashMap<u64, Buffer>,
-    entries: HashMap<u64, Entry>,
+    buffers: IdMap<Buffer>,
+    entries: IdMap<Entry>,
     next_id: u64,
     tree_revision: u64,
 }
@@ -115,8 +140,8 @@ impl Default for MobjectStore {
 impl MobjectStore {
     pub fn new() -> Self {
         Self {
-            buffers: HashMap::new(),
-            entries: HashMap::new(),
+            buffers: IdMap::default(),
+            entries: IdMap::default(),
             next_id: 1,
             tree_revision: 0,
         }
@@ -279,6 +304,13 @@ impl MobjectStore {
             return None;
         }
         self.buffers.get(&state.buffer_id).map(Buffer::bytes)
+    }
+
+    /// The dtype and the bytes of a field.
+    pub fn field_content(&self, handle: u64, field: Field) -> Option<(&str, &[u8])> {
+        let state = &self.entries.get(&handle)?.fields[field.index()];
+        let buffer = self.buffers.get(&state.buffer_id)?;
+        Some((&state.dtype, buffer.bytes()))
     }
 
     pub fn field_bytes_mut(&mut self, handle: u64, field: Field) -> Option<&mut [u8]> {

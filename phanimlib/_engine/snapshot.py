@@ -1,5 +1,8 @@
 """Phase 4 timeline snapshot backend.
 
+Frames are recorded by `frames.py` now. This stays to check that against, see
+`timeline_check.py`, until gate 5 of TIMELINE_PLAN.md.
+
 The Rust snapshot store owns canonical `data` and `uniforms` byte buffers and
 shares equal buffers between frames. Snapshot mobjects keep lightweight Python
 metadata shells whose `data`/`uniforms` are proxy objects pointing at those
@@ -87,14 +90,23 @@ class SnapshotArray:
 
     def _materialize(self) -> np.ndarray:
         if self._array is None:
-            from phanimlib import _phanim
-
-            raw = _phanim.snapshot_blob_bytes(self._snapshot_blob_id)
+            raw = self._read()
             array = np.frombuffer(raw, dtype=self._dtype, count=self._length)
             self._array = array
             self._floats = array.view(np.float32)
             self._bytes = array.view(np.uint8)
         return self._array
+
+    def _read(self) -> bytes:
+        return _core().snapshot_blob_bytes(self._snapshot_blob_id)
+
+    def holds(self, array: np.ndarray) -> bool:
+        """Whether an array has the same bytes."""
+        return blob_equals(self._snapshot_blob_id, array)
+
+    def write_into(self, destination: np.ndarray) -> bool:
+        """Copy the bytes over an array. False if it has another size."""
+        return _core().snapshot_restore_blob(self._snapshot_blob_id, destination)
 
     @property
     def array(self) -> np.ndarray:
@@ -497,8 +509,6 @@ def init_state(
 
 
 def restore_array(live, snapshot_array: SnapshotArray, *, uniforms: bool) -> bool:
-    from phanimlib import _phanim
-
     target = live.uniforms if uniforms else live.data
     if target.dtype != snapshot_array.dtype:
         return False
@@ -513,14 +523,11 @@ def restore_array(live, snapshot_array: SnapshotArray, *, uniforms: bool) -> boo
     # A new version makes the renderer upload the array again, so an array which
     # already holds the snapshot keeps its version. Most of a scene is static
     # from one playback frame to the next.
-    if blob_equals(snapshot_array._snapshot_blob_id, destination):
+    if snapshot_array.holds(destination):
         return True
     if not np.shares_memory(destination, target.array):
         destination = destination.copy()
-    if not _phanim.snapshot_restore_blob(
-        snapshot_array._snapshot_blob_id,
-        np.ascontiguousarray(destination),
-    ):
+    if not snapshot_array.write_into(np.ascontiguousarray(destination)):
         return False
     # `np.ascontiguousarray` may copy if the destination view was not
     # contiguous. `StructuredArray.bytes` is contiguous in practice, so write

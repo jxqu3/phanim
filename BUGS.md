@@ -22,21 +22,7 @@ None open here; see 8.1 for the rendering pipeline.
 
 ## 2. Performance bottlenecks
 
-### P-02 — Every recorded frame collects and re-interns the whole scene's buffers
-**File:** `phanimlib/scene/scene.py`, `SceneState`; `phanimlib/scene/timeline.py`,
-`record_frame`; `phanimlib/_engine/snapshot.py`, `init_state`
-**Problem:** each recorded frame walks every root's family, collects each member's data and
-uniform buffers and sends them through `snapshot_create`, which interns them by content; a
-moving scene creates new unique buffers every frame. Unchanged subtrees are already reused
-through `_subtree_can_reuse` (blob-id equality), so a frame is not a full copy of the scene,
-but memory still grows with the number of distinct frame states and the per-frame
-collection is the main CPU cost. (`np.array_equal` remains only in `looks_identical`, used
-by `n_changes`/undo, not by `record_frame`.)
-**Fix:** keep snapshots exact: skip re-capturing family members whose data/uniform version
-did not change (Rust already reuses equal blobs), and measure the frame cost first.
-Recording at a stride and interpolating, or storing only the mobjects an animation touched,
-changes exact seeking/playback and misses updaters, which may change anything.
-**Size:** L. | **Severity:** 6/10.
+None open here. The memory a recorded timeline takes is phase 8 of `TIMELINE_PLAN.md`.
 
 ---
 
@@ -68,8 +54,6 @@ None open.
 1. B-77 and B-78.
 2. P-30 and the first step of P-27, then P-26.
 3. S-26.
-4. P-02 last: it is real, it is larger, and it changes behaviour a user can see
-   (snapshot granularity).
 
 ---
 

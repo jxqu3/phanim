@@ -83,6 +83,19 @@ _SNAPSHOT_SKIP_ATTRS = frozenset({
     "_engine_handle", "_pbr_stack", "_pbr_original",
     "_pbr_override_original", "_pbr_syncing", "_rt_stack", "_rt_original",
 })
+# Attributes the engine holds as well, see Mobject.__setattr__
+_ENGINE_ATTRS = frozenset({"data", "uniforms", "z_index", "submobjects", "parents"})
+# Assigning one of these does not make the timeline look at a mobject's attributes
+# again. Animations write most of them at every frame.
+_UNTRACKED_ATTRS = frozenset({
+    "submobjects", "parents", "family", "target", "saved_state",
+    "bounding_box", "_needs_new_bounding_box", "skip_box_interpolation",
+    "_has_updaters_in_family", "_has_time_based_updaters_in_family",
+    "updating_suspended", "_is_animating", "_pbr_stack", "_pbr_original",
+    "_pbr_override_original", "_pbr_syncing", "_rt_stack", "_rt_original",
+    "_bound", "_rt_bound",
+})
+_changed_members = _engine_storage.changed_members
 
 
 def _pbr_unit(value, name: str) -> float:
@@ -818,6 +831,30 @@ class Mobject(object):
         return self.__class__.__name__
 
     def __setattr__(self, name, value):
+        if name in _ENGINE_ATTRS:
+            self._set_engine_attr(name, value)
+        else:
+            object.__setattr__(self, name, value)
+        if name not in _UNTRACKED_ATTRS:
+            self._note_changed_attributes()
+
+    def __delattr__(self, name):
+        object.__delattr__(self, name)
+        self._note_changed_attributes()
+
+    def _note_changed_attributes(self) -> None:
+        """Have the timeline look at the attributes again when it next records.
+
+        Assignments do this by themselves. Call it after writing into `__dict__` or
+        changing a value in place, arrays aside.
+        """
+        try:
+            _changed_members.add(self._engine_handle)
+        except AttributeError:
+            # Not set up yet, or a copy held by a recorded state
+            pass
+
+    def _set_engine_attr(self, name, value):
         if name in ("data", "uniforms"):
             handle = self.__dict__.get("_engine_handle")
             if handle is not None and hasattr(value, "_attach_to_engine"):
@@ -842,6 +879,7 @@ class Mobject(object):
                     proxy[:] = list(value)
                     object.__setattr__(self, name, proxy)
                 return
+        # Before the mobject has a handle
         object.__setattr__(self, name, value)
 
     def __copy__(self):
@@ -1524,6 +1562,27 @@ class Mobject(object):
     def _snapshot_finish_shell(self, shell: Mobject, mapping: dict[int, Mobject]) -> None:
         """Finish type-specific snapshot shell fields after the tree is linked."""
 
+    # What the timeline records of a type beyond its buffers and plain attributes, see
+    # _engine/frames.py. A type with such state overrides all of these.
+
+    def _timeline_extra(self):
+        """A copy of that state, or None where there is none."""
+        return None
+
+    def _timeline_extra_is(self, extra) -> bool:
+        """Whether the state is still what `_timeline_extra` gave."""
+        return self._timeline_extra() == extra
+
+    def _timeline_extra_restore(self, extra) -> None:
+        """Put the state back."""
+
+    def _timeline_extra_to_copy(self, extra, copies: dict[int, Mobject]) -> None:
+        """Give the state to this read-only copy of a recorded mobject.
+
+        `copies` are the copies made of the whole tree, by the engine handle of
+        what they were made from.
+        """
+
     @staticmethod
     def stash_mobject_pointers(func: Callable[..., T]) -> Callable[..., T]:
         @wraps(func)
@@ -1765,7 +1824,7 @@ class Mobject(object):
 
             data_blob = getattr(m2.data, "_snapshot_blob_id", None)
             if data_blob is not None and snapshot_engine.enabled():
-                equal = snapshot_engine.blob_equals(data_blob, m1.data.bytes)
+                equal = m2.data.holds(m1.data.bytes)
             else:
                 equal = geometry.arrays_equal_f32(m1.data.floats, m2.data.floats)
                 if equal is None:
@@ -1776,7 +1835,7 @@ class Mobject(object):
                 return False
             uniform_blob = getattr(m2.uniforms, "_snapshot_blob_id", None)
             if uniform_blob is not None and snapshot_engine.enabled():
-                equal = snapshot_engine.blob_equals(uniform_blob, m1.uniforms.bytes)
+                equal = m2.uniforms.holds(m1.uniforms.bytes)
             else:
                 equal = geometry.arrays_equal_f32(m1.uniforms.floats, m2.uniforms.floats)
                 if equal is None:
@@ -1867,6 +1926,7 @@ class Mobject(object):
 
     def add_updater(self, update_func: UpdateFunction, call: bool = True) -> Self:
         self.updaters.append(Updater(update_func))
+        self._note_changed_attributes()
         self.refresh_has_updater_status()
         if call:
             self.update(dt=0)
@@ -1874,6 +1934,7 @@ class Mobject(object):
 
     def insert_updater(self, update_func: UpdateFunction, index=0):
         self.updaters.insert(index, Updater(update_func))
+        self._note_changed_attributes()
         self.refresh_has_updater_status()
         return self
 
@@ -4066,6 +4127,24 @@ class PBRGroup(Group):
             and self.ray_tracing_settings
             == getattr(snapshot_mob, "ray_tracing_settings", None)
         )
+
+    def _timeline_extra(self):
+        settings = self.ray_tracing_settings
+        return self.default_material.copy(), None if settings is None else settings.copy()
+
+    def _timeline_extra_is(self, extra) -> bool:
+        return (self.default_material, self.ray_tracing_settings) == extra
+
+    def _timeline_extra_restore(self, extra) -> None:
+        self._timeline_extra_to_copy(extra, {})
+        self._sync()
+
+    def _timeline_extra_to_copy(self, extra, copies) -> None:
+        material, settings = extra
+        self.default_material = material.copy()
+        self.ray_tracing_settings = None if settings is None else settings.copy()
+        self._bound = weakref.WeakSet()
+        self._rt_bound = weakref.WeakSet()
 
     def become(self, mobject: Mobject, match_updaters: bool = False) -> PBRGroup:
         super().become(mobject, match_updaters=match_updaters)

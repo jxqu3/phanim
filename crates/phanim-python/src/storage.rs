@@ -40,6 +40,7 @@ pub fn storage_create_handle() -> PyResult<u64> {
 
 #[pyfunction]
 pub fn storage_release_handle(handle: u64) -> PyResult<bool> {
+    crate::timeline::forget(handle);
     Ok(store()?.release_handle(handle))
 }
 

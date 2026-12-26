@@ -44,7 +44,7 @@ preview startup.
   1.97.1 toolchain.
 - `crates/` — Rust workspace:
   - `phanim-core` — pure numerics: `math`, `bezier`, `color`, `geometry`,
-    `layout`, `snapshot`, `storage`, `error`, rayon `field_lines`,
+    `layout`, `storage`, `timeline`, `snapshot`, `error`, rayon `field_lines`,
     marching-cubes `implicit`, and `radiance` (`.hdr` pictures).
   - `phanim-expr` — expression IR evaluator (general and flat-bytecode
     vector-field paths).
@@ -82,7 +82,10 @@ theme, glTF), `custom_config.yml`, `skybox.png`, `test.wav`, `downloads/`,
   `expr.py` (Python field lowering + callback fallback), `field_lines.py`
   (`FieldLinesState`), `geometry.py` (geometry kernels), `import_engine.py` /
   `import_gltf.py` (import bridges), `layout.py` (layout descriptors + WGSL
-  layout code), `snapshot.py` (Rust snapshot store + `SnapshotArray` views),
+  layout code), `frames.py` (recording and restoring scene states for the
+  timeline, undo and checkpoints), `timeline_check.py` and `snapshot.py` (check
+  mode and the previous implementation it compares with; both go after gate 5
+  of `TIMELINE_PLAN.md`),
   `storage.py` (`MobjectStore` bridge, NumPy views, handles, tree proxies).
 - **`scene/`** — `scene.py` (`Scene` public API: construct, play/wait/play_bg,
   add/remove, camera, zones, slides, sound, themes, reload), `controllers.py`

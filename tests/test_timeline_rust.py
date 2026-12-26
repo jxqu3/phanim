@@ -1,12 +1,14 @@
 import gc
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
 from phanimlib import _phanim
 from phanimlib.constants import BLUE, ORANGE, RED, RIGHT, UP
-from phanimlib.mobject.geometry import Square
+from phanimlib.mobject.geometry import Circle, Line, Square
 from phanimlib.mobject.mobject import Mobject, PBRGroup, PBRMaterial
+from phanimlib.mobject.numbers import Integer
 from phanimlib.mobject.three_dimensions import Sphere
 from phanimlib.mobject.types.vectorized_mobject import VGroup
 from phanimlib.mobject.types.vectorized_mobject import VMobject
@@ -83,13 +85,6 @@ class TimelineRustTests(unittest.TestCase):
     def setUpClass(cls):
         cls.enterClassContext(shared_renderer())
 
-    def setUp(self):
-        _phanim.snapshot_clear()
-
-    def tearDown(self):
-        gc.collect()
-        _phanim.snapshot_clear()
-
     def test_state_mapping_compatibility_and_dedup(self):
         scene = _build_scene(BusyTimelineScene)
         states = [frame.state for frame in scene.timeline.frames]
@@ -103,25 +98,28 @@ class TimelineRustTests(unittest.TestCase):
         self.assertEqual(first.n_changes(first), 0)
         self.assertEqual(first, first)
         self.assertIsInstance(first.effect_states, tuple)
-        stats = _phanim.snapshot_stats()
-        self.assertGreater(stats["live_bytes"], 0)
+        self.assertGreater(_phanim.timeline_stats()["live_bytes"], 0)
 
-    def test_snapshots_are_released_with_their_states(self):
-        from phanimlib._engine.snapshot import clear_snapshot_store
+    def test_buffers_are_released_with_their_states(self):
+        def live_blobs():
+            gc.collect()
+            return _phanim.timeline_stats()["live_blobs"]
 
-        clear_snapshot_store()
+        before = live_blobs()
         scene = _build_scene(BusyTimelineScene)
-        self.assertGreater(_phanim.snapshot_stats()["snapshots"], 0)
-
         states = [frame.state for frame in scene.timeline.frames]
+        copies = states[-1].mobjects_to_copies
+        # The states name their mobjects, and an attribute can lead back to the scene
+        copies[scene.stat].scene = scene
         del scene
-        gc.collect()
-        # The states still hold their shells.
-        self.assertGreater(_phanim.snapshot_stats()["snapshots"], 0)
-
-        del states
-        gc.collect()
-        self.assertEqual(_phanim.snapshot_stats()["snapshots"], 0)
+        self.assertGreater(live_blobs(), before)
+        for state in states:
+            state.release()
+        del state, states
+        # A copy keeps what it shows
+        self.assertGreater(live_blobs(), before)
+        del copies
+        self.assertEqual(live_blobs(), before)
 
     def test_seek_restores_submobject_order(self):
         scene = _build_scene(ReorderScene)
@@ -226,23 +224,18 @@ class TimelineRustTests(unittest.TestCase):
                 self.add(group, self.mover)
                 self.play(self.mover.animate.shift(RIGHT), run_time=0.5, rate_func=linear)
 
+        before = _phanim.timeline_stats()
         scene = _build_scene(StaticScene)
-        stats = dict(_phanim.snapshot_stats())
-        self.assertGreater(stats["dedup_hits"], 0)
-        self.assertGreater(stats["dedup_bytes_saved"], 0)
-        # Every static square is repeated in the recorded frames, but the store
-        # holds only one canonical copy of each repeated buffer.
-        frame_states = [frame.state for frame in scene.timeline.frames]
-        unique_bytes = stats["live_bytes"]
+        stats = _phanim.timeline_stats()
+        self.assertGreater(stats["dedup_hits"], before["dedup_hits"])
+        # Every still square is in all of the frames, but its buffers are held once.
         per_frame_bytes = sum(
-            node.data._length * node.data._dtype.itemsize
-            + node.uniforms._length * node.uniforms._dtype.itemsize
-            for state in frame_states
-            for root in state.mobjects_to_copies.values()
+            node.data.array.nbytes + node.uniforms.array.nbytes
+            for frame in scene.timeline.frames
+            for root in frame.state.mobjects_to_copies.values()
             for node in root.get_family()
-            if hasattr(node.data, "_length")
         )
-        self.assertGreater(per_frame_bytes, unique_bytes)
+        self.assertGreater(per_frame_bytes, 3 * (stats["live_bytes"] - before["live_bytes"]))
 
     def test_playback_leaves_unchanged_arrays_at_their_version(self):
         # The renderer uploads an array again, and may rebuild its acceleration
@@ -295,6 +288,92 @@ class TimelineRustTests(unittest.TestCase):
                     self.assertAlmostEqual(
                         float(member.uniforms["pbr_params"][1]), roughness, places=5
                     )
+
+    def test_changes_which_no_assignment_shows_are_recorded(self):
+        class InPlaceScene(Scene):
+            def construct(self):
+                self.line = Line()
+                self.styled = Square()
+                self.styled._shader_style_slots = set()
+                self.zone = self.add_zone("zone", move_camera=False)
+                self.add(self.line, self.styled)
+                self.seen = []
+                for _ in range(3):
+                    self.seen.append((
+                        self.line.start.copy(), self.line.get_points().copy(),
+                        set(self.styled._shader_style_slots), list(self.zone.subzones),
+                    ))
+                    self.wait(0.2)
+                    self.line.start[0] -= 1
+                    self.line.data["point"][::2] += 1
+                    self.styled._shader_style_slots.add(len(self.seen))
+                    self.zone.add_subzone(move_camera=False)
+
+        scene = _build_scene(InPlaceScene)
+        for index in (0, 2, 1, 0):
+            with self.subTest(play=index):
+                scene.seek(0.2 * index + 0.1)
+                start, points, slots, subzones = scene.seen[index]
+                np.testing.assert_array_equal(scene.line.start, start)
+                np.testing.assert_array_equal(scene.line.get_points(), points)
+                self.assertEqual(scene.styled._shader_style_slots, slots)
+                self.assertEqual(list(scene.zone.subzones), subzones)
+
+    def test_seek_restores_children_which_were_replaced(self):
+        class ReplacedScene(Scene):
+            def construct(self):
+                self.old, self.new = Square(), Circle()
+                self.group = VGroup(self.old)
+                self.counter = Integer(1)
+                self.add(self.group, self.counter)
+                self.play(self.counter.animate.set_value(120), run_time=0.5)
+                self.group.replace_submobject(0, self.new)
+                self.points = self.new.get_points().copy()
+                self.wait(0.2)
+
+        scene = _build_scene(ReplacedScene)
+        digits = []
+        for time in (0.1, 0.6, 0.1, 0.3):
+            scene.seek(time)
+            with self.subTest(time=time):
+                child = scene.old if time < 0.5 else scene.new
+                self.assertEqual(list(scene.group.submobjects), [child])
+                # A child out of the scene is not written to
+                np.testing.assert_array_equal(scene.new.get_points(), scene.points)
+            digits.append(list(scene.counter.submobjects))
+        # The digits of that frame are gone, and those made for them stay in use
+        self.assertTrue(set(digits[2]) & set(digits[3]))
+
+    def test_only_types_with_a_copy_of_their_own_are_copied(self):
+        """A new type in this list is copied in full at every frame."""
+        def subclasses(cls):
+            for child in cls.__subclasses__():
+                yield child
+                yield from subclasses(child)
+
+        import phanimlib  # noqa: F401
+        from phanimlib._engine.frames import has_own_methods
+
+        found = {
+            cls.__name__ for cls in subclasses(Mobject)
+            if cls.__module__.startswith("phanimlib.")
+            and has_own_methods(cls)
+            and not any(map(has_own_methods, cls.__bases__))
+        }
+        self.assertEqual(found, {"FieldLines"})
+
+    def test_check_mode_notices_a_missed_change(self):
+        from phanimlib._engine import frames, storage, timeline_check
+
+        scene = _build_scene(BusyTimelineScene)
+        with patch.object(frames, "CHECK", True):
+            scene.get_state()
+            scene.stat.tag = "seen"
+            scene.get_state()
+            scene.stat.tag = "missed"
+            storage.changed_members.clear()
+            with self.assertRaisesRegex(timeline_check.TimelineMismatch, "tag"):
+                scene.get_state()
 
 
 if __name__ == "__main__":

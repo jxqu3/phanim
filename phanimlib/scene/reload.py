@@ -326,12 +326,12 @@ class KeptPreview:
     def _exceeds_memory() -> bool:
         from phanimlib import _phanim
 
-        if _phanim.snapshot_stats()["live_bytes"] <= MEMORY_LIMIT:
+        if _phanim.timeline_stats()["live_bytes"] <= MEMORY_LIMIT:
             return False
         # Scenes from earlier reloads may still wait to be collected
         gc.unfreeze()
         gc.collect()
-        return _phanim.snapshot_stats()["live_bytes"] > MEMORY_LIMIT
+        return _phanim.timeline_stats()["live_bytes"] > MEMORY_LIMIT
 
     def freeze(self) -> None:
         """Leave the last picture on screen and the mobjects alone."""

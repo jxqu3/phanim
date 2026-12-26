@@ -175,6 +175,10 @@ def field_bytes(target) -> bytes:
 
 _registry: weakref.WeakValueDictionary[int, object] = weakref.WeakValueDictionary()
 
+# Handles of the mobjects which had an attribute assigned since the timeline last
+# recorded or restored a frame, see Mobject.__setattr__. It empties this set.
+changed_members: set[int] = set()
+
 
 def _release_handle(handle: int) -> None:
     try:
@@ -182,6 +186,7 @@ def _release_handle(handle: int) -> None:
     except Exception:
         pass
     _registry.pop(handle, None)
+    changed_members.discard(handle)
 
 
 def new_handle(obj) -> int:

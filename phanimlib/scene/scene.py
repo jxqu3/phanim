@@ -1535,29 +1535,42 @@ class SceneState():
         ignore: list[Mobject] | None = None,
         reference_state: SceneState | None = None,
     ):
-        from phanimlib._engine import snapshot as snapshot_engine
+        from phanimlib._engine import frames
 
-        snapshot_engine.init_state(self, scene, ignore, reference_state)
+        frames.init_state(self, scene, ignore, reference_state)
+
+    @property
+    def mobjects_to_copies(self) -> OrderedDict[Mobject, Mobject]:
+        """Each mobject of the scene with a read-only copy of what it was."""
+        if self._copies is None:
+            from phanimlib._engine import frames
+
+            self._copies = OrderedDict(
+                (mob, entry if isinstance(entry, Mobject) else frames.copy_of(entry))
+                for mob, entry in zip(self._roots, self._entries)
+            )
+        return self._copies
 
     def release(self) -> None:
-        """Drop this state's reference to its Rust snapshot.
-
-        The snapshot itself is freed once no shell made from it is alive, so
-        calling this while its mobjects are still in use is safe.
-        """
-        self._snapshot_lease = None
+        """Drop what was recorded. Copies which are still in use keep their part."""
+        self._roots = self._entries = ()
+        self._copies = None
 
     def __eq__(self, state: SceneState):
         return all((
             self.time == state.time,
             self.num_plays == state.num_plays,
-            self.mobjects_to_copies == state.mobjects_to_copies,
+            self.mobjects_match(state),
             self.effect_states == state.effect_states,
             self.render_state == state.render_state,
         ))
 
     def mobjects_match(self, state: SceneState):
-        return self.mobjects_to_copies == state.mobjects_to_copies
+        from phanimlib._engine import frames
+
+        return self._roots == state._roots and frames.entries_match(
+            self._entries, state._entries
+        )
 
     def _looks_like(self, state: SceneState) -> bool:
         """Whether both draw the same, whatever the time and the number of plays."""
@@ -1577,18 +1590,9 @@ class SceneState():
     def restore_scene(self, scene: Scene):
         scene.time = self.time
         scene.num_plays = self.num_plays
-        restored = []
-        for mob, mob_copy in self.mobjects_to_copies.items():
-            # Snapshots are immutable timeline data. `become` copies the
-            # snapshot's arrays and textures into the live mobject, so making
-            # another full recursive copy here only doubles the work on every
-            # playback frame and seek.
-            # Order first, so trimming pairs each live child with the snapshot
-            # child it came from rather than with whatever sits in that slot.
-            mob._adopt_submobject_order(mob_copy)
-            _trim_submobjects_to_match(mob, mob_copy)
-            mob.become(mob_copy, match_updaters=True)
-            restored.append(mob)
+        from phanimlib._engine import frames
+
+        restored = frames.restore_mobjects(self)
         scene.mobjects = restored
         # Zones are registered by name outside the mobject list, and a zone's
         # subzones live in its own dict rather than in submobjects. Rebuild both

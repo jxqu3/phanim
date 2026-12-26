@@ -35,6 +35,10 @@ use crate::storage::{
     storage_set_field_version, storage_set_parents, storage_set_z_index, storage_touch_tree,
     storage_tree_revision, storage_z_index,
 };
+use crate::timeline::{
+    TimelineAttributes, TimelineNode, timeline_capture, timeline_changed_trees, timeline_held,
+    timeline_is_stand_in, timeline_resolve, timeline_restore, timeline_stand_in, timeline_stats,
+};
 use crate::window::{
     RustWindow, RustWindowModel, window_clamp_monitor_index, window_default_size,
     window_logical_area, window_position_from_string, window_select_surface_format,
@@ -128,6 +132,16 @@ fn _phanim(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(snapshot_blob_len, m)?)?;
     m.add_function(wrap_pyfunction!(snapshot_stats, m)?)?;
     m.add_function(wrap_pyfunction!(snapshot_clear, m)?)?;
+    m.add_class::<TimelineAttributes>()?;
+    m.add_class::<TimelineNode>()?;
+    m.add_function(wrap_pyfunction!(timeline_capture, m)?)?;
+    m.add_function(wrap_pyfunction!(timeline_changed_trees, m)?)?;
+    m.add_function(wrap_pyfunction!(timeline_held, m)?)?;
+    m.add_function(wrap_pyfunction!(timeline_is_stand_in, m)?)?;
+    m.add_function(wrap_pyfunction!(timeline_resolve, m)?)?;
+    m.add_function(wrap_pyfunction!(timeline_restore, m)?)?;
+    m.add_function(wrap_pyfunction!(timeline_stand_in, m)?)?;
+    m.add_function(wrap_pyfunction!(timeline_stats, m)?)?;
     m.add_function(wrap_pyfunction!(storage_create_handle, m)?)?;
     m.add_function(wrap_pyfunction!(storage_release_handle, m)?)?;
     m.add_function(wrap_pyfunction!(storage_handle_exists, m)?)?;

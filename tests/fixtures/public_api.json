@@ -6048,6 +6048,7 @@
       },
       "members": {
         "mobjects_match": "function",
+        "mobjects_to_copies": "property",
         "n_changes": "function",
         "release": "function",
         "restore_scene": "function"

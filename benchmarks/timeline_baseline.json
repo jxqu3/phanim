@@ -289,5 +289,311 @@
         "reloads": 3
       }
     }
+  },
+  "phase2": {
+    "recorded_at": "2026-12-26T10:35:49.384512+00:00",
+    "machine": {
+      "platform": "Windows-11-10.0.26100-SP0",
+      "system": "Windows",
+      "machine": "AMD64",
+      "processor": "AMD64 Family 25 Model 68 Stepping 1, AuthenticAMD",
+      "cpu_count": 16,
+      "python": "3.12.14",
+      "python_implementation": "CPython"
+    },
+    "reload": {
+      "GraphExample": {
+        "detection_ms": 39.1,
+        "import_ms": 17.9,
+        "creation_ms": 2.1,
+        "replay_ms": 3696.7,
+        "restore_ms": 5.3,
+        "first_picture_ms": 21.9,
+        "longest_freeze_ms": 167.0,
+        "total_ms": 3782.8,
+        "reloads": 3
+      },
+      "OpeningManimExample": {
+        "detection_ms": 55.1,
+        "import_ms": 18.3,
+        "creation_ms": 2.0,
+        "replay_ms": 17235.9,
+        "restore_ms": 14.1,
+        "first_picture_ms": 27.6,
+        "longest_freeze_ms": 582.4,
+        "total_ms": 17353.3,
+        "reloads": 3
+      },
+      "CoordinateSystemExample": {
+        "detection_ms": 38.9,
+        "import_ms": 17.9,
+        "creation_ms": 2.0,
+        "replay_ms": 22210.2,
+        "restore_ms": 1.4,
+        "first_picture_ms": 3.6,
+        "longest_freeze_ms": 367.4,
+        "total_ms": 22273.3,
+        "reloads": 3
+      }
+    }
+  },
+  "phase3": {
+    "recorded_at": "2026-12-26T11:16:55.695244+00:00",
+    "machine": {
+      "platform": "Windows-11-10.0.26100-SP0",
+      "system": "Windows",
+      "machine": "AMD64",
+      "processor": "AMD64 Family 25 Model 68 Stepping 1, AuthenticAMD",
+      "cpu_count": 16,
+      "python": "3.12.14",
+      "python_implementation": "CPython"
+    },
+    "replay": {
+      "OpeningManimExample": {
+        "frames": 1321,
+        "members": 596,
+        "replay_s": 6.49,
+        "replay_without_recording_s": 5.48,
+        "recording_per_frame_ms": 0.76,
+        "playback_seek_ms": 0.66,
+        "jump_seek_ms": 0.34,
+        "snapshot_mb": 238.5,
+        "jump_still": {
+          "replay_s": 1.12,
+          "plays": 10,
+          "jumped": 10,
+          "ends": 10,
+          "ends_differing": 0,
+          "largest_differences": {},
+          "random_state_differs": 0,
+          "time_error_s": 2.3447910280083306e-13
+        },
+        "jump_all": {
+          "replay_s": 1.11,
+          "plays": 10,
+          "jumped": 10,
+          "ends": 10,
+          "ends_differing": 0,
+          "largest_differences": {},
+          "random_state_differs": 0,
+          "time_error_s": 2.3447910280083306e-13
+        }
+      },
+      "AnimatingMethods": {
+        "frames": 1141,
+        "members": 202,
+        "replay_s": 2.91,
+        "replay_without_recording_s": 2.31,
+        "recording_per_frame_ms": 0.53,
+        "playback_seek_ms": 0.45,
+        "jump_seek_ms": 0.46,
+        "snapshot_mb": 135.9,
+        "jump_still": {
+          "replay_s": 0.56,
+          "plays": 11,
+          "jumped": 11,
+          "ends": 11,
+          "ends_differing": 0,
+          "largest_differences": {},
+          "random_state_differs": 0,
+          "time_error_s": 2.2737367544323206e-13
+        },
+        "jump_all": {
+          "replay_s": 0.56,
+          "plays": 11,
+          "jumped": 11,
+          "ends": 11,
+          "ends_differing": 0,
+          "largest_differences": {},
+          "random_state_differs": 0,
+          "time_error_s": 2.2737367544323206e-13
+        }
+      },
+      "GraphExample": {
+        "frames": 1081,
+        "members": 122,
+        "replay_s": 0.66,
+        "replay_without_recording_s": 0.49,
+        "recording_per_frame_ms": 0.16,
+        "playback_seek_ms": 0.09,
+        "jump_seek_ms": 0.16,
+        "snapshot_mb": 7.5,
+        "jump_still": {
+          "replay_s": 0.28,
+          "plays": 13,
+          "jumped": 10,
+          "ends": 13,
+          "ends_differing": 0,
+          "largest_differences": {},
+          "random_state_differs": 0,
+          "time_error_s": 1.1368683772161603e-13
+        },
+        "jump_all": {
+          "replay_s": 0.27,
+          "plays": 13,
+          "jumped": 13,
+          "ends": 13,
+          "ends_differing": 3,
+          "largest_differences": {
+            "Dot data.point": "4.77e-07"
+          },
+          "random_state_differs": 0,
+          "time_error_s": 1.3145040611561853e-13
+        }
+      },
+      "SurfaceExample": {
+        "frames": 1447,
+        "members": 137,
+        "replay_s": 2.09,
+        "replay_without_recording_s": 1.71,
+        "recording_per_frame_ms": 0.26,
+        "playback_seek_ms": 0.19,
+        "jump_seek_ms": 0.28,
+        "snapshot_mb": 305.7,
+        "jump_still": {
+          "replay_s": 1.05,
+          "plays": 10,
+          "jumped": 5,
+          "ends": 10,
+          "ends_differing": 0,
+          "largest_differences": {},
+          "random_state_differs": 0,
+          "time_error_s": 1.5987211554602254e-14
+        },
+        "jump_all": {
+          "replay_s": 1.04,
+          "plays": 10,
+          "jumped": 5,
+          "ends": 10,
+          "ends_differing": 0,
+          "largest_differences": {},
+          "random_state_differs": 0,
+          "time_error_s": 1.5987211554602254e-14
+        }
+      },
+      "CoordinateSystemExample": {
+        "frames": 842,
+        "members": 253,
+        "replay_s": 19.75,
+        "replay_without_recording_s": 17.8,
+        "recording_per_frame_ms": 2.32,
+        "playback_seek_ms": 0.27,
+        "jump_seek_ms": 1.37,
+        "snapshot_mb": 19.6,
+        "jump_still": {
+          "replay_s": 17.54,
+          "plays": 13,
+          "jumped": 5,
+          "ends": 13,
+          "ends_differing": 0,
+          "largest_differences": {},
+          "random_state_differs": 0,
+          "time_error_s": 1.4210854715202004e-14
+        },
+        "jump_all": {
+          "replay_s": 0.77,
+          "plays": 13,
+          "jumped": 13,
+          "ends": 13,
+          "ends_differing": 2,
+          "largest_differences": {
+            "DashedLine end": "8.88e-16",
+            "Dot data.point": "1.43e-06"
+          },
+          "random_state_differs": 0,
+          "time_error_s": 2.042810365310288e-13
+        }
+      },
+      "StylesExample": {
+        "frames": 691,
+        "members": 178,
+        "replay_s": 18.78,
+        "replay_without_recording_s": 17.45,
+        "recording_per_frame_ms": 1.94,
+        "playback_seek_ms": 1.34,
+        "jump_seek_ms": 1.8,
+        "snapshot_mb": 13.6,
+        "jump_still": {
+          "replay_s": 17.34,
+          "plays": 7,
+          "jumped": 4,
+          "ends": 7,
+          "ends_differing": 0,
+          "largest_differences": {},
+          "random_state_differs": 0,
+          "time_error_s": 1.3322676295501878e-14
+        },
+        "jump_all": {
+          "replay_s": 0.38,
+          "plays": 7,
+          "jumped": 7,
+          "ends": 7,
+          "ends_differing": 0,
+          "largest_differences": {},
+          "random_state_differs": 0,
+          "time_error_s": 4.618527782440651e-14
+        }
+      },
+      "PBRGallery": {
+        "frames": 361,
+        "members": 29,
+        "replay_s": 2.54,
+        "replay_without_recording_s": 2.16,
+        "recording_per_frame_ms": 1.04,
+        "playback_seek_ms": 0.59,
+        "jump_seek_ms": 0.6,
+        "snapshot_mb": 882.2,
+        "jump_still": {
+          "replay_s": 2.21,
+          "plays": 1,
+          "jumped": 0,
+          "ends": 1,
+          "ends_differing": 0,
+          "largest_differences": {},
+          "random_state_differs": 0,
+          "time_error_s": 0.0
+        },
+        "jump_all": {
+          "replay_s": 2.16,
+          "plays": 1,
+          "jumped": 0,
+          "ends": 1,
+          "ends_differing": 0,
+          "largest_differences": {},
+          "random_state_differs": 0,
+          "time_error_s": 0.0
+        }
+      },
+      "ManyMembersScene": {
+        "frames": 121,
+        "members": 2013,
+        "replay_s": 1.57,
+        "replay_without_recording_s": 1.41,
+        "recording_per_frame_ms": 1.32,
+        "playback_seek_ms": 0.51,
+        "jump_seek_ms": 0.57,
+        "snapshot_mb": 1.1,
+        "jump_still": {
+          "replay_s": 1.38,
+          "plays": 1,
+          "jumped": 1,
+          "ends": 1,
+          "ends_differing": 0,
+          "largest_differences": {},
+          "random_state_differs": 0,
+          "time_error_s": 0.0
+        },
+        "jump_all": {
+          "replay_s": 1.4,
+          "plays": 1,
+          "jumped": 1,
+          "ends": 1,
+          "ends_differing": 0,
+          "largest_differences": {},
+          "random_state_differs": 0,
+          "time_error_s": 0.0
+        }
+      }
+    }
   }
 }

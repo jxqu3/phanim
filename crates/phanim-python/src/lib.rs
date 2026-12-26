@@ -39,6 +39,8 @@ mod snapshot;
 #[cfg(feature = "extension-module")]
 mod storage;
 #[cfg(feature = "extension-module")]
+mod timeline;
+#[cfg(feature = "extension-module")]
 mod window;
 
 #[cfg(test)]

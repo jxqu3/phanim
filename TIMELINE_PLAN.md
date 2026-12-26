@@ -1,13 +1,13 @@
 # Plan: an instant timeline and hot reload
 
-**Status:** Confirmed on 2026-12-26. Phases 0 and 1 are done, and gate 1 is passed. Phase 2 is built and waits at gate 2 for the user to try it in a real window.
+**Status:** Confirmed on 2026-12-26. Phases 0 to 2 are done, and gate 2 is passed. Phase 3 is built and waits at gate 3: check mode is clean and the time per frame is reached, but the target for the whole replay is missed in five of the seven example scenes measured.
 
 | Phase | Size | Status |
 | --- | --- | --- |
 | 0. Baseline and safety net | S | done |
 | 1. A preview that shows the right scene | S-M | done |
-| 2. Reloads that keep the old preview | M | at the gate |
-| 3. Nearly free recording | L | not started |
+| 2. Reloads that keep the old preview | M | done |
+| 3. Nearly free recording | L | at the gate |
 | 4. Fast-forward unchanged plays | M-L | not started |
 | 5. Scrubbing without touching the scene | L | not started |
 | 6. Building ahead | M | not started |
@@ -303,6 +303,32 @@ The old comparison ignores everything in `_SNAPSHOT_SKIP_ATTRS`, also attributes
 **Why this way:** a missed change is silent. Comparing with the old code on real scenes finds it at the frame where it happens.
 
 **Gate 3:** recording targets reached; check mode is clean on every example scene.
+
+**Result:** measured on 2026-12-26, one run per scene, "before" from phase 0:
+
+| Scene | Replay before | Replay now | No recording | Longer by | Per frame before | Per frame now | Playback seek before | Playback seek now |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `OpeningManimExample` | 19.7 s | 6.5 s | 5.5 s | 18% | 10.8 ms | 0.76 ms | 20.5 ms | 0.7 ms |
+| `AnimatingMethods` | 12.1 s | 2.9 s | 2.3 s | 26% | 8.6 ms | 0.53 ms | 7.1 ms | 0.5 ms |
+| `GraphExample` | 4.2 s | 0.7 s | 0.5 s | 35% | 3.5 ms | 0.16 ms | 4.0 ms | 0.1 ms |
+| `SurfaceExample` | 6.2 s | 2.1 s | 1.7 s | 22% | 3.1 ms | 0.26 ms | 3.2 ms | 0.2 ms |
+| `CoordinateSystemExample` | 27.5 s | 19.8 s | 17.8 s | 11% | 9.5 ms | 2.32 ms | 36.5 ms | 0.3 ms |
+| `StylesExample` | 20.8 s | 18.8 s | 17.4 s | 8% | 5.0 ms | 1.94 ms | 14.7 ms | 1.3 ms |
+| `PBRGallery` | 4.0 s | 2.5 s | 2.2 s | 18% | 5.3 ms | 1.04 ms | 1.5 ms | 0.6 ms |
+| `ManyMembersScene` | 4.8 s | 1.6 s | 1.4 s | 11% | 28.4 ms | 1.32 ms | 58.3 ms | 0.5 ms |
+
+- **Reached:** 400 lines of which 10 move take 0.23 ms per frame, 400 squares 0.12 ms.
+- **Missed:** "at most 15% longer" in the five scenes above it. They either move most of their members at once or do little besides, so new bytes have to be stored at every frame. What is left is mostly copying into fresh memory and garbage collection.
+- Memory did not change. Content hashing saves 1 to 20% of it and costs under 10% of the recording, so it stayed, with a faster hash.
+- Check mode is clean on all 31 example scenes at 15 fps (5961 states). Every fifth video frame of each was also compared with what a seek shows, in random order: no differences, now in `TexAndNumbersExample` too.
+- Seeks became 3 to over 100 times faster on the way, since only what differs is written. Phase 5 is less urgent than it was.
+
+What differs from the text above:
+
+- Nodes are Python objects made in Rust rather than plain Rust structures in `phanim-core`, which only holds the buffers. Attributes often lead back to the scene, and Python's garbage collector has to see that, or no reloaded scene would ever be freed.
+- Each member is compared with its own last record, whichever state that was in, not with the previous frame.
+- A child which was replaced and is gone gets a stand-in when its frame is shown.
+- A type with a `become` of its own is copied in full too. In the library that is only `FieldLines`, because of its `copy`.
 
 ---
 

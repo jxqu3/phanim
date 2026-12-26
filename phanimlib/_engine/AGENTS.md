@@ -4,18 +4,25 @@ Engine wrappers and snapshot storage. Read before changing
 `phanimlib/_engine/`. Timeline state restore lives in
 `phanimlib/scene/AGENTS.md`.
 
-- Snapshots intern buffers by content (`phanim-core::snapshot`), and
-  `_engine/snapshot.py` builds shells that reuse unchanged subtrees. Types
-  customise via `_snapshot_native_shell`, `_snapshot_extra_equal`,
-  `_snapshot_finish_shell`; subclasses overriding `copy`/`looks_identical` use
-  the generic copy path. Extra ndarray/scalar attributes are compared and
-  restored; updater/animation flags are excluded.
-- Shells hold a weak `_snapshot_source` so reordered trees (`sort`, `shuffle`)
-  seek back to the right child. Do not replace it with a handle or index.
-- Snapshot lifetime is owned by `_SnapshotLease`; never run its finalizer by
-  hand while arrays can still read the blobs.
-- `Matrix`'s parallel containers (`rows`, `brackets`, etc.) are remapped in
-  both `copy` and `_snapshot_finish_shell`; do the same for new containers.
+- `frames.py` records a scene state as one Rust `TimelineNode` per root. A member
+  whose buffers and attributes did not change shares its node with the last frame.
+  Buffers and ndarray attributes are always compared by content. Other attributes
+  are only looked at after `Mobject.__setattr__`, so code which writes into
+  `__dict__` or changes a list or dict in place has to call
+  `_note_changed_attributes()`. `PHANIM_CHECK_TIMELINE=1` raises at the first
+  frame where a change was missed.
+- An attribute animations write at every frame belongs in `_UNTRACKED_ATTRS`, if
+  it neither changes the picture nor has to be restored.
+- State beyond buffers and plain attributes goes through the `_timeline_extra`
+  methods. A type which overrides `copy`, `become` or `looks_identical` is copied in
+  full at every frame, along with the root which holds it.
+- Nodes are found by engine handle, which is never given out twice. They hold other
+  mobjects weakly, so a child can be gone when its frame is restored: a stand-in
+  then takes its place, never a child which belongs to another frame.
+- Nodes are Python objects for the garbage collector. Holding attributes in plain
+  Rust structures instead would leak whole scenes. Do not call into Python or drop
+  a Python reference while a lock of `timeline.rs` is held.
+- `snapshot.py` is the previous implementation, kept for the check mode.
 - `_engine/geometry.py` fast paths return `None` to fall back to Python; keep
   input dtype behaviour.
 - `try_lower_function` probes programs and returns `None` to keep the Python

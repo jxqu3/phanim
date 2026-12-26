@@ -97,7 +97,7 @@ def _payload_bytes(scene) -> int:
     if _engine.subsystem_engine("timeline") == "rust":
         from phanimlib import _phanim
 
-        return int(_phanim.snapshot_stats()["live_bytes"])
+        return int(_phanim.timeline_stats()["live_bytes"])
     seen: set[int] = set()
     total = 0
     for frame in scene.timeline.frames:
@@ -125,9 +125,9 @@ def run() -> dict:
     if _engine.subsystem_engine("timeline") == "rust":
         from phanimlib import _phanim
 
-        store_before = int(_phanim.snapshot_stats()["live_bytes"])
+        store_before = int(_phanim.timeline_stats()["live_bytes"])
         static_scene = build_scene(StaticHeavyScene)
-        payload = int(_phanim.snapshot_stats()["live_bytes"]) - store_before
+        payload = int(_phanim.timeline_stats()["live_bytes"]) - store_before
     else:
         static_scene = build_scene(StaticHeavyScene)
         payload = _payload_bytes(static_scene)
@@ -241,7 +241,7 @@ def run_case(name: str, mode: str, ends_path: str | None = None) -> dict:
 
     if mode == "record":
         timeline = scene.timeline
-        stats = _phanim.snapshot_stats()
+        stats = _phanim.timeline_stats()
         result["frames"] = len(timeline.frames)
         result["members"] = max(
             sum(len(root.get_family()) for root in frame.state.mobjects_to_copies.values())

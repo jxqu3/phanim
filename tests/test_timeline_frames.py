@@ -321,10 +321,6 @@ class TimelineFrameTests(unittest.TestCase):
         scene.timeline._draw_idle_frame()
         self.assertAlmostEqual(scene.follower.get_x(), 1)
 
-    # What follows fails today. TIMELINE_PLAN.md says which phase mends it, and
-    # that phase removes the mark.
-
-    @unittest.expectedFailure  # Phase 3
     def test_depth_test(self):
         self.check(DepthTestScene)
 

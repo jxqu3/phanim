@@ -16,13 +16,13 @@ The old preview stops at its last picture if both scenes use the same mobjects, 
 
 In presenter mode, a reload returns to the pause you were at. In slides mode, it returns to the same slide.
 
-Pass `--fast-reload` to speed up preview reloads on long or complex scenes:
+Pass `--fast-reload` to record less of long or complex scenes when they reload:
 
 ```sh
 uv run phanim --fast-reload path/to/scenes.py MyScene
 ```
 
-The scene still replays from the start, so your edits apply, but the timeline is not recorded (snapshotted) for the part before the old playhead. Recording resumes at the playhead and covers the rest of the scene. Since timeline snapshots are the most expensive part of the replay, this saves most of the reload time when you are deep into a scene. The trade-off: the timeline starts at the playhead, so you cannot seek back before it after the reload.
+The scene still replays from the start, so your edits apply, but the timeline is not recorded for the part before the old playhead. Recording resumes at the playhead and covers the rest of the scene. Recording usually adds 10 to 35% to the time of a replay, so this rarely saves much, but it does save the memory of those frames. The trade-off: the timeline starts at the playhead, so you cannot seek back before it after the reload.
 
 ## Preview controls
 

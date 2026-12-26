@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from phanimlib._engine import storage as _storage
 from phanimlib.constants import DOWN, LEFT, RIGHT, ORIGIN
 from phanimlib.constants import DEG
 from phanimlib.mobject.numbers import DecimalNumber
@@ -93,6 +94,32 @@ class Matrix(VMobject):
             setattr(shell, attr, [
                 mapping.get(id(mob), mob) for mob in getattr(self, attr)
             ])
+
+    def _timeline_extra(self):
+        def handles(mobs):
+            return [mob._engine_handle for mob in mobs]
+
+        return {
+            "mob_matrix": [handles(row) for row in self.mob_matrix],
+            "rows": [handles(row) for row in self.rows],
+            "columns": [handles(column) for column in self.columns],
+            "brackets": [handles(bracket) for bracket in self.brackets],
+            "elements": handles(self.elements),
+            "ellipses": handles(self.ellipses),
+        }
+
+    def _timeline_extra_is(self, extra) -> bool:
+        # These name the elements the matrix was made with, for as long as it lasts
+        return True
+
+    def _timeline_extra_to_copy(self, extra, copies) -> None:
+        def named(handles):
+            return [copies.get(handle) or _storage.resolve(handle) for handle in handles]
+
+        # Plain lists: real VGroups would link the copies into a tree of their own
+        for name, handles in extra.items():
+            nested = name not in ("elements", "ellipses")
+            setattr(self, name, [named(row) for row in handles] if nested else named(handles))
 
     def copy(self, deep: bool = False):
         result = super().copy(deep)
