@@ -8,6 +8,7 @@ scene, so that can be released. See ``scene/fast_forward.py`` for what this is f
 
 from __future__ import annotations
 
+import itertools
 import sys
 import weakref
 from typing import TYPE_CHECKING
@@ -24,6 +25,8 @@ from phanimlib._engine.frames import (
     _SIMPLE,
     AttributeRecord,
     MobjectReference,
+    close_chunks,
+    pack_states,
 )
 from phanimlib.constants import FRAME_HEIGHT
 from phanimlib.mobject.mobject import Mobject, Updater
@@ -262,6 +265,25 @@ class Carrier:
         traced = map(self._nodes.paired, old._ray_traced)
         state._ray_traced = frozenset(handle for handle in traced if handle is not None)
         return state
+
+    def carry_all(self, old: list[SceneState]) -> list[SceneState]:
+        """
+        States which follow each other. The packed ones are unpacked one chunk at a time, and
+        packed again in the same way, so that both scenes share the table.
+        """
+        states = []
+        for chunk, part in itertools.groupby(old, lambda state: state._chunk):
+            part = list(part)
+            carried = [self.carry(state) for state in part]
+            states += carried
+            if chunk is None:
+                continue
+            packed = 0
+            while packed < len(carried):
+                packed += pack_states(carried[packed:])
+            self._nodes.keep_only(part[-1]._recorded_nodes())
+            close_chunks({chunk})
+        return states
 
     def _stranger(self, handle: int) -> int:
         """

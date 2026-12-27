@@ -66,6 +66,11 @@ _KNOWN_METHODS = {
 }
 _generic_types: dict[type, bool] = {}
 
+# Without PBR, every state has this one
+_NONE_TRACED: frozenset[int] = frozenset()
+# Chunks which hold unpacked frames, until `close_chunks`
+_open_chunks: weakref.WeakSet = weakref.WeakSet()
+
 
 def has_own_methods(cls: type) -> bool:
     return any(
@@ -264,6 +269,7 @@ def init_state(
 ) -> None:
     state.time = scene.time
     state.num_plays = scene.num_plays
+    last = reference_state
     roots = OrderedDict.fromkeys(scene.mobjects)
     for mob in ignore or ():
         roots.pop(mob, None)
@@ -273,6 +279,8 @@ def init_state(
         (effect, effect._timeline_state())
         for effect in scene.camera.post_processing_effects
     )
+    if last is not None and _same_effects(state.effect_states, last.effect_states):
+        state.effect_states = last.effect_states
     state.render_state = scene.camera.render_state.snapshot()
 
     nodes = _phanim.timeline_capture(
@@ -282,11 +290,50 @@ def init_state(
         _is_current,
     )
     state._roots = tuple(roots)
+    if last is not None and len(roots) == len(last._roots) and all(
+        map(operator.is_, state._roots, last._roots)
+    ):
+        state._roots = last._roots
     state._entries = tuple(
         mob.copy() if node is None else node for mob, node in zip(roots, nodes)
     )
     state._copies = None
     state._ray_traced = _find_ray_traced(scene)
+
+
+def _same_effects(left: tuple, right: tuple) -> bool:
+    return len(left) == len(right) and all(
+        effect is other and _same_value("settings", settings, others)
+        for (effect, settings), (other, others) in zip(left, right)
+    )
+
+
+# Packing ------------------------------------------------------------------------
+
+
+def pack_states(states: list[SceneState]) -> int:
+    """
+    Keep the first of these states, which follow each other, as a part of one packed chunk.
+    Returns how many. They unpack themselves when they are asked for their records.
+    """
+    chunk = _phanim.TimelineChunk([state._recorded_nodes() for state in states])
+    for index, state in enumerate(states[:len(chunk)]):
+        state._pack(chunk, index)
+    return len(chunk)
+
+
+def unpacked_roots(chunk, index: int) -> tuple:
+    if not chunk.is_open:
+        _open_chunks.add(chunk)
+    return chunk.roots(index)
+
+
+def close_chunks(needed: set) -> None:
+    """Let go of the unpacked frames of all chunks but these."""
+    for chunk in list(_open_chunks):
+        if chunk not in needed:
+            _open_chunks.discard(chunk)
+            chunk.close()
 
 
 def _find_ray_traced(scene: Scene) -> frozenset[int]:
@@ -295,7 +342,7 @@ def _find_ray_traced(scene: Scene) -> frozenset[int]:
     have to be in the scene itself, so the nodes cannot tell.
     """
     if not PBRGroup._was_used:
-        return frozenset()
+        return _NONE_TRACED
     revision = int(_storage.core().storage_tree_revision())
     roots = tuple(scene.mobjects)
     known = scene.__dict__.get("_known_ray_traced")

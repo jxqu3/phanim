@@ -33,9 +33,10 @@ use crate::storage::{
     storage_tree_revision, storage_z_index,
 };
 use crate::timeline::{
-    BlendEnds, TimelineAttributes, TimelineCarrier, TimelineNode, timeline_blend_ends,
-    timeline_capture, timeline_changed_trees, timeline_family, timeline_held, timeline_is_stand_in,
-    timeline_keep, timeline_resolve, timeline_restore, timeline_stand_in, timeline_stats,
+    BlendEnds, TimelineAttributes, TimelineCarrier, TimelineChunk, TimelineNode,
+    timeline_blend_ends, timeline_capture, timeline_changed_trees, timeline_family, timeline_held,
+    timeline_is_stand_in, timeline_keep, timeline_resolve, timeline_restore, timeline_stand_in,
+    timeline_stats,
 };
 use crate::window::{
     RustWindow, RustWindowModel, window_clamp_monitor_index, window_default_size,
@@ -126,6 +127,7 @@ fn _phanim(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(import_gltf_cache_size, m)?)?;
     m.add_class::<TimelineAttributes>()?;
     m.add_class::<TimelineCarrier>()?;
+    m.add_class::<TimelineChunk>()?;
     m.add_class::<TimelineNode>()?;
     m.add_class::<BlendEnds>()?;
     m.add_function(wrap_pyfunction!(timeline_blend_ends, m)?)?;

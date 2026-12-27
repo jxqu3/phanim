@@ -2608,5 +2608,416 @@
         }
       }
     }
+  },
+  "optimization5": {
+    "recorded_at": "2026-12-27T18:17:28.129587+00:00",
+    "machine": {
+      "platform": "Windows-11-10.0.26100-SP0",
+      "system": "Windows",
+      "machine": "AMD64",
+      "processor": "AMD64 Family 25 Model 68 Stepping 1, AuthenticAMD",
+      "cpu_count": 16,
+      "python": "3.12.14",
+      "python_implementation": "CPython"
+    },
+    "replay": {
+      "OpeningManimExample": {
+        "frames": 1321,
+        "members": 596,
+        "replay_s": 4.83,
+        "replay_without_recording_s": 3.76,
+        "recording_per_frame_ms": 0.81,
+        "playback_seek_ms": 0.66,
+        "jump_seek_ms": 0.34,
+        "playback_show_ms": 0.17,
+        "scrub_show_ms": 0.18,
+        "snapshot_mb": 67.9,
+        "with_bookkeeping_mb": 74.4,
+        "packed_disk_mb": 8.7,
+        "shares": {
+          "data_mb": 236.9,
+          "recipe_percent": 77.9,
+          "matrix_percent": 73.8,
+          "surface_matrix_percent": 0.0,
+          "recipe_or_matrix_percent": 78.3,
+          "plan_percent": 77.9,
+          "recipe_ends_mb": 2.42
+        },
+        "reload": {
+          "replay_s": 1.41,
+          "plays": 11,
+          "jumped": 10,
+          "restarts": 0
+        },
+        "jump_still": {
+          "replay_s": 0.83,
+          "plays": 10,
+          "jumped": 10,
+          "ends": 10,
+          "ends_differing": 0,
+          "largest_differences": {},
+          "random_state_differs": 0,
+          "time_error_s": 2.3447910280083306e-13
+        },
+        "jump_all": {
+          "replay_s": 0.84,
+          "plays": 10,
+          "jumped": 10,
+          "ends": 10,
+          "ends_differing": 0,
+          "largest_differences": {},
+          "random_state_differs": 0,
+          "time_error_s": 2.3447910280083306e-13
+        }
+      },
+      "AnimatingMethods": {
+        "frames": 1141,
+        "members": 202,
+        "replay_s": 1.99,
+        "replay_without_recording_s": 1.52,
+        "recording_per_frame_ms": 0.4,
+        "playback_seek_ms": 0.51,
+        "jump_seek_ms": 0.51,
+        "playback_show_ms": 0.2,
+        "scrub_show_ms": 0.2,
+        "snapshot_mb": 13.4,
+        "with_bookkeeping_mb": 27.0,
+        "packed_disk_mb": 1.4,
+        "shares": {
+          "data_mb": 131.2,
+          "recipe_percent": 100.0,
+          "matrix_percent": 31.3,
+          "surface_matrix_percent": 0.0,
+          "recipe_or_matrix_percent": 100.0,
+          "plan_percent": 100.0,
+          "recipe_ends_mb": 1.09
+        },
+        "reload": {
+          "replay_s": 0.91,
+          "plays": 12,
+          "jumped": 11,
+          "restarts": 0
+        },
+        "jump_still": {
+          "replay_s": 0.42,
+          "plays": 11,
+          "jumped": 11,
+          "ends": 11,
+          "ends_differing": 0,
+          "largest_differences": {},
+          "random_state_differs": 0,
+          "time_error_s": 2.2737367544323206e-13
+        },
+        "jump_all": {
+          "replay_s": 0.41,
+          "plays": 11,
+          "jumped": 11,
+          "ends": 11,
+          "ends_differing": 0,
+          "largest_differences": {},
+          "random_state_differs": 0,
+          "time_error_s": 2.2737367544323206e-13
+        }
+      },
+      "GraphExample": {
+        "frames": 1081,
+        "members": 122,
+        "replay_s": 0.59,
+        "replay_without_recording_s": 0.42,
+        "recording_per_frame_ms": 0.16,
+        "playback_seek_ms": 0.09,
+        "jump_seek_ms": 0.15,
+        "playback_show_ms": 0.04,
+        "scrub_show_ms": 0.05,
+        "snapshot_mb": 6.4,
+        "with_bookkeeping_mb": 6.7,
+        "packed_disk_mb": 1.1,
+        "shares": {
+          "data_mb": 6.8,
+          "recipe_percent": 29.9,
+          "matrix_percent": 8.8,
+          "surface_matrix_percent": 0.0,
+          "recipe_or_matrix_percent": 38.7,
+          "plan_percent": 29.9,
+          "recipe_ends_mb": 0.21
+        },
+        "reload": {
+          "replay_s": 0.25,
+          "plays": 14,
+          "jumped": 13,
+          "restarts": 0
+        },
+        "jump_still": {
+          "replay_s": 0.23,
+          "plays": 13,
+          "jumped": 10,
+          "ends": 13,
+          "ends_differing": 0,
+          "largest_differences": {},
+          "random_state_differs": 0,
+          "time_error_s": 1.1368683772161603e-13
+        },
+        "jump_all": {
+          "replay_s": 0.19,
+          "plays": 13,
+          "jumped": 13,
+          "ends": 13,
+          "ends_differing": 3,
+          "largest_differences": {
+            "Dot data.point": "4.77e-07"
+          },
+          "random_state_differs": 0,
+          "time_error_s": 1.3145040611561853e-13
+        }
+      },
+      "SurfaceExample": {
+        "frames": 1447,
+        "members": 137,
+        "replay_s": 1.9,
+        "replay_without_recording_s": 1.47,
+        "recording_per_frame_ms": 0.3,
+        "playback_seek_ms": 0.18,
+        "jump_seek_ms": 0.31,
+        "playback_show_ms": 0.27,
+        "scrub_show_ms": 0.33,
+        "snapshot_mb": 98.5,
+        "with_bookkeeping_mb": 102.1,
+        "packed_disk_mb": 12.2,
+        "shares": {
+          "data_mb": 275.4,
+          "recipe_percent": 65.9,
+          "matrix_percent": 29.3,
+          "surface_matrix_percent": 0.0,
+          "recipe_or_matrix_percent": 78.5,
+          "plan_percent": 65.9,
+          "recipe_ends_mb": 2.39
+        },
+        "reload": {
+          "replay_s": 1.09,
+          "plays": 11,
+          "jumped": 5,
+          "restarts": 0
+        },
+        "jump_still": {
+          "replay_s": 0.86,
+          "plays": 10,
+          "jumped": 5,
+          "ends": 10,
+          "ends_differing": 0,
+          "largest_differences": {},
+          "random_state_differs": 0,
+          "time_error_s": 1.5987211554602254e-14
+        },
+        "jump_all": {
+          "replay_s": 0.89,
+          "plays": 10,
+          "jumped": 5,
+          "ends": 10,
+          "ends_differing": 0,
+          "largest_differences": {},
+          "random_state_differs": 0,
+          "time_error_s": 1.5987211554602254e-14
+        }
+      },
+      "CoordinateSystemExample": {
+        "frames": 842,
+        "members": 253,
+        "replay_s": 15.84,
+        "replay_without_recording_s": 13.76,
+        "recording_per_frame_ms": 2.46,
+        "playback_seek_ms": 0.28,
+        "jump_seek_ms": 1.35,
+        "playback_show_ms": 0.07,
+        "scrub_show_ms": 0.25,
+        "snapshot_mb": 10.8,
+        "with_bookkeeping_mb": 14.9,
+        "packed_disk_mb": 1.2,
+        "shares": {
+          "data_mb": 19.5,
+          "recipe_percent": 61.8,
+          "matrix_percent": 69.9,
+          "surface_matrix_percent": 0.0,
+          "recipe_or_matrix_percent": 70.5,
+          "plan_percent": 61.8,
+          "recipe_ends_mb": 0.3
+        },
+        "reload": {
+          "replay_s": 1.71,
+          "plays": 14,
+          "jumped": 13,
+          "restarts": 0
+        },
+        "jump_still": {
+          "replay_s": 13.14,
+          "plays": 13,
+          "jumped": 5,
+          "ends": 13,
+          "ends_differing": 0,
+          "largest_differences": {},
+          "random_state_differs": 0,
+          "time_error_s": 1.4210854715202004e-14
+        },
+        "jump_all": {
+          "replay_s": 0.58,
+          "plays": 13,
+          "jumped": 13,
+          "ends": 13,
+          "ends_differing": 2,
+          "largest_differences": {
+            "DashedLine end": "8.88e-16",
+            "Dot data.point": "1.43e-06"
+          },
+          "random_state_differs": 0,
+          "time_error_s": 2.042810365310288e-13
+        }
+      },
+      "StylesExample": {
+        "frames": 691,
+        "members": 178,
+        "replay_s": 9.81,
+        "replay_without_recording_s": 8.61,
+        "recording_per_frame_ms": 1.73,
+        "playback_seek_ms": 1.62,
+        "jump_seek_ms": 2.07,
+        "playback_show_ms": 0.37,
+        "scrub_show_ms": 0.13,
+        "snapshot_mb": 14.0,
+        "with_bookkeeping_mb": 15.8,
+        "packed_disk_mb": 4.2,
+        "shares": {
+          "data_mb": 14.2,
+          "recipe_percent": 11.0,
+          "matrix_percent": 1.7,
+          "surface_matrix_percent": 0.0,
+          "recipe_or_matrix_percent": 12.7,
+          "plan_percent": 11.0,
+          "recipe_ends_mb": 0.07
+        },
+        "reload": {
+          "replay_s": 1.23,
+          "plays": 8,
+          "jumped": 7,
+          "restarts": 0
+        },
+        "jump_still": {
+          "replay_s": 8.73,
+          "plays": 7,
+          "jumped": 4,
+          "ends": 7,
+          "ends_differing": 0,
+          "largest_differences": {},
+          "random_state_differs": 0,
+          "time_error_s": 1.3322676295501878e-14
+        },
+        "jump_all": {
+          "replay_s": 0.26,
+          "plays": 7,
+          "jumped": 7,
+          "ends": 7,
+          "ends_differing": 0,
+          "largest_differences": {},
+          "random_state_differs": 0,
+          "time_error_s": 4.618527782440651e-14
+        }
+      },
+      "PBRGallery": {
+        "frames": 361,
+        "members": 29,
+        "replay_s": 0.41,
+        "replay_without_recording_s": 0.2,
+        "recording_per_frame_ms": 0.6,
+        "playback_seek_ms": 0.67,
+        "jump_seek_ms": 0.91,
+        "playback_show_ms": 0.1,
+        "scrub_show_ms": 0.1,
+        "snapshot_mb": 3.1,
+        "with_bookkeeping_mb": 3.5,
+        "packed_disk_mb": 0.6,
+        "shares": {
+          "data_mb": 2.7,
+          "recipe_percent": 0.0,
+          "matrix_percent": 0.0,
+          "surface_matrix_percent": 0.0,
+          "recipe_or_matrix_percent": 0.0,
+          "plan_percent": 0.0,
+          "recipe_ends_mb": 0.0
+        },
+        "reload": {
+          "replay_s": 0.58,
+          "plays": 2,
+          "jumped": 0,
+          "restarts": 0
+        },
+        "jump_still": {
+          "replay_s": 0.19,
+          "plays": 1,
+          "jumped": 0,
+          "ends": 1,
+          "ends_differing": 0,
+          "largest_differences": {},
+          "random_state_differs": 0,
+          "time_error_s": 0.0
+        },
+        "jump_all": {
+          "replay_s": 0.21,
+          "plays": 1,
+          "jumped": 0,
+          "ends": 1,
+          "ends_differing": 0,
+          "largest_differences": {},
+          "random_state_differs": 0,
+          "time_error_s": 0.0
+        }
+      },
+      "ManyMembersScene": {
+        "frames": 121,
+        "members": 2013,
+        "replay_s": 1.76,
+        "replay_without_recording_s": 1.71,
+        "recording_per_frame_ms": 0.34,
+        "playback_seek_ms": 1.47,
+        "jump_seek_ms": 1.99,
+        "playback_show_ms": 0.55,
+        "scrub_show_ms": 0.56,
+        "snapshot_mb": 1.0,
+        "with_bookkeeping_mb": 2.1,
+        "packed_disk_mb": 0.3,
+        "shares": {
+          "data_mb": 1.0,
+          "recipe_percent": 29.0,
+          "matrix_percent": 28.7,
+          "surface_matrix_percent": 0.0,
+          "recipe_or_matrix_percent": 29.0,
+          "plan_percent": 29.0,
+          "recipe_ends_mb": 0.01
+        },
+        "reload": {
+          "replay_s": 2.05,
+          "plays": 2,
+          "jumped": 1,
+          "restarts": 0
+        },
+        "jump_still": {
+          "replay_s": 1.61,
+          "plays": 1,
+          "jumped": 1,
+          "ends": 1,
+          "ends_differing": 0,
+          "largest_differences": {},
+          "random_state_differs": 0,
+          "time_error_s": 0.0
+        },
+        "jump_all": {
+          "replay_s": 1.49,
+          "plays": 1,
+          "jumped": 1,
+          "ends": 1,
+          "ends_differing": 0,
+          "largest_differences": {},
+          "random_state_differs": 0,
+          "time_error_s": 0.0
+        }
+      }
+    }
   }
 }

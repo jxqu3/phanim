@@ -5,6 +5,7 @@
 //! bezier, color and layout modules.
 
 pub mod bezier;
+pub mod chunk;
 pub mod color;
 pub mod error;
 pub mod field_lines;

@@ -61,7 +61,7 @@ The scene then replays from the start without skipping any play, and the timelin
 
 ## Memory
 
-Every recorded frame stays exact, however long the scene. The frames may take up 2 GB of memory, counting the old and the new preview during a reload. Past that, frames far from the time you are at are compressed, and if that is not enough, moved to a temporary file which is gone when the preview closes. They are read back as you get to them. Change the budget in `custom_config.yml`:
+Every recorded frame stays exact, however long the scene. The frames may take up 2 GB of memory, counting the old and the new preview during a reload. Past that, frames far from the time you are at are compressed, and if that is not enough, moved to a temporary file which is gone when the preview closes. They are read back as you get to them. A long video is no problem: ten minutes of 20 moving shapes at 60 fps take about 70 MB on disk, and a large model which only moves takes less. Change the budget in `custom_config.yml`:
 
 ```yaml
 timeline:

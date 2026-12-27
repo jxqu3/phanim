@@ -4,6 +4,7 @@ Every scene here is run once while the state of each video frame is copied, see
 ``parity.record_with_truth``. Seeking to a frame must then give that state back.
 """
 
+import gc
 import random
 import unittest
 from unittest.mock import patch
@@ -23,7 +24,9 @@ from phanimlib.renderer.postprocess import Bloom, Posterize, PostProcessingEffec
 from phanimlib.scene.interactive_scene import SELECT_KEY, InteractiveScene
 from phanimlib.scene.scene import Scene
 from phanimlib.utils.rate_functions import linear
-from tests.parity import record_with_truth, scene_differences, scene_state, shared_renderer
+from tests.parity import (
+    packed_frames, record_with_truth, scene_differences, scene_state, shared_renderer,
+)
 
 
 class PythonStateScene(Scene):
@@ -164,6 +167,14 @@ class TimelineFrameTests(unittest.TestCase):
         cls.enterClassContext(shared_renderer())
 
     def check(self, scene_class, then=None):
+        self.check_frames(scene_class, then)
+        with packed_frames():
+            timeline = self.check_frames(scene_class)
+            timeline.keep_memory_budget()
+        packed = sum(frame.state._chunk is not None for frame in timeline.frames)
+        self.assertGreaterEqual(packed, 3)
+
+    def check_frames(self, scene_class, then=None):
         scene, truth = record_with_truth(scene_class)
         if then is not None:
             then(scene.timeline)
@@ -183,6 +194,7 @@ class TimelineFrameTests(unittest.TestCase):
         report = "\n".join(f"t={t}: {'; '.join(wrong[t])}" for t in sorted(wrong))
         if wrong:
             self.fail(f"{len(wrong)} of {len(order)} frames differ\n{report}")
+        return timeline
 
     def test_frames_past_the_memory_budget(self):
         class MovingScene(Scene):
@@ -192,6 +204,8 @@ class TimelineFrameTests(unittest.TestCase):
 
         def pack(timeline):
             roots = [root for frame in timeline.frames for root in frame.state._recorded_nodes()]
+            # The frames of other tests count too, until they are collected
+            gc.collect()
             before = _phanim.timeline_stats()["held_bytes"]
             # Nothing is needed soon and there is room for nothing, so all of it
             # is packed and moved to the file

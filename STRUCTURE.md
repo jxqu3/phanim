@@ -45,7 +45,7 @@ preview startup.
   1.97.1 toolchain.
 - `crates/` — Rust workspace:
   - `phanim-core` — pure numerics: `math`, `bezier`, `color`, `geometry`,
-    `layout`, `storage`, `timeline` (recorded buffers and their memory budget),
+    `layout`, `storage`, `timeline`, `chunk` (recorded buffers and their memory budget),
     `spill` (the temporary file for what is past it), `transform` (the matrix which places a
     mesh), `error`, rayon `field_lines`,
     marching-cubes `implicit`, and `radiance` (`.hdr` pictures).
@@ -61,7 +61,8 @@ preview startup.
   - `phanim-python` — PyO3 bindings for `phanimlib._phanim`; `bridge.rs` holds
     shared NumPy/error/panic helpers.
 - `benchmarks/` — benchmark scripts and results (`baseline_python.json`,
-  `final_rust.json`, `rt_baseline.json`, `raster_pbr_baseline.json`, `timeline_baseline.json`, `reference/` PNGs); see
+  `final_rust.json`, `rt_baseline.json`, `raster_pbr_baseline.json`, `timeline_baseline.json`,
+  `moving_baseline.json`, `long_baseline.json`, `reference/` PNGs); see
   `benchmarks/README.md`.
 - `tests/` — `unittest` suite, goldens/fixtures, and manual checks (below).
 - `logo/` — logo generator (`logo.py`) and images. `LICENSE.md` — license,
@@ -229,7 +230,7 @@ runs the whole suite on a machine with a GPU and lists what was skipped.
   `tests/golden_scenes.py`, `tests/fixtures/` (glTF and public-API fixtures;
   glTF fixtures made by `tests/tools/make_gltf_fixtures.py`, `moving_surfaces.npz`
   by `tests/tools/make_moving_fixture.py`), `tests/tools/`.
-- **Manual checks (need a window/GPU):** `bounding_box.py`,
+- **Manual checks (need a window/GPU):** `long_preview.py`, `bounding_box.py`,
   `preview_window.py`, `readback.py`, `render_compare.py`, `surface_order.py`.
 
 ## Adding a public feature safely

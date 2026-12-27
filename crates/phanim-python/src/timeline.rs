@@ -8,6 +8,9 @@
 //! No lock may be held while Python code can run, and dropping a reference can
 //! run Python code. So references are only cloned under `MEMBERS`.
 //!
+//! Frames far from the playhead are packed into a `TimelineChunk`, which makes their
+//! nodes again when they are asked for.
+//!
 //! The memory budget is kept by a thread of its own, which only sees the blobs.
 
 use std::collections::{HashMap, HashSet};
@@ -18,6 +21,7 @@ use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard};
 use numpy::{
     PyArray1, PyArrayDyn, PyArrayMethods, PyReadwriteArray1, PyUntypedArray, PyUntypedArrayMethods,
 };
+use phanim_core::chunk::{Frames, PackedFrames, Row, inline_size};
 use phanim_core::geometry::BlendRules as Rules;
 use phanim_core::storage::{Field, IdMap, MobjectStore};
 use phanim_core::timeline::{Blob, BlobStore, Recipe, Shared, keep_within};
@@ -491,6 +495,31 @@ impl TimelineNode {
 }
 
 impl TimelineNode {
+    fn create(
+        py: Python<'_>,
+        handle: u64,
+        fields: [Arc<Blob>; 2],
+        attributes: Py<TimelineAttributes>,
+        children: Vec<Py<TimelineNode>>,
+        generic: bool,
+    ) -> PyResult<Bound<'_, Self>> {
+        let node = Self {
+            handle,
+            fields,
+            attributes,
+            children,
+            generic,
+            shell: Mutex::new(None),
+        };
+        node.fields[0].shared().add_record(node.record_size());
+        Bound::new(py, node)
+    }
+
+    /// What it takes up besides its buffers, with what Python adds to an object.
+    fn record_size(&self) -> usize {
+        size_of::<Self>() + 48 + self.children.len() * size_of::<Py<Self>>()
+    }
+
     fn blob(&self, field: u8) -> PyResult<&Blob> {
         Ok(&self.fields[field_from_u8(field)? as usize])
     }
@@ -498,6 +527,12 @@ impl TimelineNode {
     /// A buffer to draw from, kept alive without the node.
     pub(crate) fn shared_bytes(&self, field: Field) -> PyResult<Arc<[u8]>> {
         Ok(self.fields[field as usize].read()?)
+    }
+}
+
+impl Drop for TimelineNode {
+    fn drop(&mut self) {
+        self.fields[0].shared().remove_record(self.record_size());
     }
 }
 
@@ -660,17 +695,8 @@ impl<'py> Capture<'_, 'py> {
             }
         }
         let generic = attributes.get().generic || children.iter().any(|child| child.get().generic);
-        let node = Bound::new(
-            py,
-            TimelineNode {
-                handle,
-                fields,
-                attributes,
-                children: children.into_iter().map(Bound::unbind).collect(),
-                generic,
-                shell: Mutex::new(None),
-            },
-        )?;
+        let children = children.into_iter().map(Bound::unbind).collect();
+        let node = TimelineNode::create(py, handle, fields, attributes, children, generic)?;
         remember(handle, &node, false)?;
         Ok(Some(node))
     }
@@ -1030,6 +1056,25 @@ impl TimelineCarrier {
         Ok(Some(result))
     }
 
+    /// Let go of all nodes which are not below these old roots. What later frames have
+    /// in common with earlier ones is in the last of these too.
+    fn keep_only(&self, py: Python<'_>, roots: Vec<Py<TimelineNode>>) -> PyResult<()> {
+        let kept: HashSet<usize> = family_of(&roots)
+            .into_values()
+            .map(|node| node.as_ptr() as usize)
+            .collect();
+        let old = {
+            let mut carried = self.carried.lock().map_err(poisoned)?;
+            let nodes = carried.nodes.iter().filter(|(key, _)| kept.contains(key));
+            let nodes = nodes
+                .map(|(key, (old, new))| (*key, (old.clone_ref(py), new.clone_ref(py))))
+                .collect();
+            std::mem::replace(&mut carried.nodes, nodes)
+        };
+        drop(old);
+        Ok(())
+    }
+
     fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
         if let Ok(carried) = self.carried.try_lock() {
             for attributes in carried.current.values() {
@@ -1119,17 +1164,8 @@ impl TimelineCarrier {
             // One new mobject cannot be in the places of two
             return Ok(None);
         }
-        let new = Bound::new(
-            py,
-            TimelineNode {
-                handle,
-                fields: node.fields.clone(),
-                attributes,
-                children,
-                generic: node.generic,
-                shell: Mutex::new(None),
-            },
-        )?;
+        let fields = node.fields.clone();
+        let new = TimelineNode::create(py, handle, fields, attributes, children, node.generic)?;
         let pair = (old.clone().unbind(), new.clone().unbind());
         let replaced = {
             let mut carried = self.carried.lock().map_err(poisoned)?;
@@ -1146,6 +1182,270 @@ fn distinct(nodes: &[Py<TimelineNode>]) -> usize {
     handles.len()
 }
 
+/// How many bytes of buffers go into the table of one chunk, unless a single frame has
+/// more. Seeking to one of the frames unpacks all of them.
+const CHUNK_BYTES: usize = 1 << 21;
+
+/// A run of frames, packed until one of them is needed.
+///
+/// Members which stay the same throughout keep their nodes. The attributes are kept
+/// as they are too, for the garbage collector to see.
+#[pyclass(frozen, weakref, module = "phanimlib._phanim")]
+pub struct TimelineChunk {
+    packed: PackedFrames,
+    held: Vec<Py<TimelineNode>>,
+    handles: Vec<u64>,
+    attributes: Vec<Py<TimelineAttributes>>,
+    frames: usize,
+    /// What `add_record` was told.
+    size: usize,
+    /// The roots of every frame, while they are unpacked.
+    open: Mutex<Option<Vec<Py<PyTuple>>>>,
+}
+
+/// Gives everything in a run of frames a place, see `Frames`.
+struct Packer<'a> {
+    held: HashMap<*const TimelineNode, u32>,
+    held_nodes: Vec<&'a Py<TimelineNode>>,
+    rows: HashMap<*const TimelineNode, u32>,
+    members: IdMap<u32>,
+    handles: Vec<u64>,
+    attributes: HashMap<*mut pyo3::ffi::PyObject, u32>,
+    attribute_list: Vec<&'a Py<TimelineAttributes>>,
+    blobs: IdMap<u32>,
+    frames: Frames,
+}
+
+impl<'a> Packer<'a> {
+    fn row(&mut self, node: &'a Py<TimelineNode>) -> u32 {
+        let recorded = node.get();
+        let key = std::ptr::from_ref(recorded);
+        if let Some(link) = self.held.get(&key).or_else(|| self.rows.get(&key)) {
+            return *link;
+        }
+        let children = recorded
+            .children
+            .iter()
+            .map(|child| self.row(child))
+            .collect();
+        let member = *self.members.entry(recorded.handle).or_insert_with(|| {
+            self.handles.push(recorded.handle);
+            self.handles.len() as u32 - 1
+        });
+        let attributes = &recorded.attributes;
+        let attributes = *self
+            .attributes
+            .entry(attributes.as_ptr())
+            .or_insert_with(|| {
+                self.attribute_list.push(attributes);
+                self.attribute_list.len() as u32 - 1
+            });
+        let fields = [0, 1].map(|field: usize| {
+            let blob = &recorded.fields[field];
+            *self.blobs.entry(blob.id()).or_insert_with(|| {
+                self.frames.blobs.push(Arc::clone(blob));
+                self.frames.blobs.len() as u32 - 1
+            })
+        });
+        self.frames.rows.push(Row {
+            member,
+            attributes,
+            generic: recorded.generic,
+            fields,
+            children,
+        });
+        let link = self.frames.held + self.frames.rows.len() as u32 - 1;
+        self.rows.insert(key, link);
+        link
+    }
+}
+
+/// All nodes below these, each once.
+fn family_of(roots: &[Py<TimelineNode>]) -> HashMap<*const TimelineNode, &Py<TimelineNode>> {
+    let mut found = HashMap::new();
+    let mut stack: Vec<&Py<TimelineNode>> = roots.iter().collect();
+    while let Some(node) = stack.pop() {
+        if found.insert(std::ptr::from_ref(node.get()), node).is_none() {
+            stack.extend(&node.get().children);
+        }
+    }
+    found
+}
+
+#[pymethods]
+impl TimelineChunk {
+    /// Pack as many of these frames, each given as its roots, as one chunk should hold.
+    /// See `len` for how many these were.
+    #[new]
+    fn new(py: Python<'_>, mut frames: Vec<Vec<Py<TimelineNode>>>) -> PyResult<Self> {
+        let mut seen: HashSet<*const TimelineNode> = HashSet::new();
+        let mut counted: HashSet<u64> = HashSet::new();
+        let mut size = 0;
+        for index in 0..frames.len() {
+            let mut stack: Vec<&Py<TimelineNode>> = frames[index].iter().collect();
+            while let Some(node) = stack.pop() {
+                let node = node.get();
+                if seen.insert(std::ptr::from_ref(node)) {
+                    let new = node.fields.iter().filter(|blob| counted.insert(blob.id()));
+                    size += new.map(|blob| inline_size(blob)).sum::<usize>();
+                    stack.extend(&node.children);
+                }
+            }
+            if size > CHUNK_BYTES && index > 0 {
+                frames.truncate(index);
+                break;
+            }
+        }
+        let (Some(first), Some(last)) = (frames.first(), frames.last()) else {
+            return Err(PyValueError::new_err("a chunk needs a frame"));
+        };
+
+        let last = family_of(last);
+        let mut packer = Packer {
+            held: HashMap::new(),
+            held_nodes: Vec::new(),
+            rows: HashMap::new(),
+            members: IdMap::default(),
+            handles: Vec::new(),
+            attributes: HashMap::new(),
+            attribute_list: Vec::new(),
+            blobs: IdMap::default(),
+            frames: Frames::default(),
+        };
+        // Only the topmost ones, since these hold what is below them
+        let mut stack: Vec<&Py<TimelineNode>> = first.iter().collect();
+        while let Some(node) = stack.pop() {
+            let key = std::ptr::from_ref(node.get());
+            if !last.contains_key(&key) {
+                stack.extend(&node.get().children);
+            } else if !packer.held.contains_key(&key) {
+                packer.held.insert(key, packer.held_nodes.len() as u32);
+                packer.held_nodes.push(node);
+            }
+        }
+        packer.frames.held = packer.held_nodes.len() as u32;
+        for roots in &frames {
+            let roots = roots.iter().map(|root| packer.row(root)).collect();
+            packer.frames.roots.push(roots);
+        }
+
+        let packed = PackedFrames::new(&mut *blobs()?, &packer.frames)?;
+        let held: Vec<_> = packer.held_nodes.iter().map(|n| n.clone_ref(py)).collect();
+        let attributes: Vec<_> = packer
+            .attribute_list
+            .iter()
+            .map(|attributes| attributes.clone_ref(py))
+            .collect();
+        let handles = packer.handles;
+        let size = size_of::<Self>() + 8 * (held.len() + attributes.len() + handles.len());
+        packed.table().shared().add_record(size);
+        Ok(Self {
+            packed,
+            held,
+            handles,
+            attributes,
+            frames: frames.len(),
+            size,
+            open: Mutex::new(None),
+        })
+    }
+
+    fn __len__(&self) -> usize {
+        self.frames
+    }
+
+    #[getter]
+    fn is_open(&self) -> PyResult<bool> {
+        Ok(self.open.lock().map_err(poisoned)?.is_some())
+    }
+
+    /// The roots of one of the frames.
+    fn roots(&self, py: Python<'_>, index: usize) -> PyResult<Py<PyTuple>> {
+        if index >= self.frames {
+            return Err(PyValueError::new_err("the chunk has no such frame"));
+        }
+        {
+            let open = self.open.lock().map_err(poisoned)?;
+            if let Some(frames) = open.as_ref() {
+                return Ok(frames[index].clone_ref(py));
+            }
+        }
+        let frames = self.unpack(py)?;
+        let roots = frames[index].clone_ref(py);
+        let old = self.open.lock().map_err(poisoned)?.replace(frames);
+        drop(old);
+        Ok(roots)
+    }
+
+    /// Let go of the unpacked frames. Those still in use elsewhere stay as they are.
+    fn close(&self) -> PyResult<()> {
+        let old = self.open.lock().map_err(poisoned)?.take();
+        drop(old);
+        Ok(())
+    }
+
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        for node in &self.held {
+            visit.call(node)?;
+        }
+        for attributes in &self.attributes {
+            visit.call(attributes)?;
+        }
+        if let Ok(open) = self.open.try_lock() {
+            for roots in open.iter().flatten() {
+                visit.call(roots)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl TimelineChunk {
+    fn unpack(&self, py: Python<'_>) -> PyResult<Vec<Py<PyTuple>>> {
+        let damaged = || PyRuntimeError::new_err("a chunk of recorded frames is damaged");
+        let frames = self.packed.unpack(&mut *blobs()?)?;
+        let mut nodes: Vec<Py<TimelineNode>> = Vec::with_capacity(frames.rows.len());
+        let find = |nodes: &[Py<TimelineNode>], link: u32| {
+            let link = link as usize;
+            let found = match link.checked_sub(self.held.len()) {
+                Some(row) => nodes.get(row),
+                None => self.held.get(link),
+            };
+            found.map(|node| node.clone_ref(py)).ok_or_else(damaged)
+        };
+        for row in &frames.rows {
+            let field = |index: usize| {
+                let blob = frames.blobs.get(row.fields[index] as usize);
+                blob.map(Arc::clone).ok_or_else(damaged)
+            };
+            let children = row.children.iter().map(|link| find(&nodes, *link));
+            let children = children.collect::<PyResult<_>>()?;
+            let handle = self.handles.get(row.member as usize).ok_or_else(damaged)?;
+            let attributes = self.attributes.get(row.attributes as usize);
+            let attributes = attributes.ok_or_else(damaged)?.clone_ref(py);
+            let fields = [field(0)?, field(1)?];
+            let node =
+                TimelineNode::create(py, *handle, fields, attributes, children, row.generic)?;
+            nodes.push(node.unbind());
+        }
+        frames
+            .roots
+            .iter()
+            .map(|roots| {
+                let roots = roots.iter().map(|link| find(&nodes, *link));
+                let roots = roots.collect::<PyResult<Vec<_>>>()?;
+                Ok(PyTuple::new(py, roots)?.unbind())
+            })
+            .collect()
+    }
+}
+
+impl Drop for TimelineChunk {
+    fn drop(&mut self) {
+        self.packed.table().shared().remove_record(self.size);
+    }
+}
+
 #[pyfunction]
 pub fn timeline_stats(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     let stats = blobs()?.stats();
@@ -1154,53 +1454,85 @@ pub fn timeline_stats(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     dict.set_item("live_recipes", stats.live_recipes)?;
     dict.set_item("live_bytes", stats.live_bytes)?;
     dict.set_item("held_bytes", stats.held_bytes)?;
+    dict.set_item("record_bytes", stats.record_bytes)?;
     dict.set_item("disk_bytes", stats.disk_bytes)?;
     dict.set_item("dedup_hits", stats.dedup_hits)?;
     dict.set_item("dedup_bytes_saved", stats.dedup_bytes_saved)?;
     Ok(dict)
 }
 
-/// Keep the memory which recorded buffers take up within `budget` bytes.
+/// Finds the blobs of recorded frames, each once.
+#[derive(Default)]
+struct Finder {
+    nodes: HashSet<usize>,
+    seen: HashSet<u64>,
+    found: Vec<Arc<Blob>>,
+}
+
+impl Finder {
+    fn add(&mut self, blob: &Arc<Blob>) {
+        // What a recipe blends between is needed before it, and may be in no frame
+        let ends = blob.recipe().map_or(&[][..], |recipe| &recipe.ends[..]);
+        for blob in ends.iter().chain([blob]) {
+            if self.seen.insert(blob.id()) {
+                self.found.push(Arc::clone(blob));
+            }
+        }
+    }
+
+    fn add_below(&mut self, root: &Py<TimelineNode>) {
+        let mut stack = vec![root];
+        while let Some(node) = stack.pop() {
+            let node = node.get();
+            if self.nodes.insert(std::ptr::from_ref(node) as usize) {
+                node.fields.iter().for_each(|blob| self.add(blob));
+                stack.extend(&node.children);
+            }
+        }
+    }
+}
+
+/// Keep the memory which recorded frames take up within `budget` bytes.
 ///
-/// `roots` are those of the recorded states, the ones needed soonest first. The
-/// buffers below the first `ahead` of them are unpacked, and the others packed
-/// from the last one on. This goes on in a thread of its own, which a later call
-/// takes over. `wait` returns only once it is done.
+/// `records` are the roots of the recorded states and the chunks, the ones needed
+/// soonest first. The buffers below the first `ahead` of them are unpacked, but only
+/// the table of a chunk among these, and the others packed from the last one on. This
+/// goes on in a thread of its own, which a later call takes over. `wait` returns only
+/// once it is done.
 #[pyfunction]
 pub fn timeline_keep(
     py: Python<'_>,
-    roots: Vec<Bound<'_, TimelineNode>>,
+    records: Vec<Bound<'_, PyAny>>,
     ahead: usize,
     budget: usize,
     wait: bool,
 ) -> PyResult<()> {
-    let mut found = Vec::new();
-    let mut nodes: HashSet<*const TimelineNode> = HashSet::new();
-    let mut seen: HashSet<u64> = HashSet::new();
-    let mut stack: Vec<&Py<TimelineNode>> = Vec::new();
+    let mut finder = Finder::default();
     let mut soon = 0;
-    for (index, root) in roots.iter().enumerate() {
-        stack.push(root.as_unbound());
-        while let Some(node) = stack.pop() {
-            let node = node.get();
-            if !nodes.insert(std::ptr::from_ref(node)) {
-                continue;
-            }
-            for blob in &node.fields {
-                // What a recipe blends between is needed before it, and may be in no frame
-                let ends = blob.recipe().map_or(&[][..], |recipe| &recipe.ends[..]);
-                for blob in ends.iter().chain([blob]) {
-                    if seen.insert(blob.id()) {
-                        found.push(Arc::clone(blob));
+    for (index, record) in records.iter().enumerate() {
+        if let Ok(root) = record.cast::<TimelineNode>() {
+            finder.add_below(root.as_unbound());
+        } else {
+            let chunk = record.cast::<TimelineChunk>()?.get();
+            finder.add(chunk.packed.table());
+            if index >= ahead {
+                chunk.packed.kept().for_each(|blob| finder.add(blob));
+                chunk.held.iter().for_each(|node| finder.add_below(node));
+                if let Some(frames) = chunk.open.lock().map_err(poisoned)?.as_ref() {
+                    for root in frames
+                        .iter()
+                        .flat_map(|roots| roots.bind(py).iter_borrowed())
+                    {
+                        finder.add_below(root.cast::<TimelineNode>()?.as_unbound());
                     }
                 }
             }
-            stack.extend(&node.children);
         }
         if index < ahead {
-            soon = found.len();
+            soon = finder.found.len();
         }
     }
+    let found = finder.found;
     let number = KEEPER.latest.fetch_add(1, Ordering::Relaxed) + 1;
     let job = Job {
         number,

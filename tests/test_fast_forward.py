@@ -13,7 +13,8 @@ from phanimlib.config import manim_config
 from phanimlib.scene import fast_forward
 from phanimlib.scene.code_changes import find_changes
 from tests.parity import (
-    frame_differences, load_scene, record_code, record_with_truth, reload_code, shared_renderer,
+    frame_differences, load_scene, packed_frames, record_code, record_with_truth, reload_code,
+    shared_renderer,
 )
 
 HEADER = "from phanimlib import *\nimport random\n"
@@ -129,6 +130,24 @@ class FastForwardTests(unittest.TestCase):
         self.check(construct, reused=2)
         with patch.object(manim_config.timeline, "fast_forward", "no_updaters"):
             self.check(construct, reused=0)
+
+    def test_packed_frames(self):
+        construct = """
+            dots, number = VGroup(Dot(), Dot(), Dot()).arrange(RIGHT), DecimalNumber(0)
+            number.add_updater(lambda mob: mob.set_value(40 * dots.get_y()))
+            self.add(Square(), dots, number)
+            self.play(dots.animate.shift(3 * UP), run_time=2)
+            self.play(ShowCreation(Circle()), run_time=2)
+        """
+        with packed_frames():
+            old, scene = self.check(construct, reused=2)
+            packed = [frame.state for frame in scene.timeline.frames if frame.state._chunk]
+            self.assertGreater(len(packed), 20)
+            # The chunks of the new scene do not lead back to the old one
+            gone = weakref.ref(old)
+            del old
+            gc.collect()
+            self.assertIsNone(gone())
 
     def test_what_needs_every_frame(self):
         for name, construct in {

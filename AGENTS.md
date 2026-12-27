@@ -158,7 +158,8 @@ to write `benchmarks/final_rust.json` for comparison with
 `benchmarks/baseline_python.json`.
 
 Other files in `tests/` are manual checks: `preview_window.py`,
-`render_compare.py`, `readback.py`, `bounding_box.py`, `surface_order.py`.
+`render_compare.py`, `readback.py`, `bounding_box.py`, `surface_order.py`,
+`long_preview.py`.
 They open a window or a GPU device, so do not run them in a chat.
 
 `BUGS.md` lists known bugs and slow paths that are still open. Do not report

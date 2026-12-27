@@ -1,0 +1,279 @@
+{
+  "baseline": {
+    "machine": {
+      "platform": "Windows-11-10.0.26100-SP0",
+      "system": "Windows",
+      "machine": "AMD64",
+      "processor": "AMD64 Family 25 Model 68 Stepping 1, AuthenticAMD",
+      "cpu_count": 16,
+      "python": "3.12.14",
+      "python_implementation": "CPython"
+    },
+    "10 min": {
+      "recorded_at": "2026-12-27T16:15:02.889216+00:00",
+      "results": {
+        "gallery": {
+          "minutes": 10.0,
+          "frames": 36001,
+          "memory_mb": 182.2,
+          "bytes_per_frame": 5062,
+          "record_ms": 0.687,
+          "record_mean_ms": 0.737,
+          "longest_ms": 97.2,
+          "list_ms": 0.0,
+          "stats": {
+            "live_blobs": 108049,
+            "live_recipes": 0,
+            "live_bytes": 41837552,
+            "held_bytes": 41837552,
+            "disk_bytes": 0,
+            "dedup_hits": 11,
+            "dedup_bytes_saved": 4224
+          },
+          "collect_ms": 111.1,
+          "play_ms": 0.54,
+          "play_worst_ms": 1.29,
+          "jump_ms": 0.51,
+          "jump_worst_ms": 0.79,
+          "by_cause": {
+            "frames": 36001,
+            "nodes": 180029,
+            "links": 504024,
+            "attribute_records": 29,
+            "data_buffers": 28,
+            "uniforms_buffers": 108019,
+            "data_mb": 2.7,
+            "uniforms_mb": 39.2
+          }
+        },
+        "shapes": {
+          "minutes": 10.0,
+          "frames": 36001,
+          "memory_mb": 611.6,
+          "bytes_per_frame": 16988,
+          "record_ms": 1.38,
+          "record_mean_ms": 1.455,
+          "longest_ms": 177.4,
+          "list_ms": 0.0,
+          "stats": {
+            "live_blobs": 720024,
+            "live_recipes": 0,
+            "live_bytes": 259208140,
+            "held_bytes": 259208140,
+            "disk_bytes": 0,
+            "dedup_hits": 22,
+            "dedup_bytes_saved": 9072
+          },
+          "collect_ms": 192.9,
+          "play_ms": 0.17,
+          "play_worst_ms": 0.51,
+          "jump_ms": 0.17,
+          "jump_worst_ms": 0.34,
+          "by_cause": {
+            "frames": 36001,
+            "nodes": 792023,
+            "links": 720020,
+            "attribute_records": 23,
+            "data_buffers": 720022,
+            "uniforms_buffers": 2,
+            "data_mb": 259.2,
+            "uniforms_mb": 0.0
+          }
+        }
+      }
+    }
+  },
+  "chunks": {
+    "machine": {
+      "platform": "Windows-11-10.0.26100-SP0",
+      "system": "Windows",
+      "machine": "AMD64",
+      "processor": "AMD64 Family 25 Model 68 Stepping 1, AuthenticAMD",
+      "cpu_count": 16,
+      "python": "3.12.14",
+      "python_implementation": "CPython"
+    },
+    "60 min": {
+      "recorded_at": "2026-12-27T17:02:16.242357+00:00",
+      "results": {
+        "gallery": {
+          "minutes": 60.0,
+          "frames": 216001,
+          "memory_mb": 450.9,
+          "bytes_per_frame": 2087,
+          "record_ms": 0.702,
+          "record_mean_ms": 0.746,
+          "longest_ms": 89.7,
+          "list_ms": 88.8,
+          "stats": {
+            "live_blobs": 3997,
+            "live_recipes": 0,
+            "live_bytes": 302150192,
+            "held_bytes": 302150192,
+            "record_bytes": 2365440,
+            "disk_bytes": 0,
+            "dedup_hits": 11,
+            "dedup_bytes_saved": 4224
+          },
+          "collect_ms": 86.2,
+          "play_ms": 0.55,
+          "play_worst_ms": 1.26,
+          "jump_ms": 0.83,
+          "jump_worst_ms": 2.26,
+          "packed": {
+            "memory_mb": 149.9,
+            "disk_mb": 21.4,
+            "play_ms": 0.56,
+            "play_worst_ms": 3.14,
+            "jump_ms": 1.02,
+            "jump_worst_ms": 2.85
+          },
+          "by_cause": {
+            "frames": 216001,
+            "nodes": 1080029,
+            "links": 3024024,
+            "attribute_records": 29,
+            "data_buffers": 28,
+            "uniforms_buffers": 648019,
+            "data_mb": 2.7,
+            "uniforms_mb": 235.0
+          }
+        },
+        "shapes": {
+          "minutes": 60.0,
+          "frames": 216001,
+          "memory_mb": 2047.6,
+          "bytes_per_frame": 9480,
+          "record_ms": 1.407,
+          "record_mean_ms": 1.52,
+          "longest_ms": 172.1,
+          "list_ms": 135.1,
+          "stats": {
+            "live_blobs": 32416,
+            "live_recipes": 0,
+            "live_bytes": 1837324012,
+            "held_bytes": 1837324012,
+            "record_bytes": 11863744,
+            "disk_bytes": 0,
+            "dedup_hits": 22,
+            "dedup_bytes_saved": 9072
+          },
+          "collect_ms": 155.6,
+          "play_ms": 0.17,
+          "play_worst_ms": 1.55,
+          "jump_ms": 0.93,
+          "jump_worst_ms": 2.56,
+          "packed": {
+            "memory_mb": 194.7,
+            "disk_mb": 408.5,
+            "play_ms": 0.18,
+            "play_worst_ms": 2.52,
+            "jump_ms": 1.67,
+            "jump_worst_ms": 3.34
+          },
+          "by_cause": {
+            "frames": 216001,
+            "nodes": 4752023,
+            "links": 4320020,
+            "attribute_records": 23,
+            "data_buffers": 4320022,
+            "uniforms_buffers": 2,
+            "data_mb": 1555.2,
+            "uniforms_mb": 0.0
+          }
+        }
+      }
+    },
+    "10 min": {
+      "recorded_at": "2026-12-27T17:03:49.436385+00:00",
+      "results": {
+        "gallery": {
+          "minutes": 10.0,
+          "frames": 36001,
+          "memory_mb": 121.2,
+          "bytes_per_frame": 3368,
+          "record_ms": 0.714,
+          "record_mean_ms": 0.755,
+          "longest_ms": 31.0,
+          "list_ms": 5.0,
+          "stats": {
+            "live_blobs": 1471,
+            "live_recipes": 0,
+            "live_bytes": 52506512,
+            "held_bytes": 52506512,
+            "record_bytes": 768720,
+            "disk_bytes": 0,
+            "dedup_hits": 11,
+            "dedup_bytes_saved": 4224
+          },
+          "collect_ms": 33.8,
+          "play_ms": 0.57,
+          "play_worst_ms": 1.15,
+          "jump_ms": 0.85,
+          "jump_worst_ms": 1.94,
+          "packed": {
+            "memory_mb": 72.5,
+            "disk_mb": 4.4,
+            "play_ms": 0.7,
+            "play_worst_ms": 3.73,
+            "jump_ms": 1.0,
+            "jump_worst_ms": 2.65
+          },
+          "by_cause": {
+            "frames": 36001,
+            "nodes": 180029,
+            "links": 504024,
+            "attribute_records": 29,
+            "data_buffers": 28,
+            "uniforms_buffers": 108019,
+            "data_mb": 2.7,
+            "uniforms_mb": 39.2
+          }
+        },
+        "shapes": {
+          "minutes": 10.0,
+          "frames": 36001,
+          "memory_mb": 394.3,
+          "bytes_per_frame": 10951,
+          "record_ms": 1.387,
+          "record_mean_ms": 1.478,
+          "longest_ms": 46.9,
+          "list_ms": 6.8,
+          "stats": {
+            "live_blobs": 7964,
+            "live_recipes": 0,
+            "live_bytes": 306059500,
+            "held_bytes": 306059500,
+            "record_bytes": 2930944,
+            "disk_bytes": 0,
+            "dedup_hits": 22,
+            "dedup_bytes_saved": 9072
+          },
+          "collect_ms": 46.9,
+          "play_ms": 0.17,
+          "play_worst_ms": 1.22,
+          "jump_ms": 0.94,
+          "jump_worst_ms": 2.78,
+          "packed": {
+            "memory_mb": 80.1,
+            "disk_mb": 67.8,
+            "play_ms": 0.17,
+            "play_worst_ms": 2.08,
+            "jump_ms": 1.35,
+            "jump_worst_ms": 2.54
+          },
+          "by_cause": {
+            "frames": 36001,
+            "nodes": 792023,
+            "links": 720020,
+            "attribute_records": 23,
+            "data_buffers": 720022,
+            "uniforms_buffers": 2,
+            "data_mb": 259.2,
+            "uniforms_mb": 0.0
+          }
+        }
+      }
+    }
+  }
+}

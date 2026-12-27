@@ -3,7 +3,8 @@
 A frame of an animation is stored as a recipe for its blend, see
 ``crates/phanim-core/src/timeline.rs``. Here the bytes of every mobject are noted when a
 state is recorded. At the end everything is packed, and what is read back has to be the
-same to the last bit. This takes a few minutes.
+same to the last bit, also once the frames themselves are packed into chunks. This takes a
+few minutes.
 
     uv run python tests/tools/check_recipes.py [SCENE ...] [--fps 60]
 """
@@ -25,6 +26,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(ROOT))
 
 from phanimlib import _phanim  # noqa: E402
+from phanimlib._engine.frames import close_chunks, pack_states  # noqa: E402
 from tests.parity import shared_renderer  # noqa: E402
 
 
@@ -73,6 +75,31 @@ class _Truth:
         )
 
 
+def _wrong_in_chunks(timeline, known: dict[int, tuple]) -> int:
+    """How many states name another member or other bytes after they were packed."""
+    states = [frame.state for frame in timeline.frames]
+
+    def members(state, digests):
+        return [
+            (node.handle, len(node.children), id(node.attributes), digests(node))
+            for node in _phanim.timeline_family(state._recorded_nodes())
+        ]
+
+    before = [members(state, lambda node: known[id(node)][1]) for state in states]
+    start = 0
+    while start < len(states):
+        start += pack_states(states[start:start + 64])
+    chunks = list({id(state._chunk): state._chunk for state in states}.values())
+    _phanim.timeline_keep(chunks, 0, 0, True)
+    wrong = 0
+    for state, expected in zip(states, before):
+        wrong += expected != members(state, lambda node: tuple(
+            _digest(node.blob_bytes(field)) for field in (0, 1)
+        ))
+        close_chunks({state._chunk})
+    return wrong
+
+
 def check(scene_class: type, fps: int) -> bool:
     class Recorded(scene_class):
         def draw_frame(self, *args, **kwargs):
@@ -87,6 +114,8 @@ def check(scene_class: type, fps: int) -> bool:
             camera_config={"fps": fps},
             file_writer_config={"write_to_movie": False, "quiet": True},
         )
+        # Packed at the end, where the nodes are known
+        scene.timeline.keep_memory_budget = lambda: None
         scene.setup()
         scene.timeline.begin_recording()
         scene.construct()
@@ -97,9 +126,11 @@ def check(scene_class: type, fps: int) -> bool:
     print(
         f"{scene_class.__name__}: {len(scene.timeline.frames)} frames,"
         f" {stats['live_recipes']} recipes, {stats['live_bytes'] / 1e6:.1f} MB of bytes,"
-        f" {wrong} of {len(truth.nodes)} members differ", flush=True,
+        f" {wrong} of {len(truth.nodes)} members differ,"
+        f" {(packed := _wrong_in_chunks(scene.timeline, truth.nodes))} states in chunks",
+        flush=True,
     )
-    return not wrong
+    return not wrong and not packed
 
 
 def main() -> int:

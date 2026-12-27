@@ -305,6 +305,33 @@ class HotReloadTests(unittest.TestCase):
         self.save(scene_code(1, run_time=0.3, delay=0.02))
         self.preview(user)
 
+    def test_the_end_of_a_scene_built_faster_than_it_plays(self):
+        self.save(scene_code(1, run_time=60))
+        for at_build in (True, False):
+
+            def user(window):
+                yield from self.until(lambda: window.scene and window.scene.timeline.frames)
+                timeline = window.scene.timeline
+                if at_build:
+                    # Stay at the front of the build until there is no more
+                    yield from self.until(
+                        lambda: timeline.seek_to_end() or not timeline.is_live
+                    )
+                yield from self.finished(window, 1)
+                if not at_build:
+                    window.press("End")
+                yield from self.until(lambda: timeline.at_end)
+                for _ in range(5):
+                    yield
+                # The window must not wait there until 60 seconds have passed
+                window.press("Home")
+                yield from self.until(lambda: timeline.current_index < 5)
+                timeline.play()
+                yield from self.until(lambda: 10 < timeline.current_index < 1000)
+
+            with self.subTest(at_build=at_build):
+                self.preview(user)
+
     def test_what_needs_the_user_waits_for_playback(self):
         def user(window):
             yield from self.until(lambda: window.scene and len(window.scene.timeline.frames) > 1)

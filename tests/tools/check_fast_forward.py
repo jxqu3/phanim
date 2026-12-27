@@ -17,6 +17,7 @@ import inspect
 import sys
 import time
 import traceback
+from contextlib import nullcontext
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -27,7 +28,8 @@ if __name__ == "__main__":
     sys.path.insert(0, str(ROOT))
 
 from tests.parity import (  # noqa: E402
-    frame_differences, record_code, record_with_truth, load_scene, reload_code, shared_renderer,
+    frame_differences, load_scene, packed_frames, record_code, record_with_truth, reload_code,
+    shared_renderer,
 )
 
 TOLERANCE = 5e-5
@@ -142,6 +144,7 @@ def main() -> int:
     parser.add_argument("scenes", nargs="*")
     parser.add_argument("--fps", type=int, default=10)
     parser.add_argument("--edits", nargs="*")
+    parser.add_argument("--packed", action="store_true", help="pack all frames into chunks")
     args = parser.parse_args(ARGUMENTS)
     classes = {
         name: value for name, value in vars(example_scenes).items()
@@ -151,7 +154,7 @@ def main() -> int:
     failures = 0
     for name in args.scenes or classes:
         print(name, flush=True)
-        with shared_renderer():
+        with shared_renderer(), packed_frames() if args.packed else nullcontext():
             try:
                 failures += check(name, classes[name], args.fps, args.edits)
             except Exception:

@@ -96,6 +96,16 @@ The status should say whether the bug was explicitly fixed or instead went stale
 **Notes:** measured in `PBRGallery`: the median dot product of stored and face normals of the helmet goes from 0.998 to 0.209 over its 90 degree turn.
 **Status:** fixed by phase II of `PLANS/THE_GREAT_OPTIMIZATION.md`: surfaces keep a matrix, and stored normals take its inverse transpose.
 
+### P-34: A recorded timeline takes too much memory
+**File(s):** `phanimlib/_engine/frames.py`, `crates/phanim-core/` (`timeline`)
+**Problem:** a long scene with moving surfaces does not fit in memory, and a reload holds two timelines at once.
+**Cause:** moving surfaces give new points for every frame.
+**Fix:** compress blobs past a budget, then spill to disk.
+**Size:** L
+**Severity:** 5/10
+**Notes:** planned as phase VIII of `PLANS/TIMELINE_RASTER_UPGRADE.md`. Animations are recorded as recipes since phase I of `PLANS/THE_GREAT_OPTIMIZATION.md`, which takes `PBRGallery` from 882 to 8 MB. Since phase II, surfaces which only move record a matrix. Meshes which change their shape without a blend are still stored in full.
+**Status:** fixed by phase IV of `PLANS/THE_GREAT_OPTIMIZATION.md`: frames are packed into chunks, bookkeeping included, and a reload shares them between both timelines. Meshes which change their shape without a blend still take their full size on disk, compressed.
+
 ### P-35: A recorded frame of a moving mesh repeats what did not change
 **File(s):** `crates/phanim-core/src/timeline.rs`, `phanimlib/mobject/types/three_d_model.py`
 **Problem:** the timeline of a moving model is many times larger than its motion calls for, on disk past the memory budget.

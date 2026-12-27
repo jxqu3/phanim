@@ -28,6 +28,12 @@ Engine wrappers and snapshot storage. Read before changing
 - Past `timeline.memory_budget_mb`, a Rust thread packs buffers and moves them to a file.
   It only sees blobs and never takes the GIL. `SceneTimeline.keep_memory_budget` tells it
   what is needed soonest, so a new holder of states which are shown often belongs there.
+- Frames far from the playhead are packed into a `TimelineChunk`: one table for up to 64 of
+  them, with the attributes and what never changes beside it. `SceneState._entries` unpacks
+  the whole chunk, and `keep_memory_budget` closes it again. So do not read the records of
+  all frames in a loop, and do not expect a node to be the same object the next time: only
+  `same()`, handles and blob ids hold. Code which has to go through
+  a whole timeline uses `SceneTimeline._records_by_distance`.
 - A blended buffer is recorded as a recipe: its two ends, how far along, and the
   `BlendRules` it was made by. What a blend leaves is only a hint, and its bytes are
   compared at capture, so code may write over a blend. A few misses in a row end the

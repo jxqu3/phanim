@@ -20,7 +20,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from common import BENCHMARKS, ROOT, machine_info, measure, print_json, write_json
+from common import BENCHMARKS, ROOT, machine_info, measure, pack_timeline, print_json, write_json
 
 # phanimlib parses sys.argv on import, so take our own flags out first.
 ARGUMENTS = sys.argv[1:] if __name__ == "__main__" else []
@@ -253,6 +253,10 @@ def run_case(name: str, mode: str, ends_path: str | None = None) -> dict:
             for frame in timeline.frames[::30]
         )
         result["snapshot_mb"] = round(int(stats["live_bytes"]) / 1e6, 1)
+        # Part of it is in the tables of the chunks, so only the sum says what frames take
+        result["with_bookkeeping_mb"] = round(
+            (stats["live_bytes"] + stats["record_bytes"]) / 1e6, 1
+        )
         # Playback goes from frame to frame and scrubbing jumps, so measure both
         count = len(timeline.frames)
         middle = count // 2
@@ -286,9 +290,7 @@ def run_case(name: str, mode: str, ends_path: str | None = None) -> dict:
                     times.append((time.perf_counter() - start) * 1000)
             result[key] = round(statistics.median(times), 2)
         # Last, since it moves every buffer to the disk
-        roots = [root for frame in timeline.frames for root in frame.state._recorded_nodes()]
-        _phanim.timeline_keep(roots, 0, 0, True)
-        result["packed_disk_mb"] = round(int(_phanim.timeline_stats()["disk_bytes"]) / 1e6, 1)
+        result["packed_disk_mb"] = round(pack_timeline(timeline)["disk_bytes"] / 1e6, 1)
     if mode == "shares":
         result["shares"] = recorded_shares(scene.timeline, blended)
         result["shares"]["recipe_ends_mb"] = round(sum(blend_ends.values()) / 1e6, 2)
@@ -517,6 +519,7 @@ def measure_scene(name: str, repeats: int = 1) -> dict:
             "playback_show_ms": statistics.median(r["playback_show_ms"] for r in runs["record"]),
             "scrub_show_ms": statistics.median(r["scrub_show_ms"] for r in runs["record"]),
             "snapshot_mb": recorded["snapshot_mb"],
+            "with_bookkeeping_mb": recorded["with_bookkeeping_mb"],
             "packed_disk_mb": recorded["packed_disk_mb"],
             "shares": runs["shares"][0]["shares"],
         }

@@ -30,6 +30,33 @@ def measure(fn, *, repeats: int = 5, warmup: int = 1) -> float | None:
     return round(statistics.median(times), 4)
 
 
+def pack_timeline(timeline) -> dict:
+    """
+    Leave a timeline as it is without any room at all, with everything compressed and moved
+    to the disk, and give its ``timeline_stats``.
+    """
+    from phanimlib import _phanim
+    from phanimlib._engine.frames import close_chunks
+
+    count = None
+    while True:
+        near, _, far = timeline._records_by_distance(time.monotonic() + 60)
+        if len(far) == count:
+            break
+        count = len(far)
+    close_chunks(set())
+    records = []
+    for record in (*near, *far):
+        if isinstance(record, _phanim.TimelineChunk):
+            records.append(record)
+        elif record._chunk is not None:
+            records.append(record._chunk)
+        else:
+            records.extend(record._recorded_nodes())
+    _phanim.timeline_keep(records, 0, 0, True)
+    return dict(_phanim.timeline_stats())
+
+
 def machine_info() -> dict:
     return {
         "platform": platform.platform(),

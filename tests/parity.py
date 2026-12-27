@@ -456,6 +456,14 @@ def _without_objects(state: dict) -> dict:
     return {**state, "render_state": settings}
 
 
+def packed_frames():
+    """Pack all frames of a timeline but the one shown and the last as soon as possible."""
+    return patch.multiple(
+        "phanimlib.scene.timeline", _OPEN_FRAMES=1, _CHUNK_FRAMES=3, _UNPACKED_AHEAD=0,
+        _BUDGET_CHECK_SECONDS=0, _PACKING_SHARE=1e9,
+    )
+
+
 def frame_differences(scene, truth: dict, tolerance: float = 0.0) -> dict[float, list[str]]:
     """What seeking to each video frame shows wrong, by the time of the frame."""
     frames = scene.timeline.frames

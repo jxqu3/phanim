@@ -13,6 +13,12 @@ if str(BENCHMARKS) not in sys.path:
     sys.path.insert(0, str(BENCHMARKS))
 
 from common import machine_info, write_json  # noqa: E402
+
+# phanimlib parses sys.argv on import, so take our own flags out first.
+ARGUMENTS = sys.argv[1:] if __name__ == "__main__" else []
+if __name__ == "__main__":
+    del sys.argv[1:]
+
 import bench_field_lines  # noqa: E402
 import bench_implicit_surface  # noqa: E402
 import bench_import  # noqa: E402
@@ -75,7 +81,7 @@ def main() -> int:
         choices=list(BENCHMARKS_MAP),
         help="run only these benchmarks",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(ARGUMENTS)
 
     selected = args.only or list(BENCHMARKS_MAP)
     machine = machine_info()

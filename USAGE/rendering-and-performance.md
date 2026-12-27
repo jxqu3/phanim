@@ -27,9 +27,9 @@ median timings (milliseconds, lower is better):
 | ImplicitSurface gyroid 32 | 11.06 | 3.09 | 3.58x |
 | ImplicitSurface gyroid 96 kernel | 177.88 | 36.25 | 4.91x |
 | ImplicitSurface trefoil 44 | 96.97 | 22.49 | 4.31x |
-| Timeline record state | 2.52 | 1.88 | 1.34x |
-| Timeline seek restore | 4.04 | 1.18 | 3.43x |
-| Timeline seek end | 4.40 | 1.11 | 3.96x |
+| Timeline record state | 2.52 | 0.04 | 62x |
+| Timeline seek restore | 4.04 | 0.07 | 61x |
+| Timeline seek end | 4.40 | 0.06 | 74x |
 | Renderer text-heavy frame | 1.30 | 1.01 | 1.28x |
 | Renderer moving-object frame | 0.65 | 0.44 | 1.48x |
 | Import Typst object cached | 4.82 | 3.44 | 1.40x |
@@ -46,13 +46,13 @@ heavier ray-traced one with a single effect on at a time, at the given samples p
 
 | Setting | Time (ms) |
 | --- | ---: |
-| Legacy lighting | 0.15 |
-| PBR | 0.33 |
-| PBR with raster shadows | 0.50 |
-| Ray tracing, no sampled effects | 1.5 |
-| Ray-traced shadows, 4 / 16 / 32 samples | 9.2 / 18.1 / 21.0 |
-| Ray-traced AO, 4 / 16 / 32 samples | 4.2 / 13.6 / 26.7 |
-| Ray-traced reflections, 4 / 16 / 32 samples | 2.5 / 4.2 / 7.1 |
+| Legacy lighting | 0.28 |
+| PBR | 0.66 |
+| PBR with raster shadows | 1.3 |
+| Ray tracing, no sampled effects | 2.5 |
+| Ray-traced shadows, 4 / 16 / 32 samples | 9.6 / 18.7 / 21.4 |
+| Ray-traced AO, 4 / 16 / 32 samples | 5.0 / 14.5 / 26.7 |
+| Ray-traced reflections, 4 / 16 / 32 samples | 3.8 / 6.3 / 9.9 |
 
 The denoiser adds about 4 ms to every ray-traced frame at this size. To speed up a
 scene, lower `rt_ao_samples` first: its cost grows with every sample, while shadows

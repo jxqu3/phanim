@@ -4,16 +4,16 @@ The helmet is the root of all evil. Moving it stores the WHOLE mesh data for eve
 Given how that's absolutely ridiculous and makes making long videos almost impossible it needed an optimization, which I call...
 "The Great Optimization" (because it's big)
 
-**Status:** Phase III is done and waits at its gate.
+**Status:** Phases 0 to IV are done, gate IV passed. Phase V is done and waits at its gate.
 
 | Phase              | What it really is                     | Size | Status      |
 | ------------------ | ------------------------------------- | ---- | ----------- |
 | 0. The Reckoning   | Baseline and safety net               | S    | done        |
 | I. The Forgetting  | Record blends as recipes, not results | M-L  | done        |
 | II. The Severing   | Split the mesh from its placement     | L    | done        |
-| III. The Summoning | Ray tracing moves instances           | L    | at the gate |
-| IV. The Long Night | Videos of one hour and more           | M-L  | not started |
-| V. The Aftermath   | Documentation and final checks        | S    | not started |
+| III. The Summoning | Ray tracing moves instances           | L    | done        |
+| IV. The Long Night | Videos of one hour and more           | M-L  | done        |
+| V. The Aftermath   | Documentation and final checks        | S    | at the gate |
 
 Phases land one at a time, and each is an improvement by itself. Work stops at every gate.
 
@@ -426,7 +426,7 @@ The targets are reached (entries `optimization2` of the two baselines). The fixt
 
 ### What came of it
 
-The targets are reached (entry `optimization3` of `moving_baseline.json`). All tests and goldens are green, and no golden had to be recorded again. The user's look at a moving lamp is what is left of the gate.
+The targets are reached (entry `optimization3` of `moving_baseline.json`). All tests and goldens are green, and no golden had to be recorded again. The user looked at a moving lamp and passed the gate.
 
 | What                                          | Phase 0 | Phase II | Now    | Target     |
 | --------------------------------------------- | ------- | -------- | ------ | ---------- |
@@ -495,6 +495,28 @@ Moving now costs what standing still does. Tracing the rays did not get slower.
 
 **Gate IV:** one hour of `PBRGallery` stays within the budget and plays smoothly in a real window, seeks included. The user watches as much of it as they can bear.
 
+### What came of it
+
+The memory and disk targets are reached (`benchmarks/long_baseline.json`, from `bench_long.py`). All tests are green, and every example scene comes back bit for bit from its chunks (`check_recipes.py`, `check_fast_forward.py --packed`). The user looked at `tests/long_preview.py` in a real window and passed the gate.
+
+Memory on top of the scene, at 60 fps. "All packed" has everything compressed and on disk:
+
+| What                      | Before, 10 min | Now, 10 min | Now, 1 hour | 1 hour, all packed        |
+| ------------------------- | -------------- | ----------- | ----------- | ------------------------- |
+| `PBRGallery`, stretched   | 182 MB         | 121 MB      | 451 MB      | 150 MB, and 21 MB on disk |
+| 20 moving squares         | 612 MB         | 394 MB      | 2.0 GB      | 195 MB, and 409 MB on disk |
+| Longest pause             | 97 / 177 ms    | 31 / 47 ms  | 90 / 172 ms | -                         |
+
+A jump to any frame of the hour takes 0.8 to 1.7 ms, and 3.3 ms at worst.
+
+- **What was left (A):** of 17 KB per frame with 20 squares, 7 KB were the buffers. The other 10 KB were nodes, the Python objects of each state and, unexpectedly, the blobs themselves: each takes about 250 bytes beside its content.
+- **Different from the plan (B):** so small buffers and recipes go into the tables too, and not only their ids. What stays the same through a chunk keeps its nodes, or a still scene would grow.
+- **The attribute records** stay in memory as planned, and are not counted toward the budget.
+- **A reload** takes frames over chunk by chunk, and both scenes share the tables. For one play of 40 seconds it needs 4 MB instead of 40.
+- **C was not called for.** With everything packed, ordinary example scenes take 0.4 to 3 GB per hour. Only `ImplicitSurfaceExample`, whose mesh changes its shape, takes 15 GB. zstd would help there, but needs a C compiler to build, which nobody has asked for yet.
+- **The longest pause** is about as long as one run of Python's garbage collector, which still looks at two objects per frame.
+- **Found at the gate:** a scene built faster than it plays froze the window once its last frame was drawn, for as long as playing it would still have taken. This is older than the plan, but only long scenes show it. Held by a test in `tests/test_reload.py`.
+
 ---
 
 ## Phase V. The Aftermath
@@ -516,6 +538,25 @@ Moving now costs what standing still does. Tracing the rays did not get slower.
 **Why this way:** the documents and numbers describe what was finally built, so they come last.
 
 **Gate V:** a full run of `tests/tools/check_gpu.py`, and the user's blessing.
+
+### What came of it
+
+All 489 tests pass, none skipped. The public API fixture came out the same as before. Entries `optimization5` of `moving_baseline.json` and `timeline_baseline.json`, and a new `final_rust.json`:
+
+| What                                              | Phase 0          | Now                       | Target       |
+| ------------------------------------------------- | ---------------- | ------------------------- | ------------ |
+| Recorded, `PBRGallery`                            | 882 MB           | 3 MB                      | under 15 MB  |
+| Recorded, `OpeningManimExample`                   | 239 MB           | 59 MB                     | under 60 MB  |
+| Recorded, `AnimatingMethods`                      | 136 MB           | 6 MB                      | under 10 MB  |
+| Recorded, `SurfaceExample`                        | 306 MB           | 97 MB                     | under 100 MB |
+| Animation step of the helmet, straight / arc      | 0.12 / 6.0 ms    | 0.04 / 0.07 ms            | under 0.3 ms |
+| `capture()` of the moving helmet, ray traced      | 11.6 ms          | 1.8 ms                    | under 3 ms   |
+| `capture()` of 40 moving spheres, ray traced      | 20.3 ms          | 1.3 ms                    | under 3 ms   |
+| One hour of `PBRGallery`                          | 520 GB, computed | 451 MB, or 21 MB on disk  | under 1 GB   |
+
+- **Recorded** leaves out bookkeeping, as in the evidence. For the last three scenes it is taken without chunks, since their tables hold bookkeeping as well: `snapshot_mb` says 68, 13 and 99 MB with them. In all, bookkeeping included, chunks take `OpeningManimExample` from 100 to 74 MB and `AnimatingMethods` from 51 to 27 MB. `bench_timeline.py` now reports this sum as `with_bookkeeping_mb`.
+- **The price:** the matrices make the ray-traced pass 1 to 3% slower on the GPU, measured against the commit before this plan. PBR and ray tracing are slower than in the `final_rust.json` of 2026-12-24, by 0.3 to 2.5 ms, but the commit before this plan already was.
+- **Found on the way:** `run_benchmarks.py` did not accept any of its own options.
 
 ---
 

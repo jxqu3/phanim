@@ -263,7 +263,7 @@ class FastForward:
             raise CannotCarry("random numbers were used")
         end = timeline._capture_state(timeline._active_segment_start_state)
         close = self.carrier.compare(old[-1].state, end) == CLOSE
-        states = [self.carrier.carry(frame.state) for frame in old[:-1]]
+        states = self.carrier.carry_all([frame.state for frame in old[:-1]])
         states.append(self._write(old[-1].state) if close else end)
         timeline.take_frames(states)
 

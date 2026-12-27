@@ -11,6 +11,9 @@ Run every benchmark and write `benchmarks/final_rust.json`:
 uv run python benchmarks/run_benchmarks.py
 ```
 
+This runs everything in one process and needs several GB of free memory. If that is short, run them one
+by one: `--only NAME --out FILE`.
+
 Run one benchmark directly:
 
 ```sh
@@ -21,6 +24,7 @@ uv run python benchmarks/bench_reload.py
 uv run python benchmarks/bench_renderer.py
 uv run python benchmarks/bench_ssgi.py
 uv run python benchmarks/bench_moving.py
+uv run python benchmarks/bench_long.py
 uv run python benchmarks/bench_pbr.py
 uv run python benchmarks/bench_raster_pbr.py
 uv run python benchmarks/bench_ray_tracing.py
@@ -52,6 +56,11 @@ uv run python benchmarks/bench_import.py
 - `bench_moving.py`: `DamagedHelmet.glb` and 40 spheres, still and moving: the capture at
   1080p with ray tracing, raster only and raster shadows, and the time to blend, record,
   `shift` and `rotate` them. `--write` saves this to `moving_baseline.json` under `--label`.
+- `bench_long.py`: the timeline of `PBRGallery` stretched to 10 minutes and of 20 moving
+  squares, without drawing: memory in all and by cause, the time to record a frame and the
+  longest pause, seeks, and the same with everything on disk. `--minutes 60` takes about ten
+  minutes and is not part of `run_benchmarks.py`. `--write` saves this to
+  `long_baseline.json` under `--label`.
 - `bench_pbr.py`: at 1080p, legacy lighting against PBR and raster shadows; the
   acceleration structure build for a moving `Sphere(resolution=(101, 101))`; and
   ray-traced shadows, AO and reflections at 1 to 32 samples per pixel. Shadows

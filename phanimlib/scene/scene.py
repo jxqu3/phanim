@@ -1649,6 +1649,12 @@ def _trim_submobjects_to_match(target: Mobject, source: Mobject) -> None:
 
 
 class SceneState():
+    # An hour of video has 216000 of them
+    __slots__ = (
+        "time", "num_plays", "effect_states", "render_state",
+        "_roots", "_nodes", "_chunk", "_place", "_copies", "_ray_traced",
+    )
+
     def __init__(
         self,
         scene: Scene,
@@ -1658,6 +1664,31 @@ class SceneState():
         from phanimlib._engine import frames
 
         frames.init_state(self, scene, ignore, reference_state)
+
+    @property
+    def _entries(self) -> tuple:
+        """For each root its record, or a copy if its type copies itself."""
+        if self._chunk is None:
+            return self._nodes
+        from phanimlib._engine import frames
+
+        nodes = frames.unpacked_roots(self._chunk, self._place)
+        if not self._nodes:
+            return nodes
+        # The records go between the copies, which are not packed
+        rest = iter(nodes)
+        return tuple(next(rest) if entry is None else entry for entry in self._nodes)
+
+    @_entries.setter
+    def _entries(self, entries: tuple) -> None:
+        self._nodes = entries
+        self._chunk = None
+
+    def _pack(self, chunk, index: int) -> None:
+        """Read the records from a chunk from now on, instead of holding them."""
+        copies = tuple(entry if isinstance(entry, Mobject) else None for entry in self._nodes)
+        self._nodes = copies if any(entry is not None for entry in copies) else ()
+        self._chunk, self._place = chunk, index
 
     @property
     def mobjects_to_copies(self) -> OrderedDict[Mobject, Mobject]:

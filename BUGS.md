@@ -347,15 +347,6 @@ Sorted by severity, then by ID. Timings marked "measured" were run headless on t
 **Severity:** 5/10
 **Notes:** measured: 1,000 static squares take 6.9 ms, 2.6 ms of it in Rust. In a profile, `_ray_tracing_for` was about 40% of the frame (profiling inflates small calls). The second step needs S-28.
 
-### P-34: A recorded timeline takes too much memory
-**File(s):** `phanimlib/_engine/frames.py`, `crates/phanim-core/` (`timeline`)
-**Problem:** a long scene with moving surfaces does not fit in memory, and a reload holds two timelines at once.
-**Cause:** moving surfaces give new points for every frame.
-**Fix:** compress blobs past a budget, then spill to disk.
-**Size:** L
-**Severity:** 5/10
-**Notes:** planned as phase VIII of `PLANS/TIMELINE_RASTER_UPGRADE.md`. Animations are recorded as recipes since phase I of `PLANS/THE_GREAT_OPTIMIZATION.md`, which takes `PBRGallery` from 882 to 8 MB. Since phase II, surfaces which only move record a matrix. Meshes which change their shape without a blend are still stored in full.
-
 ### P-30: Two small changes upload everything between them
 **File(s):** `crates/phanim-render/src/shared_buffer.rs`
 **Problem:** unchanged data lying between two small changes is uploaded again.

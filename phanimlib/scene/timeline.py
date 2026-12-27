@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from phanimlib import _phanim
+from phanimlib._engine.frames import close_chunks, pack_states
 from phanimlib.config import manim_config
 from phanimlib.logger import log
 
@@ -26,9 +27,17 @@ _AUDIO_LEAD_SECONDS = 0.25
 # frames past the playhead are unpacked ahead of time
 _BUDGET_CHECK_SECONDS = 0.25
 _UNPACKED_AHEAD = 30
+# Frames this far from the playhead and from the end are packed into chunks of so many,
+# and the next chunks have their tables ready
+_OPEN_FRAMES = 120
+_CHUNK_FRAMES = 64
+_CHUNKS_AHEAD = 4
+# Which share of the time may go into that, and what a frame takes up apart from its records
+_PACKING_SHARE = 0.1
+_FRAME_BYTES = 400
 
 
-@dataclass
+@dataclass(slots=True)
 class TimelineFrame:
     time: float
     state: SceneState
@@ -120,6 +129,7 @@ class SceneTimeline:
         # the old playhead.
         self._record_from: float | None = None
         self._next_budget_check = 0.0
+        self._last_budget_check = 0.0
 
         self._active_segment_start_time: float | None = None
         self._active_segment_start_frame: int = 0
@@ -259,6 +269,8 @@ class SceneTimeline:
             self._record_final_state()
         self._close_active_slide()
         self.is_live = False
+        # The scene may have been built faster than it plays, which nothing waits for now
+        self._sync_live_frontier_clock()
         if self.detached:
             self._attach_finished_scene()
             return
@@ -546,23 +558,15 @@ class SceneTimeline:
 
     def keep_memory_budget(self) -> None:
         """
-        Keep the recorded frames within ``timeline.memory_budget_mb``. Past it, those far
-        from the playhead are compressed, and then moved to a temporary file. A thread of
-        its own does this, so the call only tells it what is needed soonest.
+        Pack the recorded frames far from the playhead, and keep all of them within
+        ``timeline.memory_budget_mb``. Past it, they are compressed, and then moved to a
+        temporary file. A thread of its own does this, so the call only tells it what is
+        needed soonest.
         """
         start = time.monotonic()
         if start < self._next_budget_check:
             return
         self._next_budget_check = start + _BUDGET_CHECK_SECONDS
-        budget = int(manim_config.timeline.memory_budget_mb * 1024 ** 2)
-        stats = _phanim.timeline_stats()
-        over = stats["held_bytes"] > budget
-        # Playback also needs to stay ahead of what is packed, or only known by its recipe
-        unpack = self.is_playing and (
-            stats["live_recipes"] > 0 or stats["held_bytes"] < stats["live_bytes"]
-        )
-        if not over and not unpack:
-            return
         timelines = [self]
         window = self.scene.window
         kept = None if window is None else window.kept_preview
@@ -573,40 +577,104 @@ class SceneTimeline:
             timelines.append(kept.scene.timeline)
         elif self.scene._fast_forward is not None:
             timelines.append(self.scene._fast_forward.old.timeline)
-        soon, later = [], []
+
+        since = min(start - self._last_budget_check, 1.0)
+        self._last_budget_check = start
+        pack_until = start + _PACKING_SHARE * max(since, _BUDGET_CHECK_SECONDS)
+        soon, later, needed = [], [], set()
         for timeline in timelines:
-            near, far = timeline._states_by_distance()
-            soon.extend(near)
+            near, chunks, far = timeline._records_by_distance(pack_until)
+            # This unpacks them, if they are packed
+            soon.extend(root for state in near for root in state._recorded_nodes())
+            needed.update(state._chunk for state in near if state._chunk is not None)
+            soon.extend(chunks)
             later.append(far)
-        roots = [root for state in soon for root in state._recorded_nodes()]
-        ahead = len(roots)
-        # Within the budget nothing is packed, so there is no need to list them
-        for states in zip_longest(*later) if over else ():
-            for state in states:
-                if state is not None:
-                    roots.extend(state._recorded_nodes())
-        try:
-            _phanim.timeline_keep(roots, ahead, budget, False)
-        except (OSError, RuntimeError) as error:
-            log.warning("The timeline stays over its memory budget: %s", error)
+        close_chunks(needed)
+
+        budget = int(manim_config.timeline.memory_budget_mb * 1024 ** 2)
+        budget -= sum(len(timeline.frames) for timeline in timelines) * _FRAME_BYTES
+        stats = _phanim.timeline_stats()
+        over = stats["held_bytes"] + stats["record_bytes"] > budget
+        # Playback also needs to stay ahead of what is packed, or only known by its recipe
+        unpack = self.is_playing and (
+            stats["live_recipes"] > 0 or stats["held_bytes"] < stats["live_bytes"]
+        )
+        if over or unpack:
+            records, ahead = soon, len(soon)
+            # Within the budget nothing is compressed, so there is no need to list them
+            for group in zip_longest(*later) if over else ():
+                for record in group:
+                    if isinstance(record, _phanim.TimelineChunk):
+                        records.append(record)
+                    elif record is not None:
+                        records.extend(record._recorded_nodes())
+            try:
+                _phanim.timeline_keep(records, ahead, max(budget, 0), False)
+            except (OSError, RuntimeError) as error:
+                log.warning("The timeline stays over its memory budget: %s", error)
         # A long timeline takes a while to list, so look less often then
         end = time.monotonic()
-        self._next_budget_check = end + max(_BUDGET_CHECK_SECONDS, 20 * (end - start))
+        spent = end - max(start, min(pack_until, end))
+        self._next_budget_check = end + max(_BUDGET_CHECK_SECONDS, 20 * spent)
 
-    def _states_by_distance(self) -> tuple[list[SceneState], list[SceneState]]:
+    def _records_by_distance(self, pack_until: float) -> tuple[list, list, list]:
         """
         The recorded states which are needed soonest, as at the playhead, just past it and
-        at the end, where a build goes on. Then the others, the nearest first.
+        at the end, where a build goes on. Then the chunks which come next. Then all chunks
+        and the states which are in none, the nearest first. Until the given time, more of
+        those are packed.
         """
         count = len(self.frames)
         if not count:
-            return [], []
+            return [], [], []
         at = min(max(self.current_index, 0), count - 1)
-        ahead = range(at + 1, min(count, at + 1 + _UNPACKED_AHEAD))
-        near = [at, count - 1, *ahead]
-        after, before = range(ahead.stop, count - 1), range(at - 1, -1, -1)
-        far = [i for pair in zip_longest(after, before) for i in pair if i is not None]
-        return [self.frames[i].state for i in near], [self.frames[i].state for i in far]
+        near = {at: None, count - 1: None}
+        near.update(dict.fromkeys(range(at + 1, min(count, at + 1 + _UNPACKED_AHEAD))))
+        far, index = [], 0
+        while index < count:
+            state = self.frames[index].state
+            if state._chunk is not None:
+                # Those of one chunk follow each other, though the last may be cut off
+                far.append((index, state._chunk))
+                index += len(state._chunk) - state._place
+                continue
+            stop = index + 1
+            while stop < count and self.frames[stop].state._chunk is None:
+                stop += 1
+            far.extend(self._pack_run(index, stop, at, pack_until))
+            index = stop
+        next_chunks = [
+            chunk for start, chunk in far
+            if start > at and isinstance(chunk, _phanim.TimelineChunk)
+        ]
+        far = [item for item in far if item[0] not in near]
+        far.sort(key=lambda item: abs(item[0] - at))
+        return (
+            [self.frames[i].state for i in near], next_chunks[:_CHUNKS_AHEAD],
+            [record for _, record in far],
+        )
+
+    def _pack_run(self, start: int, stop: int, at: int, until: float):
+        """
+        Pack what is far away of a run of frames without a chunk. Gives where each chunk and
+        each frame which is left begins, with the chunk or the state.
+        """
+        last = len(self.frames) - _OPEN_FRAMES
+        index = start
+        while index < stop:
+            if index < at + _OPEN_FRAMES and index + _CHUNK_FRAMES > at - _OPEN_FRAMES:
+                # Around the playhead
+                end = min(stop, at + _OPEN_FRAMES)
+            elif index + _CHUNK_FRAMES > min(stop, last) or time.monotonic() > until:
+                end = stop
+            else:
+                states = [frame.state for frame in self.frames[index:index + _CHUNK_FRAMES]]
+                packed = pack_states(states)
+                yield index, states[0]._chunk
+                index += packed
+                continue
+            yield from ((i, self.frames[i].state) for i in range(index, end))
+            index = end
 
     def take_frames(self, states: list[SceneState]) -> None:
         """Add frames of the video which were recorded by the scene before a reload."""
@@ -615,6 +683,7 @@ class SceneTimeline:
         )
         self.frame_times.extend(state.time for state in states)
         self._follow(len(self.frames) - 1)
+        self.keep_memory_budget()
 
     # What is on screen
 
@@ -887,7 +956,9 @@ class SceneTimeline:
             "frame_index": self.current_index,
             "frame_count": len(self.frames),
             "building": self.building,
-            "memory_bytes": memory["held_bytes"],
+            "memory_bytes": (
+                memory["held_bytes"] + memory["record_bytes"] + len(self.frames) * _FRAME_BYTES
+            ),
             "disk_bytes": memory["disk_bytes"],
             "ray_tracing": ray_tracing,
             "scene_title": type(self.scene).__name__,

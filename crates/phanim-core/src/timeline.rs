@@ -31,6 +31,9 @@ const KEYFRAME_EVERY: u8 = 16;
 /// Buffers below this size are stored as bytes even where a recipe is known. A blob
 /// alone takes about 200 bytes, and equal bytes are shared while recipes are not.
 const MIN_RECIPE: usize = 1024;
+/// What a blob takes up without its bytes: itself, and what allocating it, its bytes
+/// and its entry in the lookup table adds.
+const BLOB_RECORD: usize = size_of::<Blob>() + 72;
 
 /// What the blobs of one store have in common.
 #[derive(Debug, Default)]
@@ -42,6 +45,9 @@ pub struct Shared {
     bytes: AtomicUsize,
     /// What they take up in memory.
     held: AtomicUsize,
+    /// What the frames take up in memory besides: the blobs without their bytes, and
+    /// whatever the owner of the frames counts here.
+    records: AtomicUsize,
     /// What they take up in the temporary file.
     disk: AtomicUsize,
     spill: Mutex<SpillFile>,
@@ -50,6 +56,19 @@ pub struct Shared {
 impl Shared {
     pub fn held_bytes(&self) -> usize {
         self.held.load(Ordering::Relaxed)
+    }
+
+    /// All of the memory which is counted toward the budget.
+    pub fn total_bytes(&self) -> usize {
+        self.held_bytes() + self.records.load(Ordering::Relaxed)
+    }
+
+    pub fn add_record(&self, bytes: usize) {
+        self.records.fetch_add(bytes, Ordering::Relaxed);
+    }
+
+    pub fn remove_record(&self, bytes: usize) {
+        self.records.fetch_sub(bytes, Ordering::Relaxed);
     }
 }
 
@@ -160,6 +179,15 @@ impl Blob {
         self.id
     }
 
+    pub fn dtype(&self) -> &Arc<str> {
+        &self.dtype
+    }
+
+    /// Where the memory of this blob and of its frame is counted.
+    pub fn shared(&self) -> &Arc<Shared> {
+        &self.shared
+    }
+
     /// How many bytes it holds.
     pub fn len(&self) -> usize {
         self.len
@@ -180,7 +208,7 @@ impl Blob {
     }
 
     /// The bytes, leaving the blob as it is.
-    fn peek(&self) -> io::Result<Arc<[u8]>> {
+    pub fn peek(&self) -> io::Result<Arc<[u8]>> {
         self.bytes(false)
     }
 
@@ -336,6 +364,7 @@ impl Drop for Blob {
             self.shared.disk.fetch_sub(len, Ordering::Relaxed);
         }
         self.shared.blobs.fetch_sub(1, Ordering::Relaxed);
+        self.shared.remove_record(BLOB_RECORD);
         if self.recipe.is_some() {
             self.shared.recipes.fetch_sub(1, Ordering::Relaxed);
         } else {
@@ -364,14 +393,14 @@ pub fn keep_within(
         }
         blob.read()?;
     }
-    if shared.held_bytes() <= budget {
+    if shared.total_bytes() <= budget {
         return Ok(());
     }
     // Some room to spare, or the next frame would be over the budget again
     let target = budget - budget / 10;
     for step in [Blob::pack, Blob::spill] {
         for blob in later.iter().rev() {
-            if shared.held_bytes() <= target || superseded() {
+            if shared.total_bytes() <= target || superseded() {
                 return Ok(());
             }
             step(blob)?;
@@ -386,6 +415,7 @@ pub struct BlobStats {
     pub live_recipes: usize,
     pub live_bytes: usize,
     pub held_bytes: usize,
+    pub record_bytes: usize,
     pub disk_bytes: usize,
     pub dedup_hits: usize,
     pub dedup_bytes_saved: usize,
@@ -456,21 +486,8 @@ impl BlobStore {
             }
             _ => (None, 0),
         };
-        self.shared.bytes.fetch_add(bytes.len(), Ordering::Relaxed);
-        self.shared.held.fetch_add(bytes.len(), Ordering::Relaxed);
-        let blob = self.new_blob(Blob {
-            id: 0,
-            dtype,
-            len: bytes.len(),
-            base,
-            since_base,
-            recipe: None,
-            kept: Mutex::new(Kept {
-                raw: Some(bytes.into()),
-                ..Kept::default()
-            }),
-            shared: Arc::clone(&self.shared),
-        });
+        let id = self.next_id();
+        let blob = self.new_blob(id, dtype, bytes, base, since_base);
         self.by_hash.insert(hash, Arc::downgrade(&blob));
         if self.by_hash.len() > self.sweep_at {
             self.by_hash.retain(|_, blob| blob.strong_count() > 0);
@@ -484,11 +501,28 @@ impl BlobStore {
     ///
     /// It is not found by its content, so it never becomes the end of a recipe.
     pub fn store_recipe(&mut self, dtype: &str, len: usize, recipe: Recipe) -> Arc<Blob> {
-        self.shared.recipes.fetch_add(1, Ordering::Relaxed);
         let dtype = self.known_dtype(dtype);
-        self.new_blob(Blob {
-            id: 0,
-            dtype,
+        let id = self.next_id();
+        self.revive_recipe(id, &dtype, len, recipe)
+    }
+
+    /// A blob which was written somewhere else and is needed again. It takes back its
+    /// id, so it has to hold what it held then.
+    pub(crate) fn revive(&self, id: u64, dtype: &Arc<str>, bytes: &[u8]) -> Arc<Blob> {
+        self.new_blob(id, Arc::clone(dtype), bytes, None, 0)
+    }
+
+    pub(crate) fn revive_recipe(
+        &self,
+        id: u64,
+        dtype: &Arc<str>,
+        len: usize,
+        recipe: Recipe,
+    ) -> Arc<Blob> {
+        self.shared.recipes.fetch_add(1, Ordering::Relaxed);
+        self.count(Blob {
+            id,
+            dtype: Arc::clone(dtype),
             len,
             base: None,
             since_base: 0,
@@ -507,10 +541,39 @@ impl BlobStore {
         new
     }
 
-    fn new_blob(&mut self, mut blob: Blob) -> Arc<Blob> {
-        blob.id = self.next_id;
+    fn next_id(&mut self) -> u64 {
         self.next_id += 1;
+        self.next_id - 1
+    }
+
+    fn new_blob(
+        &self,
+        id: u64,
+        dtype: Arc<str>,
+        bytes: &[u8],
+        base: Option<Arc<Blob>>,
+        since_base: u8,
+    ) -> Arc<Blob> {
+        self.shared.bytes.fetch_add(bytes.len(), Ordering::Relaxed);
+        self.shared.held.fetch_add(bytes.len(), Ordering::Relaxed);
+        self.count(Blob {
+            id,
+            dtype,
+            len: bytes.len(),
+            base,
+            since_base,
+            recipe: None,
+            kept: Mutex::new(Kept {
+                raw: Some(bytes.into()),
+                ..Kept::default()
+            }),
+            shared: Arc::clone(&self.shared),
+        })
+    }
+
+    fn count(&self, blob: Blob) -> Arc<Blob> {
         self.shared.blobs.fetch_add(1, Ordering::Relaxed);
+        self.shared.add_record(BLOB_RECORD);
         Arc::new(blob)
     }
 
@@ -520,6 +583,7 @@ impl BlobStore {
             live_recipes: self.shared.recipes.load(Ordering::Relaxed),
             live_bytes: self.shared.bytes.load(Ordering::Relaxed),
             held_bytes: self.shared.held_bytes(),
+            record_bytes: self.shared.records.load(Ordering::Relaxed),
             disk_bytes: self.shared.disk.load(Ordering::Relaxed),
             dedup_hits: self.dedup_hits,
             dedup_bytes_saved: self.dedup_bytes_saved,
@@ -572,6 +636,7 @@ mod tests {
                 live_recipes: 0,
                 live_bytes: 4,
                 held_bytes: 4,
+                record_bytes: BLOB_RECORD,
                 disk_bytes: 0,
                 dedup_hits: 1,
                 dedup_bytes_saved: 4,

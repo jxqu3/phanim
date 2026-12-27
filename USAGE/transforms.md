@@ -39,6 +39,18 @@ meshes applies both matrices when it begins, and blends points. So does a path w
 an arc with a range of angles, or a `path_func` of your own. Set `path_func.affine = True` if it
 moves a whole mesh as one matrix would.
 
+## Custom surfaces
+
+Every subclass of `Surface` keeps a matrix, with nothing to set up. If yours needs its points in the
+world, for example since it computes new ones from the old in every frame, switch it off:
+
+```python
+class Cloth(Surface):
+    keeps_transform = False  # every transform changes the points at once
+```
+
+`get_points()` and `set_points()` mean the same either way.
+
 ## Custom surface shaders
 
 A surface shader which reads vertices with `read_surface_vertex` (from `surface_mesh.wgsl`) gets
