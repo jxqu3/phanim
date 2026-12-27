@@ -9,6 +9,7 @@ those buffers, a small weak/strong handle registry, and list-style proxies for
 from __future__ import annotations
 
 import ctypes
+import functools
 import json
 import weakref
 
@@ -68,6 +69,8 @@ def _install_views(
     target.bytes = raw
 
 
+# Asked for with every buffer, and a program only ever has a handful of layouts
+@functools.lru_cache(maxsize=None)
 def _descriptor(dtype: np.dtype) -> str:
     try:
         return json.dumps(dtype.descr)

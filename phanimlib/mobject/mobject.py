@@ -1779,7 +1779,9 @@ class Mobject(object):
                     else:
                         setattr(sm1, attr, value.copy())
                 elif isinstance(value, (str, int, float, bool, type(None))):
-                    setattr(sm1, attr, value)
+                    # Most are the very object already held, and assigning costs
+                    if attr not in sm1.__dict__ or sm1.__dict__[attr] is not value:
+                        setattr(sm1, attr, value)
         # Make sure named family members carry over
         for attr, value in list(mobject.__dict__.items()):
             if isinstance(value, Mobject) and value in family2:

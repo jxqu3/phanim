@@ -754,41 +754,38 @@ class ColoredPencilStyle(StyleModifier):
                     dtype=bool,
                     count=len(queries),
                 )
-            path_points: list[np.ndarray] = []
             rows = np.asarray(inside, dtype=bool).reshape(count, samples_count)
-            for line_offset, row in zip(offsets, rows):
-                transitions = np.diff(np.pad(row.astype(np.int8), (1, 1)))
-                starts = np.flatnonzero(transitions == 1)
-                ends = np.flatnonzero(transitions == -1)
-                for start, end in zip(starts, ends):
-                    if end - start < 2:
-                        continue
-                    # Sampling is only used to find the shape boundary. Store a
-                    # few points per stroke, instead of every sample, to keep
-                    # vector geometry and timeline snapshots compact.
-                    indices = np.linspace(start, end - 1, 5).round().astype(int)
-                    anchors = (
-                        line_offset * normal
-                        + along_samples[indices, None] * direction
-                    )
-                    noise = rng.normal(0, self.roughness * 0.7, len(anchors) - 2)
-                    anchors[1:-1] += noise[:, None] * normal
-                    stroke_points = [anchors[0]]
-                    for first, last in zip(anchors[:-1], anchors[1:]):
-                        stroke_points.extend(((first + last) / 2, last))
+            # Where each run of samples inside the shape starts and ends, for all
+            # scanlines at once. Runs come out line by line, in order along each.
+            transitions = np.diff(np.pad(rows.astype(np.int8), ((0, 0), (1, 1))), axis=1)
+            lines, starts = np.nonzero(transitions == 1)
+            ends = np.nonzero(transitions == -1)[1]
+            long_enough = ends - starts >= 2
+            lines, starts, ends = lines[long_enough], starts[long_enough], ends[long_enough]
 
-                    if path_points:
-                        # The duplicate endpoint marks a new, open subpath in
-                        # VMobject's quadratic-curve point representation.
-                        path_points.extend((path_points[-1], stroke_points[0]))
-                        path_points.extend(stroke_points[1:])
-                    else:
-                        path_points.extend(stroke_points)
+            if len(lines):
+                # Sampling is only used to find the shape boundary. Store a few
+                # points per stroke, instead of every sample, to keep vector
+                # geometry and timeline snapshots compact.
+                indices = np.linspace(starts, ends - 1, 5, axis=1).round().astype(int)
+                anchors = (
+                    offsets[lines, None, None] * normal
+                    + along_samples[indices, None] * direction
+                )
+                noise = rng.normal(0, self.roughness * 0.7, (len(lines), 3))
+                anchors[:, 1:-1] += noise[:, :, None] * normal
 
-            if path_points:
+                # A row is the end of the stroke before and then this stroke's
+                # points. The duplicate endpoint marks a new, open subpath in
+                # VMobject's quadratic-curve point representation.
+                strokes = np.empty((len(lines), 10, 2))
+                strokes[:, 1::2] = anchors
+                strokes[:, 2::2] = (anchors[:, :-1] + anchors[:, 1:]) / 2
+                strokes[1:, 0] = strokes[:-1, -1]
+                xy_points = strokes.reshape(-1, 2)[1:]
+
                 # One allocation per hatch direction avoids quadratic array
                 # growth from repeatedly calling add_line_to for every pencil mark.
-                xy_points = np.asarray(path_points, dtype=float)
                 xyz_points = np.column_stack((xy_points, np.zeros(len(xy_points))))
                 layer.set_points(xyz_points)
                 layer._is_style_decoration = True

@@ -1,6 +1,6 @@
 # Plan: an instant timeline and hot reload
 
-**Status:** Confirmed on 2026-12-26. Phases 0 to 3 are done, and gate 3 is passed, although the target for the whole replay was missed in five of the seven example scenes measured. Phase 4 is done and the user passed gate 4. Phase 5 is done and the user passed gate 5; the previous capture path and the check mode are removed. Phase 6 is built and waits at gate 6: it is tested on a window without a surface, and a real window is left to the user.
+**Status:** Confirmed on 2026-12-26. Phases 0 to 3 are done, and gate 3 is passed, although the target for the whole replay was missed in five of the seven example scenes measured. Phase 4 is done and the user passed gate 4. Phase 5 is done and the user passed gate 5; the previous capture path and the check mode are removed. Phase 6 is done and the user passed gate 6. Phase 7 is built and waits at gate 7.
 
 | Phase | Size | Status |
 | --- | --- | --- |
@@ -10,8 +10,8 @@
 | 3. Nearly free recording | L | done |
 | 4. Fast-forward unchanged plays | M-L | done |
 | 5. Scrubbing without touching the scene | L | done |
-| 6. Building ahead | M | at the gate |
-| 7. Faster replays | M | not started |
+| 6. Building ahead | M | done |
+| 7. Faster replays | M | at the gate |
 | 8. Memory budget | M | not started |
 | 9. Resume at the edit (optional) | L | parked |
 
@@ -554,6 +554,37 @@ The `_descriptor` cache and the hatching fix are small and independent of everyt
 **Why this way:** these are improvements inside existing functions. Moving animations to Rust would go further, but is a project of its own and would limit what Python scenes can do.
 
 **Gate 7:** the numbers with and without the changes, for every example scene. Goldens unchanged.
+
+**Result:** a replay without recording and with drawing off, in seconds, on the development machine. One run each, so differences of a few tenths are noise. Every play of all 31 scenes ends in the same state as before the changes.
+
+| Scene | Before | After |
+| --- | --- | --- |
+| `CoordinateSystemExample` | 17.3 | 13.7 |
+| `StylesExample` | 17.3 | 9.2 |
+| `TypstStress` | 8.3 | 7.0 |
+| `OpeningManimExample` | 5.5 | 5.3 |
+| `UpdatersExample` | 5.5 | 5.1 |
+| `ImplicitSurfaceExample` | 2.4 | 2.4 |
+| `AnimatingMethods` | 2.3 | 2.0 |
+| `PBRGallery` | 2.2 | 2.2 |
+| `TexTransformExample` | 1.8 | 1.7 |
+| `SurfaceExample` | 1.8 | 1.7 |
+| `TextExample` | 1.3 | 1.2 |
+| `FieldLinesExample` | 1.1 | 1.1 |
+
+The other 19 scenes take under 1 s and did not change. With recording, `StylesExample` went from 18.6 to 10.1 s and `CoordinateSystemExample` from 20.6 to 16.1 s (`phase7` in `benchmarks/timeline_baseline.json`).
+
+What was done:
+
+- The dtype descriptor of `_engine/storage.py` is cached. It was also a large part of what `copy` cost.
+- `ColoredPencilStyle` finds and builds all strokes of a hatch direction at once, with the random numbers drawn in the same order.
+- `Mobject.become` no longer assigns a plain attribute which already holds the very same object.
+
+What differs from the text above:
+
+- Hatching is still rebuilt when only the outline changes. What is left is mostly making the hatch mobjects, so reusing the points would save under 1 s of `StylesExample`, and reusing the mobjects means tracking every change made to them.
+- `become` still pads the shorter family with copies, and `refresh_links` still syncs every link. In `CoordinateSystemExample` the cost is `always_redraw` making a new `DashedLine` every frame, about 35 dashes each. Going further changes what `become` does to the family of its argument.
+- In the five slowest scenes no single function takes more than about 10% of its own time, which is where 7.2 stops.
 
 ---
 
