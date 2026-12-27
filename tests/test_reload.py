@@ -549,7 +549,7 @@ class HotReloadTests(unittest.TestCase):
 
         self.preview(user)
 
-    def test_the_old_timeline_is_dropped_where_memory_runs_out(self):
+    def test_a_reload_past_the_memory_budget_keeps_the_old_preview(self):
         self.save(scene_code(1))
 
         def user(window):
@@ -557,11 +557,13 @@ class HotReloadTests(unittest.TestCase):
             window.scene.timeline.pause()
             window.scene.timeline.seek(0.1)
             self.save(scene_code(2, delay=0.05))
-            with patch.object(reload, "MEMORY_LIMIT", 0):
+            with patch.dict(manim_config.timeline, {"memory_budget_mb": 0}):
                 yield from self.until(lambda: window.kept_preview is not None)
-                yield from self.until(lambda: window.kept_preview is None)
-                self.assertTrue(window.scene.timeline.is_live)
-            yield from self.finished(window, 2)
+                old = window.kept_preview.scene
+                old.timeline.seek(0.2)
+                old.timeline.seek(0.1)
+                self.assertFalse(window.kept_preview.frozen)
+                yield from self.finished(window, 2)
             self.assertAlmostEqual(window.scene.timeline.current_time, 0.1)
 
         self.preview(user)

@@ -1,6 +1,6 @@
 # Plan: an instant timeline and hot reload
 
-**Status:** Confirmed on 2026-12-26. Phases 0 to 3 are done, and gate 3 is passed, although the target for the whole replay was missed in five of the seven example scenes measured. Phase 4 is done and the user passed gate 4. Phase 5 is done and the user passed gate 5; the previous capture path and the check mode are removed. Phase 6 is done and the user passed gate 6. Phase 7 is built and waits at gate 7.
+**Status:** Confirmed on 2026-12-26. Phases 0 to 3 are done, and gate 3 is passed, although the target for the whole replay was missed in five of the seven example scenes measured. Phase 4 is done and the user passed gate 4. Phase 5 is done and the user passed gate 5; the previous capture path and the check mode are removed. Phase 6 is done and the user passed gate 6. Phase 7 is done and the user passed gate 7. Phase 8 is built and waits at gate 8.
 
 | Phase | Size | Status |
 | --- | --- | --- |
@@ -11,8 +11,8 @@
 | 4. Fast-forward unchanged plays | M-L | done |
 | 5. Scrubbing without touching the scene | L | done |
 | 6. Building ahead | M | done |
-| 7. Faster replays | M | at the gate |
-| 8. Memory budget | M | not started |
+| 7. Faster replays | M | done |
+| 8. Memory budget | M | at the gate |
 | 9. Resume at the edit (optional) | L | parked |
 
 Phases land one at a time and each is an improvement by itself. Work stops at every gate for the user. The plan is complete without phase 9, which is only taken up if gate 8 shows that phase 4 is not enough.
@@ -608,6 +608,32 @@ What differs from the text above:
 **Why this way:** every frame stays exact, and scenes below the budget pay nothing. Storing transforms instead of points would shrink `PBRGallery` much more, but needs a change in how mobjects move. It is worth its own plan if compression turns out poor.
 
 **Gate 8:** `PBRGallery` stretched to 60 s stays within the budget and still plays smoothly. **The user decides whether phase 9 is still worth doing**, looking at how fast reloads are by then.
+
+**Result:** the codec was chosen on 2026-12-27 with the recorded buffers of three scenes, LZ4 on up to about 1500 buffers of each:
+
+| Ratio | `PBRGallery` | `SurfaceExample` | `OpeningManimExample` |
+| --- | --- | --- | --- |
+| Plain | 4.8 | 2.1 | 2.5 |
+| Bytes grouped by position in each word | 3.1 | 1.8 | 2.5 |
+| XOR with the record before | 7.8 | 4.5 | 5.5 |
+| XOR with a keyframe, every 16 records | 7.3 | 4.0 | 4.9 |
+
+The keyframe variant is in use: a record before would have to be unpacked through the whole chain, a keyframe is one step. LZ4 did 1 to 3 GB/s either way.
+
+`PBRGallery` stretched to 60 s (3601 frames, 8390 MB recorded), without a window. "Playback" reads every buffer of each frame at 60 fps, as the renderer does, but draws nothing:
+
+| Budget | Peak in memory | On disk | Recorded in | Playback per frame, median / 99% / max | Jump, median |
+| --- | --- | --- | --- | --- | --- |
+| 2048 MB | 2126 MB | none | 33 s | 0.7 / 9.3 / 17.9 ms | 3.8 ms |
+| 512 MB | 604 MB | 677 MB | 35 s | 0.7 / 9.2 / 15.0 ms | 4.0 ms |
+
+The peak is above the budget since the thread which packs runs beside the recording. **Not tested yet:** a real window.
+
+What differs from the text above:
+
+- "Farthest from the playhead" is found by listing the recorded states in order of distance from it (`SceneTimeline.keep_memory_budget`), at most every quarter second and only past the budget.
+- The budget counts the recorded buffers, not the Python objects beside them.
+- Buffers below 256 bytes, and those which LZ4 shrinks by less than a tenth, are not compressed.
 
 ---
 

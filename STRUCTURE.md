@@ -44,7 +44,8 @@ preview startup.
   1.97.1 toolchain.
 - `crates/` — Rust workspace:
   - `phanim-core` — pure numerics: `math`, `bezier`, `color`, `geometry`,
-    `layout`, `storage`, `timeline`, `error`, rayon `field_lines`,
+    `layout`, `storage`, `timeline` (recorded buffers and their memory budget),
+    `spill` (the temporary file for what is past it), `error`, rayon `field_lines`,
     marching-cubes `implicit`, and `radiance` (`.hdr` pictures).
   - `phanim-expr` — expression IR evaluator (general and flat-bytecode
     vector-field paths).

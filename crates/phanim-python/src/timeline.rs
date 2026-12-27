@@ -7,15 +7,19 @@
 //!
 //! No lock may be held while Python code can run, and dropping a reference can
 //! run Python code. So references are only cloned under `MEMBERS`.
+//!
+//! The memory budget is kept by a thread of its own, which only sees the blobs.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard};
 
 use numpy::{
     PyArray1, PyArrayDyn, PyArrayMethods, PyReadwriteArray1, PyUntypedArray, PyUntypedArrayMethods,
 };
 use phanim_core::storage::{Field, IdMap};
-use phanim_core::timeline::{Blob, BlobStore};
+use phanim_core::timeline::{Blob, BlobStore, Shared, keep_within};
 use pyo3::PyTraverseError;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::gc::PyVisit;
@@ -58,6 +62,59 @@ impl Members {
 
 fn poisoned<T>(_: T) -> PyErr {
     PyRuntimeError::new_err("timeline lock was poisoned")
+}
+
+/// The blobs to bring within a budget, see `keep_within`.
+struct Job {
+    number: u64,
+    shared: Arc<Shared>,
+    blobs: Vec<Arc<Blob>>,
+    ahead: usize,
+    budget: usize,
+}
+
+/// The thread which packs blobs. A newer job ends the one it works on.
+struct Keeper {
+    jobs: Sender<Job>,
+    latest: AtomicU64,
+    /// The last job which was seen to, and why the last one which failed did.
+    done: Mutex<(u64, Option<String>)>,
+    finished: Condvar,
+}
+
+static KEEPER: LazyLock<Keeper> = LazyLock::new(|| {
+    let (jobs, incoming) = channel();
+    // Where no thread can be had, `send` fails and the budget is not kept
+    let _ = std::thread::Builder::new()
+        .name("phanim-timeline".into())
+        .spawn(move || keep(&incoming));
+    Keeper {
+        jobs,
+        latest: AtomicU64::new(0),
+        done: Mutex::default(),
+        finished: Condvar::new(),
+    }
+});
+
+fn keep(incoming: &Receiver<Job>) {
+    while let Ok(mut job) = incoming.recv() {
+        while let Ok(newer) = incoming.try_recv() {
+            job = newer;
+        }
+        let kept = keep_within(&job.shared, &job.blobs, job.ahead, job.budget, || {
+            KEEPER.latest.load(Ordering::Relaxed) != job.number
+        });
+        // Before the job counts as done, so that the blobs are free by then
+        let number = job.number;
+        drop(job);
+        if let Ok(mut done) = KEEPER.done.lock() {
+            done.0 = number;
+            if let Err(error) = kept {
+                done.1 = Some(error.to_string());
+            }
+        }
+        KEEPER.finished.notify_all();
+    }
 }
 
 fn members() -> PyResult<MutexGuard<'static, Members>> {
@@ -244,11 +301,11 @@ impl TimelineNode {
     }
 
     fn blob_len(&self, field: u8) -> PyResult<usize> {
-        Ok(self.blob(field)?.bytes().len())
+        Ok(self.blob(field)?.len())
     }
 
     fn blob_bytes<'py>(&self, py: Python<'py>, field: u8) -> PyResult<Bound<'py, PyBytes>> {
-        Ok(PyBytes::new(py, self.blob(field)?.bytes()))
+        Ok(PyBytes::new(py, &self.blob(field)?.read()?))
     }
 
     fn blob_equals(&self, field: u8, array: &Bound<'_, PyArray1<u8>>) -> PyResult<bool> {
@@ -256,7 +313,7 @@ impl TimelineNode {
         let bytes = array
             .as_slice()
             .map_err(|_| PyValueError::new_err("timeline buffers must be contiguous"))?;
-        Ok(self.blob(field)?.bytes() == bytes)
+        Ok(*self.blob(field)?.read()? == *bytes)
     }
 
     /// Copy the bytes over an array of the same size. False if the size differs.
@@ -265,14 +322,14 @@ impl TimelineNode {
         field: u8,
         mut destination: PyReadwriteArray1<'_, u8>,
     ) -> PyResult<bool> {
-        let bytes = self.blob(field)?.bytes();
+        let bytes = self.blob(field)?.read()?;
         let destination = destination
             .as_slice_mut()
             .map_err(|_| PyValueError::new_err("timeline buffers must be contiguous"))?;
         if destination.len() != bytes.len() {
             return Ok(false);
         }
-        destination.copy_from_slice(bytes);
+        destination.copy_from_slice(&bytes);
         Ok(true)
     }
 
@@ -306,8 +363,8 @@ impl TimelineNode {
     }
 
     /// A buffer to draw from, kept alive without the node.
-    pub(crate) fn shared_blob(&self, field: Field) -> Arc<Blob> {
-        Arc::clone(&self.fields[field as usize])
+    pub(crate) fn shared_bytes(&self, field: Field) -> PyResult<Arc<[u8]>> {
+        Ok(self.fields[field as usize].read()?)
     }
 }
 
@@ -390,13 +447,13 @@ impl<'py> Capture<'_, 'py> {
             };
             let field = |field: Field| -> PyResult<Arc<Blob>> {
                 let (dtype, bytes) = store.field_content(handle, field).unwrap_or(("", &[]));
-                if let Some(last) = &last {
-                    let blob = &last.get().fields[field as usize];
-                    if blob.matches(dtype, bytes) {
-                        return Ok(Arc::clone(blob));
-                    }
+                let before = last.as_ref().map(|last| &last.get().fields[field as usize]);
+                if let Some(blob) = before
+                    && blob.matches(dtype, bytes)
+                {
+                    return Ok(Arc::clone(blob));
                 }
-                Ok(blobs()?.store(dtype, bytes))
+                Ok(blobs()?.store(dtype, bytes, before))
             };
             (
                 [field(Field::Data)?, field(Field::Uniforms)?],
@@ -636,11 +693,14 @@ pub fn timeline_restore<'py>(
                 };
                 if !blob.fits(dtype, bytes.len()) {
                     unfit.push(field as u8);
-                } else if bytes != blob.bytes() {
+                    continue;
+                }
+                let recorded = blob.read()?;
+                if *bytes != *recorded {
                     // A new version makes the renderer upload the array again,
                     // so one which holds the frame already keeps its version.
                     if let Some(bytes) = store.field_bytes_mut(handle, field) {
-                        bytes.copy_from_slice(blob.bytes());
+                        bytes.copy_from_slice(&recorded);
                     }
                     store.bump_version(handle, field);
                     any = true;
@@ -949,7 +1009,71 @@ pub fn timeline_stats(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     let dict = PyDict::new(py);
     dict.set_item("live_blobs", stats.live_blobs)?;
     dict.set_item("live_bytes", stats.live_bytes)?;
+    dict.set_item("held_bytes", stats.held_bytes)?;
+    dict.set_item("disk_bytes", stats.disk_bytes)?;
     dict.set_item("dedup_hits", stats.dedup_hits)?;
     dict.set_item("dedup_bytes_saved", stats.dedup_bytes_saved)?;
     Ok(dict)
+}
+
+/// Keep the memory which recorded buffers take up within `budget` bytes.
+///
+/// `roots` are those of the recorded states, the ones needed soonest first. The
+/// buffers below the first `ahead` of them are unpacked, and the others packed
+/// from the last one on. This goes on in a thread of its own, which a later call
+/// takes over. `wait` returns only once it is done.
+#[pyfunction]
+pub fn timeline_keep(
+    py: Python<'_>,
+    roots: Vec<Bound<'_, TimelineNode>>,
+    ahead: usize,
+    budget: usize,
+    wait: bool,
+) -> PyResult<()> {
+    let mut found = Vec::new();
+    let mut nodes: HashSet<*const TimelineNode> = HashSet::new();
+    let mut seen: HashSet<u64> = HashSet::new();
+    let mut stack: Vec<&Py<TimelineNode>> = Vec::new();
+    let mut soon = 0;
+    for (index, root) in roots.iter().enumerate() {
+        stack.push(root.as_unbound());
+        while let Some(node) = stack.pop() {
+            let node = node.get();
+            if !nodes.insert(std::ptr::from_ref(node)) {
+                continue;
+            }
+            for blob in &node.fields {
+                if seen.insert(blob.id()) {
+                    found.push(Arc::clone(blob));
+                }
+            }
+            stack.extend(&node.children);
+        }
+        if index < ahead {
+            soon = found.len();
+        }
+    }
+    let number = KEEPER.latest.fetch_add(1, Ordering::Relaxed) + 1;
+    let job = Job {
+        number,
+        shared: blobs()?.shared(),
+        blobs: found,
+        ahead: soon,
+        budget,
+    };
+    KEEPER
+        .jobs
+        .send(job)
+        .map_err(|_| PyRuntimeError::new_err("the timeline thread is gone"))?;
+    let failed = py.detach(|| {
+        let mut done = KEEPER.done.lock().map_err(poisoned)?;
+        while wait && done.0 < number {
+            done = KEEPER.finished.wait(done).map_err(poisoned)?;
+        }
+        Ok::<_, PyErr>(done.1.take())
+    })?;
+    match failed {
+        Some(error) => Err(PyRuntimeError::new_err(error)),
+        None => Ok(()),
+    }
 }

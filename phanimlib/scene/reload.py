@@ -35,8 +35,6 @@ if TYPE_CHECKING:
 # How often the source files are looked at. A change counts once two looks agree on it,
 # since editors may write a file in several steps.
 CHECK_SECONDS = 0.03
-# Past this much recorded data in both timelines together, the old one is dropped
-MEMORY_LIMIT = 2 * 1024 ** 3
 ERROR_TITLE = "Phanim — Scene error (details in terminal)"
 
 
@@ -247,7 +245,6 @@ class KeptPreview:
         scene._source_watcher = None
         self._events: dict | None = None
         self._next_pump = 0.0
-        self._next_memory_check = 0.0
         # Set where drawing this scene failed. Its last picture stays.
         self.frozen = False
         self._frozen_transport: dict | None = None
@@ -328,26 +325,6 @@ class KeptPreview:
         end = time.monotonic()
         # Leave the build at least half of the time
         self._next_pump = end + max(1 / WINDOW_FPS, end - start)
-        if end >= self._next_memory_check:
-            self._next_memory_check = end + 0.5
-            if self._exceeds_memory():
-                log.info("Both timelines need too much memory; dropping the old preview")
-                if builder._fast_forward is not None:
-                    builder._fast_forward.old = None
-                builder._take_screen()
-                del scene
-                gc.collect()
-
-    @staticmethod
-    def _exceeds_memory() -> bool:
-        from phanimlib import _phanim
-
-        if _phanim.timeline_stats()["live_bytes"] <= MEMORY_LIMIT:
-            return False
-        # Scenes from earlier reloads may still wait to be collected
-        gc.unfreeze()
-        gc.collect()
-        return _phanim.timeline_stats()["live_bytes"] > MEMORY_LIMIT
 
     def freeze(self) -> None:
         """Leave the last picture on screen."""

@@ -3,11 +3,16 @@ from __future__ import annotations
 from bisect import bisect_left
 from contextlib import contextmanager
 from dataclasses import dataclass
+from itertools import zip_longest
 import random
 import time
 from typing import TYPE_CHECKING
 
 import numpy as np
+
+from phanimlib import _phanim
+from phanimlib.config import manim_config
+from phanimlib.logger import log
 
 if TYPE_CHECKING:
     from phanimlib.scene.scene import Scene, SceneState
@@ -17,6 +22,10 @@ if TYPE_CHECKING:
 WINDOW_FPS = 60
 # While a build is waited for, sound goes on once this much is built past the playhead
 _AUDIO_LEAD_SECONDS = 0.25
+# How often the memory which recorded frames take up is looked at, and how many
+# frames past the playhead are unpacked ahead of time
+_BUDGET_CHECK_SECONDS = 0.25
+_UNPACKED_AHEAD = 30
 
 
 @dataclass
@@ -110,6 +119,7 @@ class SceneTimeline:
         # uses it to replay construct() without snapshotting the part before
         # the old playhead.
         self._record_from: float | None = None
+        self._next_budget_check = 0.0
 
         self._active_segment_start_time: float | None = None
         self._active_segment_start_frame: int = 0
@@ -530,6 +540,69 @@ class SceneTimeline:
         self.frames.append(TimelineFrame(time=t, state=state, in_video=not force))
         self.frame_times.append(t)
         self._follow(len(self.frames) - 1)
+        self.keep_memory_budget()
+
+    # Memory
+
+    def keep_memory_budget(self) -> None:
+        """
+        Keep the recorded frames within ``timeline.memory_budget_mb``. Past it, those far
+        from the playhead are compressed, and then moved to a temporary file. A thread of
+        its own does this, so the call only tells it what is needed soonest.
+        """
+        start = time.monotonic()
+        if start < self._next_budget_check:
+            return
+        self._next_budget_check = start + _BUDGET_CHECK_SECONDS
+        budget = int(manim_config.timeline.memory_budget_mb * 1024 ** 2)
+        stats = _phanim.timeline_stats()
+        # Playback also needs to stay ahead of what is packed
+        unpack = self.is_playing and stats["held_bytes"] < stats["live_bytes"]
+        if stats["held_bytes"] <= budget and not unpack:
+            return
+        timelines = [self]
+        window = self.scene.window
+        kept = None if window is None else window.kept_preview
+        if kept is not None:
+            if kept.scene is self.scene:
+                # The build beside it looks after both
+                return
+            timelines.append(kept.scene.timeline)
+        elif self.scene._fast_forward is not None:
+            timelines.append(self.scene._fast_forward.old.timeline)
+        soon, later = [], []
+        for timeline in timelines:
+            near, far = timeline._states_by_distance()
+            soon.extend(near)
+            later.append(far)
+        roots = [root for state in soon for root in state._recorded_nodes()]
+        ahead = len(roots)
+        for states in zip_longest(*later):
+            for state in states:
+                if state is not None:
+                    roots.extend(state._recorded_nodes())
+        try:
+            _phanim.timeline_keep(roots, ahead, budget, False)
+        except (OSError, RuntimeError) as error:
+            log.warning("The timeline stays over its memory budget: %s", error)
+        # A long timeline takes a while to list, so look less often then
+        end = time.monotonic()
+        self._next_budget_check = end + max(_BUDGET_CHECK_SECONDS, 20 * (end - start))
+
+    def _states_by_distance(self) -> tuple[list[SceneState], list[SceneState]]:
+        """
+        The recorded states which are needed soonest, as at the playhead, just past it and
+        at the end, where a build goes on. Then the others, the nearest first.
+        """
+        count = len(self.frames)
+        if not count:
+            return [], []
+        at = min(max(self.current_index, 0), count - 1)
+        ahead = range(at + 1, min(count, at + 1 + _UNPACKED_AHEAD))
+        near = [at, count - 1, *ahead]
+        after, before = range(ahead.stop, count - 1), range(at - 1, -1, -1)
+        far = [i for pair in zip_longest(after, before) for i in pair if i is not None]
+        return [self.frames[i].state for i in near], [self.frames[i].state for i in far]
 
     def take_frames(self, states: list[SceneState]) -> None:
         """Add frames of the video which were recorded by the scene before a reload."""
@@ -782,6 +855,7 @@ class SceneTimeline:
         camera = getattr(self.scene, "camera", None)
         renderer = getattr(camera, "renderer", None)
         ray_tracing = bool(getattr(renderer, "ray_tracing_active", False))
+        memory = _phanim.timeline_stats()
         shown, effects = {}, getattr(camera, "post_processing_effects", ())
         if self.shown_state is not None:
             shown = self.shown_state.render_state
@@ -809,6 +883,8 @@ class SceneTimeline:
             "frame_index": self.current_index,
             "frame_count": len(self.frames),
             "building": self.building,
+            "memory_bytes": memory["held_bytes"],
+            "disk_bytes": memory["disk_bytes"],
             "ray_tracing": ray_tracing,
             "scene_title": type(self.scene).__name__,
             # Unlike the transport bar, these also serve a scene of one still frame
@@ -835,6 +911,7 @@ class SceneTimeline:
         time.sleep(max(frame_dt - (time.time() - loop_start), 0.0))
 
     def _draw_idle_frame(self) -> None:
+        self.keep_memory_budget()
         self._update_idle_mobjects()
         self.scene.draw_frame(dt=0)
 
@@ -893,6 +970,7 @@ class SceneTimeline:
         elapsed = (time.time() - self._play_wall_start) * self.playback_speed
         target_time = self._play_anchor_time + elapsed
         reached = target_time >= limit_time
+        self.keep_memory_budget()
         if self._waiting and limit_time - target_time > _AUDIO_LEAD_SECONDS:
             self._waiting = False
             self._sync_audio()

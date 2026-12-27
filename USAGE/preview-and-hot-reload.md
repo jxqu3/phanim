@@ -14,7 +14,7 @@ If the new code fails, whether it does not compile, cannot be imported or stops 
 
 Edits that only change comments or layout do not reload. Press `F5` to reload anyway, for example after changing an image or a sound file.
 
-If both timelines together need more than 2 GB, the old preview stops at its last picture. A scene that asks for its own image (`self.get_image()`) or calls `self.embed()` takes the window over at that point.
+A scene that asks for its own image (`self.get_image()`) or calls `self.embed()` takes the window over at that point.
 
 In presenter mode, a reload returns to the pause you were at. In slides mode, it returns to the same slide.
 
@@ -58,6 +58,17 @@ uv run phanim --fast-reload path/to/scenes.py MyScene
 ```
 
 The scene then replays from the start without skipping any play, and the timeline is not recorded for the part before the old playhead. Recording resumes at the playhead and covers the rest of the scene. Recording usually adds 10 to 35% to the time of a replay, so this rarely saves much, but it does save the memory of those frames. The trade-off: the timeline starts at the playhead, so you cannot seek back before it after the reload.
+
+## Memory
+
+Every recorded frame stays exact, however long the scene. The frames may take up 2 GB of memory, counting the old and the new preview during a reload. Past that, frames far from the time you are at are compressed, and if that is not enough, moved to a temporary file which is gone when the preview closes. They are read back as you get to them. Change the budget in `custom_config.yml`:
+
+```yaml
+timeline:
+  memory_budget_mb: 4096
+```
+
+The `F12` panel shows what the frames take up in memory and on disk.
 
 ## Preview controls
 

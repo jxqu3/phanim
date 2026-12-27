@@ -553,6 +553,10 @@ fn fps_counter(ctx: &egui::Context, fps: f32) {
         });
 }
 
+fn megabytes(bytes: u64) -> String {
+    format!("{:.0} MB", bytes as f64 / (1024.0 * 1024.0))
+}
+
 fn debug_panel(
     ctx: &egui::Context,
     state: &OverlayState,
@@ -587,6 +591,8 @@ fn debug_panel(
             "ray tracing",
             if state.ray_tracing { "on" } else { "off" }.to_string(),
         ),
+        ("memory", megabytes(state.memory_bytes)),
+        ("on disk", megabytes(state.disk_bytes)),
         ("segments", state.segments.len().to_string()),
         ("slides", state.slides.len().to_string()),
         ("surface", format!("{}x{}", target_size.0, target_size.1)),

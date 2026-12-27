@@ -106,6 +106,10 @@ timeline:
   #   no_updaters: only those without any updater
   #   "off": none, so every reload runs in full, as F5 does
   fast_forward: "all"
+  # How much memory the recorded frames of the preview may take up, in MB. Past it,
+  # frames far from the playhead are compressed, and then moved to a temporary file.
+  # Every frame stays exact.
+  memory_budget_mb: 2048
 vmobject:
   default_stroke_width: 4.0
   default_stroke_color: "#E6E6F5"     # Default is GREY_A

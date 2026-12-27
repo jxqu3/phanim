@@ -43,6 +43,9 @@ pub struct OverlayState {
     pub scene_title: String,
     /// Whether the timeline is still being built, so that it gets longer.
     pub building: bool,
+    /// What the recorded frames take up in memory and in the temporary file.
+    pub memory_bytes: u64,
+    pub disk_bytes: u64,
     /// Whether the render toggles and the video outline are shown.
     pub toggles_visible: bool,
     pub ray_tracing_toggle: Toggle,

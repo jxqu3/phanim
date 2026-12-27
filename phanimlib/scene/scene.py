@@ -369,7 +369,7 @@ class Scene(object):
     def _keep(self) -> _KeptPreview:
         """Leave this scene in the window as the preview, until another one is built."""
         kept = self.window.kept_preview = _KeptPreview(self)
-        if self._fast_forward is not None and self._fast_forward.old is not None:
+        if self._fast_forward is not None:
             # This one is not built to the end, so the next is compared with the same as it
             kept.reference = self._fast_forward.old
         self._fast_forward = None
@@ -1670,6 +1670,10 @@ class SceneState():
                 for mob, entry in zip(self._roots, self._entries)
             )
         return self._copies
+
+    def _recorded_nodes(self) -> list:
+        """The records of the mobjects which are not held as copies."""
+        return [entry for entry in self._entries if not isinstance(entry, Mobject)]
 
     def find_node(self, mobject: Mobject):
         """The record of a mobject the scene held directly, or None."""

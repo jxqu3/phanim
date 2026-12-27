@@ -10,6 +10,8 @@ from unittest.mock import patch
 
 import numpy as np
 
+from phanimlib import _phanim
+from phanimlib.config import manim_config
 from phanimlib.constants import BLUE, ORANGE, RED, RIGHT, UP
 from phanimlib.mobject.changing import TracedPath
 from phanimlib.mobject.geometry import Dot, Square
@@ -159,8 +161,10 @@ class TimelineFrameTests(unittest.TestCase):
     def setUpClass(cls):
         cls.enterClassContext(shared_renderer())
 
-    def check(self, scene_class):
+    def check(self, scene_class, then=None):
         scene, truth = record_with_truth(scene_class)
+        if then is not None:
+            then(scene.timeline)
         timeline = scene.timeline
         self.assertGreater(len(truth), 4)
         times = [round(frame.time, 9) for frame in timeline.frames]
@@ -177,6 +181,29 @@ class TimelineFrameTests(unittest.TestCase):
         report = "\n".join(f"t={t}: {'; '.join(wrong[t])}" for t in sorted(wrong))
         if wrong:
             self.fail(f"{len(wrong)} of {len(order)} frames differ\n{report}")
+
+    def test_frames_past_the_memory_budget(self):
+        class MovingScene(Scene):
+            def construct(self):
+                squares = VGroup(*(Square().shift(i * 0.1 * UP) for i in range(20)))
+                self.play(squares.animate.shift(3 * RIGHT), run_time=4.0)
+
+        def pack(timeline):
+            roots = [root for frame in timeline.frames for root in frame.state._recorded_nodes()]
+            before = _phanim.timeline_stats()["held_bytes"]
+            # Nothing is needed soon and there is room for nothing, so all of it
+            # is packed and moved to the file
+            _phanim.timeline_keep(roots, 0, 0, True)
+            stats = _phanim.timeline_stats()
+            self.assertGreater(stats["disk_bytes"], 0)
+            self.assertLess(stats["held_bytes"], before / 2)
+
+        self.check(MovingScene, pack)
+
+        # A build keeps to the budget by itself, and seeks unpack what they show
+        with patch.dict(manim_config.timeline, {"memory_budget_mb": 0}), \
+                patch("phanimlib.scene.timeline._BUDGET_CHECK_SECONDS", 0):
+            self.check(MovingScene)
 
     def test_integrator(self):
         self.check(IntegratorScene)

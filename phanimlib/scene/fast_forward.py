@@ -81,8 +81,7 @@ class FastForward:
 
     def __init__(self, scene: Scene, old: Scene):
         self.scene = scene
-        # Dropped where memory runs out
-        self.old: Scene | None = old
+        self.old: Scene = old
         # How often this build had to start again
         self.restarts: int = manim_config.run.pop("reload_restarts", 0)
         self.num_plays = 0
@@ -135,7 +134,7 @@ class FastForward:
     def jump(self, run_time: float, animations: Iterable[Animation]) -> bool:
         """Take the frames of the play which is about to run. False if it has to run."""
         self.num_plays += 1
-        if self.obstacle is not None or self.old is None:
+        if self.obstacle is not None:
             return False
         statement = self._get_statement()
         if statement is None or statement >= self.changes.first_affected:

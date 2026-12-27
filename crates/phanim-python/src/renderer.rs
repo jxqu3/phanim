@@ -5,7 +5,6 @@ use std::sync::Arc;
 
 use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1};
 use phanim_core::storage::Field;
-use phanim_core::timeline::Blob;
 use phanim_render::environment::EnvironmentInput;
 use phanim_render::material::{DrawingKind, MaterialDesc, ModuleSpec};
 use phanim_render::postprocess::{EffectDesc, GiKind};
@@ -36,14 +35,14 @@ struct ParsedTexture {
 /// The bytes of a buffer: a copy of a live one, or a recorded one, which cannot change.
 enum Buffer {
     Copied(Vec<u8>),
-    Recorded(Arc<Blob>),
+    Recorded(Arc<[u8]>),
 }
 
 impl Buffer {
     fn bytes(&self) -> &[u8] {
         match self {
             Self::Copied(bytes) => bytes,
-            Self::Recorded(blob) => blob.bytes(),
+            Self::Recorded(bytes) => bytes,
         }
     }
 }
@@ -124,7 +123,7 @@ fn optional_buffer(obj: &Bound<'_, PyAny>, field: Field) -> PyResult<Option<Buff
         return Ok(None);
     }
     if let Ok(node) = obj.cast::<TimelineNode>() {
-        return Ok(Some(Buffer::Recorded(node.get().shared_blob(field))));
+        return Ok(Some(Buffer::Recorded(node.get().shared_bytes(field)?)));
     }
     let copied = if let Ok(handle) = obj.extract::<u64>() {
         crate::storage::field_bytes_for_render(handle, field as u8)?

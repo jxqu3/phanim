@@ -25,6 +25,9 @@ Engine wrappers and snapshot storage. Read before changing
 - The renderer draws these nodes without the mobjects (`renderer/display_list.py`). What it
   reads of the attributes is kept on their record (`AttributeRecord.look`), so it may not
   depend on buffers, on other mobjects or on the preview's switches.
+- Past `timeline.memory_budget_mb`, a Rust thread packs buffers and moves them to a file.
+  It only sees blobs and never takes the GIL. `SceneTimeline.keep_memory_budget` tells it
+  what is needed soonest, so a new holder of states which are shown often belongs there.
 - `_engine/geometry.py` fast paths return `None` to fall back to Python; keep
   input dtype behaviour.
 - `try_lower_function` probes programs and returns `None` to keep the Python
