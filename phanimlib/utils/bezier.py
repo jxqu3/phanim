@@ -191,8 +191,7 @@ def interpolate(start: Scalable, end: Scalable, alpha: float | VectN) -> Scalabl
         log.debug(f"`start` parameter with type `{type(start)}` and dtype `{start.dtype}`")
         log.debug(f"`end` parameter with type `{type(end)}` and dtype `{end.dtype}`")
         log.debug(f"`alpha` parameter with value `{alpha}`")
-        import sys
-        sys.exit(2)
+        raise
 
 
 def outer_interpolate(
@@ -372,7 +371,12 @@ def smooth_quadratic_path(anchors: Vect3Array) -> Vect3Array:
     if not is_flat:
         normal = cross(anchors[2] - anchors[1], anchors[1] - anchors[0])
         rot = z_to_vector(normal)
+        path = np.repeat(anchors, 2, axis=0)[:-1]
         anchors = np.dot(anchors, rot)
+        if np.ptp(anchors[:, 2]) > 1e-4 * np.ptp(anchors, axis=0).max():
+            # The solution below only works within a plane
+            path[1::2] = approx_smooth_quadratic_bezier_handles(path[::2])
+            return path
         shift = anchors[0, 2]
         anchors[:, 2] -= shift
     h1s, h2s = get_smooth_cubic_bezier_handle_points(anchors)

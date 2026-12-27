@@ -1,3 +1,4 @@
+import functools
 import math
 import unittest
 
@@ -10,6 +11,10 @@ from phanimlib.mobject.value_tracker import ValueTracker
 
 def rotation_field(coords):
     return np.stack([-coords[:, 1], coords[:, 0]], axis=-1)
+
+
+two_on_a_line = (lambda x: x + 1.0), (lambda x: x + 2.0)
+wrapped_field = functools.wraps(rotation_field)(lambda coords: 2.0 * rotation_field(coords))
 
 
 def make_state_dipole(state):
@@ -226,6 +231,9 @@ class ExpressionLoweringTests(unittest.TestCase):
         with self.assertRaises(UnsupportedExpression):
             lower_function(unsupported_loop)
         self.assertIsNone(try_lower_function(rotation_field, expected_arity=2))
+        # Source which does not tell what the function does
+        for func in (*two_on_a_line, wrapped_field):
+            self.assertIsNone(try_lower_function(func, expected_arity=1))
 
     def test_malformed_ir_and_wrong_arity_raise_value_error(self):
         with self.assertRaises(ValueError):

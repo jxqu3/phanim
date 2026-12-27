@@ -48,7 +48,8 @@ class CodeChanges:
         return None
 
     def index_of(self, line: int) -> int | None:
-        for index, (first, last, _) in enumerate(self.statements):
+        # The last one, as several statements may share a line
+        for index, (first, last, _) in reversed(list(enumerate(self.statements))):
             if first <= line <= last:
                 return index
         return None

@@ -151,6 +151,9 @@ def color_gradient(
 ) -> list[Color]:
     if length_of_output == 0:
         return []
+    reference_colors = list(reference_colors)
+    if len(reference_colors) == 1:
+        reference_colors *= 2
     n_ref_colors = len(reference_colors)
     alphas = np.linspace(0, (n_ref_colors - 1), length_of_output)
     floors = alphas.astype('int')

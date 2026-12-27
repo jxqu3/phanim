@@ -107,7 +107,11 @@ class Matrix(VMobject):
 
     def _timeline_extra_to_copy(self, extra, copies) -> None:
         def named(handles):
-            return [copies.get(handle) or _storage.resolve(handle) for handle in handles]
+            # By their presence, since a mobject without submobjects is falsy
+            return [
+                copies[handle] if handle in copies else _storage.resolve(handle)
+                for handle in handles
+            ]
 
         # Plain lists: real VGroups would link the copies into a tree of their own
         for name, handles in extra.items():

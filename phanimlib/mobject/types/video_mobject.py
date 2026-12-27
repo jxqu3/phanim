@@ -392,7 +392,7 @@ class VideoMobject(ImageMobject):
         """Play up to a given time, by default taking as long as the clip it covers."""
         if run_time is None:
             run_time = abs(time - self.get_time())
-        return self.animate(run_time=run_time, rate_func=rate_func).set_time(time)
+        return self.animate(run_time=run_time, rate_func=rate_func, **kwargs).set_time(time)
 
     def set_frame(self, index: float):
         """ Show a frame by its number rather than its time. """

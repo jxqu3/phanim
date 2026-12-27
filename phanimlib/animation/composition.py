@@ -35,7 +35,7 @@ class AnimationGroup(Animation):
         time_span: tuple[float, float] | None = None,
         **kwargs
     ):
-        animations = args[0] if isinstance(args[0], Iterable) else args
+        animations = args[0] if args and isinstance(args[0], Iterable) else args
         self.animations = [prepare_animation(anim) for anim in animations]
         self.build_animations_with_timings(lag_ratio)
         self.max_end_time = max((awt[2] for awt in self.anims_with_timings), default=0)
@@ -51,7 +51,7 @@ class AnimationGroup(Animation):
             self.group = group
         elif group_type is not None:
             self.group = group_type(*mobs)
-        elif all(isinstance(anim.mobject, VMobject) for anim in animations):
+        elif all(isinstance(anim.mobject, VMobject) for anim in self.animations):
             self.group = VGroup(*mobs)
         else:
             self.group = Group(*mobs)
@@ -81,6 +81,7 @@ class AnimationGroup(Animation):
     def clean_up_from_scene(self, scene: Scene) -> None:
         for anim in self.animations:
             anim.clean_up_from_scene(scene)
+        super().clean_up_from_scene(scene)
 
     def update_reference_mobjects(self, dt: float, frame_rate: float | None = None) -> None:
         for anim in self.animations:
@@ -151,9 +152,12 @@ class Succession(AnimationGroup):
         )
         animation = self.animations[index]
         if animation is not self.active_animation:
-            self.active_animation.finish()
-            animation.begin()
-            self.active_animation = animation
+            # A long step may pass over whole animations, which still have to happen
+            start = self.animations.index(self.active_animation) + 1
+            for anim in self.animations[start:index + 1] or [animation]:
+                self.active_animation.finish()
+                anim.begin()
+                self.active_animation = anim
         animation.interpolate(subalpha)
 
 

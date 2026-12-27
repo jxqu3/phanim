@@ -351,6 +351,10 @@ class Surface(Mobject):
         if len(points) == 0:
             return points
         nu, nv = resolution[:2]
+        if nu * nv == 0:
+            # A list of triangles: those outside of the range are collapsed to a point
+            part = np.arange(len(points)) // 3 * 3 / len(points)
+            return np.where(((a <= part) & (part < b))[:, np.newaxis], points, points[0])
         points = points.reshape(resolution).copy()
         max_index = resolution[axis] - 1
         lower_index, lower_residue = integer_interpolate(0, max_index, a)
@@ -495,6 +499,8 @@ class TexturedSurface(Surface):
         op_arr = np.array(listify(opacity))
         with self.data.being_written() as data:
             data["opacity"][:, 0] = resize_with_interpolation(op_arr, len(self.data))
+        for submob in self.submobjects if recurse else ():
+            submob.set_opacity(opacity)
         return self
 
     def set_color(
@@ -540,6 +546,7 @@ class TexturedGeometry(TexturedSurface):
         self.num_textures = 1
         self.geometry = geometry
         self.texture_file = texture_file
+        texture = ImageFile(get_full_raster_image_path(texture_file))
         # Not a grid of samples, which is what the vertex shader goes by: a resolution of
         # zero is what tells it to read the records as triangle corners, see
         # surface_mesh.wgsl, and there are no parameter axes to close.
@@ -547,7 +554,7 @@ class TexturedGeometry(TexturedSurface):
             self,
             resolution=(0, 0),
             closed_axes=(False, False),
-            textures={"LightTexture": ImageFile(get_full_raster_image_path(texture_file))},
+            textures={"LightTexture": texture, "DarkTexture": texture},
             **kwargs,
         )
 
@@ -555,7 +562,8 @@ class TexturedGeometry(TexturedSurface):
         # Which point of the mesh each corner of each face is, kept for anything wanting
         # to pick faces out again, e.g. to trim the mesh down
         self.vertex_indices = self.geometry.faces.flatten()
-        uv = np.array(self.geometry.visual.uv)
+        uv = getattr(self.geometry.visual, "uv", None)
+        uv = np.zeros((len(self.geometry.vertices), 2)) if uv is None else np.array(uv)
         uv[:, 1] = 1.0 - uv[:, 1]
 
         self.set_points(np.array(self.geometry.vertices)[self.vertex_indices])
@@ -564,8 +572,9 @@ class TexturedGeometry(TexturedSurface):
 
 
 class ThreeDModel(Group):
-    def __new__(cls, obj_file: str, height=3, material_override=None, **kwargs):
-        if cls is ThreeDModel:
+    def __new__(cls, obj_file: str | None = None, height=3, material_override=None, **kwargs):
+        # A copy is made without a file
+        if cls is ThreeDModel and obj_file is not None:
             try:
                 resolved = get_full_three_d_model_path(obj_file)
             except IOError:

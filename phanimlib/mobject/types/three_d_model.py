@@ -297,7 +297,8 @@ def _material_textures(scene: dict, material: dict, image_paths: list[str]) -> d
         if index is not None and 0 <= int(index) < len(textures):
             image_index = textures[int(index)]["image"]
             if image_index is not None and 0 <= int(image_index) < len(image_paths):
-                return image_paths[int(image_index)]
+                # Without a path if the file of the image could not be read
+                return image_paths[int(image_index)] or neutral_texture_path(slot)
         return neutral_texture_path(slot)
 
     return {
@@ -429,8 +430,8 @@ class GLTFModel(Group):
 
         image_paths = [
             _cache_image_bytes(
-                image.get("name"), image.get("mime_type", ""), image.get("bytes", b"")
-            )
+                image.get("name"), image.get("mime_type", ""), image["bytes"]
+            ) if image.get("bytes") else ""
             for image in images
         ]
         worlds = _world_matrices(nodes)

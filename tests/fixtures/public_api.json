@@ -5957,6 +5957,11 @@
               "default": "True",
               "kind": "POSITIONAL_OR_KEYWORD",
               "name": "animate"
+            },
+            {
+              "default": "None",
+              "kind": "POSITIONAL_OR_KEYWORD",
+              "name": "camera_direction"
             }
           ]
         },
@@ -7401,7 +7406,8 @@
         "TYPE_CHECKING",
         "annotations",
         "clip",
-        "interpolate"
+        "interpolate",
+        "linear"
       ]
     },
     "phanimlib.animation.rotation": {

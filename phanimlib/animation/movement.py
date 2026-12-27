@@ -96,6 +96,7 @@ class PhaseFlow(Animation):
         )
 
     def interpolate_mobject(self, alpha: float) -> None:
+        alpha = self.rate_func(self.time_spanned_alpha(alpha))
         if hasattr(self, "last_alpha"):
             dt = self.virtual_time * (alpha - self.last_alpha)
             self.mobject.apply_function(
@@ -116,5 +117,7 @@ class MoveAlongPath(Animation):
         super().__init__(mobject, suspend_mobject_updating=suspend_mobject_updating, **kwargs)
 
     def interpolate_mobject(self, alpha: float) -> None:
-        point = self.path.quick_point_from_proportion(self.rate_func(alpha))
+        point = self.path.quick_point_from_proportion(
+            self.rate_func(self.time_spanned_alpha(alpha))
+        )
         self.mobject.move_to(point)

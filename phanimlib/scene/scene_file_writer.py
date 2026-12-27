@@ -350,8 +350,10 @@ class SceneFileWriter(object):
             # "-shortest",
             temp_file_path,
         ]
-        sp.call(commands)
-        shutil.move(temp_file_path, movie_file_path)
+        if sp.call(commands) == 0:
+            shutil.move(temp_file_path, movie_file_path)
+        else:
+            log.error(f"Could not add the sound to {movie_file_path}")
         os.remove(sound_file_path)
 
     def save_final_image(self, image: Image) -> None:

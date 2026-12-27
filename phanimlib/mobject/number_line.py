@@ -107,7 +107,7 @@ class NumberLine(Line):
         else:
             x_max = self.x_max + self.x_step
         result = np.arange(self.x_min, x_max, self.x_step)
-        return result[result <= self.x_max]
+        return result[result <= self.x_max + 1e-6 * self.x_step]
 
     def add_ticks(self) -> None:
         ticks = VGroup()

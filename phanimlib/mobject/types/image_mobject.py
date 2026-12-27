@@ -46,8 +46,12 @@ class ImageMobject(Mobject):
         file itself. Overridden by anything drawing the same quad from somewhere else, a
         frame of a video say, see VideoMobject.
         """
+        import io
+
         self.image_path = get_full_raster_image_path(filename)
-        self.image = Image.open(self.image_path)
+        # From memory, since Pillow keeps a file open until its pixels are read
+        with open(self.image_path, "rb") as file:
+            self.image = Image.open(io.BytesIO(file.read()))
         return ImageFile(self.image_path)
 
     def init_data(self) -> None:
@@ -71,6 +75,8 @@ class ImageMobject(Mobject):
                 np.array(listify(opacity)),
                 self.get_num_points()
             )
+        for submob in self.submobjects if recurse else ():
+            submob.set_opacity(opacity)
         return self
 
     def set_color(self, color, opacity=None, recurse=None):
@@ -86,7 +92,8 @@ class ImageMobject(Mobject):
             raise Exception("Cannot sample color from outside an image")
 
         pw, ph = self.image.size
-        rgb = self.image.getpixel((
+        has_rgb = self.image.mode in ("RGB", "RGBA")
+        rgb = (self.image if has_rgb else self.image.convert("RGB")).getpixel((
             int((pw - 1) * x_alpha),
             int((ph - 1) * y_alpha),
         ))[:3]

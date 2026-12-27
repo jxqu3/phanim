@@ -3,6 +3,7 @@ from __future__ import annotations
 from phanimlib.animation.animation import Animation
 from phanimlib.mobject.numbers import DecimalNumber
 from phanimlib.utils.bezier import interpolate
+from phanimlib.utils.rate_functions import linear
 from phanimlib.utils.simple_functions import clip
 
 from typing import TYPE_CHECKING
@@ -17,6 +18,7 @@ class ChangingDecimal(Animation):
         decimal_mob: DecimalNumber,
         number_update_func: Callable[[float], float],
         suspend_mobject_updating: bool = False,
+        rate_func: Callable[[float], float] = linear,
         **kwargs
     ):
         assert isinstance(decimal_mob, DecimalNumber)
@@ -24,12 +26,13 @@ class ChangingDecimal(Animation):
         super().__init__(
             decimal_mob,
             suspend_mobject_updating=suspend_mobject_updating,
+            rate_func=rate_func,
             **kwargs
         )
         self.mobject = decimal_mob
 
     def interpolate_mobject(self, alpha: float) -> None:
-        true_alpha = self.time_spanned_alpha(alpha)
+        true_alpha = self.rate_func(self.time_spanned_alpha(alpha))
         new_value = self.number_update_func(true_alpha)
         self.mobject.set_value(new_value)
 

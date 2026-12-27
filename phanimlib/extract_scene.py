@@ -47,7 +47,7 @@ def prompt_user_for_choice(scene_classes):
     try:
         user_input = input("\nSelect which scene to render (by name or number): ")
         return [
-            name_to_class[split_str] if not split_str.isnumeric() else scene_classes[int(split_str) - 1]
+            name_to_class[split_str] if not split_str.isnumeric() else scene_classes[(int(split_str) or sys.maxsize) - 1]
             for split_str in user_input.replace(" ", "").split(",")
         ]
     except IndexError:

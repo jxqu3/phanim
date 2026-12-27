@@ -170,7 +170,7 @@ class InteractiveScene(Scene):
                 if sm in mob.get_family()
             ))
             self.mobjects.remove(highlight)
-            self.mobjects.insert(index - 1, highlight)
+            self.mobjects.insert(max(index - 1, 0), highlight)
         except ValueError:
             pass
 
@@ -260,14 +260,17 @@ class InteractiveScene(Scene):
     def add(self, *mobjects: Mobject):
         super().add(*mobjects)
         self.regenerate_selection_search_set()
+        return self
 
     def remove(self, *mobjects: Mobject):
         super().remove(*mobjects)
         self.regenerate_selection_search_set()
+        return self
 
     def remove_all_except(self, *mobjects_to_keep : Mobject):
         super().remove_all_except(*mobjects_to_keep)
         self.regenerate_selection_search_set()
+        return self
 
     # Related to selection
 
@@ -385,9 +388,7 @@ class InteractiveScene(Scene):
         shell = get_ipython()
         for mob in self.selection:
             name = str(id(mob))
-            if shell is None:
-                continue
-            for key, value in shell.user_ns.items():
+            for key, value in shell.user_ns.items() if shell is not None else ():
                 if mob is value:
                     name = key
             names.append(name)
@@ -407,7 +408,7 @@ class InteractiveScene(Scene):
             ))
             self.add_to_selection(*mob_copies)
             return
-        except ValueError:
+        except (ValueError, KeyError):
             pass
         # Otherwise, treat as tex or text
         if set("\\^=+").intersection(clipboard_str):  # Proxy to text for LaTeX
@@ -544,7 +545,7 @@ class InteractiveScene(Scene):
         elif char == "a" and (modifiers & Mods.CTRL_OR_CMD):
             self.clear_selection()
             self.add_to_selection(*self.mobjects)
-        elif char == "g" and (modifiers & Mods.CTRL_OR_CMD):
+        elif char == "g" and (modifiers & Mods.CTRL_OR_CMD) and not (modifiers & Mods.SHIFT):
             self.group_selection()
         elif char == "g" and (modifiers & (Mods.CTRL_OR_CMD | Mods.SHIFT)):
             self.ungroup_selection()

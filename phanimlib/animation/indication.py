@@ -207,9 +207,9 @@ class VShowPassingFlash(Animation):
 
     def taper_kernel(self, x):
         if x < self.taper_width:
-            return x
+            return x / self.taper_width
         elif x > 1 - self.taper_width:
-            return 1.0 - x
+            return (1.0 - x) / self.taper_width
         return 1.0
 
     def begin(self) -> None:
@@ -349,7 +349,7 @@ class ApplyWave(Homotopy):
             nudge = there_and_back(t**power)
             return np.array([x, y, z]) + nudge * vect
 
-        super().__init__(homotopy, mobject, **kwargs)
+        super().__init__(homotopy, mobject, run_time=run_time, **kwargs)
 
 
 class WiggleOutThenIn(Animation):
@@ -372,10 +372,12 @@ class WiggleOutThenIn(Animation):
         super().__init__(mobject, run_time=run_time, **kwargs)
 
     def get_scale_about_point(self) -> np.ndarray:
-        return self.scale_about_point or self.mobject.get_center()
+        point = self.scale_about_point
+        return self.starting_mobject.get_center() if point is None else point
 
     def get_rotate_about_point(self) -> np.ndarray:
-        return self.rotate_about_point or self.mobject.get_center()
+        point = self.rotate_about_point
+        return self.starting_mobject.get_center() if point is None else point
 
     def interpolate_submobject(
         self,

@@ -48,7 +48,10 @@ def find_file(
 
         # ensure that the target folder exists before downloading
         guarantee_existence(folder)
-        urllib.request.urlretrieve(file_name, path)
+        # A download which is cut short must not be taken for the file later on
+        partial = path.with_name(path.name + ".part")
+        urllib.request.urlretrieve(file_name, partial)
+        os.replace(partial, path)
         return path
 
     # Check if what was passed in is already a valid path to a file

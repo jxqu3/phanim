@@ -7,6 +7,7 @@ import itertools as it
 import os
 import pickle
 import random
+import re
 import sys
 import weakref
 
@@ -1141,8 +1142,8 @@ class Mobject(object):
         self.refresh_bounding_box()
         return self
 
-    def reverse_points(self) -> Self:
-        for mob in self.get_family():
+    def reverse_points(self, recurse: bool = True) -> Self:
+        for mob in self.get_family(recurse):
             mob.data[:] = mob.data[::-1]
         return self
 
@@ -1533,9 +1534,9 @@ class Mobject(object):
         submobs = self.submobjects
         n_submobs = len(submobs)
         if n_rows is None:
-            n_rows = int(np.sqrt(n_submobs)) if n_cols is None else n_submobs // n_cols
+            n_rows = int(np.sqrt(n_submobs)) if n_cols is None else -(-n_submobs // n_cols)
         if n_cols is None:
-            n_cols = n_submobs // n_rows
+            n_cols = -(-n_submobs // n_rows)  # Rounded up, so as to need no further row
 
         if buff is not None:
             h_buff = buff
@@ -1566,7 +1567,7 @@ class Mobject(object):
         ref_point = self.get_bounding_box_point(about_edge)
         n_submobs = len(self.submobjects)
         if n_submobs <= 1:
-            return
+            return self
         total_length = sum(sm.length_over_dim(dim) for sm in self.submobjects)
         buff = (length - total_length) / (n_submobs - 1)
         vect = np.zeros(self.dim)
@@ -2082,7 +2083,8 @@ class Mobject(object):
         self.updating_suspended = False
         if recurse:
             for submob in self.submobjects:
-                submob.resume_updating(recurse)
+                # Its updaters are called along with this one's below
+                submob.resume_updating(recurse, call_updater=False)
         for parent in self.parents:
             parent.resume_updating(recurse=False, call_updater=False)
         if call_updater:
@@ -2621,8 +2623,8 @@ class Mobject(object):
         """
         for mob in self.get_family(recurse):
             points = mob.get_points()
-            opacity = np.ones((points.shape[0], 1)) * opacity
-            mob.set_rgba_array(np.hstack((func(points), opacity)))
+            opacities = np.full((points.shape[0], 1), opacity)
+            mob.set_rgba_array(np.hstack((func(points), opacities)))
         return self
 
     def set_rgba_array_by_color(
@@ -2714,6 +2716,7 @@ class Mobject(object):
 
     def fade(self, darkness: float = 0.5, recurse: bool = True) -> Self:
         self.set_opacity(1.0 - darkness, recurse=recurse)
+        return self
 
     def get_shading(self) -> np.ndarray:
         return self.uniforms["shading"]
@@ -3256,7 +3259,7 @@ class Mobject(object):
         all_points = self.get_all_points()
         boundary_directions = all_points - self.get_center()
         norms = np.linalg.norm(boundary_directions, axis=1)
-        boundary_directions /= np.repeat(norms, 3).reshape((len(norms), 3))
+        boundary_directions /= np.where(norms > 0, norms, 1)[:, np.newaxis]
         index = np.argmax(np.dot(boundary_directions, np.array(direction).T))
         return all_points[index]
 
@@ -3713,8 +3716,7 @@ class Mobject(object):
         """
         # TODO, add a version of this which changes the point data instead
         # of the shader code
-        for char in "xyz":
-            wgsl_snippet = wgsl_snippet.replace(char, "point." + char)
+        wgsl_snippet = re.sub(r"(?<![\w.])([xyz])\b", r"point.\1", wgsl_snippet)
         rgb_list = get_colormap_list(colormap)
         self.set_color_by_code(
             "color = vec4f(written_to_linear(float_to_color({}, {}, {}, {})), color.a);".format(
@@ -3765,6 +3767,9 @@ class Mobject(object):
         return self
 
     def clear_event_listners(self, recurse: bool = True):
+        for event_listner in self.event_listners:
+            if event_listner.mobject is self:
+                EVENT_DISPATCHER.remove_listner(event_listner)
         self.event_listners = []
         if recurse:
             for submob in self.submobjects:
@@ -4380,7 +4385,7 @@ class _AnimationBuilder:
                         if method_args
                         else method_kwargs.get("angle", 0.0)
                     )
-                    axis = method_kwargs.get("axis", OUT)
+                    axis = method_args[1] if len(method_args) > 1 else method_kwargs.get("axis", OUT)
                     self.rotation = _rotation_matrix(angle, axis) @ self.rotation
                 elif name == "flip":
                     axis = method_args[0] if method_args else method_kwargs.get("axis", UP)
@@ -4468,8 +4473,11 @@ class Updater(object):
     @staticmethod
     def func_takes_dt(func: UpdateFunction) -> bool:
         try:
-            inspect.signature(func).bind(None, None)
-            return True
+            signature = inspect.signature(func)
+            signature.bind(None, None)
+            second = list(signature.parameters.values())[1:2]
+            # A default marks a value of the function's own, as in lambda m, i=i: ...
+            return not second or second[0].name == "dt" or second[0].default is second[0].empty
         except (TypeError, ValueError):
             # Either it takes no second argument, or it's one of the
             # rare callables which cannot be inspected, like some builtins

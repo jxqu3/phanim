@@ -64,7 +64,7 @@ class Tex(StringMobject):
         self.alignment = alignment
         self.template = template
         self.additional_preamble = additional_preamble
-        self.tex_to_color_map = dict(**t2c, **tex_to_color_map)
+        self.tex_to_color_map = {**t2c, **tex_to_color_map}
 
         super().__init__(
             tex_string,
@@ -266,11 +266,13 @@ class Tex(StringMobject):
 
             # Replace substr with something that looks like a tex command. This
             # is to ensure Tex.substr_to_path_count counts it correctly.
-            self.string = self.string.replace(substr, R"\decimalmob", 1)
+            pieces = self.string.split(substr)
+            n = 1 if replace_all else index + 1
+            self.string = substr.join(pieces[:n]) + R"\decimalmob" + substr.join(pieces[n:])
 
         if replace_all:
             return VGroup(*decimal_mobs)
-        return decimal_mobs[index]
+        return decimal_mobs[0]
 
 
 class TexText(Tex):

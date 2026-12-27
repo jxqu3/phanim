@@ -146,7 +146,7 @@ class BraceLabel(VMobject):
         if isinstance(obj, list):
             obj = VGroup(*obj)
         self.brace = Brace(obj, self.brace_direction, **kwargs)
-        self.brace.put_at_tip(self.label)
+        self.brace.put_at_tip(self.label, buff=self.label_buff)
         self.submobjects[0] = self.brace
         return self
 
@@ -155,7 +155,7 @@ class BraceLabel(VMobject):
         if self.label_scale != 1:
             self.label.scale(self.label_scale)
 
-        self.brace.put_at_tip(self.label)
+        self.brace.put_at_tip(self.label, buff=self.label_buff)
         self.submobjects[1] = self.label
         return self
 

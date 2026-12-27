@@ -220,7 +220,7 @@ class MarkupText(StringMobject):
             self.set_color_by_gradient(*gradient)
         if self.t2c:
             self.set_color_by_text_to_color_map(self.t2c)
-        if height is None:
+        if height is None and kwargs.get("width") is None:
             self.scale(get_text_mob_scale_factor(self.font))
 
     def get_svg_string_by_content(self, content: str) -> str:

@@ -97,3 +97,14 @@ lit in linear light under every curve, so they need their exposure or lights adj
   is `None` instead of 0, which looks the same.
 - Shadows are sharper, since each light's shadow map now covers just the objects that cast them.
   Raise `softness` or give the light a radius for softer ones.
+
+# Migration notes: fixes which change existing scenes
+
+- `color=` now colors a `Dot`, `Annulus`, `Sector`, `AnnularSector` and `Arrow`. It was ignored.
+- `ApplyWave` takes 1 second by default, as its signature says, instead of 3.
+- `run_time=0` and `lag_ratio=0` passed to `play()` are respected.
+- `ShowIncreasingSubsets`, `MoveAlongPath`, `PhaseFlow` and `ChangingDecimal` follow `time_span`, and the
+  last two follow `rate_func`. Numbers still count linearly by default.
+- `ShowSubmobjectsOneByOne` shows its last submobject, and `VShowPassingFlash` tapers up to its full width.
+- `arrange_in_grid(n_rows=...)` gives that number of rows when the mobjects do not fill the grid.
+- An updater like `lambda m, i=i: ...` keeps its own `i`. Name the argument `dt` to be given the time step.

@@ -131,6 +131,7 @@ impl SharedBuffer {
         self.dirty_start = Some(0);
         self.dirty_end = (self.used as usize)
             .max(self.dirty_end)
+            .max(copy_len)
             .min(capacity as usize);
         true
     }

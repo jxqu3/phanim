@@ -188,7 +188,7 @@ class CoordinateSystem(ABC):
         bind: bool = False,
         **kwargs
     ) -> ParametricCurve:
-        x_range = x_range or self.x_range
+        x_range = self.x_range if x_range is None else x_range
         t_range = np.ones(3)
         t_range[:len(x_range)] = x_range
         # For axes, the third coordinate of x_range indicates
@@ -266,7 +266,7 @@ class CoordinateSystem(ABC):
         x_values = np.array([self.x_axis.p2n(p) for p in graph.get_points()])
 
         def get_graph_points():
-            xs = x_values
+            xs = x_values.copy()
             if get_discontinuities:
                 ds = get_discontinuities()
                 ep = 1e-6
@@ -294,6 +294,8 @@ class CoordinateSystem(ABC):
             label = Tex(label)
         if color is None:
             label.match_color(graph)
+        else:
+            label.set_color(color)
         if x is None:
             # Searching from the right, find a point
             # whose y value is in bounds
@@ -378,12 +380,10 @@ class CoordinateSystem(ABC):
             x_range = self.x_range[:2]
         if dx is None:
             dx = self.x_range[2]
-        if len(x_range) < 3:
-            x_range = [*x_range, dx]
+        x_min, x_max, dx = [*x_range, dx][:3]
 
         rects = []
-        x_range[1] = x_range[1] + dx
-        xs = np.arange(*x_range)
+        xs = np.arange(x_min, x_max + dx, dx)
         for x0, x1 in zip(xs, xs[1:]):
             if input_sample_type == "left":
                 sample = x0
@@ -463,7 +463,7 @@ class Axes(VGroup, CoordinateSystem):
         )
         VGroup.__init__(self, **kwargs)
 
-        axis_config = dict(**axis_config, unit_size=unit_size)
+        axis_config = {"unit_size": unit_size, **axis_config}
         self.x_axis = self.create_axis(
             self.x_range,
             axis_config=merge_dicts_recursively(
@@ -558,6 +558,7 @@ class ThreeDAxes(Axes):
             axis_config=merge_dicts_recursively(
                 self.default_axis_config,
                 self.default_z_axis_config,
+                {"unit_size": kwargs.get("unit_size", 1.0)},
                 kwargs.get("axis_config", {}),
                 z_axis_config
             ),
@@ -582,7 +583,7 @@ class ThreeDAxes(Axes):
         ))
         z_label.rotate(PI / 2, RIGHT)
         for label, axis in zip(labels, self):
-            label.next_to(axis, normalize(np.round(axis.get_vector()), 2), buff=buff)
+            label.next_to(axis, normalize(np.round(axis.get_vector(), 2)), buff=buff)
             axis.add(label)
         self.axis_labels = labels
 
@@ -595,8 +596,8 @@ class ThreeDAxes(Axes):
         v_range=None,
         **kwargs
     ) -> ParametricSurface:
-        u_range = u_range or self.x_range[:2]
-        v_range = v_range or self.y_range[:2]
+        u_range = self.x_range[:2] if u_range is None else u_range
+        v_range = self.y_range[:2] if v_range is None else v_range
         # Basis vectors defining the (possibly rotated) axes' linear transform
         matrix = np.array([
             self.x_axis.n2p(1) - self.x_axis.n2p(0),

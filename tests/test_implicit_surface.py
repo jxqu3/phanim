@@ -87,6 +87,14 @@ class ImplicitSurfaceTests(unittest.TestCase):
         plane.set_level(0.5)
         self.assertEqual(plane.get_level(), 0.5)
         np.testing.assert_allclose(plane.get_points()[:, 2], 0.5, atol=1e-5)
+        # A new mesh stays where the old one was moved to
+        plane.shift((0, 0, 2)).set_level(0.0)
+        np.testing.assert_allclose(plane.get_points()[:, 2], 2.0, atol=1e-5)
+
+    def test_undefined_field_gives_finite_points(self):
+        surface = make_surface(lambda x, y, z: np.sqrt(x) - y, 16, 0.0)
+        self.assertGreater(surface.get_num_points(), 0)
+        self.assertTrue(np.isfinite(surface.get_points()).all())
 
     def test_field_away_from_level_gives_empty_mesh(self):
         surface = ImplicitSurface(

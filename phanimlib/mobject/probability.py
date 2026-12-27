@@ -302,7 +302,6 @@ class BarChart(VGroup):
     def change_bar_values(self, values: Iterable[float]) -> None:
         for bar, value in zip(self.bars, values):
             bar_bottom = bar.get_bottom()
-            bar.stretch_to_fit_height(
-                (value / self.max_value) * self.height
-            )
-            bar.move_to(bar_bottom, DOWN)
+            # Not stretched, since a bar without a height would stay without one
+            new_bar = Rectangle(bar.get_width(), (value / self.max_value) * self.height)
+            bar.set_points(new_bar.move_to(bar_bottom, DOWN).get_points())

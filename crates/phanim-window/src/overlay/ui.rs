@@ -425,7 +425,7 @@ enum Icon {
 
 fn transport_button(ui: &mut egui::Ui, icon: Icon) -> egui::Response {
     let size = 24.0;
-    let (rect, response) = ui.allocate_exact_size(vec2(size, size), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(vec2(size, size), Sense::CLICK);
     let painter = ui.painter();
     if response.hovered() {
         painter.rect_filled(rect, 4, Color32::from_gray(48));
@@ -481,7 +481,7 @@ fn progress_bar(
     width: f32,
     actions: &mut Vec<OverlayAction>,
 ) {
-    let (rect, response) = ui.allocate_exact_size(vec2(width, 22.0), Sense::click_and_drag());
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 22.0), Sense::CLICK | Sense::DRAG);
     let painter = ui.painter();
     let track = Rect::from_center_size(rect.center(), vec2(rect.width(), 6.0));
     painter.rect_filled(track, 3, Color32::from_gray(64));

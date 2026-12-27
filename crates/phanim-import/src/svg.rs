@@ -62,7 +62,12 @@ fn convert_node(node: roxmltree::Node<'_, '_>) -> Node {
 }
 
 pub fn parse_xml(svg: &str) -> Result<Node, CoreError> {
-    let doc = roxmltree::Document::parse(svg)
+    // Many programs export SVG files with a DOCTYPE
+    let options = roxmltree::ParsingOptions {
+        allow_dtd: true,
+        ..Default::default()
+    };
+    let doc = roxmltree::Document::parse_with_options(svg, options)
         .map_err(|e| CoreError::value_error(format!("invalid SVG XML: {e}")))?;
     let root = doc.root_element();
     let mut node = convert_node(root);
@@ -541,7 +546,7 @@ fn apply_local_style(node: &Node, style: &mut Style) {
         style.fill = update.fill;
         if style.fill.is_none() {
             style.fill_opacity = 0.0;
-        } else if update.fill_opacity.is_none() {
+        } else if update.fill_opacity.is_none() && style.fill_opacity == 0.0 {
             style.fill_opacity = 1.0;
         }
     }
@@ -550,7 +555,7 @@ fn apply_local_style(node: &Node, style: &mut Style) {
         if style.stroke.is_none() {
             style.stroke_opacity = 0.0;
         } else {
-            if update.stroke_opacity.is_none() {
+            if update.stroke_opacity.is_none() && style.stroke_opacity == 0.0 {
                 style.stroke_opacity = 1.0;
             }
             if update.stroke_width.is_none() && style.stroke_width == 0.0 {
@@ -570,9 +575,6 @@ fn apply_local_style(node: &Node, style: &mut Style) {
     }
     if let Some(width) = update.stroke_width {
         style.stroke_width = width;
-    }
-    if style.stroke.is_some() && style.stroke_width == 0.0 {
-        style.stroke_width = 1.0;
     }
 }
 
@@ -1846,6 +1848,19 @@ mod tests {
         let records = parse_svg_records(svg).unwrap();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].transform, [1.0, 0.0, 0.0, 1.0, 2.0, 3.0]);
+    }
+
+    #[test]
+    fn reads_files_with_a_doctype() {
+        let svg = r##"<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd"><svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0 L1 0 L1 1 Z"/></svg>"##;
+        assert_eq!(parse_svg_records(svg).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_shape_keeps_an_inherited_opacity_and_a_stroke_width_of_zero() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg"><g fill-opacity="0.2"><path fill="#ff0000" stroke="#0000ff" stroke-width="0" d="M0 0 L1 0 L1 1 Z"/></g></svg>"##;
+        let record = &parse_svg_records(svg).unwrap()[0];
+        assert_eq!((record.fill_opacity, record.stroke_width), (0.2, 0.0));
     }
 
     #[test]

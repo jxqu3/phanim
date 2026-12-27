@@ -461,7 +461,7 @@ class Dot(Circle):
         stroke_color: ManimColor = BLACK,
         stroke_width: float = 0.0,
         fill_opacity: float = 1.0,
-        fill_color: ManimColor = DEFAULT_MOBJECT_COLOR,
+        fill_color: ManimColor | None = None,
         **kwargs
     ):
         super().__init__(
@@ -470,7 +470,7 @@ class Dot(Circle):
             stroke_color=stroke_color,
             stroke_width=stroke_width,
             fill_opacity=fill_opacity,
-            fill_color=fill_color,
+            fill_color=fill_color or kwargs.get("color") or DEFAULT_MOBJECT_COLOR,
             **kwargs
         )
 
@@ -561,13 +561,13 @@ class AnnularSector(VMobject):
         inner_radius: float = 1.0,
         outer_radius: float = 2.0,
         arc_center: Vect3 = ORIGIN,
-        fill_color: ManimColor = DEFAULT_LIGHT_COLOR,
+        fill_color: ManimColor | None = None,
         fill_opacity: float = 1.0,
         stroke_width: float = 0.0,
         **kwargs,
     ):
         super().__init__(
-            fill_color=fill_color,
+            fill_color=fill_color or kwargs.get("color") or DEFAULT_LIGHT_COLOR,
             fill_opacity=fill_opacity,
             stroke_width=stroke_width,
             **kwargs,
@@ -651,12 +651,12 @@ class Annulus(VMobject):
         outer_radius: float = 2.0,
         fill_opacity: float = 1.0,
         stroke_width: float = 0.0,
-        fill_color: ManimColor = DEFAULT_LIGHT_COLOR,
+        fill_color: ManimColor | None = None,
         center: Vect3 = ORIGIN,
         **kwargs,
     ):
         super().__init__(
-            fill_color=fill_color,
+            fill_color=fill_color or kwargs.get("color") or DEFAULT_LIGHT_COLOR,
             fill_opacity=fill_opacity,
             stroke_width=stroke_width,
             **kwargs,
@@ -716,7 +716,7 @@ class Line(TipableVMobject):
         # Apply buffer
         if buff > 0:
             length = self.get_arc_length()
-            alpha = min(buff / length, 0.5)
+            alpha = min(buff / length, 0.5) if length > 0 else 0
             self.pointwise_become_partial(self, alpha, 1 - alpha)
         return self
     
@@ -809,7 +809,7 @@ class Line(TipableVMobject):
 
     def get_arc_length(self) -> float:
         arc_len = get_norm(self.get_vector())
-        if self.path_arc > 0:
+        if self.path_arc != 0:
             arc_len *= self.path_arc / (2 * math.sin(self.path_arc / 2))
         return arc_len
 
@@ -1097,7 +1097,7 @@ class Arrow(Line):
         end: Vect3 | Mobject = RIGHT,
         buff: float = MED_SMALL_BUFF,
         path_arc: float = 0,
-        fill_color: ManimColor = DEFAULT_LIGHT_COLOR,
+        fill_color: ManimColor | None = None,
         fill_opacity: float = 1.0,
         stroke_width: float = 0.0,
         thickness: float = 3.0,
@@ -1114,7 +1114,7 @@ class Arrow(Line):
         self.max_width_to_length_ratio = max_width_to_length_ratio
         super().__init__(
             start, end,
-            fill_color=fill_color,
+            fill_color=fill_color or kwargs.get("color") or DEFAULT_LIGHT_COLOR,
             fill_opacity=fill_opacity,
             stroke_width=stroke_width,
             buff=buff,
@@ -1146,6 +1146,7 @@ class Arrow(Line):
     ) -> Self:
         vect = end - start
         length = max(get_norm(vect), 1e-8)  # More systematic min?
+        buff = min(buff, 0.45 * length)  # So that a short arrow does not turn around
         unit_vect = normalize(vect)
 
         # Find the right tip length and thickness
@@ -1324,7 +1325,7 @@ class Polygon(VMobject):
             verts = self.get_vertices()
             min_edge_length = min(
                 get_norm(v1 - v2)
-                for v1, v2 in zip(verts, verts[1:])
+                for v1, v2 in adjacent_pairs(verts)
                 if not np.isclose(v1, v2).all()
             )
             radius = 0.25 * min_edge_length

@@ -35,7 +35,6 @@ mod python;
 #[cfg(feature = "extension-module")]
 mod renderer;
 #[cfg(feature = "extension-module")]
-#[cfg(feature = "extension-module")]
 mod storage;
 #[cfg(feature = "extension-module")]
 mod timeline;

@@ -670,6 +670,7 @@ class Line3D(Cylinder):
         resolution: Tuple[int, int] = (21, 25),
         **kwargs
     ):
+        start, end = np.array(start), np.array(end)
         axis = end - start
         super().__init__(
             height=get_norm(axis),

@@ -36,7 +36,7 @@ class ParametricCurve(VMobject):
         return np.array(self.t_func(t))
 
     def init_points(self):
-        t_min, t_max, step = self.t_range
+        t_min, t_max, step = (*self.t_range, 0.1)[:3]
 
         jumps = np.array(self.discontinuities)
         jumps = jumps[(jumps > t_min) & (jumps < t_max)]
@@ -44,7 +44,7 @@ class ParametricCurve(VMobject):
         boundary_times.sort()
         with self.deferred_refresh():
             for t1, t2 in zip(boundary_times[0::2], boundary_times[1::2]):
-                t_range = [*np.arange(t1, t2, step), t2]
+                t_range = [*np.arange(t1, t2 - 1e-6 * step, step), t2]
                 points = np.array([self.t_func(t) for t in t_range])
                 self.start_new_path(points[0])
                 self.add_points_as_corners(points[1:])

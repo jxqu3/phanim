@@ -1271,13 +1271,10 @@ impl FastContext<'_> {
                     for item in &items[..*len] {
                         match item {
                             FastVal::Vector { len, .. } => {
-                                if let Some(previous) = expected {
-                                    if previous == 0 || previous != *len {
-                                        return None;
-                                    }
-                                } else {
-                                    expected = Some(*len);
+                                if expected.is_some_and(|seen| seen != 0 && seen != *len) {
+                                    return None;
                                 }
+                                expected = Some(*len);
                             }
                             FastVal::Scalar(_) => {
                                 if expected.is_none() {

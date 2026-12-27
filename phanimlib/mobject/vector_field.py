@@ -207,14 +207,16 @@ class VectorField(VMobject):
         self.update_sample_points()
 
         if max_vect_len is None:
-            step_size = get_norm(self.sample_points[1] - self.sample_points[0])
+            points = self.sample_points
+            step_size = get_norm(points[1] - points[0]) if len(points) > 1 else 1.0
             self.max_displayed_vect_len = max_vect_len_to_step_size * step_size
         else:
             self.max_displayed_vect_len = max_vect_len * coordinate_system.x_axis.get_unit_size()
 
         # Prepare the color map
         if magnitude_range is None:
-            max_value = max(map(get_norm, func(self.sample_coords)))
+            # A field which is zero everywhere still needs a range
+            max_value = max(map(get_norm, func(self.sample_coords))) or 1.0
             magnitude_range = (0, max_value)
 
         self.magnitude_range = magnitude_range

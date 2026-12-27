@@ -115,7 +115,7 @@ def full_tex_to_svg(full_tex: str, compiler: str = "latex", message: str = ""):
 
     # Use the custom LaTeX cache directory from the config
     temp_dir = Path(manim_config.directories.latex_cache)
-    temp_dir.mkdir(exist_ok=True)  # Create the directory if it does not already exist
+    temp_dir.mkdir(parents=True, exist_ok=True)  # Create the directory if it does not already exist
 
     from phanimlib._engine import import_engine
 

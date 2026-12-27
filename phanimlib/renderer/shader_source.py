@@ -139,7 +139,7 @@ def read_shader_file(filename: str) -> str | None:
     except IOError:
         return None
 
-    with open(filepath, "r") as f:
+    with open(filepath, "r", encoding="utf-8") as f:
         result = f.read()
 
     # Functions shared between shaders live in files of their own, named by "#INSERT" lines

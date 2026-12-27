@@ -125,3 +125,73 @@ The status should say whether the bug was explicitly fixed or instead went stale
 **Severity:** 6/10
 **Notes:** measured, per frame, with 40 ray-traced 101x51 spheres: 0.8-1.0 ms static, 1.6 ms with one moving and 17-24 ms with all moving.
 **Status:** fixed as proposed by phase III of `PLANS/THE_GREAT_OPTIMIZATION.md`: 40 moving spheres take 1.5 ms. Only a surface pressed flat by its matrix is still placed on the CPU.
+
+### B-107: OBJ models cannot be drawn
+**File(s):** `phanimlib/mobject/types/surface.py` (`TexturedGeometry`), `phanimlib/shaders/textured_surface.wgsl`
+**Problem:** drawing any OBJ `ThreeDModel` raises ``WGSL parse error: no definition in scope for identifier: `DarkTexture` ``. `-s` with animations skipped does not show it for a model which is removed before a frame is drawn.
+**Cause:** `TexturedGeometry` gives only `LightTexture`, while the shader always reads `DarkTexture` behind a runtime `num_textures` test, so the binding is never declared.
+**Fix:** pass the light image as `DarkTexture` too, as `TexturedSurface` does with one image.
+**Size:** S
+**Severity:** 7/10
+**Notes:** found with `MegaStressTest` in `test.py`; reproduced.
+**Status:** fixed as proposed.
+
+### B-108: OBJ models cannot be copied
+**File(s):** `phanimlib/mobject/types/surface.py` (`ThreeDModel.__new__`)
+**Problem:** `copy()` raises `TypeError: ThreeDModel.__new__() missing 1 required positional argument`, so `FadeIn`, `Transform`, `.animate` and others fail on an OBJ model.
+**Cause:** `Mobject.__copy__` calls `cls.__new__(cls)`, but `__new__` requires `obj_file`.
+**Fix:** give `obj_file` a default of `None` and skip the glTF dispatch for it.
+**Size:** S
+**Severity:** 7/10
+**Notes:** found with `MegaStressTest` in `test.py`; reproduced.
+**Status:** fixed as proposed.
+
+### B-110: An OBJ model without UVs crashes
+**File(s):** `phanimlib/mobject/types/surface.py` (`TexturedGeometry.init_points`)
+**Problem:** `AttributeError: 'ColorVisuals' object has no attribute 'uv'` for a mesh with no `vt` lines.
+**Cause:** trimesh gives `ColorVisuals` for such a mesh, and `visual.uv` is read unchecked.
+**Fix:** use zeros when there are no UVs.
+**Size:** S
+**Severity:** 6/10
+**Notes:** found with `MegaStressTest` in `test.py`; reproduced.
+**Status:** fixed as proposed.
+
+### B-86: `ImageMobject` keeps its image file open
+**File(s):** `phanimlib/mobject/types/image_mobject.py` (`init_texture`)
+**Problem:** on Windows the file cannot be deleted or replaced while the mobject lives, which blocks programs that save by replacing the file.
+**Cause:** `Image.open` is lazy and the handle is kept on `self.image` until something reads a pixel.
+**Fix:** call `self.image.load()` (recommended, the smaller change), or keep only the size and open the file in `point_to_rgb`.
+**Size:** S
+**Severity:** 3/10
+**Notes:** reproduced: deleting the file raises `PermissionError` (WinError 32).
+**Status:** fixed in another way than proposed: Pillow reads the file from memory, so nothing is decoded early.
+
+### B-115: `FunctionGraph` and `ParametricCurve` need a step in their range
+**File(s):** `phanimlib/mobject/functions.py` (`ParametricCurve.init_points`)
+**Problem:** `x_range=(-4, 4)` raises `ValueError: not enough values to unpack`, while `Axes` takes two values.
+**Cause:** the range is unpacked into three values.
+**Fix:** use a default step when two are given.
+**Size:** S
+**Severity:** 2/10
+**Notes:** found with `MegaStressTest` in `test.py`; reproduced.
+**Status:** fixed as proposed, with a step of 0.1.
+
+### B-85: Growing a shared buffer can lose data past the bytes in use
+**File(s):** `crates/phanim-render/src/shared_buffer.rs` (`grow_to`)
+**Problem:** an unchanged later draw at an unchanged offset could read zeros after the buffer grows.
+**Cause:** the new GPU buffer is empty, but only `[0, used)` is marked dirty, where `used` covers the claims made so far in this frame.
+**Fix:** mark the whole copied length dirty.
+**Size:** S
+**Severity:** 2/10
+**Notes:** found by reading the code; no scene was found that triggers it. It needs growth with later offsets unmoved, so it should be very rare.
+**Status:** fixed as proposed: everything copied is marked dirty.
+
+### S-34: `go_to_zone` does not take `camera_direction`
+**File(s):** `phanimlib/scene/scene.py` (`Scene.go_to_zone`)
+**Problem:** `go_to_zone(name, camera_direction=...)` raises `TypeError`, while `add_slide` and `go_to_subzone` take both `camera_direction` and `direction`.
+**Cause:** the alias was not added to this method.
+**Fix:** accept `camera_direction` as the others do.
+**Size:** S
+**Severity:** 2/10
+**Notes:** found with `MegaStressTest` in `test.py`; reproduced.
+**Status:** fixed as proposed.

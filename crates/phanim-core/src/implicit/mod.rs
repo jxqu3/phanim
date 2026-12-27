@@ -106,6 +106,10 @@ pub fn marching_cubes(
                 if case_index == 0 || case_index == 255 {
                     continue;
                 }
+                // No surface where the field is undefined
+                if corners.iter().any(|value| !value.is_finite()) {
+                    continue;
+                }
                 let row = &table::TRI_ROWS[case_index];
                 if row[0] < 0 {
                     continue;

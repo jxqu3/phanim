@@ -63,7 +63,7 @@ def to_key(name: str) -> Optional[int]:
     """
     if name in KEY_NAMES:
         return KEY_NAMES[name]
-    return ord(name.lower()) if len(name) == 1 else None
+    return ord(name.lower()[0]) if len(name) == 1 else None
 
 
 def to_mods(names: Sequence[str]) -> int:

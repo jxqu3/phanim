@@ -6,7 +6,7 @@ import unittest
 
 import numpy as np
 
-from phanimlib import PI, RIGHT, UP, Square
+from phanimlib import PI, RIGHT, UP, Square, Succession, VGroup
 
 
 def _edge_ratio(make_animation, alpha: float) -> np.ndarray:
@@ -20,6 +20,17 @@ def _edge_ratio(make_animation, alpha: float) -> np.ndarray:
     now_edges = np.linalg.norm(np.diff(now, axis=0), axis=1)
     keep = start_edges > 1e-6
     return now_edges[keep] / start_edges[keep]
+
+
+class SuccessionTests(unittest.TestCase):
+    def test_a_jump_plays_what_it_passes_over(self):
+        squares = VGroup(*(Square() for _ in range(3)))
+        succession = Succession(*(square.animate.shift(RIGHT) for square in squares))
+        succession.begin()
+        succession.interpolate(1)
+        succession.finish()
+        for square in squares:
+            np.testing.assert_allclose(square.get_center(), RIGHT, atol=1e-6)
 
 
 class AnimateRotationTests(unittest.TestCase):

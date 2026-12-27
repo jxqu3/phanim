@@ -120,7 +120,7 @@ class DotCloud(PMobject):
         return self
 
     def get_radius(self) -> float:
-        return self.get_radii().max()
+        return self.get_radii().max(initial=0)
 
     def scale_radii(self, scale_factor: float) -> Self:
         self.set_radius(scale_factor * self.get_radii())

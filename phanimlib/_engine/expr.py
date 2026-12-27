@@ -442,11 +442,11 @@ def _extract_parts(func: Callable) -> tuple[list[str], list[tuple[str, ast.AST]]
                 )
         return params, locals_ast, return_node.value
 
-    lambda_node = next(
-        (node for node in ast.walk(module) if isinstance(node, ast.Lambda)), None
-    )
-    if lambda_node is None:
-        raise UnsupportedExpression("no function or lambda found")
+    lambdas = [node for node in ast.walk(module) if isinstance(node, ast.Lambda)]
+    if len(lambdas) != 1:
+        # The source is of whole lines, so with several there is no telling which it is
+        raise UnsupportedExpression("no function or single lambda found")
+    lambda_node = lambdas[0]
     arguments = lambda_node.args
     if (
         arguments.vararg
@@ -462,8 +462,9 @@ def _extract_parts(func: Callable) -> tuple[list[str], list[tuple[str, ast.AST]]
 
 def lower_function(func: Callable, expected_arity: Optional[int] = None) -> LoweredProgram:
     """Lower ``func`` to the IR. Raises ``UnsupportedExpression`` on failure."""
-    if not callable(func):
-        raise UnsupportedExpression("not callable")
+    if not callable(func) or hasattr(func, "__wrapped__"):
+        # The source of a decorated function leaves out what the decorator does
+        raise UnsupportedExpression("not a plain function")
     try:
         closure = inspect.getclosurevars(func)
     except (TypeError, ValueError) as error:

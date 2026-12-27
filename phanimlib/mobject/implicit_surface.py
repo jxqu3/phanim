@@ -220,8 +220,10 @@ class ImplicitSurface(Surface):
             while len(self._cache) > self._cache_limit:
                 self._cache.popitem(last=False)
 
+        # A new mesh goes where the old one was moved to
+        transform = self.get_transform()
         self.set_points(points)
-        return self
+        return self.set_transform(transform)
 
     @classmethod
     def clear_cache(cls) -> None:

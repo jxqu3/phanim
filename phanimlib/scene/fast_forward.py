@@ -253,7 +253,7 @@ class FastForward:
             scene.time = frame.time
             for animation in animations:
                 animation.update_reference_mobjects(dt, frame_rate=scene.camera.fps)
-                animation.interpolate(t / animation.run_time)
+                animation.interpolate(t / animation.run_time if animation.run_time else 1.0)
             scene.update_mobjects(dt)
 
     def _take_frames(self, segment: TimelineSegment) -> None:

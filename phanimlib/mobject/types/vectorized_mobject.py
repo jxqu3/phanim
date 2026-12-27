@@ -358,7 +358,7 @@ class VMobject(Mobject):
                 mob.stroke_behind = behind
 
         if flat is not None:
-            self.set_flat_stroke(flat)
+            self.set_flat_stroke(flat, recurse)
 
         return self
 
@@ -616,7 +616,7 @@ class VMobject(Mobject):
         # behind it. Strokes no longer write depth (see PipelineState::STROKE in
         # the Rust renderer), so the width is left alone unless asked for.
         if anti_alias_width is not None:
-            self.set_anti_alias_width(anti_alias_width)
+            self.set_anti_alias_width(anti_alias_width, recurse)
         return self
 
     def deactivate_depth_test(
@@ -625,7 +625,7 @@ class VMobject(Mobject):
         recurse: bool = True
     ) -> Self:
         super().deactivate_depth_test(recurse)
-        self.set_anti_alias_width(anti_alias_width)
+        self.set_anti_alias_width(anti_alias_width, recurse)
         return self
 
     def use_winding_fill(self, value: bool = True, recurse: bool = True) -> Self:
@@ -832,8 +832,9 @@ class VMobject(Mobject):
         return self
 
     def add_points_as_corners(self, points: Iterable[Vect3]) -> Self:
-        for point in points:
-            self.add_line_to(point)
+        with self.deferred_refresh():
+            for point in points:
+                self.add_line_to(point)
         return self
 
     def set_points_as_corners(self, points: Iterable[Vect3]) -> Self:
@@ -1366,7 +1367,7 @@ class VMobject(Mobject):
             with mob.data.being_written() as data:
                 data["point"][inner_ends + 1] = data["point"][inner_ends + 2]
             mob.uniforms["unit_normal"] = -mob.uniforms["unit_normal"]
-        super().reverse_points()
+        super().reverse_points(recurse)
         for mob in self.get_family(recurse):
             mob.set_subpath_range()
         return self

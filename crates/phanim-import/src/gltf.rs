@@ -167,22 +167,22 @@ fn mime_from_uri(uri: &str) -> String {
 }
 
 fn decode_uri(uri: &str) -> String {
-    let mut out = String::with_capacity(uri.len());
+    let mut out = Vec::with_capacity(uri.len());
     let bytes = uri.as_bytes();
     let mut index = 0;
     while index < bytes.len() {
         if bytes[index] == b'%' && index + 2 < bytes.len() {
             let hex = std::str::from_utf8(&bytes[index + 1..index + 3]).ok();
             if let Some(byte) = hex.and_then(|value| u8::from_str_radix(value, 16).ok()) {
-                out.push(byte as char);
+                out.push(byte);
                 index += 3;
                 continue;
             }
         }
-        out.push(bytes[index] as char);
+        out.push(bytes[index]);
         index += 1;
     }
-    out
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn collect_images(
@@ -227,11 +227,19 @@ fn collect_images(
                             .unwrap_or_else(|| mime_from_uri(uri)),
                         bytes,
                     }),
-                    Err(err) => log::warn!(
-                        "glTF image '{}' could not be read from {}: {err}",
-                        uri,
-                        path.display()
-                    ),
+                    Err(err) => {
+                        log::warn!(
+                            "glTF image '{}' could not be read from {}: {err}",
+                            uri,
+                            path.display()
+                        );
+                        // Textures name their images by index, so it keeps its place
+                        images.push(GltfImage {
+                            name,
+                            mime_type: String::new(),
+                            bytes: Vec::new(),
+                        });
+                    }
                 }
             }
         }

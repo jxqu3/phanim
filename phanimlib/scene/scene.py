@@ -1054,7 +1054,7 @@ class Scene(object):
             # themselves, so leave the scene as it is.
             if animation.mobject not in all_mobjects and not shown_already:
                 self.add(animation.mobject)
-                all_mobjects = all_mobjects.union(family)
+                all_mobjects.update(family)
 
     def progress_through_animations(self, animations: Iterable[Animation]) -> None:
         if self._jump_play(self.get_run_time(animations), animations):
@@ -1069,7 +1069,7 @@ class Scene(object):
             self.increment_time(dt)
             for animation in animations:
                 animation.update_reference_mobjects(dt, frame_rate=self.camera.fps)
-                alpha = t / animation.run_time
+                alpha = t / animation.run_time if animation.run_time else 1.0
                 animation.interpolate(alpha)
             self._progress_background_animations(dt)
             # Updaters on the mobjects themselves have the last word, applied
@@ -1306,8 +1306,10 @@ class Scene(object):
         direction: np.ndarray = OUT,
         run_time: float = 1.0,
         animate: bool = True,
+        camera_direction: np.ndarray | None = None,
     ) -> None:
         """Move the camera to a zone from a viewing direction (``OUT`` by default)."""
+        direction = direction if camera_direction is None else camera_direction
         self.zone_manager.go_to_zone(
             name, direction=direction, run_time=run_time, animate=animate
         )
@@ -1802,4 +1804,4 @@ class ThreeDScene(Scene):
                         sm.apply_depth_test(recurse=False)
             if isinstance(mob, VMobject) and mob.has_stroke() and perp_stroke:
                 mob.set_flat_stroke(False)
-        super().add(*mobjects)
+        return super().add(*mobjects)

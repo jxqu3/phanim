@@ -154,7 +154,7 @@ class DecimalNumber(VMobject):
                 formatter = self.get_complex_formatter()
         else:
             formatter = self.get_formatter()
-        if self.num_decimal_places == 0 and isinstance(number, float):
+        if self.num_decimal_places == 0 and isinstance(number, (float, np.floating)):
             number = int(np.round(number))
         num_string = formatter.format(number)
 
@@ -180,6 +180,7 @@ class DecimalNumber(VMobject):
         super().interpolate(mobject1, mobject2, alpha, path_func)
         if hasattr(mobject1, "font_size") and hasattr(mobject2, "font_size"):
             self.font_size = interpolate(mobject1.font_size, mobject2.font_size, alpha)
+        return self
 
     def get_font_size(self) -> float:
         return self.font_size

@@ -195,9 +195,9 @@ pub fn full_tex_to_svg(
         .output()
         .map_err(|e| CoreError::runtime_error(format!("failed to run {compiler}: {e}")))?;
     if !output.status.success() {
-        let error_str = fs::read_to_string(tex_path.with_extension("log"))
+        let error_str = fs::read(tex_path.with_extension("log"))
             .ok()
-            .and_then(|content| extract_latex_error(&content));
+            .and_then(|content| extract_latex_error(&String::from_utf8_lossy(&content)));
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         let message = error_str
             .filter(|text| !text.is_empty())

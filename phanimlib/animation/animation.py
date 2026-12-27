@@ -179,9 +179,9 @@ class Animation(object):
         rate_func: Callable[[float], float] | None = None,
         lag_ratio: float | None = None,
     ):
-        self.run_time = run_time or self.run_time
+        self.run_time = self.run_time if run_time is None else run_time
         self.rate_func = rate_func or self.rate_func
-        self.lag_ratio = lag_ratio or self.lag_ratio
+        self.lag_ratio = self.lag_ratio if lag_ratio is None else lag_ratio
         return self
 
     # Methods for interpolation, the mean of an Animation
