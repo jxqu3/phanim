@@ -78,6 +78,19 @@ class ImportKernelTests(unittest.TestCase):
         legs = np.linalg.norm(np.diff(used.get_anchors(), axis=0), axis=1)
         self.assertAlmostEqual(legs.max(), 20 * np.sqrt(2), places=1)
 
+    def test_svg_style_sheet_reaches_the_root_once(self):
+        from phanimlib.mobject.svg.svg_mobject import SVGMobject
+
+        # Nothing the importer adds may be selected: neither by tag, nor twice
+        svg = '''<svg xmlns="http://www.w3.org/2000/svg" class="all">
+            <style>.all { opacity: 0.4 } svg { fill: red } g { fill: blue }</style>
+            <path d="M0 0 L1 0 L1 1 Z"/></svg>'''
+        (path,) = SVGMobject(svg_string=svg, svg_default=dict.fromkeys(
+            ("color", "opacity", "fill_opacity", "stroke_width", "stroke_color", "stroke_opacity"),
+        ) | {"fill_color": "#00FF00"}).submobjects
+        self.assertEqual(path.get_fill_color().lower(), "#ff0000")
+        self.assertAlmostEqual(path.get_fill_opacity(), 0.4, places=2)
+
     def test_svg_arc_and_subpath_path_points(self):
         from phanimlib.mobject.svg.svg_mobject import SVGMobject, get_svg_content_height
 

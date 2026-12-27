@@ -1239,6 +1239,13 @@ impl AccelerationStructures {
         }
     }
 
+    /// Whether a drawing is traced as an open mesh, which bounds no volume.
+    pub fn is_open(&self, draw_id: u64) -> bool {
+        self.entries
+            .get(&draw_id)
+            .is_some_and(|entry| !entry.rt_mesh.closed)
+    }
+
     /// The current top level acceleration structure, when one exists.
     pub fn tlas(&self) -> Option<&Tlas> {
         self.tlas.as_ref()

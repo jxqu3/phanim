@@ -2021,6 +2021,24 @@ impl Renderer {
                     acceleration.ensure_tlas(&self.device);
                 }
                 acceleration.update(&self.device, &self.queue, &sources);
+                // Tell each surface whether it is open, as rays which hit it know already
+                for &index in &eligible {
+                    let input = &frame.draws[index];
+                    let (Some(material), Some(state)) = (
+                        self.materials.get(input.material_key),
+                        self.draws.get(&input.id),
+                    ) else {
+                        continue;
+                    };
+                    let size = state.uniforms.len() as u32;
+                    if let Some(field) = material.uniform_layout.field("pbr_light_options")
+                        && let Some(buffer) = self.shared_buffers.get_mut(&BufferKey::Uniform(size))
+                    {
+                        let open = f32::from(acceleration.is_open(input.id));
+                        let at = state.uniform_offset + field.offset as u64 + 12;
+                        buffer.amend(&self.queue, at, &open.to_le_bytes());
+                    }
+                }
             }
         }
 

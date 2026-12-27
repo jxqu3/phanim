@@ -2229,6 +2229,41 @@ class RayTracingShadingTests(unittest.TestCase):
         again = np.asarray(camera.get_image().convert("RGB"), dtype=np.int16)
         np.testing.assert_array_equal(glass, again)
 
+    def test_an_open_pane_neither_bends_nor_absorbs_light(self):
+        def card(width, height, z, color=WHITE):
+            square = Square3D(side_length=1, resolution=(2, 2), color=color)
+            square.set_width(width, stretch=True).set_height(height, stretch=True)
+            return square.move_to([0, 0, z])
+
+        def picture(*glass):
+            # A bright bar on a black wall, with the sky around both
+            bar = card(0.3, 3, -1.9).set_pbr(emission=WHITE, emission_strength=2.0)
+            camera = Camera(resolution=(160, 90))
+            camera.capture(PBRGroup(card(6, 3, -2, BLACK), bar, *glass, ray_tracing="on"))
+            return np.asarray(camera.get_image().convert("RGB"), dtype=float).mean(axis=2)
+
+        def bar_center(image):
+            row = image[45] * (image[45] > 0.5 * image[45].max())
+            return (row * np.arange(row.size)).sum() / row.sum()
+
+        def pane(**material):
+            glass = card(5, 3, 1).rotate(0.9, axis=UP)
+            return glass.set_pbr_material(
+                PBRMaterial(transmission=1.0, roughness=0.02, **material)
+            )
+
+        clear = picture(pane())
+        self.assertAlmostEqual(bar_center(clear), bar_center(picture()), delta=0.5)
+        np.testing.assert_array_equal(picture(pane(absorption=2.0)), clear)
+        # A closed mesh still does both
+        ball = [
+            picture(Sphere(radius=1).set_pbr_material(
+                PBRMaterial(transmission=1.0, roughness=0.02, absorption=absorption)
+            ))
+            for absorption in (0.0, 2.0)
+        ]
+        self.assertLess(ball[1][45, 80], 0.5 * ball[0][45, 80])
+
     def test_nested_glass_still_shows_the_target(self):
         single, _, _ = self._render_glass_path()
         nested, camera, group = self._render_glass_path(nested=True)

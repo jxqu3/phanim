@@ -433,16 +433,22 @@ def get_smooth_cubic_bezier_handle_points(
     b[-1] = points[-1]
 
     if is_closed(points):
-        # Get equations to relate first and last points
-        matrix = diag_to_matrix((l, u), diag)
-        # last row handles second derivative
-        matrix[-1, [0, 1, -2, -1]] = [2, -1, 1, -2]
-        # first row handles first derivative
-        matrix[0, :] = np.zeros(matrix.shape[1])
-        matrix[0, [0, -1]] = [1, 1]
-        b[0] = 2 * points[0]
-        b[-1] = np.zeros(dim)
-        handle_pairs = linalg.solve(matrix, b)
+        # Only the first and last equations differ from those of an open path. How the
+        # solution answers to their right-hand sides is solved for along with it, and
+        # then as much of both is added as makes the equations of a closed path hold.
+        ends = np.zeros((2 * num_handles, 2))
+        ends[0, 0] = ends[-1, 1] = 1
+        solved = linalg.solve_banded((l, u), diag, np.hstack([b, ends]))
+        handle_pairs, answers = solved[:, :dim], solved[:, dim:]
+
+        def closed_equations(x):
+            # The first and second derivatives, which are the same on both sides
+            return np.array([x[0] + x[-1], 2 * x[0] - x[1] + x[-2] - 2 * x[-1]])
+
+        wanted = np.array([2 * points[0], np.zeros(dim)])
+        handle_pairs = handle_pairs + answers @ linalg.solve(
+            closed_equations(answers), wanted - closed_equations(handle_pairs)
+        )
     else:
         handle_pairs = linalg.solve_banded((l, u), diag, b)
     return handle_pairs[0::2], handle_pairs[1::2]

@@ -47,7 +47,8 @@ COMMON_UNIFORMS = (
     # its orders in (`yzw`).
     ("pbr_optics_extra", 4),
     # Whether emission lights other surfaces (`x`), whether the surface casts
-    # shadows (`y`) and how many rays it spends on emitted light (`z`).
+    # shadows (`y`) and how many rays it spends on emitted light (`z`). The engine writes
+    # whether its mesh is open into `w` while ray tracing.
     ("pbr_light_options", 4),
     ("clip_plane0", 4),
     ("clip_plane1", 4),

@@ -297,7 +297,11 @@ class SVGMobject(VMobject):
             "stroke",
             "stroke-opacity",
             "stroke-width",
-            "style"
+            "opacity",
+            "display",
+            "style",
+            "class",
+            "id",
         )
         root = element_tree.getroot()
         style_attrs = {
@@ -306,11 +310,9 @@ class SVGMobject(VMobject):
             if k in style_keys
         }
 
-        SVG_XMLNS = "{http://www.w3.org/2000/svg}"
-        new_root = ET.Element("svg")
-        config_style_node = ET.SubElement(new_root, f"{SVG_XMLNS}g", config_style_attrs)
-        root_style_node = ET.SubElement(config_style_node, f"{SVG_XMLNS}g", style_attrs)
-        root_style_node.extend(root)
+        # The root itself, since a style sheet would apply to any other element around it
+        new_root = ET.Element(root.tag, {**config_style_attrs, **style_attrs})
+        new_root.extend(root)
         return ET.ElementTree(new_root)
 
     def generate_config_style_dict(self) -> dict[str, str]:

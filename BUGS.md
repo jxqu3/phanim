@@ -25,25 +25,14 @@ When a bug is fixed, it must be removed from this file and added to `archive/OLD
 
 ## Suggested order
 
-1. B-77.
-2. The first step of P-27.
-3. S-26.
-4. B-117, which decides whether SVG files from other programs work.
+1. The first step of P-27.
+2. S-26.
 
 ---
 
 ## 1. Correctness bugs
 
 Sorted by severity, then by ID.
-
-### B-77: An open glass pane is rendered as an endless block of glass
-**File(s):** `phanimlib/shaders/inserts/pbr_rt.wgsl` (`pbr_rt_lighting_ex`, `pbr_rt_trace_transmitted`)
-**Problem:** behind a single open pane, what is seen is displaced, and absorption runs to the next hit, or over the full 1000 units on a miss.
-**Cause:** a secondary hit on an open surface is a thin interface, but the primary surface always refracts and pushes its IOR and absorption as a medium. An open pane has no back face, so the ray never leaves.
-**Fix:** give the primary draw the `closed` flag already computed for `RtInstanceMaterial.flags.y`, and use the thin-interface branch when it is open.
-**Size:** M
-**Severity:** 5/10
-**Notes:** reproduced. A stripe behind a tilted pane moved from x=313-326 to 342-352. With nothing behind it, `absorption=0.05` takes a pane from 62 to 17 (black), while a sphere goes from 67 to 64. `USAGE/ray-tracing.md` cites this ID. Contradicts B-98, which describes a single `Square3D` pane as one thin interface.
 
 ### B-90: An integrated AMD GPU loses its device with SSGI and ray tracing
 **File(s):** unknown; seen through `phanimlib/renderer/postprocess.py` (`SSGI`) and ray-traced scenes
@@ -53,15 +42,6 @@ Sorted by severity, then by ID.
 **Size:** ?
 **Severity:** 5/10
 **Notes:** on "AMD Radeon(TM) Graphics" (driver 24.10.38), `PHANIM_GPU_ADAPTER=amd`: `bench_raster_pbr.py` with SSGI and SSAO fails in most runs, and the ray tracing tests fail after a while. Frames without either were never affected. Not seen on the RTX 4060.
-
-### B-117: SVG style sheets and `display="none"` are ignored
-**File(s):** `crates/phanim-import/src/svg.rs` (`apply_local_style`)
-**Problem:** shapes styled by a `<style>` block come out black, and hidden shapes are drawn. Illustrator exports use classes by default.
-**Cause:** only attributes and the inline `style` are read.
-**Fix:** read simple class, id and tag selectors from `<style>`, and skip nodes with `display: none`.
-**Size:** M
-**Severity:** 5/10
-**Notes:** reproduced.
 
 ### B-119: Closure numbers of a lowered field are frozen
 **File(s):** `phanimlib/_engine/expr.py` (`_Lowerer`)
@@ -107,6 +87,15 @@ Sorted by severity, then by ID.
 **Size:** M
 **Severity:** 4/10
 **Notes:** reproduced.
+
+### B-150: A glass `Cube` or `Prism` does not bend light
+**File(s):** `phanimlib/mobject/three_dimensions.py` (`Cube`), `crates/phanim-render/src/acceleration.rs` (`mesh_is_closed`)
+**Problem:** with ray tracing, a `Cube` or `Prism` with `transmission` looks like a box of thin panes. `ior` and `absorption` do not act on its inside.
+**Cause:** both are a group of six `Square3D` faces. Whether a mesh is closed is decided for each surface alone, so every face is an open pane.
+**Fix:** make `Cube` one closed triangle list like `TriangularPrism` (recommended, and cheaper to draw), which breaks code that reads its faces as submobjects. Or let a group mark its members as one closed mesh.
+**Size:** M
+**Severity:** 4/10
+**Notes:** found while fixing B-77. Before that, such a cube bent light at its first face, but the light never left the glass again.
 
 ### B-82: Storage buffer sizes are not checked against device limits
 **File(s):** `crates/phanim-render/src/shared_buffer.rs`, `crates/phanim-render/src/acceleration.rs`, `crates/phanim-render/src/renderer.rs`
@@ -160,7 +149,7 @@ Sorted by severity, then by ID.
 **Fix:** none planned. Raise the bounds or evaluate the effects on secondary hits if a scene needs it.
 **Size:** L
 **Severity:** 3/10
-**Notes:** was part of the pre-Phase 8 rendering limitations. The directly viewed pane is B-77.
+**Notes:** was part of the pre-Phase 8 rendering limitations.
 
 ### B-99: Vertex-displaced surfaces are ray traced and sorted undisplaced
 **File(s):** `phanimlib/shaders/inserts/pbr_rt.wgsl`, `crates/phanim-render/src/acceleration.rs`
@@ -356,15 +345,6 @@ Sorted by severity, then by ID. Timings marked "measured" were run headless on t
 **Size:** S
 **Severity:** 3/10
 **Notes:** found by reading the code, not run. With `prerun`, each scene also runs once in full before.
-
-### P-46: Smoothing a closed path solves a dense system
-**File(s):** `phanimlib/utils/bezier.py` (`get_smooth_cubic_bezier_handle_points`)
-**Problem:** `make_smooth(approx=False)` gets slow for long closed paths: 112 ms for 1000 points, while open ones take under 1 ms.
-**Cause:** the first and last rows tie both ends of the path together, so the banded matrix is written out in full, and the cost grows with the cube of the length.
-**Fix:** solve the banded part and correct it for the two other rows (Woodbury formula), or solve it as a sparse system.
-**Size:** S
-**Severity:** 2/10
-**Notes:** measured while fixing P-45.
 
 ---
 

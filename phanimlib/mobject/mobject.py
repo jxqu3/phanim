@@ -985,7 +985,7 @@ class Mobject(object):
         self.uniforms["pbr_optics"] = np.zeros(4)
         # (thin-film ior, reserved, reserved, reserved).
         self.uniforms["pbr_optics_extra"] = np.array([1.5, 1.0, 0.0, 0.0])
-        # (cast_light, cast_shadows, emissive samples, reserved)
+        # (cast_light, cast_shadows, emissive samples, set by the engine)
         self.uniforms["pbr_light_options"] = np.array([1.0, 1.0, 16.0, 0.0])
 
     def init_colors(self):

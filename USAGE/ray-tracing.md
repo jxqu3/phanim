@@ -107,11 +107,11 @@ front face and leaves it on a back face, and each medium attenuates by its
 absorption. A path crosses at most 8 interfaces (4 in live preview), takes at
 most 3 total-internal-reflection bounces (1 in preview), and stops after a
 fixed number of segments whatever the geometry. A flat open surface such as a
-`Square3D` pane is a thin interface when it is seen in a reflection or through
-other glass: transmitted light keeps its direction and enters no medium. Looked at
-directly, an open pane still bends and absorbs light as if it were solid glass
-(B-77 in `BUGS.md`), so give a window some thickness with a closed mesh such as a
-`Cube`. Objects seen in reflections and through glass use each
+`Square3D` pane is a thin interface: transmitted light keeps its direction and
+enters no medium, so `absorption` and `abbe` do nothing there, and `ior` only sets
+how much is reflected. Use a closed mesh such as a `Sphere` or a `TriangularPrism`
+where glass should bend light. A `Cube` or `Prism` is a group of six open faces, so
+it looks like a box of thin panes (B-150 in `BUGS.md`). Objects seen in reflections and through glass use each
 surface's own vertex color, opacity, emission, thin-film coating, textures and
 normal maps from their full material record. Those hits sample the five glTF
 texture slots from a shared layered atlas at one mip level with a linear filter

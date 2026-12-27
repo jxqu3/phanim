@@ -198,6 +198,21 @@ impl SharedBuffer {
         rebind
     }
 
+    /// Change bytes after `upload`, for what is only known later in a frame.
+    pub fn amend(&mut self, queue: &Queue, offset: u64, bytes: &[u8]) {
+        let start = offset as usize;
+        let (Some(buffer), Some(held)) = (
+            self.buffer.as_ref(),
+            self.blocks.get_mut(start..start + bytes.len()),
+        ) else {
+            return;
+        };
+        if held != bytes {
+            held.copy_from_slice(bytes);
+            queue.write_buffer(buffer, offset, bytes);
+        }
+    }
+
     pub fn matching_claims(&self) -> Vec<bool> {
         let window = self.window as usize;
         if window == 0 {

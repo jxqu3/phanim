@@ -45,20 +45,226 @@ fn push_attrs(node: &roxmltree::Node<'_, '_>, out: &mut Vec<(String, String)>) {
     }
 }
 
-fn convert_node(node: roxmltree::Node<'_, '_>) -> Node {
-    let tag = node.tag_name().name().to_string();
+/// Copy an element and those in it, with what a style sheet says of each as its inline style.
+fn convert_node(node: roxmltree::Node<'_, '_>, rules: &[Rule]) -> Node {
     let mut attrs = Vec::new();
     push_attrs(&node, &mut attrs);
-    let children = node
-        .children()
-        .filter(|c| c.is_element())
-        .map(convert_node)
-        .collect();
-    Node {
-        tag,
+    let mut converted = Node {
+        tag: node.tag_name().name().to_string(),
         attrs,
-        children,
+        children: node
+            .children()
+            .filter(|c| c.is_element())
+            .map(|child| convert_node(child, rules))
+            .collect(),
+    };
+    if let Some(style) = style_from_rules(node, rules) {
+        converted.set("style", style);
     }
+    converted
+}
+
+// ---------------------------------------------------------------------------
+// Style sheets
+
+/// What one element has to be: its tag, id and classes, where given.
+#[derive(Clone, Debug, Default)]
+struct Compound {
+    tag: Option<String>,
+    ids: Vec<String>,
+    classes: Vec<String>,
+    /// Whether the compound before it is for the parent, and not for any ancestor.
+    child: bool,
+}
+
+/// A selector of a style sheet with its declarations.
+#[derive(Clone, Debug)]
+struct Rule {
+    selector: Vec<Compound>,
+    /// How many ids, classes and tags it names, by which rules override each other.
+    specificity: (usize, usize, usize),
+    declarations: String,
+}
+
+impl Compound {
+    /// Returns `None` for what is not supported, such as `:hover` or `[fill]`.
+    fn parse(text: &str) -> Option<Self> {
+        let mut compound = Self::default();
+        let mut rest = text;
+        while !rest.is_empty() {
+            let kind = rest.chars().next().filter(|c| matches!(c, '.' | '#' | '*'));
+            let name = &rest[kind.map_or(0, char::len_utf8)..];
+            let end = name
+                .find(|c: char| c.is_ascii() && !c.is_ascii_alphanumeric() && c != '-' && c != '_')
+                .unwrap_or(name.len());
+            if (end == 0) != (kind == Some('*')) {
+                return None;
+            }
+            let found = name[..end].to_string();
+            match kind {
+                Some('.') => compound.classes.push(found),
+                Some('#') => compound.ids.push(found),
+                Some(_) => {}
+                None => compound.tag = Some(found),
+            }
+            rest = &name[end..];
+        }
+        Some(compound)
+    }
+
+    fn matches(&self, node: &roxmltree::Node<'_, '_>) -> bool {
+        let has_class = |class: &String| {
+            node.attribute("class")
+                .is_some_and(|value| value.split_whitespace().any(|name| name == class))
+        };
+        self.tag
+            .as_deref()
+            .is_none_or(|tag| tag == node.tag_name().name())
+            && self.ids.iter().all(|id| node.attribute("id") == Some(id))
+            && self.classes.iter().all(has_class)
+    }
+}
+
+fn parse_selector(text: &str) -> Option<Vec<Compound>> {
+    let mut selector = Vec::new();
+    let mut child = false;
+    for part in text.replace('>', " > ").split_whitespace() {
+        if part == ">" {
+            if child || selector.is_empty() {
+                return None;
+            }
+            child = true;
+        } else {
+            selector.push(Compound {
+                child: std::mem::take(&mut child),
+                ..Compound::parse(part)?
+            });
+        }
+    }
+    (!child && !selector.is_empty()).then_some(selector)
+}
+
+fn selects(selector: &[Compound], node: roxmltree::Node<'_, '_>) -> bool {
+    let Some((last, before)) = selector.split_last() else {
+        return true;
+    };
+    if !last.matches(&node) {
+        return false;
+    }
+    let reach = if last.child { 1 } else { usize::MAX };
+    before.is_empty()
+        || node
+            .ancestors()
+            .skip(1)
+            .take(reach)
+            .filter(|ancestor| ancestor.is_element())
+            .any(|ancestor| selects(before, ancestor))
+}
+
+/// Where the block whose opening brace was just passed ends, before its closing brace.
+fn block_end(css: &str) -> usize {
+    let mut depth = 1;
+    for (at, c) in css.char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 {
+            return at;
+        }
+    }
+    css.len()
+}
+
+/// The rules of a style sheet. Those for conditions, like `@media`, are left out.
+fn parse_style_sheet(css: &str, rules: &mut Vec<Rule>) {
+    let mut plain = String::new();
+    let mut rest = css;
+    while let Some((before, comment)) = rest.split_once("/*") {
+        plain.push_str(before);
+        plain.push(' ');
+        rest = comment.split_once("*/").map_or("", |(_, after)| after);
+    }
+    plain.push_str(rest);
+    let plain = plain.replace("<!--", " ").replace("-->", " ");
+    let mut rest = plain.as_str();
+    while let Some((prelude, block)) = rest.split_once('{') {
+        let end = block_end(block);
+        rest = block.get(end + 1..).unwrap_or("");
+        // After statements such as `@import "a.css";`
+        let prelude = prelude.rsplit(';').next().unwrap_or("").trim();
+        if prelude.starts_with('@') {
+            continue;
+        }
+        for text in prelude.split(',') {
+            let Some(selector) = parse_selector(text) else {
+                log::warn!(
+                    "SVG selector '{}' is not supported and was ignored",
+                    text.trim()
+                );
+                continue;
+            };
+            let count = |of: fn(&Compound) -> usize| selector.iter().map(of).sum();
+            rules.push(Rule {
+                specificity: (
+                    count(|part| part.ids.len()),
+                    count(|part| part.classes.len()),
+                    count(|part| usize::from(part.tag.is_some())),
+                ),
+                selector,
+                declarations: block[..end].to_string(),
+            });
+        }
+    }
+}
+
+/// Every rule of the document, from the weakest to the strongest.
+fn collect_rules(doc: &roxmltree::Document<'_>) -> Vec<Rule> {
+    let mut rules = Vec::new();
+    for node in doc.descendants().filter(|n| n.tag_name().name() == "style") {
+        let css: String = node
+            .children()
+            .filter(|child| child.is_text())
+            .filter_map(|child| child.text())
+            .collect();
+        parse_style_sheet(&css, &mut rules);
+    }
+    // Stable, so that of two equals the later one wins
+    rules.sort_by_key(|rule| rule.specificity);
+    rules
+}
+
+/// The inline style of an element after the rules which select it, or `None` if none does.
+///
+/// Later declarations win: the attributes come first, then the rules, then the element's own
+/// style, and last those marked `!important`.
+fn style_from_rules(node: roxmltree::Node<'_, '_>, rules: &[Rule]) -> Option<String> {
+    let mut parts: Vec<&str> = rules
+        .iter()
+        .filter(|rule| selects(&rule.selector, node))
+        .map(|rule| rule.declarations.as_str())
+        .collect();
+    if parts.is_empty() {
+        return None;
+    }
+    parts.extend(node.attribute("style"));
+    let (important, normal): (Vec<_>, Vec<_>) = parts
+        .iter()
+        .flat_map(|part| part.split(';'))
+        .map(str::trim)
+        .filter(|declaration| !declaration.is_empty())
+        .partition(|declaration| declaration.ends_with("!important"));
+    let important = important
+        .into_iter()
+        .map(|declaration| declaration.trim_end_matches("!important").trim_end());
+    Some(
+        normal
+            .into_iter()
+            .chain(important)
+            .collect::<Vec<_>>()
+            .join(";"),
+    )
 }
 
 pub fn parse_xml(svg: &str) -> Result<Node, CoreError> {
@@ -70,7 +276,7 @@ pub fn parse_xml(svg: &str) -> Result<Node, CoreError> {
     let doc = roxmltree::Document::parse_with_options(svg, options)
         .map_err(|e| CoreError::value_error(format!("invalid SVG XML: {e}")))?;
     let root = doc.root_element();
-    let mut node = convert_node(root);
+    let mut node = convert_node(root, &collect_rules(&doc));
     if node.tag == "svg" && node.get("xmlns").is_none() {
         node.set("xmlns", "http://www.w3.org/2000/svg".to_string());
     }
@@ -572,6 +778,11 @@ fn property(node: &Node, key: &str) -> Option<String> {
         .rfind(|(name, _)| name == key)
         .map(|(_, value)| value)
         .or_else(|| node.get(key).map(str::to_string))
+}
+
+/// Whether a node and all in it are left out of the drawing.
+fn is_hidden(node: &Node) -> bool {
+    property(node, "display").is_some_and(|value| value.eq_ignore_ascii_case("none"))
 }
 
 /// The color of the first stop of a gradient, which may take its stops from another.
@@ -1644,6 +1855,9 @@ fn walk_node(
         }
         _ => {}
     }
+    if is_hidden(node) {
+        return;
+    }
     let mut style = parent_style.clone();
     apply_local_style(node, &mut style, ids);
     let local = node
@@ -1719,7 +1933,7 @@ pub fn parse_svg_records_with_options(
         .get("transform")
         .map(parse_transform)
         .unwrap_or_else(Matrix::identity);
-    if root.tag == "svg" {
+    if root.tag == "svg" && !is_hidden(&root) {
         let mut root_style = style.clone();
         apply_local_style(&root, &mut root_style, &ids);
         for child in &root.children {
@@ -2096,6 +2310,56 @@ mod tests {
             let record = &parse_svg_records(&svg.replace("FILL", paint)).unwrap()[0];
             assert_eq!(record.fill.as_deref(), expected, "{paint}");
         }
+    }
+
+    #[test]
+    fn style_sheets_apply_by_specificity() {
+        // Each expected fill is that of the path, whose own attributes are the weakest
+        for (css, style, expected) in [
+            (".a { fill: red }", "", "#ff0000"),
+            (".b, .a{fill:red;}", "", "#ff0000"),
+            ("/* .a{} */ @import 'x'; path { fill: red }", "", "#ff0000"),
+            ("path.a#p { fill: red } .a { fill: blue }", "", "#ff0000"),
+            (".a { fill: red } .c { fill: blue }", "", "#0000ff"),
+            (
+                "#p { fill: red } .a { fill: blue } * { fill: lime }",
+                "",
+                "#ff0000",
+            ),
+            ("g .a { fill: red } .a { fill: blue }", "", "#ff0000"),
+            ("svg > g > .a { fill: red }", "", "#ff0000"),
+            (
+                "svg > .a, .a:hover, .a[d], .a + .a { fill: red }",
+                "",
+                "#008000",
+            ),
+            (
+                "@media print { .a { fill: red } } .none { fill: red }",
+                "",
+                "#008000",
+            ),
+            (".a { fill: red }", "fill: blue", "#0000ff"),
+            (".a { fill: red !important }", "fill: blue", "#ff0000"),
+        ] {
+            let svg = format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg"><style><![CDATA[{css}]]></style><g><path id="p" class="a c" fill="green" style="{style}" d="M0 0 L1 0 L1 1 Z"/></g></svg>"##
+            );
+            let record = &parse_svg_records(&svg).unwrap()[0];
+            assert_eq!(record.fill.as_deref(), Some(expected), "{css}");
+        }
+    }
+
+    #[test]
+    fn hidden_shapes_are_left_out() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg"><style>.off { display: none }</style>
+            <path id="shape" d="M0 0 L1 0 L1 1 Z"/>
+            <path class="off" d="M0 0 L1 0 L1 1 Z"/>
+            <path display="none" d="M0 0 L1 0 L1 1 Z"/>
+            <g style="display:none"><path display="inline" d="M0 0 L1 0 L1 1 Z"/></g>
+            <use class="off" href="#shape"/></svg>"##;
+        assert_eq!(parse_svg_records(svg).unwrap().len(), 1);
+        let hidden = svg.replacen("<svg", "<svg display=\"none\"", 1);
+        assert_eq!(parse_svg_records(&hidden).unwrap().len(), 0);
     }
 
     #[test]

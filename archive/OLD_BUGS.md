@@ -605,3 +605,33 @@ The status should say whether the bug was explicitly fixed or instead went stale
 **Severity:** 2/10
 **Notes:** found by reading the code, not run.
 **Status:** fixed as proposed, for open paths too, which were also solved once per dimension. A closed path of 1000 points takes 112 ms instead of about 300 ms. The matrix of a closed path is not banded but dense, see P-46. Tested in `tests/test_core_math.py`.
+
+### P-46: Smoothing a closed path solves a dense system
+**File(s):** `phanimlib/utils/bezier.py` (`get_smooth_cubic_bezier_handle_points`)
+**Problem:** `make_smooth(approx=False)` gets slow for long closed paths: 112 ms for 1000 points, while open ones take under 1 ms.
+**Cause:** the first and last rows tie both ends of the path together, so the banded matrix is written out in full, and the cost grows with the cube of the length.
+**Fix:** solve the banded part and correct it for the two other rows (Woodbury formula), or solve it as a sparse system.
+**Size:** S
+**Severity:** 2/10
+**Notes:** measured while fixing P-45.
+**Status:** fixed without a new factorization: the open system is solved with two more right-hand sides, which are then mixed so that the two equations of a closed path hold. 1000 points take 0.8 ms instead of 112 ms, and agree with the dense solution to 1e-15. Tested in `tests/test_core_math.py`.
+
+### B-117: SVG style sheets and `display="none"` are ignored
+**File(s):** `crates/phanim-import/src/svg.rs` (`apply_local_style`)
+**Problem:** shapes styled by a `<style>` block come out black, and hidden shapes are drawn. Illustrator exports use classes by default.
+**Cause:** only attributes and the inline `style` are read.
+**Fix:** read simple class, id and tag selectors from `<style>`, and skip nodes with `display: none`.
+**Size:** M
+**Severity:** 5/10
+**Notes:** reproduced.
+**Status:** fixed. Selectors of tags, classes and ids are read, also combined, in lists, and with descendants (`g .a`) or children (`g > .a`), with specificity and `!important`. Others (`:hover`, `[fill]`, `+`) are ignored with a warning, and `@media` blocks are left out. The importer no longer wraps the drawing in groups of its own, which a rule for `g` would have selected. Tested in `svg.rs` and `tests/test_import_rust.py`.
+
+### B-77: An open glass pane is rendered as an endless block of glass
+**File(s):** `phanimlib/shaders/inserts/pbr_rt.wgsl` (`pbr_rt_lighting_ex`, `pbr_rt_trace_transmitted`)
+**Problem:** behind a single open pane, what is seen is displaced, and absorption runs to the next hit, or over the full 1000 units on a miss.
+**Cause:** a secondary hit on an open surface is a thin interface, but the primary surface always refracts and pushes its IOR and absorption as a medium. An open pane has no back face, so the ray never leaves.
+**Fix:** give the primary draw the `closed` flag already computed for `RtInstanceMaterial.flags.y`, and use the thin-interface branch when it is open.
+**Size:** M
+**Severity:** 5/10
+**Notes:** reproduced. A stripe behind a tilted pane moved from x=313-326 to 342-352. With nothing behind it, `absorption=0.05` takes a pane from 62 to 17 (black), while a sphere goes from 67 to 64. `USAGE/ray-tracing.md` cites this ID. Contradicts B-98, which describes a single `Square3D` pane as one thin interface.
+**Status:** fixed as proposed. The engine writes whether a surface is open into `pbr_light_options.w`, after the acceleration structures are updated. A surface left out of them by the budget still counts as solid. An open pane is thin for dispersion and gratings as well. A `Cube` is made of six open faces and so became a box of panes, see B-150. Tested in `tests/test_renderer_rust.py`, and `GlassPathGolden` was recorded again.

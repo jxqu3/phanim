@@ -1957,6 +1957,10 @@ fn pbr_rt_lighting_ex(
         // medium once from air. The path behind this first interface keeps a
         // medium stack, so it can leave through the back face, enter nested
         // glass, reflect internally and absorb along each medium.
+        // An open mesh is a thin pane instead, as in pbr_rt_trace_path: with
+        // the index and absorption of air, light goes straight on through it.
+        let thin = mob.pbr_light_options.w > 0.5;
+        let path_ior = select(ior, 1.0, thin);
         let face_normal = select(-normal, normal, dot(normal, view_dir) >= 0.0);
         let abbe = max(mob.pbr_transmission.w, 0.0);
         let band_setting = select(
@@ -1968,7 +1972,7 @@ fn pbr_rt_lighting_ex(
             preview_quality,
         );
         let band_count = i32(clamp(band_setting, 1.0, band_limit));
-        let absorption = max(mob.pbr_rt_samples.w, 0.0);
+        let absorption = select(max(mob.pbr_rt_samples.w, 0.0), 0.0, thin);
         let grating_spacing = max(mob.pbr_optics.x, 0.0);
         var transmitted = reflected;
         var glass_fresnel = clamp(
@@ -1986,7 +1990,7 @@ fn pbr_rt_lighting_ex(
                 3.0, f32(PBR_RT_PREVIEW_MAX_ORDERS), preview_quality,
             );
             transmitted = pbr_rt_grating_transmitted(
-                point, face_normal, view_dir, ior, roughness, absorption,
+                point, face_normal, view_dir, path_ior, roughness, absorption,
                 grating_spacing,
                 i32(clamp(mob.pbr_optics.y, 0.0, max_orders)),
                 clamp(mob.pbr_optics.z, 0.0, 1.0),
@@ -1994,7 +1998,7 @@ fn pbr_rt_lighting_ex(
                 band_count,
                 rotation,
             );
-        } else if (abbe > 0.0 && band_count > 1) {
+        } else if (abbe > 0.0 && band_count > 1 && !thin) {
             // Each band refracts with its own IOR, which is what separates a
             // prism's rainbow, and is weighted by the CIE matching functions.
             let spectral = pbr_rt_spectral_transmitted(
@@ -2005,7 +2009,7 @@ fn pbr_rt_lighting_ex(
             glass_fresnel = clamp(spectral.a, 0.0, 1.0);
         } else {
             transmitted = pbr_rt_trace_transmitted(
-                point, face_normal, view_dir, ior, roughness, absorption,
+                point, face_normal, view_dir, path_ior, roughness, absorption,
                 rotation,
             );
         }
