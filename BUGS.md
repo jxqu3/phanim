@@ -52,24 +52,6 @@ Sorted by severity, then by ID.
 **Severity:** 5/10
 **Notes:** reproduced.
 
-### B-88: Flat glass faces show their triangle edges
-**File(s):** `phanimlib/shaders/inserts/pbr_rt.wgsl` (`pbr_rt_trace_path`)
-**Problem:** a thin dark or colored dotted line crosses the glass, where a refracted path lands on the shared diagonal of two coplanar triangles.
-**Cause:** not traced. A ray that hits the second triangle of the same face just after the first is the likely one.
-**Fix:** find the cause first. If it is the double hit, step past the face or ignore a second crossing at the same distance.
-**Size:** S to M
-**Severity:** 4/10
-**Notes:** reproduced in the last frame of `RayTracingShowcase` at 1080p, on the `TriangularPrism`; `OpticsShowcase` shows none. Also seen on a glass `Cube`.
-
-### B-120: Triangle-list surfaces do not support the grid methods
-**File(s):** `phanimlib/mobject/types/surface.py` (`SurfaceMesh`, `uv_to_point`, `get_unit_normals`)
-**Problem:** `SurfaceMesh`, `uv_to_point` and `get_unit_normals` raise `cannot reshape array ... into shape (0,0,3)` for an `ImplicitSurface`, a `Cube`, a `TriangularPrism`, or an imported model.
-**Cause:** they reshape the points to the resolution, which is `(0, 0)` for these.
-**Fix:** draw the triangle edges in `SurfaceMesh`, take normals from the triangles, and raise a clear error in `uv_to_point`.
-**Size:** M
-**Severity:** 4/10
-**Notes:** reproduced. `ShowCreation` had the same problem and now reveals triangles in their order.
-
 ### B-124: A shared submobject leaves a stale bounding box
 **File(s):** `phanimlib/mobject/mobject.py`, `phanimlib/_engine/storage.py`
 **Problem:** when a mobject is in two groups and is moved through one, the other still gives its old center.
@@ -104,7 +86,7 @@ Sorted by severity, then by ID.
 **Fix:** scale them by the frame scale or distance to the camera, and expose the AO radius.
 **Size:** M
 **Severity:** 3/10
-**Notes:** found by reading the code, not run. Phase III of `PLANS/RASTER_UPGRADE.md` settled the raster shadow half; what is left concerns the ray-traced offsets.
+**Notes:** found by reading the code, not run. Phase III of `PLANS/RASTER_UPGRADE.md` settled the raster shadow half; what is left concerns the ray-traced offsets. The paths through glass follow the scale since B-88.
 
 ### B-89: Some glowing surfaces light nothing
 **File(s):** `crates/phanim-render/src/emitters.rs`

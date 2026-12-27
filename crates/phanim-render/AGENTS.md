@@ -99,6 +99,8 @@ together" tripwire is in the repository root `AGENTS.md`.
   `pbr.wgsl` at marker comments; keep its declarations out of the shadow modules.
   No render bundles while RT is active. Guard storage lookups with
   `arrayLength`; sample the hit atlas with explicit level 0.
+- Judge steps off a surface (`PBR_RT_GLASS_STEP`, `PBR_RT_ENTRY_STEP`) with and without
+  antialiasing, and on small objects: `Camera()` has none by default, scenes have 4 samples.
 - Shadow/AO/alpha rays attenuate by transmittance. `pbr_rt_trace_path` handles
   nested media with interface and bounce caps. Dispersion, gratings and thin
   films apply to the primary hit only; hits see ordinary materials. Live

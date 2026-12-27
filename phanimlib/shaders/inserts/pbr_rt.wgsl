@@ -83,6 +83,14 @@ struct RtEmitterTriangle {
 
 const PBR_RT_EPSILON: f32 = 0.001;
 const PBR_RT_TRACE_OFFSET: f32 = 0.004;
+// The step off a surface that glass paths take, relative to the size of the coordinates:
+// some fifty times their rounding.
+const PBR_RT_GLASS_STEP: f32 = 6e-6;
+// About a pixel, relative to its distance: how far off its mesh a drawn point can lie.
+const PBR_RT_DRAWN_POINT_ERROR: f32 = 2e-3;
+// The first step into glass, relative to the distance of the camera. Less than a pixel, and
+// faster to trace than a step of the size of PBR_RT_GLASS_STEP.
+const PBR_RT_ENTRY_STEP: f32 = 2e-4;
 const PBR_RT_MAX_DISTANCE: f32 = 1000.0;
 const PBR_RT_CULL_MASK: u32 = 0xFFu;
 // Shadow and AO rays test this bit only, which an instance that casts no
@@ -533,6 +541,17 @@ fn pbr_rt_trace_alpha(
     return PbrRtTraceResult(empty, transmittance);
 }
 
+/* A point just off a surface, on the side a path goes on. Near the edge of a solid, a
+longer step would pass the next face without meeting it, and the path would believe
+itself in the glass from then on: dotted lines along the edges. */
+fn pbr_rt_leave_surface(
+    point: vec3f, normal: vec3f, direction: vec3f, travel: f32,
+) -> vec3f {
+    let size = max(max(abs(point.x), abs(point.y)), max(abs(point.z), travel));
+    let side = select(-1.0, 1.0, dot(direction, normal) >= 0.0);
+    return point + normal * side * PBR_RT_GLASS_STEP * max(size, 0.01);
+}
+
 /* Bounded iterative path from one ray. It carries throughput, a stack of
 entered media (IOR and absorption), an interface count and a reflection-bounce
 count, and stops at an opaque hit, a miss, the interface/segment caps or an
@@ -582,7 +601,7 @@ fn pbr_rt_trace_path(
             break;
         }
         let traced = pbr_rt_trace_alpha(
-            origin, direction, PBR_RT_EPSILON, remaining,
+            origin, direction, 0.0, remaining,
         );
         var travel = remaining;
         if (traced.hit.hit > 0.5) {
@@ -618,6 +637,19 @@ fn pbr_rt_trace_path(
         let cos_i = clamp(dot(-direction, normal), 0.0, 1.0);
         let surface_ior = clamp(material.optics.x, 1.0, 3.0);
         let closed = material.flags.y > 0.5;
+        if (
+            segment == 0 && stack_depth > 0 && closed && hit.front_face > 0.5
+            && travel < PBR_RT_DRAWN_POINT_ERROR * distance(origin, frame.camera_position)
+        ) {
+            // At the edge of a triangle, an antialiased pixel is shaded for a point beside
+            // it, which can be outside of the solid. The path has entered it already.
+            interface_count -= 1;
+            origin = pbr_rt_leave_surface(
+                hit.point, pbr_safe_normal(hit.normal, -direction), direction, travel,
+            );
+            remaining -= travel;
+            continue;
+        }
         var entering = true;
         var eta = current_ior / surface_ior;
         if (closed && hit.front_face < 0.5 && stack_depth > 0) {
@@ -682,8 +714,8 @@ fn pbr_rt_trace_path(
             current_ior = 1.0;
             current_absorption = 0.0;
         }
-        origin = hit.point + direction * PBR_RT_TRACE_OFFSET;
-        remaining -= travel + PBR_RT_TRACE_OFFSET;
+        origin = pbr_rt_leave_surface(hit.point, normal, direction, travel);
+        remaining -= travel;
     }
     return max(radiance, vec3f(0.0));
 }
@@ -1000,7 +1032,8 @@ fn pbr_rt_trace_outgoing(
     medium_ior: f32,
     seed: f32,
 ) -> vec3f {
-    let origin = point - face_normal * PBR_RT_TRACE_OFFSET;
+    let origin = point
+        - face_normal * PBR_RT_ENTRY_STEP * distance(point, frame.camera_position);
     return pbr_rt_trace_path(
         origin, direction, roughness, medium_ior, absorption, seed,
     );

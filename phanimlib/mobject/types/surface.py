@@ -167,6 +167,11 @@ class Surface(Mobject):
 
     def uv_to_point(self, u, v):
         nu, nv = self.get_resolution()
+        if nu * nv == 0 or len(self.data) != nu * nv:
+            raise ValueError(
+                f"{type(self).__name__} is a list of triangles rather than a grid over u and v, "
+                "so uv_to_point has no point to give"
+            )
         verts_by_uv = np.reshape(self.get_points(), (nu, nv, self.dim))
 
         alpha1 = clip(inverse_interpolate(*self.u_range[:2], u), 0, 1)
@@ -343,7 +348,15 @@ class Surface(Mobject):
         Which way the surface faces at each of its points, from the directions it runs
         in either way from there. The same thing the vertex shader works out, see
         inserts/surface_mesh.wgsl, for the sake of anything in python which wants it.
+        The points of a list of triangles face the way their triangle does.
         """
+        if self.get_resolution() == (0, 0):
+            a, b, c = self.get_points().reshape((-1, 3, 3)).transpose(1, 0, 2).astype(float)
+            normals = normalize_along_axis(np.cross(b - a, c - a), 1)
+            if np.linalg.det(self.uniforms["model"][:, :3]) < 0:
+                # The front stays the front in a mirror
+                normals = -normals
+            return normals.repeat(3, axis=0)
         nu, nv = self.get_resolution()
         grid = self.get_points().reshape((nu, nv, 3))
         du = np.gradient(grid, axis=0)

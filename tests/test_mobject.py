@@ -9,8 +9,8 @@ from pathlib import Path
 import numpy as np
 
 from phanimlib import (
-    BLUE, RED, RIGHT, UP, BackgroundRectangle, Circle, Cube, Group, Line, Prism, Sphere, Square,
-    ThreeDModel, Transform, VGroup, VMobject,
+    BLUE, RED, RIGHT, UP, BackgroundRectangle, Circle, Cube, Group, ImplicitSurface, Line, Prism, Sphere, Square,
+    SurfaceMesh, ThreeDModel, TriangularPrism, Transform, VGroup, VMobject,
 )
 from phanimlib.event_handler import EVENT_DISPATCHER
 from phanimlib.utils.color import color_to_rgba
@@ -89,6 +89,30 @@ class SolidTests(unittest.TestCase):
             self.assertEqual(set(edges), {(end, start) for start, end in edges})
             # The signed volume, by the divergence theorem
             self.assertAlmostEqual(np.linalg.det(triangles).sum() / 6, volume, places=3)
+
+    def test_the_mesh_of_a_solid_is_its_edges(self):
+        ball = ImplicitSurface(lambda x, y, z: x**2 + y**2 + z**2 - 0.5, resolution=8)
+        mirrored = Prism(4, 2, 0.5).shift(3 * RIGHT).stretch(-1, 0)
+        for solid, count in (
+            (Cube(), 12), (Cube(square_resolution=(4, 4)), 3 * 12), (mirrored, 12),
+            (TriangularPrism(), 9), (ball, None),
+        ):
+            normals = solid.get_unit_normals()
+            outward = solid.get_points() - solid.get_center()
+            self.assertGreater((normals * outward).sum(axis=1).min(), 0)
+            (path,) = SurfaceMesh(solid, normal_nudge=0.01)
+            found = len(path.get_subpaths())
+            if count is None:
+                # Each triangle has three halves of an edge, and at most one in a flat pair
+                self.assertGreaterEqual(found, len(solid.data) // 3)
+                self.assertLessEqual(found, len(solid.data) // 2)
+            else:
+                self.assertEqual(found, count)
+            # Lifted off the surface, or it would hide them
+            self.assertGreater(path.get_width(), solid.get_width())
+            self.assertAlmostEqual(path.get_width(), solid.get_width(), delta=0.021)
+        with self.assertRaisesRegex(ValueError, "list of triangles"):
+            Cube().uv_to_point(0.5, 0.5)
 
     def test_a_grid_and_triangles_morph_into_each_other(self):
         for start, end in (

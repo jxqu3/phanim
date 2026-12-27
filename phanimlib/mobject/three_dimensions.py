@@ -23,6 +23,7 @@ from phanimlib.utils.color import color_to_rgb
 from phanimlib.utils.iterables import adjacent_pairs
 from phanimlib.utils.space_ops import compass_directions
 from phanimlib.utils.space_ops import get_norm
+from phanimlib.utils.space_ops import normalize_along_axis
 from phanimlib.utils.space_ops import rotation_matrix
 from phanimlib.utils.space_ops import z_to_vector
 
@@ -35,6 +36,9 @@ if TYPE_CHECKING:
 
 
 class SurfaceMesh(VGroup):
+    """Lines over a surface: ``resolution`` of them along its grid, or, for a surface which is
+    a list of triangles, such as a `Cube` or an `ImplicitSurface`, the edges where it bends."""
+
     def __init__(
         self,
         uv_surface: Surface,
@@ -58,6 +62,9 @@ class SurfaceMesh(VGroup):
 
     def init_points(self) -> None:
         uv_surface = self.uv_surface
+        if uv_surface.get_resolution() == (0, 0):
+            self._add_triangle_edges()
+            return
 
         full_nu, full_nv = uv_surface.get_resolution()
         part_nu, part_nv = self.resolution
@@ -90,6 +97,45 @@ class SurfaceMesh(VGroup):
                 vi % 1
             ))
             self.add(path)
+
+    def _add_triangle_edges(self) -> None:
+        points = self.uv_surface.get_points().astype(float)
+        if len(points) == 0:
+            return
+        # The corners of neighbors are separate points, equal up to rounding
+        grain = 1e-5 * max(np.ptp(points, axis=0).max(), 1e-12)
+        _, firsts, corners = np.unique(
+            np.round(points / grain), axis=0, return_index=True, return_inverse=True
+        )
+        triangles = corners.reshape(-1, 3)
+        normals = self.uv_surface.get_unit_normals()
+        outward = np.zeros((len(firsts), 3))
+        np.add.at(outward, triangles.ravel(), normals)
+        lifted = points[firsts] + self.normal_nudge * normalize_along_axis(outward, 1)
+
+        # Each edge once, with how many triangles meet there and the sum of their normals
+        pairs = np.sort(triangles[:, [[0, 1], [1, 2], [2, 0]]].reshape(-1, 2), axis=1)
+        real = pairs[:, 0] != pairs[:, 1]
+        edges, which, counts = np.unique(
+            pairs[real], axis=0, return_inverse=True, return_counts=True
+        )
+        sums = np.zeros((len(edges), 3))
+        np.add.at(sums, which.ravel(), normals[real])
+        # Those within a flat face are only there to make triangles of it
+        flat = (counts == 2) & (np.linalg.norm(sums, axis=1) > 2 - 1e-5)
+
+        # All in one path, since there can be many thousands of them. A path which goes on
+        # where the last edge ended would not be a new one, so such an edge is turned round.
+        path_points = []
+        last = -1
+        for start, end in edges[~flat].tolist():
+            if start == last:
+                start, end = end, start
+            a, b = lifted[start], lifted[end]
+            path_points += [a, (a + b) / 2, b, b]
+            last = end
+        if path_points:
+            self.add(VMobject().set_points(np.array(path_points[:-1])))
 
 
 # 3D shapes

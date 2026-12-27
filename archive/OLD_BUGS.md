@@ -645,3 +645,23 @@ The status should say whether the bug was explicitly fixed or instead went stale
 **Severity:** 4/10
 **Notes:** found while fixing B-77. Before that, such a cube bent light at its first face, but the light never left the glass again.
 **Status:** fixed as recommended. `Cube` is one closed triangle list, and so is `Prism`. Surfaces of which one is a grid and one a list of triangles are now aligned triangle by triangle (`Surface.align_points`), as a morph between a cube and a sphere fell apart otherwise. Tested in `tests/test_mobject.py`, `tests/test_renderer_rust.py` and `tests/test_golden_renders.py`.
+
+### B-88: Flat glass faces show their triangle edges
+**File(s):** `phanimlib/shaders/inserts/pbr_rt.wgsl` (`pbr_rt_trace_path`)
+**Problem:** a thin dark or colored dotted line crosses the glass, where a refracted path lands on the shared diagonal of two coplanar triangles.
+**Cause:** not traced. A ray that hits the second triangle of the same face just after the first is the likely one.
+**Fix:** find the cause first. If it is the double hit, step past the face or ignore a second crossing at the same distance.
+**Size:** S to M
+**Severity:** 4/10
+**Notes:** reproduced in the last frame of `RayTracingShowcase` at 1080p, on the `TriangularPrism`; `OpticsShowcase` shows none. Also seen on a glass `Cube`.
+**Status:** fixed. The cause was another one: after each hit, a path stepped 0.004 along its new direction. Near an edge that passed the next face without meeting it, so the light left the glass while its path still counted as inside. The number of dots followed the length of the step. Paths in glass now step off along the normal, by a length relative to the coordinates, which also corrects small glass objects. An antialiased pixel can be shaded for a point beside the mesh, so a path which has just entered may meet the outside of the same solid once more, and passes it. A 1080p frame of four dispersive spheres takes 47.5 ms instead of 43.6 ms. Tested in `tests/test_renderer_rust.py`.
+
+### B-120: Triangle-list surfaces do not support the grid methods
+**File(s):** `phanimlib/mobject/types/surface.py` (`SurfaceMesh`, `uv_to_point`, `get_unit_normals`)
+**Problem:** `SurfaceMesh`, `uv_to_point` and `get_unit_normals` raise `cannot reshape array ... into shape (0,0,3)` for an `ImplicitSurface`, a `Cube`, a `TriangularPrism`, or an imported model.
+**Cause:** they reshape the points to the resolution, which is `(0, 0)` for these.
+**Fix:** draw the triangle edges in `SurfaceMesh`, take normals from the triangles, and raise a clear error in `uv_to_point`.
+**Size:** M
+**Severity:** 4/10
+**Notes:** reproduced. `ShowCreation` had the same problem and now reveals triangles in their order.
+**Status:** fixed as proposed. `SurfaceMesh` leaves out the edges inside flat faces, so a `Cube` shows its 12 edges, and draws all of them as one path. Tested in `tests/test_mobject.py`.

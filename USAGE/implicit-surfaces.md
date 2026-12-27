@@ -40,6 +40,9 @@ Main options:
 - `level` is the field value to draw. The default is 0, so `f(x, y, z) = 0`.
 - `color`, `shading` and `depth_test` work as they do for `Surface`.
 
+`SurfaceMesh(surface)` draws the edges of its triangles. It does the same for a `Cube`, a
+`TriangularPrism` and imported meshes, without the edges inside flat faces.
+
 The mobject can be moved, rotated, scaled and faded like any other surface. To
 animate the shape, change its parameters from an updater. A `ValueTracker` makes
 that animation seekable in the timeline:

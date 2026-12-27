@@ -2273,6 +2273,41 @@ class RayTracingShadingTests(unittest.TestCase):
         ]
         self.assertLess(cube[1][45, 80], 0.5 * cube[0][45, 80])
 
+    def test_light_does_not_leak_through_the_edges_of_glass(self):
+        # A ray which reaches a face near an edge has to meet the next face too. In a small
+        # cube the edges are the nearest to each other.
+        scale = 0.05
+        floor = Square3D(side_length=60, color=WHITE).move_to([0, 0, -1.5])
+        floor.set_pbr(emission=WHITE, emission_strength=1.0)
+        cube = Cube(color=WHITE).set_pbr_material(PBRMaterial(transmission=1.0, roughness=0.02))
+        for mob in (floor, cube):
+            mob.scale(scale, about_point=np.zeros(3))
+        camera = Camera(resolution=(480, 360))
+        camera.frame.reorient(35, 60).set_height(4 * scale)
+        camera.capture(PBRGroup(floor, cube, ray_tracing="on"))
+        image = np.asarray(camera.get_image().convert("RGB"), dtype=float).mean(axis=2)
+        # A part of one side which mirrors the same thing throughout
+        side = image[230:255, 125:165]
+        self.assertLess(np.ptp(side), 10)
+        self.assertGreater(image[60, 60] - side.mean(), 30)
+
+    def test_antialiased_glass_does_not_show_its_triangles(self):
+        # The point of a pixel at the edge of a triangle can lie outside of a round solid
+        floor = Square3D(side_length=60, color=WHITE).move_to([0, 0, -1.5])
+        floor.set_pbr(emission=WHITE, emission_strength=1.0)
+        ball = Sphere(radius=1.2, resolution=(21, 11), color=WHITE).rotate(1, RIGHT)
+        ball.set_pbr_material(
+            PBRMaterial(transmission=1.0, roughness=0.02, base_color="#8090a0", absorption=0.4)
+        )
+        images = []
+        for samples in (1, 4):
+            camera = Camera(resolution=(320, 180), samples=samples)
+            camera.frame.set_height(3)
+            camera.capture(PBRGroup(floor, ball, ray_tracing="on"))
+            image = np.asarray(camera.get_image().convert("RGB"), dtype=float).mean(axis=2)
+            images.append(image[60:120, 130:190])
+        self.assertLess(np.abs(images[1] - images[0]).max(), 6)
+
     def test_nested_glass_still_shows_the_target(self):
         single, _, _ = self._render_glass_path()
         nested, camera, group = self._render_glass_path(nested=True)
