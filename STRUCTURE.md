@@ -30,7 +30,8 @@ preview startup.
 
 - `README.md` / `USAGE/` — project overview and usage manual; `USAGE/README.md`
   indexes the topic pages.
-- `AGENTS.md`, `BUGS.md`, `PLAN.md`, `ROADMAP.md`, `RT_PERFORMANCE_PLAN.md` —
+- `AGENTS.md`, `BUGS.md`, `ROADMAP.md`, `PLANS/` (phased plans; style in
+  `PLANS/README.md`) —
   working notes: invariants, known bugs, planning/status.
 - `example_scenes/` — categorized showcase scenes (`basics`, `math`, `text`,
   `animation`, `surfaces`, `camera`, `styles`, `physics`, `pbr`);
@@ -45,7 +46,8 @@ preview startup.
 - `crates/` — Rust workspace:
   - `phanim-core` — pure numerics: `math`, `bezier`, `color`, `geometry`,
     `layout`, `storage`, `timeline` (recorded buffers and their memory budget),
-    `spill` (the temporary file for what is past it), `error`, rayon `field_lines`,
+    `spill` (the temporary file for what is past it), `transform` (the matrix which places a
+    mesh), `error`, rayon `field_lines`,
     marching-cubes `implicit`, and `radiance` (`.hdr` pictures).
   - `phanim-expr` — expression IR evaluator (general and flat-bytecode
     vector-field paths).
@@ -157,7 +159,7 @@ theme, glTF), `custom_config.yml`, `skybox.png`, `test.wav`, `downloads/`,
     `quad_corners`, `read_data`, `space_skybox`, `studio_skybox`, `surface_mesh`.
 - **`utils/`** — shared helpers: math/color (`bezier`, `color`, `paths`,
   `space_ops`, `rate_functions`, `simple_functions`, `iterables`,
-  `structured_array`), infrastructure (`cache`, `directories`, `file_ops`,
+  `structured_array`, `transforms`), infrastructure (`cache`, `directories`, `file_ops`,
   `dict_ops`, `family_ops`, `images`, `debug`, `svg_export`), audio (`sounds`),
   TeX/Typst (`tex`, `tex_file_writing`, `tex_to_symbol_count`,
   `typst_file_writing`).

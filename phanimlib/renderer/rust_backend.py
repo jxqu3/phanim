@@ -200,13 +200,14 @@ class RustEngineRenderer:
         info = self.native.acceleration_info()
         if info is None:
             return None
-        instances, blas, triangles, skipped, builds, emitters = info
+        instances, blas, triangles, skipped, builds, blas_builds, emitters = info
         return {
             "instances": int(instances),
             "blas": int(blas),
             "triangles": int(triangles),
             "skipped": int(skipped),
             "builds": int(builds),
+            "blas_builds": int(blas_builds),
             "emitters": int(emitters),
         }
 
@@ -666,10 +667,10 @@ class RustEngineRenderer:
             ):
                 continue
             styled = styled or item.drawing_class.moves_vertices(mob)
-            version = item.data_version
+            version = (item.data_version, mob.uniforms["model"].tobytes())
             known = self._caster_boxes.get(uid)
             if known is None or known[0] != version:
-                points = mob.data["point"]
+                points = mob._points_to_bound()
                 known = (version, points.min(axis=0), points.max(axis=0))
             boxes[uid] = known
         self._caster_boxes = boxes

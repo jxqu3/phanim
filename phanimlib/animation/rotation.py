@@ -45,8 +45,12 @@ class Rotating(Animation):
             self.starting_mobject.family_members_with_points(),
         )
         for sm1, sm2 in pairs:
-            for key in sm1.pointlike_data_keys:
-                sm1.data[key] = sm2.data[key]
+            # Where a transform is kept, the mesh needs no copy unless something else
+            # has written to it, and then its normals need one too
+            if sm1.keeps_transform and sm1._same_mesh(sm2):
+                sm1.uniforms["model"] = sm2.uniforms["model"]
+            else:
+                sm1.match_points(sm2)
         self.mobject.rotate(
             self.rate_func(self.time_spanned_alpha(alpha)) * self.angle,
             axis=self.axis,

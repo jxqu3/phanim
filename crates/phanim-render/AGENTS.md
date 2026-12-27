@@ -55,6 +55,14 @@ together" tripwire is in the repository root `AGENTS.md`.
   or a fade would draw and filter it in every frame. `environment.rs` decides from the shader text
   whether a sky changes with the frame (`reads_frame`). Keep `fs_environment` free of frame uniforms.
 
+- A surface's records hold its mesh, and the `model` uniform places it (`phanim_core::transform`).
+  Whatever reads points applies it: `surface_mesh.wgsl` (the only shader to read them), the
+  triangle order (`surface.rs`), ray tracing (below), the history of `temporal_surface.wgsl`, and shadow bounds in `rust_backend.py`.
+- A matrix which mirrors keeps the front of each triangle the front. Rays judge it in the
+  coordinates of the mesh. `read_surface_vertex` swaps two corners of a listed triangle, so read
+  `vertex.index` and never the index the vertex shader got. Grids need neither: their normals
+  are worked out from placed points.
+
 ## PBR, glTF, ray tracing
 
 - PBR is opt-in via `pbr_params.w`. A shader with its own `uniform_dtype` must
@@ -80,9 +88,13 @@ together" tripwire is in the repository root `AGENTS.md`.
   `ray_tracing_supported` reflects the device, which may be the window's.
 - RT covers depth-tested, non-fixed PBR surfaces (transparent included) under
   the nearest RT-enabled `PBRGroup`. BLASes are cached per drawing by data version
-  and mesh shape: a uniform change (roughness, IOR) keeps them, but moving or
-  recoloring rewrites the records and rebuilds. wgpu 31 cannot refit a BLAS, and
-  a changed BLAS forces a TLAS rebuild. Budget: 2M triangles / 128 MB.
+  and mesh shape: a uniform change (roughness, IOR) keeps them, and so does a move,
+  which rebuilds only the TLAS. Recoloring rewrites the records and rebuilds. wgpu 31
+  cannot refit a BLAS, and a changed BLAS forces a TLAS rebuild. Budget: 2M triangles / 128 MB.
+- The BLAS and `rt_vertices` are in the mesh's own coordinates, which may be of any size: no
+  absolute lengths there. The matrix goes to the TLAS instance and to
+  `RtInstanceMaterial.model`; whatever reads `rt_vertices` without a ray hit applies the latter.
+  A matrix which cannot be inverted places the records on the CPU instead (`split_model`).
 - `pbr_rt.wgsl` is a material variant with bind group 3, spliced into
   `pbr.wgsl` at marker comments; keep its declarations out of the shadow modules.
   No render bundles while RT is active. Guard storage lookups with
@@ -95,7 +107,8 @@ together" tripwire is in the repository root `AGENTS.md`.
   `FORCE_NO_OPAQUE` (`blocks_light` in `acceleration.rs`), and other rays pass
   `RAY_FLAG_FORCE_OPAQUE`. Tracing opaque and see-through instances as two
   masked queries was measured slower, since most rays hit nothing.
-- Emitters (`emitters.rs`) are lit by `pbr_rt_emissive_light`. A pixel that traces
+- Emitters (`emitters.rs`) are lit by `pbr_rt_emissive_light`. Their triangles are weighed
+  again only when the mesh changes or is stretched unevenly. A pixel that traces
   reflection rays gets only its diffuse part, since those rays meet the emitter;
   adding specular there counts the lamp twice. On hits, `pbr_rt_emissive_estimate`
   must stay free of noise.

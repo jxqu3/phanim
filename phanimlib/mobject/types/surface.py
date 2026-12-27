@@ -47,8 +47,13 @@ class Surface(Mobject):
     # over it, expanding each of them into one square's worth of vertices. See
     # inserts/surface_mesh.wgsl
     verts_per_record: int = 6
+    # The mesh is held in its own coordinates and placed by the `model` uniform, so
+    # that moving it costs nothing per point. get_points gives world points.
+    keeps_transform: bool = True
+    point_key: str = "mesh_point"
+    pointlike_data_keys = ['mesh_point']
     data_dtype: np.dtype = np.dtype([
-        ('point', np.float32, (3,)),
+        ('mesh_point', np.float32, (3,)),
         ('rgba', np.float32, (4,)),
     ])
     uniform_dtype: np.dtype = uniform_block_dtype(
@@ -261,7 +266,7 @@ class Surface(Mobject):
         first is whatever the parametrization wound first, and nothing which sorts by these
         must depend on that.
         """
-        points = self.data["point"]
+        points = self.get_points()
         if not self.has_grid():
             triangles = len(points) // 3
             corners = points[:3 * triangles].reshape((triangles, 3, 3))
@@ -326,11 +331,13 @@ class Surface(Mobject):
             return self
 
         nu, nv = smobject.get_resolution()
-        self.data['point'] = self.get_partial_points_array(
-            smobject.data['point'], a, b,
+        # Part of the placed surface is the part of the mesh, placed the same way
+        self.data['mesh_point'] = self.get_partial_points_array(
+            smobject.data['mesh_point'], a, b,
             (nu, nv, 3),
             axis=axis
         )
+        self._match_transform(smobject)
         return self
 
     def get_partial_points_array(
@@ -403,7 +410,7 @@ class TexturedSurface(Surface):
     pbr_eligible: bool = False
     shader_file: str = "textured_surface.wgsl"
     data_dtype: np.dtype = np.dtype([
-        ('point', np.float32, (3,)),
+        ('mesh_point', np.float32, (3,)),
         ('im_coords', np.float32, (2,)),
         ('opacity', np.float32, (1,)),
     ])
@@ -452,7 +459,8 @@ class TexturedSurface(Surface):
         nu, nv = surf.get_resolution()
         self.resize_points(surf.get_num_points())
         self.set_resolution(surf.get_resolution())
-        self.data['point'] = surf.data['point']
+        self.data['mesh_point'] = surf.data['mesh_point']
+        self._match_transform(surf)
         self.data['opacity'][:, 0] = surf.data["rgba"][:, 3]
         self.data["im_coords"] = np.array([
             [u, v]

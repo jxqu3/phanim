@@ -38,6 +38,7 @@ use crate::targets::{RenderTargets, TargetLayout};
 use crate::temporal::{DrawHistory, TemporalDraw, TemporalHistory};
 use crate::timing::GpuTimer;
 use crate::voxels::{VoxelInput, Voxels};
+use phanim_core::transform::{IDENTITY, Model};
 
 const FRAMES_BEFORE_BUNDLING: u32 = 2;
 const DEFAULT_UNIFORM_BLOCKS: u64 = 256;
@@ -171,6 +172,7 @@ struct DrawState {
     /// The records of the last frame, and what is known of it, for the
     /// temporal pass. Kept up only on frames with a history.
     previous_data: Vec<u8>,
+    previous_model: Model,
     history: DrawHistory,
     data_version: u64,
     data_version_seen: u64,
@@ -203,6 +205,7 @@ impl DrawState {
             material_key: input.material_key.to_string(),
             data: Vec::new(),
             previous_data: Vec::new(),
+            previous_model: IDENTITY,
             history: DrawHistory::None,
             data_version: input.data_version,
             data_version_seen: 0,
@@ -1262,6 +1265,9 @@ impl Renderer {
             };
             let material = self.materials.get(input.material_key);
             let styled = material.is_some_and(|material| material.styled_vertices);
+            if let Some(material) = material {
+                state.previous_model = material.model(&state.uniforms);
+            }
             if let Some(bytes) = input.uniforms
                 && (state.uniform_version != input.uniform_version
                     || state.uniforms.len() != bytes.len())
@@ -1999,6 +2005,7 @@ impl Renderer {
                     }
                 }
                 sources.push(SurfaceSource {
+                    model: material.model(&state.uniforms),
                     draw_id: input.id,
                     data_version: state.data_version,
                     data: &state.data,
@@ -2931,6 +2938,7 @@ impl Renderer {
                 data_offset: state.data_offset as DynamicOffset,
                 vertices: material.desc.vertex_count(records),
                 history: state.history,
+                previous_model: state.previous_model,
                 previous_data: &state.previous_data,
                 record_size,
                 point_offset,

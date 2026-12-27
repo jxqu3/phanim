@@ -57,6 +57,9 @@ COMMON_UNIFORMS = (
     ("style_params", 4),
     # One extra four-value block for each further style on the same mobject.
     ("style_params_extra", 4, STYLE_PARAM_SLOTS - 1),
+    # The rows of the 3x4 matrix which places a mesh in the world, the identity
+    # for kinds which keep no transform, see utils/transforms.py.
+    ("model", 4, 3),
 )
 # What a block member of each size is called in a shader. A mat4 is in there, being four vec4
 # columns and nothing else; a mat3 is not, its columns being padded out to vec4.

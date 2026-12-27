@@ -45,6 +45,8 @@ pub(crate) struct TemporalDraw<'a> {
     pub data_offset: DynamicOffset,
     pub vertices: u32,
     pub history: DrawHistory,
+    /// The last frame's model matrix.
+    pub previous_model: [f32; 12],
     /// The previous records, read if `history` is `Moved`.
     pub previous_data: &'a [u8],
     pub record_size: usize,
@@ -390,6 +392,10 @@ impl TemporalHistory {
             let start = self.points.len();
             let value = self.history_values[history as usize];
             self.points.extend_from_slice(&value.to_le_bytes());
+            if history != DrawHistory::None {
+                self.points
+                    .extend_from_slice(bytemuck::cast_slice(&draw.previous_model));
+            }
             if history == DrawHistory::Moved {
                 push_points(
                     &mut self.points,

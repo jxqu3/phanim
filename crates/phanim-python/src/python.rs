@@ -9,6 +9,7 @@ use crate::field_lines::{
 use crate::geometry::{
     ArcPath, BlendRules, geometry_arrays_equal_f32, geometry_bounds, geometry_corner_handles,
     geometry_path_contains, geometry_resize_with_interpolation, geometry_transform_points,
+    geometry_transformed_bounds,
 };
 use crate::implicit::{
     implicit_mesh_field, implicit_mesh_key, implicit_mesh_only, implicit_sample_compiled,
@@ -101,6 +102,7 @@ fn _phanim(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(implicit_mesh_key, m)?)?;
     m.add_function(wrap_pyfunction!(geometry_transform_points, m)?)?;
     m.add_function(wrap_pyfunction!(geometry_bounds, m)?)?;
+    m.add_function(wrap_pyfunction!(geometry_transformed_bounds, m)?)?;
     m.add_function(wrap_pyfunction!(geometry_arrays_equal_f32, m)?)?;
     m.add_class::<ArcPath>()?;
     m.add_class::<BlendRules>()?;

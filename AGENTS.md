@@ -196,7 +196,7 @@ it from the index) instead of growing a single file.
 - Match the style of the nearest code. Keep new behaviour beside the closest
   existing feature.
 - When a change adds public API, changes the design, architecture or behaviour across crates or across Python and Rust, or is large, plan in a new markdown file in `PLANS/` (read PLANS/README.md for the style guide) first, and do not implement until the user confirms. A small fix within the existing design needs no plan, even if it touches both. Before writing a plan, ask the user for any design, architectural, and behavioural decisions.
-- Update the status at the top of `PLAN.md` after every phase gate.
+  Update the status at the top of the respective plan file after every phase gate.
 - **Do not refactor, reformat, or "clean up"** code outside the exact scope of the requested task. Preserve existing architectural quirks, naming conventions, and workarounds, even if they seem suboptimal, unless one of those tasks is specifically requested.
 - If you encounter a complex issue that requires deep architectural changes, **stop and explain the trade-offs** rather than guessing or writing speculative code.
 - If you encounter an older bug during your work, fix it if it's directly related to your task. If not, add it to BUGS.md following its style guide and report it to the user.

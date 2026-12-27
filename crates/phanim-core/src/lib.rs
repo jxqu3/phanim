@@ -16,6 +16,7 @@ pub mod radiance;
 pub mod spill;
 pub mod storage;
 pub mod timeline;
+pub mod transform;
 
 /// Version of the Rust core crate.
 pub fn core_version() -> &'static str {

@@ -5,6 +5,8 @@ use std::sync::Arc;
 use numpy::{PyArray1, PyReadonlyArray1, PyReadonlyArray2, PyReadwriteArray1};
 use phanim_core::error::CoreError;
 use phanim_core::geometry::{self, FieldRule};
+use phanim_core::transform::{self, Model};
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 use crate::bridge::{catch_core, vec_from_array1, vec_from_array2};
@@ -37,6 +39,23 @@ pub fn geometry_transform_points(
         )
     })?;
     Ok(PyArray1::from_vec(py, out).unbind())
+}
+
+/// The corners around the points of some records as a model matrix places them.
+#[pyfunction]
+pub fn geometry_transformed_bounds(
+    records: PyReadonlyArray1<'_, u8>,
+    stride: usize,
+    offset: usize,
+    model: PyReadonlyArray1<'_, f32>,
+) -> PyResult<[f32; 6]> {
+    let records = records.as_slice()?;
+    let model: Model = model
+        .as_slice()?
+        .try_into()
+        .map_err(|_| PyValueError::new_err("a model matrix has 12 numbers"))?;
+    let [low, high] = catch_core(|| transform::placed_bounds(records, stride, offset, &model))?;
+    Ok([low[0], low[1], low[2], high[0], high[1], high[2]])
 }
 
 #[pyfunction]

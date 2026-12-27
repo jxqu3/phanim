@@ -33,7 +33,7 @@ const CONES: i32 = 6;
 const GOLDEN_RATIO: f32 = 0.61803398875;
 const TAU: f32 = 6.28318530718;
 // How wide a sample is, as a share of the distance along its cone. Wider ones are smoother
-// around small lamps, but reach through walls, see PLAN.md, phase 4B.
+// around small lamps, but reach through walls, see PLANS/PLAN.md, phase IV-B.
 const FOOTPRINT: f32 = 0.35;
 // The widest sample, as a share of the volume. One which holds both the floor and the ceiling of
 // a room shows only the back of the one that is met first.

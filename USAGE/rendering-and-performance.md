@@ -56,9 +56,9 @@ heavier ray-traced one with a single effect on at a time, at the given samples p
 
 The denoiser adds about 4 ms to every ray-traced frame at this size. To speed up a
 scene, lower `rt_ao_samples` first: its cost grows with every sample, while shadows
-stop early where their samples agree. A ray-traced surface that moves or changes
-color rebuilds its acceleration structure, about 1 ms for 20,000 triangles; a still
-one costs nothing extra.
+stop early where their samples agree. A ray-traced surface that changes its
+shape or color rebuilds its acceleration structure, about 1 ms for 20,000 triangles;
+one that stands still or only moves costs nothing extra.
 
 ### Import times
 

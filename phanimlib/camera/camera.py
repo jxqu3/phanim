@@ -256,7 +256,7 @@ class Camera(object):
         self.set_tone_mapping(tone_mapping)
         self.set_exposure(exposure)
         # The cube in which light bounces between surfaces, a VoxelVolume. For trying it out:
-        # there is no public way to ask for it yet, see PLAN.md
+        # there is no public way to ask for it yet, see PLANS/PLAN.md
         self._voxel_volume = None
         self.set_pbr_quality(pbr_quality)
         self.animation_time = 0.0

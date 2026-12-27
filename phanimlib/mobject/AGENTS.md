@@ -10,6 +10,11 @@ Mobject, geometry, text and SVG invariants. Read before changing
   the strong child/parent references, so no module-level maps (cyclic GC must
   collect trees). The display-list cache is keyed on `storage_tree_revision`
   (bumped on tree changes and `note_changed_family`).
+- A mobject which `keeps_transform` (surfaces) holds its mesh in `data[point_key]`, in its own
+  coordinates, and places it by the `model` uniform. Read world points with `get_points()`; reading
+  the field is only right for code which also takes the matrix along. Code which changes points by
+  anything but a matrix calls `_bake_transform()` first. Writes through views onto `data` are not
+  counted, and `get_points()` caches by the version: wrap them in `being_written()`.
 - `Mobject.replace_submobject` assigns through `submobjects`; removing the old
   parent link first shifts the index.
 - `ImplicitSurface` keeps shader resolution `(0, 0)` (triangle-list mode of

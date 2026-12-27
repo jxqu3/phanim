@@ -7,6 +7,7 @@
 //! are included (alpha-transparent surfaces too, for shadow attenuation), and a
 //! triangle/memory budget bounds the total.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::mem::size_of;
 
@@ -21,6 +22,7 @@ use wgpu::{
 };
 
 use crate::emitters::{EmitterTable, RtEmitter, RtEmitterTriangle};
+use phanim_core::transform::{self, IDENTITY, Model};
 
 /// Hard cap on the triangles gathered into the TLAS.
 pub const MAX_TRIANGLES: u64 = 2_000_000;
@@ -31,14 +33,13 @@ pub const MAX_BYTES: u64 = 128 * 1024 * 1024;
 const BLAS_BYTES_PER_TRIANGLE: u64 = 64;
 
 const VERTEX_STRIDE: u64 = 12;
-const IDENTITY_TRANSFORM: [f32; 12] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
 
 /// Number of fixed texture slots a hit material holds: base color,
 /// metallic-roughness, normal, emissive and occlusion, in that order.
 pub const RT_TEXTURE_SLOTS: usize = 5;
 
-/// One vertex in the shader-readable hit scene: world position, shading
-/// normal, color (alpha is opacity), texture coordinates and tangent (with the
+/// One vertex in the shader-readable hit scene: position and shading normal in
+/// the mesh's own coordinates, color (alpha is opacity), texture coordinates and tangent (with the
 /// bitangent sign in `w`). Four floats per vector keep the WGSL storage layout
 /// free of padding surprises.
 #[repr(C)]
@@ -76,7 +77,8 @@ pub struct RtTextureSlot {
 /// mesh is closed, whether the base color texture has alpha and whether the
 /// instance is left out of shadow and AO rays,
 /// `gltf_options` holds (double_sided, alpha_cutoff, normal_scale,
-/// occlusion_strength) and `textures` holds the five atlas slots.
+/// occlusion_strength), `textures` holds the five atlas slots and `model` the
+/// rows of the matrix which places the mesh, as its TLAS instance has it.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub struct RtInstanceMaterial {
@@ -91,6 +93,7 @@ pub struct RtInstanceMaterial {
     pub flags: [f32; 4],
     pub gltf_options: [f32; 4],
     pub textures: [RtTextureSlot; RT_TEXTURE_SLOTS],
+    pub model: Model,
 }
 
 impl Default for RtInstanceMaterial {
@@ -120,6 +123,7 @@ impl RtInstanceMaterial {
             flags: [1.0, 0.0, 0.0, 0.0],
             gltf_options: [1.0, 0.0, 1.0, 1.0],
             textures: [RtTextureSlot::default(); RT_TEXTURE_SLOTS],
+            model: IDENTITY,
         }
     }
 }
@@ -407,7 +411,53 @@ pub struct SurfaceSource<'a> {
     pub layout: SurfaceRecordLayout,
     pub resolution: (usize, usize),
     pub closed_axes: (bool, bool),
+    /// Places the records' points and normals in the world.
+    pub model: Model,
     pub material: RtInstanceMaterial,
+}
+
+/// The matrix to place the records by before the BLAS is built, and the one for
+/// its instance. Moving an instance keeps its BLAS, but takes a matrix that can be
+/// inverted, so a surface pressed flat is built from world points.
+fn split_model(model: &Model) -> (Model, Model) {
+    if transform::is_invertible(model) {
+        (IDENTITY, *model)
+    } else {
+        (*model, IDENTITY)
+    }
+}
+
+/// The records as a matrix places them.
+fn placed_records<'a>(
+    data: &'a [u8],
+    layout: &SurfaceRecordLayout,
+    model: &Model,
+) -> Cow<'a, [u8]> {
+    let size = layout.record_size;
+    if *model == IDENTITY || size == 0 || layout.point_offset + 12 > size {
+        return Cow::Borrowed(data);
+    }
+    let mut placed = data.to_vec();
+    let normal_offset = layout.normal_offset.filter(|&offset| offset + 12 <= size);
+    let normals = transform::Normals::new(model);
+    for record in placed.chunks_exact_mut(size) {
+        let mut map = |offset: usize, place: &dyn Fn([f32; 3]) -> [f32; 3]| {
+            let field = &mut record[offset..offset + 12];
+            let value = std::array::from_fn(|i| {
+                f32::from_le_bytes(field[4 * i..4 * i + 4].try_into().unwrap())
+            });
+            for (bytes, value) in field.chunks_exact_mut(4).zip(place(value)) {
+                bytes.copy_from_slice(&value.to_le_bytes());
+            }
+        };
+        map(layout.point_offset, &|point| {
+            transform::place_point(model, point)
+        });
+        if let Some(offset) = normal_offset {
+            map(offset, &|normal| normals.place(normal));
+        }
+    }
+    Cow::Owned(placed)
 }
 
 /// Triangles expanded from one surface, ready for a BLAS.
@@ -721,16 +771,27 @@ fn grid_normals(
     normals
 }
 
+/// Steps per unit for `welded_position`: 20000 across the longest side of the mesh,
+/// whose own coordinates may be far smaller or larger than the world's.
+fn welding_scale(vertices: &[[f32; 3]]) -> f32 {
+    let extent = (0..3)
+        .map(|axis| {
+            let values = || vertices.iter().map(|vertex| vertex[axis]);
+            values().fold(f32::NEG_INFINITY, f32::max) - values().fold(f32::INFINITY, f32::min)
+        })
+        .fold(0.0, f32::max);
+    if extent > 0.0 { 20000.0 / extent } else { 1.0 }
+}
+
 /// Position key for welding the duplicate vertices a grid or a triangle soup
 /// has at seams and shared corners. The quantization is fine enough that
 /// trigonometric seam points coincide and coarse enough not to merge distinct
 /// surface points.
-fn welded_position(vertices: &[[f32; 3]], index: u32) -> Option<[i64; 3]> {
+fn welded_position(vertices: &[[f32; 3]], index: u32, scale: f32) -> Option<[i64; 3]> {
     let point = *vertices.get(index as usize)?;
     if !point.iter().all(|value| value.is_finite()) {
         return None;
     }
-    let scale = 10000.0;
     Some([
         (point[0] * scale).round() as i64,
         (point[1] * scale).round() as i64,
@@ -751,15 +812,16 @@ fn mesh_is_closed(vertices: &[[f32; 3]], indices: &[u32]) -> bool {
     } else {
         indices.to_vec()
     };
+    let scale = welding_scale(vertices);
     let mut edges: std::collections::HashMap<[i64; 6], u32> = std::collections::HashMap::new();
     for triangle in generated.chunks_exact(3) {
-        let Some(a) = welded_position(vertices, triangle[0]) else {
+        let Some(a) = welded_position(vertices, triangle[0], scale) else {
             continue;
         };
-        let Some(b) = welded_position(vertices, triangle[1]) else {
+        let Some(b) = welded_position(vertices, triangle[1], scale) else {
             continue;
         };
-        let Some(c) = welded_position(vertices, triangle[2]) else {
+        let Some(c) = welded_position(vertices, triangle[2], scale) else {
             continue;
         };
         if a == b || b == c || c == a {
@@ -789,10 +851,11 @@ fn grid_is_closed(vertices: &[[f32; 3]], nu: usize, nv: usize, closed_axes: (boo
     if closed_axes.0 && closed_axes.1 {
         return true;
     }
+    let scale = welding_scale(vertices);
     let same = |first: usize, second: usize| -> bool {
         match (
-            welded_position(vertices, first as u32),
-            welded_position(vertices, second as u32),
+            welded_position(vertices, first as u32, scale),
+            welded_position(vertices, second as u32, scale),
         ) {
             (Some(a), Some(b)) => a == b,
             _ => false,
@@ -994,6 +1057,7 @@ pub fn surface_rt_material(uniforms: &[u8], offsets: &SurfaceRtOffsets) -> RtIns
         flags: [params[3], 0.0, 0.0, if light[1] > 0.5 { 0.0 } else { 1.0 }],
         gltf_options,
         textures: [RtTextureSlot::default(); RT_TEXTURE_SLOTS],
+        model: IDENTITY,
     }
 }
 
@@ -1046,7 +1110,9 @@ pub struct AccelerationStats {
     pub blas: u32,
     pub triangles: u64,
     pub skipped: u32,
+    /// Frames which built any acceleration structure, and BLASes built in all.
     pub builds: u64,
+    pub blas_builds: u64,
     pub emitters: u32,
 }
 
@@ -1060,11 +1126,13 @@ pub struct RtBuffers<'a> {
     pub emitter_triangles: &'a Buffer,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct MeshKey {
     layout: SurfaceRecordLayout,
     resolution: (usize, usize),
     closed_axes: (bool, bool),
+    /// What the records were placed by, see `split_model`.
+    placed_by: Model,
 }
 
 struct BlasEntry {
@@ -1103,6 +1171,7 @@ pub struct AccelerationStructures {
     triangles: u64,
     skipped: u32,
     builds: u64,
+    blas_builds: u64,
     budget: AccelerationBudget,
     budget_warned: bool,
     rt_vertex_buffer: Option<Buffer>,
@@ -1138,6 +1207,7 @@ impl AccelerationStructures {
             triangles: 0,
             skipped: 0,
             builds: 0,
+            blas_builds: 0,
             budget,
             budget_warned: false,
             rt_vertex_buffer: None,
@@ -1164,6 +1234,7 @@ impl AccelerationStructures {
             triangles: self.triangles,
             skipped: self.skipped,
             builds: self.builds,
+            blas_builds: self.blas_builds,
             emitters: self.emitters.count() as u32,
         }
     }
@@ -1220,8 +1291,9 @@ impl AccelerationStructures {
 
     /// Refresh the cached BLASes for this frame's sources.
     ///
-    /// Unchanged drawings only rejoin the instance list; changed ones upload
-    /// their new triangles and mark their BLAS for a rebuild.
+    /// Unchanged drawings only rejoin the instance list, and moved ones get a new
+    /// matrix there; changed ones upload their new triangles and mark their BLAS
+    /// for a rebuild.
     pub fn update(&mut self, device: &Device, queue: &Queue, sources: &[SurfaceSource<'_>]) {
         let mut order = Vec::with_capacity(sources.len());
         let mut triangles_used = 0u64;
@@ -1231,10 +1303,16 @@ impl AccelerationStructures {
         // Positions in `order` whose mesh or material changed.
         let mut changed = Vec::new();
         for source in sources {
+            let (placed_by, model) = split_model(&source.model);
+            let material = RtInstanceMaterial {
+                model,
+                ..source.material
+            };
             let mesh_key = MeshKey {
                 layout: source.layout,
                 resolution: source.resolution,
                 closed_axes: source.closed_axes,
+                placed_by,
             };
             let cached = self.entries.get(&source.draw_id);
             let mut material_update = None;
@@ -1242,8 +1320,8 @@ impl AccelerationStructures {
                 Some(entry)
                     if entry.data_version == source.data_version && entry.mesh_key == mesh_key =>
                 {
-                    if entry.rt_material != source.material {
-                        material_update = Some(source.material);
+                    if entry.rt_material != material {
+                        material_update = Some(material);
                     }
                     (
                         None,
@@ -1277,7 +1355,7 @@ impl AccelerationStructures {
                         continue;
                     }
                     let mesh = expand_mesh_with_normals(
-                        source.data,
+                        &placed_records(source.data, &source.layout, &placed_by),
                         &source.layout,
                         source.resolution,
                         source.closed_axes,
@@ -1317,17 +1395,18 @@ impl AccelerationStructures {
                     source.data_version,
                     mesh_key,
                     &mesh,
-                    source.material,
+                    material,
                 );
                 changed.push(order.len());
             } else if let Some(material) = material_update
                 && let Some(entry) = self.entries.get_mut(&source.draw_id)
             {
-                let mask_changed = instance_mask(&entry.rt_material) != instance_mask(&material);
+                let instance_changed = entry.rt_material.model != material.model
+                    || instance_mask(&entry.rt_material) != instance_mask(&material);
                 entry.rt_material = material;
                 let blocks_light = blocks_light(&entry.rt_mesh, &material);
-                if entry.blocks_light != blocks_light || mask_changed {
-                    // The TLAS holds the instance flags and masks.
+                if entry.blocks_light != blocks_light || instance_changed {
+                    // The TLAS holds the instance matrices, flags and masks.
                     entry.blocks_light = blocks_light;
                     self.tlas_pending = true;
                 }
@@ -1742,6 +1821,7 @@ impl AccelerationStructures {
             }
             None => encoder.build_acceleration_structures(builds.iter(), std::iter::empty()),
         }
+        self.blas_builds += dirty.len() as u64;
         for id in dirty {
             if let Some(entry) = self.entries.get_mut(&id) {
                 entry.rebuild = false;
@@ -1788,7 +1868,7 @@ impl AccelerationStructures {
                 // the parallel order list maps it back to the drawing.
                 tlas[index] = Some(TlasInstance::new(
                     &entry.blas,
-                    IDENTITY_TRANSFORM,
+                    entry.rt_material.model,
                     index as u32,
                     instance_mask(&entry.rt_material),
                     0,
@@ -1926,6 +2006,9 @@ mod tests {
         ];
         let tetrahedron_indices = [0u32, 2, 1, 0, 1, 3, 1, 2, 3, 2, 0, 3];
         assert!(mesh_is_closed(&tetrahedron, &tetrahedron_indices));
+        // A model may come in any unit, and only its matrix makes it fit the scene.
+        let tiny = tetrahedron.map(|point| point.map(|x| 1e-5 * x));
+        assert!(mesh_is_closed(&tiny, &tetrahedron_indices));
         // The same surface with one face removed has boundary edges.
         assert!(!mesh_is_closed(&tetrahedron, &tetrahedron_indices[..9]));
         // A single quad is an open pane, not a volume.

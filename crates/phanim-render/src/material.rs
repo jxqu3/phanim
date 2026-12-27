@@ -1,5 +1,6 @@
 //! Material descriptors, shader modules and pipeline caches.
 
+use phanim_core::transform::{IDENTITY, Model};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
@@ -94,6 +95,7 @@ pub struct Material {
     /// glTF surfaces), otherwise the alpha channel of the per-record rgba color.
     pub data_alpha_offset: Option<usize>,
     pub resolution_offset: Option<usize>,
+    pub model_offset: Option<usize>,
     pub closed_axes_offset: Option<usize>,
     /// Depth-only pipeline for the shadow maps, for surfaces that have a shadow
     /// shader module. Built by `ensure_shadow_pipelines`.
@@ -269,7 +271,12 @@ impl Material {
         } else {
             data_layout.field("rgba").map(|field| field.offset + 12)
         };
-        let point_offset = data_layout.field("point").map(|field| field.offset);
+        // A surface holds its mesh in its own coordinates
+        let point_offset = data_layout
+            .field("mesh_point")
+            .or_else(|| data_layout.field("point"))
+            .map(|field| field.offset);
+        let model_offset = uniform_layout.field("model").map(|field| field.offset);
         let resolution_offset = uniform_layout.field("resolution").map(|field| field.offset);
         let closed_axes_offset = uniform_layout
             .field("closed_axes")
@@ -296,6 +303,7 @@ impl Material {
             point_offset,
             data_alpha_offset,
             resolution_offset,
+            model_offset,
             closed_axes_offset,
             shadow_pipeline: None,
             cutout_shadow_pipeline: None,
@@ -605,6 +613,17 @@ impl Material {
             at += record_size;
         }
         min_alpha >= 1.0
+    }
+
+    /// The matrix which places the mesh in the world, see `phanim_core::transform`.
+    pub fn model(&self, uniforms: &[u8]) -> Model {
+        self.model_offset
+            .and_then(|offset| uniforms.get(offset..offset + 48))
+            .map_or(IDENTITY, |bytes| {
+                std::array::from_fn(|i| {
+                    f32::from_le_bytes(bytes[4 * i..4 * i + 4].try_into().unwrap())
+                })
+            })
     }
 
     pub fn resolution(&self, uniforms: &[u8]) -> (usize, usize) {

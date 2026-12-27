@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import functools
+import weakref
 from contextlib import contextmanager
 
 import numpy as np
@@ -14,6 +15,7 @@ from phanimlib.utils.iterables import resize_preserving_order
 from phanimlib.utils.iterables import resize_with_interpolation
 from phanimlib.utils.bezier import interpolate
 from phanimlib.utils.paths import _ArcPath
+from phanimlib.utils.transforms import place
 
 from typing import TYPE_CHECKING
 
@@ -84,8 +86,36 @@ class StructuredArray(object):
         self.blend_in_one_pass = False
         # Lets the timeline record such a blend as how it was made
         self._blend_ends: _phanim.BlendEnds | None = None
+        # World points last asked for, see placed
+        self._placed: tuple | None = None
+        # What same_field last answered
+        self._compared: tuple | None = None
         # Counted up by every write
         self.version = 1
+
+    def same_field(self, key: str, other: StructuredArray, other_key: str) -> bool:
+        """
+        Whether a field holds what a field of another array does. Asked in every frame of
+        an animation, so worked out only when either has been written to.
+        """
+        asked = (key, other_key, self.version, other.version)
+        known = self._compared
+        if known is None or known[0]() is not other or known[1] != asked:
+            same = bool(np.array_equal(self.array[key], other.array[other_key]))
+            known = self._compared = (weakref.ref(other), asked, same)
+        return known[2]
+
+    def placed(self, key: str, model: np.ndarray) -> np.ndarray:
+        """
+        A field of mesh points as a matrix places them in the world, read-only, and
+        worked out again only when either has changed.
+        """
+        cache_key = (self.version, model.tobytes())
+        if self._placed is None or self._placed[0] != cache_key:
+            points = place(self.array[key], model)
+            points.flags.writeable = False
+            self._placed = (cache_key, points)
+        return self._placed[1]
 
     @property
     def version(self) -> int:
@@ -324,6 +354,8 @@ class StructuredArray(object):
             "_engine_buffer_id",
             "_owner",
             "_blend_ends",
+            "_placed",
+            "_compared",
         ):
             state[key] = None
         return state
@@ -336,6 +368,8 @@ class StructuredArray(object):
         result._engine_descriptor = None
         result._owner = None
         result._blend_ends = None
+        result._placed = None
+        result._compared = None
         result._version = self.version
         result.set_array(self.array.copy())
         result.defaults = self.defaults.copy()

@@ -642,7 +642,7 @@ class VMobject(Mobject):
             self.clear_points()
             return self
         assert len(anchors) == len(handles) + 1
-        points = resize_array(self.get_points(), 2 * len(anchors) - 1)
+        points = resize_array(self.data["point"].copy(), 2 * len(anchors) - 1)
         points[0::2] = anchors
         points[1::2] = handles
         self.set_points(points)

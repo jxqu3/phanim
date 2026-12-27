@@ -9,6 +9,7 @@
 use std::collections::{HashMap, HashSet};
 
 use bytemuck::{Pod, Zeroable};
+use phanim_core::transform::{self, Model};
 
 use crate::acceleration::{RtInstanceMaterial, RtMesh};
 
@@ -102,22 +103,23 @@ fn alias_table(weights: &[f64]) -> Vec<RtEmitterTriangle> {
     table
 }
 
-/// The segment through `center` that a mesh lies along, as half its length and
-/// direction, and how far the mesh reaches from it. A strip has a long one, a ball
-/// or a square none.
-fn axis_and_radius(mesh: &RtMesh, center: [f32; 3]) -> ([f32; 3], f32) {
+/// The segment through `center` that some points lie along, and how far they reach
+/// from it. A strip has a long one, a ball or a square none. Half the segment is given
+/// as the number of the farthest point and a share of the way there.
+fn axis_and_radius(points: &[[f32; 3]], center: [f32; 3]) -> ((usize, f32), f32) {
     let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
     let offsets = || {
-        mesh.vertices.iter().map(|vertex| -> [f32; 3] {
-            std::array::from_fn(|axis| vertex.position[axis] - center[axis])
-        })
+        points
+            .iter()
+            .map(|point| -> [f32; 3] { std::array::from_fn(|axis| point[axis] - center[axis]) })
     };
-    let farthest = offsets()
-        .max_by(|&a, &b| dot(a, a).total_cmp(&dot(b, b)))
+    let (index, farthest) = offsets()
+        .enumerate()
+        .max_by(|&(_, a), &(_, b)| dot(a, a).total_cmp(&dot(b, b)))
         .unwrap_or_default();
     let reach = dot(farthest, farthest).sqrt();
     if reach <= 0.0 || !reach.is_finite() {
-        return ([0.0; 3], 0.0);
+        return ((0, 0.0), 0.0);
     }
     let direction = farthest.map(|x| x / reach);
     let width = offsets()
@@ -138,33 +140,35 @@ fn axis_and_radius(mesh: &RtMesh, center: [f32; 3]) -> ([f32; 3], f32) {
         })
         .fold(0.0, f32::max)
         .sqrt();
-    (direction.map(|x| x * half_length), radius)
+    ((index, half_length / reach), radius)
 }
 
-/// The center and radius of the ball a closed mesh stands for, if it is one: its
-/// vertices are equally far from `centroid`, and its flat triangles have nearly the area
-/// of the ball. The radius is that of a ball with the area of the mesh.
-fn as_ball(mesh: &RtMesh, centroid: [f64; 3], area: f64) -> Option<([f32; 3], f32)> {
+/// The radius of the ball a closed mesh stands for, if it is one: its points are
+/// equally far from `centroid`, and its flat triangles have nearly the area of the
+/// ball. The radius is that of a ball with the area of the mesh.
+fn ball_radius(points: &[[f32; 3]], centroid: [f32; 3], area: f64) -> Option<f32> {
     let mut nearest = f64::INFINITY;
     let mut farthest = 0.0f64;
-    for vertex in &mesh.vertices {
+    for point in points {
         let distance = (0..3)
-            .map(|axis| (vertex.position[axis] as f64 - centroid[axis]).powi(2))
+            .map(|axis| (point[axis] as f64 - centroid[axis] as f64).powi(2))
             .sum::<f64>()
             .sqrt();
         nearest = nearest.min(distance);
         farthest = farthest.max(distance);
     }
     let radius = (area / (4.0 * std::f64::consts::PI)).sqrt();
-    (mesh.closed && nearest > 0.995 * farthest && radius > 0.97 * farthest)
-        .then(|| (centroid.map(|x| x as f32), radius as f32))
+    (nearest > 0.995 * farthest && radius > 0.97 * farthest).then_some(radius as f32)
 }
 
-/// What an emitter's mesh contributes, kept until the mesh changes.
+/// What an emitter's mesh contributes, kept until the mesh changes or is stretched.
+/// The center and the axis are in the mesh's own coordinates, and lengths and areas as
+/// `measured_by` places the mesh. `placed` gives all of them in the world.
 #[derive(Debug)]
 struct EmitterMesh {
     /// Tells two builds of the same drawing's mesh apart.
     revision: u64,
+    measured_by: Model,
     center: [f32; 3],
     radius: f32,
     axis: [f32; 3],
@@ -172,22 +176,32 @@ struct EmitterMesh {
     area: f32,
     /// Mean opacity over the area, so a fading lamp dims.
     opacity: f32,
-    /// See `RtEmitter::side`.
+    /// See `RtEmitter::side`, for a matrix which does not mirror.
     side: f32,
     triangles: Vec<RtEmitterTriangle>,
 }
 
 impl EmitterMesh {
-    fn build(mesh: &RtMesh, revision: u64) -> Self {
-        let corner = |index: u32| mesh.vertices.get(index as usize);
+    fn build(mesh: &RtMesh, model: &Model, revision: u64) -> Self {
+        let own = |index: usize| -> [f32; 3] {
+            std::array::from_fn(|axis| mesh.vertices[index].position[axis])
+        };
+        let points: Vec<[f32; 3]> = (0..mesh.vertices.len())
+            .map(|index| transform::place_point(model, own(index)))
+            .collect();
+        let corner = |index: u32| {
+            let index = index as usize;
+            Some((points.get(index)?, mesh.vertices[index]))
+        };
         let mut weights = Vec::with_capacity(mesh.indices.len() / 3);
         let mut faded_area = 0.0;
         // Of the solid the triangles bound, times six. Its sign tells whether
         // they are wound outward, which a mirrored mesh is not.
         let mut volume = 0.0;
+        // In the mesh's own coordinates, weighted by the areas in the world
         let mut centroid = [0.0; 3];
         for triangle in mesh.indices.chunks_exact(3) {
-            let (Some(a), Some(b), Some(c)) = (
+            let (Some((a, first)), Some((b, second)), Some((c, third))) = (
                 corner(triangle[0]),
                 corner(triangle[1]),
                 corner(triangle[2]),
@@ -195,10 +209,10 @@ impl EmitterMesh {
                 weights.push(0.0);
                 continue;
             };
-            let edge = |to: &[f32; 4]| -> [f64; 3] {
-                std::array::from_fn(|axis| to[axis] as f64 - a.position[axis] as f64)
+            let edge = |to: &[f32; 3]| -> [f64; 3] {
+                std::array::from_fn(|axis| to[axis] as f64 - a[axis] as f64)
             };
-            let (u, v) = (edge(&b.position), edge(&c.position));
+            let (u, v) = (edge(b), edge(c));
             let cross = [
                 u[1] * v[2] - u[2] * v[1],
                 u[2] * v[0] - u[0] * v[2],
@@ -207,14 +221,12 @@ impl EmitterMesh {
             let area = 0.5 * cross.iter().map(|x| x * x).sum::<f64>().sqrt();
             // Measured from the first vertex, to keep the terms small
             volume += (0..3)
-                .map(|axis| {
-                    (a.position[axis] as f64 - mesh.vertices[0].position[axis] as f64) * cross[axis]
-                })
+                .map(|axis| (a[axis] as f64 - points[0][axis] as f64) * cross[axis])
                 .sum::<f64>();
-            let alpha = (a.color[3] + b.color[3] + c.color[3]) as f64 / 3.0;
+            let alpha = (first.color[3] + second.color[3] + third.color[3]) as f64 / 3.0;
             faded_area += area * alpha.clamp(0.0, 1.0);
             for (axis, sum) in centroid.iter_mut().enumerate() {
-                let corners = [a, b, c].map(|vertex| vertex.position[axis] as f64);
+                let corners = [first, second, third].map(|vertex| vertex.position[axis] as f64);
                 *sum += area * corners.iter().sum::<f64>() / 3.0;
             }
             weights.push(area);
@@ -229,16 +241,29 @@ impl EmitterMesh {
             }
         }
         let center: [f32; 3] = std::array::from_fn(|axis| 0.5 * (low[axis] + high[axis]));
-        let ball = as_ball(mesh, centroid.map(|sum| sum / area), area);
+        let centroid = centroid.map(|sum| (sum / area) as f32);
+        let ball = mesh
+            .closed
+            .then(|| ball_radius(&points, transform::place_point(model, centroid), area))
+            .flatten();
         // The box around a ball with an odd number of segments is off its center
-        let center = ball.map_or(center, |(center, _)| center);
-        let (axis, radius) = axis_and_radius(mesh, center);
+        let center = if ball.is_some() { centroid } else { center };
+        let ((farthest, share), radius) =
+            axis_and_radius(&points, transform::place_point(model, center));
+        let axis = if share > 0.0 {
+            let end = own(farthest);
+            std::array::from_fn(|axis| share * (end[axis] - center[axis]))
+        } else {
+            [0.0; 3]
+        };
+        let mirrored = transform::determinant(model) < 0.0;
         Self {
             revision,
+            measured_by: *model,
             center,
             radius,
             axis,
-            ball: ball.map_or(0.0, |(_, radius)| radius),
+            ball: ball.unwrap_or(0.0),
             area: area as f32,
             opacity: if area > 0.0 {
                 (faded_area / area) as f32
@@ -246,12 +271,34 @@ impl EmitterMesh {
                 0.0
             },
             side: if mesh.closed {
-                volume.signum() as f32
+                (if mirrored { -volume } else { volume }).signum() as f32
             } else {
                 0.0
             },
             triangles: alias_table(&weights),
         }
+    }
+
+    /// The emitter as a matrix places it, but for what the material and the table add.
+    /// `None` if the matrix stretches the mesh, since the triangles then have to be
+    /// weighed again.
+    fn placed(&self, model: &Model) -> Option<RtEmitter> {
+        let scale = if self.measured_by == *model {
+            1.0
+        } else {
+            transform::even_scale(&self.measured_by, model)? as f32
+        };
+        let mirrored = transform::determinant(model) < 0.0;
+        Some(RtEmitter {
+            center: transform::place_point(model, self.center),
+            radius: scale * self.radius,
+            axis: transform::place_vector(model, self.axis),
+            ball: scale * self.ball,
+            area: scale * scale * self.area,
+            triangle_count: self.triangles.len() as u32,
+            side: if mirrored { -self.side } else { self.side },
+            ..RtEmitter::default()
+        })
     }
 }
 
@@ -325,7 +372,7 @@ impl EmitterTable {
     }
 
     /// List the emitters among `instances`, which come in TLAS order as drawing
-    /// id, mesh and material. Only new and changed meshes are read.
+    /// id, mesh and material. Only new, changed and stretched meshes are read.
     pub fn update<'a>(
         &mut self,
         instances: impl IntoIterator<Item = (u64, &'a RtMesh, &'a RtInstanceMaterial)>,
@@ -337,29 +384,27 @@ impl EmitterTable {
             let Some(emission) = material_emission(material) else {
                 continue;
             };
-            let prepared = self.meshes.entry(id).or_insert_with(|| {
+            let model = &material.model;
+            let known = self.meshes.get(&id).and_then(|mesh| mesh.placed(model));
+            let placed = known.unwrap_or_else(|| {
                 self.next_revision += 1;
-                EmitterMesh::build(mesh, self.next_revision)
+                let built = EmitterMesh::build(mesh, model, self.next_revision);
+                let placed = built.placed(model).unwrap_or_default();
+                self.meshes.insert(id, built);
+                placed
             });
-            let emission = emission.map(|channel| channel * prepared.opacity);
-            let power = luminance(emission) * prepared.area;
-            if prepared.triangles.is_empty() || power <= 0.0 || !power.is_finite() {
+            let emission = emission.map(|channel| channel * self.meshes[&id].opacity);
+            let power = luminance(emission) * placed.area;
+            if placed.triangle_count == 0 || power <= 0.0 || !power.is_finite() {
                 continue;
             }
             found.push((
                 power,
                 id,
                 RtEmitter {
-                    center: prepared.center,
-                    radius: prepared.radius,
-                    axis: prepared.axis,
-                    ball: prepared.ball,
                     emission,
-                    area: prepared.area,
                     instance: instance as u32,
-                    triangle_count: prepared.triangles.len() as u32,
-                    side: prepared.side,
-                    ..RtEmitter::default()
+                    ..placed
                 },
             ));
         }
@@ -409,6 +454,7 @@ impl EmitterTable {
 mod tests {
     use super::*;
     use crate::acceleration::RtVertex;
+    use phanim_core::transform::IDENTITY;
 
     /// A right triangle in the xy plane per entry, with legs `size` and 1.
     fn mesh(offset: f32, sizes: &[f32], alpha: f32) -> RtMesh {
@@ -466,7 +512,7 @@ mod tests {
         assert!(alias_table(&[]).is_empty());
         assert!(alias_table(&[0.0, 0.0]).is_empty());
 
-        let built = EmitterMesh::build(&mesh(0.0, &[1.0, 0.0, 3.0], 1.0), 1);
+        let built = EmitterMesh::build(&mesh(0.0, &[1.0, 0.0, 3.0], 1.0), &IDENTITY, 1);
         assert_eq!(built.area, 2.0);
         let chances = chances(&built.triangles);
         assert!((chances[0] - 0.25).abs() < 1e-6 && chances[1] == 0.0);
@@ -492,11 +538,12 @@ mod tests {
             closed: true,
             opaque: true,
         };
-        assert_eq!(EmitterMesh::build(&solid, 1).side, 1.0);
+        let side = |solid: &RtMesh| EmitterMesh::build(solid, &IDENTITY, 1).side;
+        assert_eq!(side(&solid), 1.0);
         solid.indices.reverse();
-        assert_eq!(EmitterMesh::build(&solid, 1).side, -1.0);
+        assert_eq!(side(&solid), -1.0);
         solid.closed = false;
-        assert_eq!(EmitterMesh::build(&solid, 1).side, 0.0);
+        assert_eq!(side(&solid), 0.0);
     }
 
     #[test]
@@ -515,12 +562,13 @@ mod tests {
         };
         let rectangle =
             |x: f32, y: f32| shape(&[[-x, -y, 0.0], [x, -y, 0.0], [x, y, 0.0], [-x, y, 0.0]]);
-        let strip = EmitterMesh::build(&rectangle(3.0, 0.1), 1);
+        let build = |mesh: &RtMesh| EmitterMesh::build(mesh, &IDENTITY, 1);
+        let strip = build(&rectangle(3.0, 0.1));
         let length = strip.axis.iter().map(|x| x * x).sum::<f32>().sqrt();
         assert!(length > 2.7 && length < 3.0);
         // Every corner is within the radius of the segment
         assert!(strip.radius < 0.3 && length + strip.radius >= 3.0);
-        let square = EmitterMesh::build(&rectangle(1.0, 1.0), 1);
+        let square = build(&rectangle(1.0, 1.0));
         assert!(square.axis.iter().all(|x| x.abs() < 1e-3));
         assert!((square.radius - 2.0f32.sqrt()).abs() < 1e-3);
 
@@ -555,12 +603,78 @@ mod tests {
             }
             mesh
         };
-        let round = EmitterMesh::build(&ball(23, 11, 1.0), 1);
+        let round = build(&ball(23, 11, 1.0));
         assert!(round.ball > 0.485 && round.ball < 0.5);
         assert!((round.center[0] - 4.0).abs() < 1e-4);
-        assert_eq!(EmitterMesh::build(&ball(23, 11, 1.2), 1).ball, 0.0);
-        assert_eq!(EmitterMesh::build(&ball(5, 3, 1.0), 1).ball, 0.0);
+        assert_eq!(build(&ball(23, 11, 1.2)).ball, 0.0);
+        assert_eq!(build(&ball(5, 3, 1.0)).ball, 0.0);
         assert_eq!(square.ball, 0.0);
+
+        // Pressed into a ball by its matrix alone
+        let mut pressed = IDENTITY;
+        pressed[10] = 1.0 / 1.2;
+        let egg = EmitterMesh::build(&ball(23, 11, 1.2), &pressed, 1);
+        assert!((egg.ball - round.ball).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_placed_emitter_is_the_one_built_in_its_place() {
+        let solid = |model: &Model| {
+            let corners = [
+                [1.0, 0.0, 0.0],
+                [5.0, 0.0, 0.0],
+                [1.0, 1.0, 0.0],
+                [1.0, 0.0, 1.0],
+            ];
+            RtMesh {
+                vertices: corners
+                    .iter()
+                    .map(|&corner| {
+                        let [x, y, z] = transform::place_point(model, corner);
+                        RtVertex {
+                            position: [x, y, z, 1.0],
+                            ..RtVertex::default()
+                        }
+                    })
+                    .collect(),
+                indices: vec![0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3],
+                closed: true,
+                opaque: true,
+            }
+        };
+        // Quarter turns, so that the box and with it the center turn along
+        let turned = [0.0, -2.0, 0.0, 5.0, 2.0, 0.0, 0.0, 6.0, 0.0, 0.0, 2.0, 7.0];
+        let mirrored = turned.map(|x| -x);
+        let mut stretched = turned;
+        stretched[1] = -3.0;
+        let built = EmitterMesh::build(&solid(&IDENTITY), &IDENTITY, 1);
+        assert!(built.placed(&stretched).is_none());
+        for (model, prepared) in [
+            (turned, built.placed(&turned)),
+            (mirrored, built.placed(&mirrored)),
+            (
+                stretched,
+                EmitterMesh::build(&solid(&IDENTITY), &stretched, 1).placed(&stretched),
+            ),
+        ] {
+            let found = prepared.unwrap();
+            let expected = EmitterMesh::build(&solid(&model), &IDENTITY, 1)
+                .placed(&IDENTITY)
+                .unwrap();
+            assert_eq!(found.side, expected.side);
+            for (a, b) in [
+                (found.radius, expected.radius),
+                (found.area, expected.area),
+                (found.center[0], expected.center[0]),
+                (found.center[1], expected.center[1]),
+                (found.center[2], expected.center[2]),
+                (found.axis[0], expected.axis[0]),
+                (found.axis[1], expected.axis[1]),
+                (found.axis[2], expected.axis[2]),
+            ] {
+                assert!((a - b).abs() < 1e-4, "{found:?} {expected:?}");
+            }
+        }
     }
 
     #[test]
@@ -642,7 +756,26 @@ mod tests {
         assert_eq!(table.update(scene), records_only);
         assert_eq!(table.records()[0].emission, [4.0, 2.0, 0.0]);
 
-        // Moving and fading it reads the mesh again
+        // So does moving it, while a stretch weighs its triangles again
+        let mut placed = glowing(4.0);
+        placed.model[3] = 7.0;
+        let scene = [
+            (1, &wall, &plain),
+            (2, &near, &placed),
+            (3, &far, &glowing(1.0)),
+        ];
+        assert_eq!(table.update(scene), records_only);
+        assert_eq!(table.records()[0].center, [9.5, 0.5, 0.5]);
+        placed.model[0] = 2.0;
+        let scene = [
+            (1, &wall, &plain),
+            (2, &near, &placed),
+            (3, &far, &glowing(1.0)),
+        ];
+        assert_eq!(table.update(scene), both);
+        assert_eq!(table.records()[0].area, 4.0);
+
+        // Another mesh is read again
         let moved = mesh(2.0, &[1.0, 3.0], 0.5);
         table.mesh_changed(2);
         let scene = [(2, &moved, &glowing(4.0)), (3, &far, &glowing(1.0))];

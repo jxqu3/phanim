@@ -220,7 +220,7 @@ class TimelineFrameTests(unittest.TestCase):
                 def push(mob):
                     self.count += 1
                     if self.count > 8:
-                        mob.data["point"][3] += 0.1
+                        mob.data["mesh_point"][3] += 0.1
 
                 sphere.add_updater(push)
                 self.play(Transform(

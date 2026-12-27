@@ -26,7 +26,7 @@ When a bug is fixed, it must be removed from this file and added to `archive/OLD
 ## Suggested order
 
 1. B-77 and B-78.
-2. P-30 and the first step of P-27, then P-26.
+2. P-30 and the first step of P-27.
 3. S-26.
 
 ---
@@ -34,6 +34,60 @@ When a bug is fixed, it must be removed from this file and added to `archive/OLD
 ## 1. Correctness bugs
 
 Sorted by severity, then by ID.
+
+### B-107: OBJ models cannot be drawn
+**File(s):** `phanimlib/mobject/types/surface.py` (`TexturedGeometry`), `phanimlib/shaders/textured_surface.wgsl`
+**Problem:** drawing any OBJ `ThreeDModel` raises ``WGSL parse error: no definition in scope for identifier: `DarkTexture` ``. `-s` with animations skipped does not show it for a model which is removed before a frame is drawn.
+**Cause:** `TexturedGeometry` gives only `LightTexture`, while the shader always reads `DarkTexture` behind a runtime `num_textures` test, so the binding is never declared.
+**Fix:** pass the light image as `DarkTexture` too, as `TexturedSurface` does with one image.
+**Size:** S
+**Severity:** 7/10
+**Notes:** found with `MegaStressTest` in `test.py`; reproduced.
+
+### B-108: OBJ models cannot be copied
+**File(s):** `phanimlib/mobject/types/surface.py` (`ThreeDModel.__new__`)
+**Problem:** `copy()` raises `TypeError: ThreeDModel.__new__() missing 1 required positional argument`, so `FadeIn`, `Transform`, `.animate` and others fail on an OBJ model.
+**Cause:** `Mobject.__copy__` calls `cls.__new__(cls)`, but `__new__` requires `obj_file`.
+**Fix:** give `obj_file` a default of `None` and skip the glTF dispatch for it.
+**Size:** S
+**Severity:** 7/10
+**Notes:** found with `MegaStressTest` in `test.py`; reproduced.
+
+### B-109: An OBJ model without `texture.png` needs a file which is not shipped
+**File(s):** `phanimlib/mobject/types/surface.py` (`ThreeDModel.__init__`)
+**Problem:** loading an OBJ with no `texture.png` beside it raises `OSError: White.png not Found`.
+**Cause:** the fallback texture `White.png` is looked up in the user's `raster_images` folder and the package holds no copy.
+**Fix:** ship a white pixel with the package, or build it in memory (recommended, no asset to keep).
+**Size:** S
+**Severity:** 6/10
+**Notes:** found with `MegaStressTest` in `test.py`; reproduced.
+
+### B-110: An OBJ model without UVs crashes
+**File(s):** `phanimlib/mobject/types/surface.py` (`TexturedGeometry.init_points`)
+**Problem:** `AttributeError: 'ColorVisuals' object has no attribute 'uv'` for a mesh with no `vt` lines.
+**Cause:** trimesh gives `ColorVisuals` for such a mesh, and `visual.uv` is read unchecked.
+**Fix:** use zeros when there are no UVs.
+**Size:** S
+**Severity:** 6/10
+**Notes:** found with `MegaStressTest` in `test.py`; reproduced.
+
+### B-111: `AnimatedStreamLines` cannot be used
+**File(s):** `phanimlib/mobject/vector_field.py` (`AnimatedStreamLines.update`)
+**Problem:** the first `play` or `wait` with one raises `TypeError: update() got an unexpected keyword argument 'frame_rate'`.
+**Cause:** its `update` overrides `Mobject.update` with an old signature, and `Scene.update_mobjects` passes `frame_rate`.
+**Fix:** move the body to an updater added with `add_updater` (recommended), or accept the arguments of `Mobject.update`.
+**Size:** S
+**Severity:** 6/10
+**Notes:** found with `MegaStressTest` in `test.py`; reproduced.
+
+### B-112: `StreamLines` does not take an array field
+**File(s):** `phanimlib/mobject/vector_field.py` (`StreamLines.draw_lines`, `init_style`)
+**Problem:** a function written for arrays of points, as the type hint says and `VectorField` takes, raises `IndexError`.
+**Cause:** `solve_ivp` passes one point as a 1D array, and `init_style` passes the tuple from `p2c`.
+**Fix:** call the function with a `(1, dim)` array and take the first row, or solve all lines at once.
+**Size:** S
+**Severity:** 5/10
+**Notes:** found with `MegaStressTest` in `test.py`; reproduced.
 
 ### B-77: An open glass pane is rendered as an endless block of glass
 **File(s):** `phanimlib/shaders/inserts/pbr_rt.wgsl` (`pbr_rt_lighting_ex`, `pbr_rt_trace_transmitted`)
@@ -57,19 +111,10 @@ Sorted by severity, then by ID.
 **File(s):** unknown; seen through `phanimlib/renderer/postprocess.py` (`SSGI`) and ray-traced scenes
 **Problem:** Vulkan reports the device as lost, and every later call fails with "buffer map failed".
 **Cause:** unknown. Neither Windows nor wgpu gives a reason.
-**Fix:** try a newer driver and the DX12 backend first. SSGI goes away with the plan in `PLAN.md`.
+**Fix:** try a newer driver and the DX12 backend first. SSGI goes away with the plan in `PLANS/RASTER_UPGRADE.md`.
 **Size:** ?
 **Severity:** 5/10
 **Notes:** on "AMD Radeon(TM) Graphics" (driver 24.10.38), `PHANIM_GPU_ADAPTER=amd`: `bench_raster_pbr.py` with SSGI and SSAO fails in most runs, and the ray tracing tests fail after a while. Frames without either were never affected. Not seen on the RTX 4060.
-
-### B-104: Lighting of a glTF model does not follow its rotation
-**File(s):** `phanimlib/mobject/types/three_d_model.py` (`TriangleMeshSurface`), `phanimlib/mobject/mobject.py` (`_apply_affine_points`, `apply_points_function`)
-**Problem:** a rotated model is shaded as if it still faced the way it was loaded, both in raster and ray-traced scenes. Stretching it is wrong too.
-**Cause:** the stored `normal` field is not in `pointlike_data_keys`, so transforms move the points and leave the normals. The key cannot simply be added, since normals must not be shifted or scaled.
-**Fix:** transform normals by the inverse transpose of the matrix, and let `Rotating` restore them from its start as it does the points. A stored transform (P-26) would solve this in the shader (recommended if that is done).
-**Size:** S to M
-**Severity:** 5/10
-**Notes:** measured in `PBRGallery`: the median dot product of stored and face normals of the helmet goes from 0.998 to 0.209 over its 90 degree turn.
 
 ### B-105: An arc does not reach a target which lies along its axis
 **File(s):** `crates/phanim-core/src/geometry.rs` (`ArcPath::point`)
@@ -78,7 +123,7 @@ Sorted by severity, then by ID.
 **Fix:** blend the part along the axis in a straight line, which makes the path a helix.
 **Size:** S
 **Severity:** 5/10
-**Notes:** found in phase I of `THE_GREAT_OPTIMIZATION.md`; the Python version it replaced did the same. `mob.animate(path_arc=1.0).shift(OUT)` moves by 0.23 instead of 1.
+**Notes:** found in phase I of `PLANS/THE_GREAT_OPTIMIZATION.md`; the Python version it replaced did the same. `mob.animate(path_arc=1.0).shift(OUT)` moves by 0.23 instead of 1.
 
 ### B-88: Flat glass faces show their triangle edges
 **File(s):** `phanimlib/shaders/inserts/pbr_rt.wgsl` (`pbr_rt_trace_path`)
@@ -88,6 +133,24 @@ Sorted by severity, then by ID.
 **Size:** S to M
 **Severity:** 4/10
 **Notes:** reproduced in the last frame of `RayTracingShowcase` at 1080p, on the `TriangularPrism`; `OpticsShowcase` shows none.
+
+### B-113: `Checkmark` and `Exmark` fail to compile
+**File(s):** `phanimlib/mobject/svg/drawings.py`, `phanimlib/tex_templates.yml`
+**Problem:** both raise `LatexError: Undefined control sequence` at `\ding`.
+**Cause:** `\ding` comes from the `pifont` package, which the configured `neon` template does not load.
+**Fix:** give the two classes `additional_preamble` with `\usepackage{pifont}`, or draw them as paths.
+**Size:** S
+**Severity:** 4/10
+**Notes:** found with `MegaStressTest` in `test.py`; reproduced.
+
+### B-114: `Lightbulb`, `VideoIcon` and `VectorizedEarth` have no SVG file
+**File(s):** `phanimlib/mobject/svg/drawings.py`
+**Problem:** constructing one raises `OSError: ... not Found`.
+**Cause:** they name SVG files which the package does not hold.
+**Fix:** ship the three drawings, or remove the classes (recommended unless they are wanted).
+**Size:** S
+**Severity:** 4/10
+**Notes:** found with `MegaStressTest` in `test.py`; reproduced.
 
 ### B-82: Storage buffer sizes are not checked against device limits
 **File(s):** `crates/phanim-render/src/shared_buffer.rs`, `crates/phanim-render/src/acceleration.rs`, `crates/phanim-render/src/renderer.rs`
@@ -105,7 +168,7 @@ Sorted by severity, then by ID.
 **Fix:** scale them by the frame scale or distance to the camera, and expose the AO radius.
 **Size:** M
 **Severity:** 3/10
-**Notes:** found by reading the code, not run. Phase 3 of `PLAN.md` settled the raster shadow half; what is left concerns the ray-traced offsets.
+**Notes:** found by reading the code, not run. Phase III of `PLANS/RASTER_UPGRADE.md` settled the raster shadow half; what is left concerns the ray-traced offsets.
 
 ### B-84: Edited post-processing shaders are not hot reloaded
 **File(s):** `crates/phanim-render/src/renderer.rs` (`new_generation`), `crates/phanim-render/src/postprocess.rs`
@@ -150,7 +213,7 @@ Sorted by severity, then by ID.
 **Fix:** route BLEND materials through the sorted transparent path once it exists.
 **Size:** M
 **Severity:** 3/10
-**Notes:** phase 6 of `PLAN.md` settles this.
+**Notes:** phase VI of `PLANS/RASTER_UPGRADE.md` settles this.
 
 ### B-96: Changes to a glTF model's external files are not picked up
 **File(s):** `crates/phanim-import/src/gltf.rs`
@@ -186,7 +249,7 @@ Sorted by severity, then by ID.
 **Fix:** read the displaced positions back from a GPU pass, or apply the same displacement on the CPU. The first is recommended, as arbitrary WGSL cannot be repeated on the CPU.
 **Size:** L
 **Severity:** 3/10
-**Notes:** was part of the pre-Phase 8 rendering limitations. Phase 3 of `PLAN.md` removed the raster shadow case.
+**Notes:** was part of the pre-Phase 8 rendering limitations. Phase III of `PLANS/RASTER_UPGRADE.md` removed the raster shadow case.
 
 ### B-100: Low ray tracing sample counts look noisy
 **File(s):** `phanimlib/shaders/postprocess/`, `phanimlib/renderer/postprocess.py` (`RTDenoise`)
@@ -196,6 +259,24 @@ Sorted by severity, then by ID.
 **Size:** L
 **Severity:** 3/10
 **Notes:** was part of the pre-Phase 8 rendering limitations. Non-PBR pixels are left untouched.
+
+### B-106: Speckles on the floor where a moving emissive ball nearly touches it
+**File(s):** probably `phanimlib/shaders/inserts/pbr_rt.wgsl` (the light of the emitters) or the `RTDenoise` pass
+**Problem:** a noisy patch of dark and bright pixels appears on the floor right beside a glowing ball that rests on it and moves or is stretched.
+**Cause:** not traced.
+**Fix:** render the frame without `RTDenoise` first, to tell the sampling of the emitter from the filter.
+**Size:** ?
+**Severity:** 3/10
+**Notes:** found at gate III of `PLANS/THE_GREAT_OPTIMIZATION.md`, and just as visible in commit 05653353, so older than the matrices. Seen in `EmissiveLightsShowcase` at `-l` with the blue ball stretched by 1.8 along z over 2 seconds.
+
+### B-115: `FunctionGraph` and `ParametricCurve` need a step in their range
+**File(s):** `phanimlib/mobject/functions.py` (`ParametricCurve.init_points`)
+**Problem:** `x_range=(-4, 4)` raises `ValueError: not enough values to unpack`, while `Axes` takes two values.
+**Cause:** the range is unpacked into three values.
+**Fix:** use a default step when two are given.
+**Size:** S
+**Severity:** 2/10
+**Notes:** found with `MegaStressTest` in `test.py`; reproduced.
 
 ### B-85: Growing a shared buffer can lose data past the bytes in use
 **File(s):** `crates/phanim-render/src/shared_buffer.rs` (`grow_to`)
@@ -257,15 +338,6 @@ Sorted by severity, then by ID.
 
 Sorted by severity, then by ID. Timings marked "measured" were run headless on the development GPU; they are medians at 640x360 and show relative cost, not a target.
 
-### P-26: Moving a rigid object rebuilds its mesh and BLAS
-**File(s):** `crates/phanim-render/src/acceleration.rs`, `phanimlib/mobject/mobject.py` (transforms are baked into points)
-**Problem:** a pure shift or rotation expands the mesh again, recomputes normals, tangents and the closed test, and rebuilds the BLAS. Moving a TLAS instance would be nearly free.
-**Cause:** TLAS instances always use an identity transform.
-**Fix:** record rigid transforms next to the points and pass them as instance transforms, or detect a rigid change between data versions.
-**Size:** L
-**Severity:** 6/10
-**Notes:** measured, per frame, with 40 ray-traced 101x51 spheres: 0.8-1.0 ms static, 1.6 ms with one moving and 17-24 ms with all moving.
-
 ### P-27: Every mobject is inspected in Python on every frame, even a static one
 **File(s):** `phanimlib/renderer/rust_backend.py` (`draw`, `_ray_tracing_for`)
 **Problem:** frame time grows with the number of mobjects, even when nothing changes.
@@ -282,16 +354,7 @@ Sorted by severity, then by ID. Timings marked "measured" were run headless on t
 **Fix:** compress blobs past a budget, then spill to disk.
 **Size:** L
 **Severity:** 5/10
-**Notes:** planned as phase 8 of `TIMELINE_PLAN.md`. Animations are recorded as recipes since phase I of `THE_GREAT_OPTIMIZATION.md`, which takes `PBRGallery` from 882 to 8 MB. What moves by an updater, `Rotating` or `play_bg` is still stored in full.
-
-### P-35: A recorded frame of a moving mesh repeats what did not change
-**File(s):** `crates/phanim-core/src/timeline.rs`, `phanimlib/mobject/types/three_d_model.py`
-**Problem:** the timeline of a moving model is many times larger than its motion calls for, on disk past the memory budget.
-**Cause:** a buffer is recorded whole when anything in it changes, and meshes are not indexed (46356 vertices, 14356 distinct).
-**Fix:** record rigid motion as a transform (see P-26), which removes nearly all of it for rigid models. Either in the mobjects (XL), or only in the timeline by fitting a transform when a buffer is packed (M, rebuilt points differ by about 1e-7); the second is recommended for the memory problem alone. A smaller step: compress with zstd instead of LZ4.
-**Size:** M for zstd, L to XL for transforms
-**Severity:** 4/10
-**Notes:** measured in `PBRGallery` (helmet, 870 of 882 MB): compression 7.3 with LZ4, 11.9 with zstd level 3 at about 0.5 GB/s. One matrix fits the helmet's points to 1.6e-7. Only motion without a blend is left, since blends are recorded as recipes.
+**Notes:** planned as phase VIII of `PLANS/TIMELINE_RASTER_UPGRADE.md`. Animations are recorded as recipes since phase I of `PLANS/THE_GREAT_OPTIMIZATION.md`, which takes `PBRGallery` from 882 to 8 MB. Since phase II, surfaces which only move record a matrix. Meshes which change their shape without a blend are still stored in full.
 
 ### P-30: Two small changes upload everything between them
 **File(s):** `crates/phanim-render/src/shared_buffer.rs`
@@ -309,7 +372,7 @@ Sorted by severity, then by ID. Timings marked "measured" were run headless on t
 **Fix:** keep the last result per light, by its position, target, angle and the corners (S, recommended). Writing the cross products out would also help scenes that do move.
 **Size:** S
 **Severity:** 4/10
-**Notes:** found in phase 0 of `THE_GREAT_OPTIMIZATION.md`. `capture()` of a still helmet at 1080p takes 6 to 10 ms with shadows and 1.4 to 2 ms without. In a profile this function was 3/4 of the frame (profiling inflates small calls).
+**Notes:** found in phase 0 of `PLANS/THE_GREAT_OPTIMIZATION.md`. `capture()` of a still helmet at 1080p takes 6 to 10 ms with shadows and 1.4 to 2 ms without. In a profile this function was 3/4 of the frame (profiling inflates small calls).
 
 ### P-31: Surfaces over the RT budget are expanded and discarded every frame
 **File(s):** `crates/phanim-render/src/acceleration.rs` (`prepare`)
@@ -357,7 +420,7 @@ Sorted by severity, then by ID.
 **File(s):** `crates/phanim-render/src/postprocess.rs`, `phanimlib/shaders/postprocess/ssgi_*.wgsl`
 **Problem:** very bright or dark materials can be over- or under-lit, and there are no off-screen light sources or reflections.
 **Cause:** the screen-space GI tier has no G-buffer, so indirect light is multiplied by normalized lit color rather than true albedo, and rays only hit visible on-screen surfaces.
-**Fix:** replace SSGI as planned in `PLAN.md` (recommended): shaders multiply indirect light by their true albedo, without a G-buffer. The alternative is a G-buffer across every pipeline, which custom shader styles would have to support.
+**Fix:** replace SSGI as planned in `PLANS/RASTER_UPGRADE.md` (recommended): shaders multiply indirect light by their true albedo, without a G-buffer. The alternative is a G-buffer across every pipeline, which custom shader styles would have to support.
 **Size:** L
 **Severity:** 4/10
 **Notes:** the documented approximation for the non-RT tier, not a regression: GI is off by default.
@@ -415,3 +478,12 @@ Sorted by severity, then by ID.
 **Size:** M
 **Severity:** 3/10
 **Notes:** found in the test review; deleting them was left out of the test cleanup plan.
+
+### S-34: `go_to_zone` does not take `camera_direction`
+**File(s):** `phanimlib/scene/scene.py` (`Scene.go_to_zone`)
+**Problem:** `go_to_zone(name, camera_direction=...)` raises `TypeError`, while `add_slide` and `go_to_subzone` take both `camera_direction` and `direction`.
+**Cause:** the alias was not added to this method.
+**Fix:** accept `camera_direction` as the others do.
+**Size:** S
+**Severity:** 2/10
+**Notes:** found with `MegaStressTest` in `test.py`; reproduced.

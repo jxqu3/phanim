@@ -257,11 +257,13 @@ class TimelineRustTests(unittest.TestCase):
 
         timeline.seek_frame(1)
         still = (scene.still.data.version, scene.still.uniforms.version)
-        moved = scene.mover.data.version
+        mesh, placed = scene.mover.data.version, scene.mover.uniforms.version
         x = scene.mover.get_x()
         timeline.seek_frame(2)
         self.assertEqual((scene.still.data.version, scene.still.uniforms.version), still)
-        self.assertGreater(scene.mover.data.version, moved)
+        # A surface which only moved keeps its mesh
+        self.assertEqual(scene.mover.data.version, mesh)
+        self.assertGreater(scene.mover.uniforms.version, placed)
         self.assertGreater(scene.mover.get_x(), x)
 
     def test_changes_which_no_assignment_shows_are_recorded(self):

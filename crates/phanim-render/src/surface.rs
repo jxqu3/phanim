@@ -1,10 +1,13 @@
 //! Surface triangle ordering by camera depth.
 
+use phanim_core::transform::{self, IDENTITY, Model};
+
 use crate::material::Material;
 
 pub struct SurfaceOrder {
     pub version: u64,
     pub camera: [f32; 3],
+    model: Model,
     pub buffer: Option<wgpu::Buffer>,
     pub count: u32,
     pub ordered: bool,
@@ -23,6 +26,7 @@ impl SurfaceOrder {
         Self {
             version: u64::MAX,
             camera: [0.0; 3],
+            model: IDENTITY,
             buffer: None,
             count: 0,
             ordered: false,
@@ -72,7 +76,12 @@ pub fn order_surface(
         order.version = u64::MAX;
         return (false, 0);
     }
-    if order.buffer.is_some() && order.version == data_version && order.camera == camera {
+    let model = material.model(uniforms);
+    if order.buffer.is_some()
+        && order.version == data_version
+        && order.camera == camera
+        && order.model == model
+    {
         return (order.ordered, order.count);
     }
     let Some(point_offset) = material.point_offset else {
@@ -95,7 +104,7 @@ pub fn order_surface(
         let x = f32::from_le_bytes(data[start..start + 4].try_into().unwrap());
         let y = f32::from_le_bytes(data[start + 4..start + 8].try_into().unwrap());
         let z = f32::from_le_bytes(data[start + 8..start + 12].try_into().unwrap());
-        [x, y, z]
+        transform::place_point(&model, [x, y, z])
     };
 
     let (nu, nv) = material.resolution(uniforms);
@@ -198,6 +207,7 @@ pub fn order_surface(
     }
     order.version = data_version;
     order.camera = camera;
+    order.model = model;
     order.count = indices.len() as u32;
     order.ordered = true;
     (true, order.count)

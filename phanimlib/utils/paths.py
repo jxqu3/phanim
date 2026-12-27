@@ -34,12 +34,22 @@ def straight_path(
     return interpolate(start_points, end_points, alpha)
 
 
+def is_affine_path(path_func: Callable) -> bool:
+    """
+    Whether moving the images of a mesh along the path is the same as moving it by a
+    blended matrix. A path function of your own may set `affine = True` to say so.
+    """
+    return path_func is straight_path or getattr(path_func, "affine", False)
+
+
 class _ArcPath:
     """Moves points to others along circular arcs, see path_along_arc."""
 
     def __init__(self, angles: np.ndarray, axis: Vect3):
         # Animations blend whole arrays with this one, see StructuredArray.interpolate
         self.native = _phanim.ArcPath(angles, axis)
+        # A single angle turns every point alike
+        self.affine = np.size(angles) == 1
 
     def __call__(
         self, start_points: Vect3Array, end_points: Vect3Array, alpha: float

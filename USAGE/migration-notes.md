@@ -30,6 +30,15 @@ few public shapes. Keep this list in mind when porting older scene code.
   reference table and `_marching_cubes` helper were removed.
 - `SVGMobject`/`Typst` import uses only the Rust SVG/Typst importer.
 
+# Migration notes: transforms of 3D surfaces
+
+3D surfaces now keep a matrix apart from their mesh, see [transforms.md](transforms.md).
+
+- `get_points()` is read-only for every mobject. Writing into its result fails: use `set_points()`.
+- Surfaces rename `data["point"]` to `data["mesh_point"]`, which is in the surface's own
+  coordinates, and shaders `DATA_OFFSET_point` to `DATA_OFFSET_mesh_point`.
+- A `path_func` of your own applies the matrix to the mesh first, unless it sets `affine = True`.
+
 # Migration notes: linear light and tone mapping
 
 Everything is drawn and blended in linear light, and one curve brings the finished scene to the

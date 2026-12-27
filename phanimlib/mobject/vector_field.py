@@ -313,7 +313,7 @@ class VectorField(VMobject):
         # Everything below writes through views onto the data rather than replacing fields
         with self.data.being_written():
             # Set all points
-            points = self.get_points()
+            points = self.data["point"]
             points[0::8] = self.sample_points
             points[2::8] = self.sample_points + dist_to_head_base * unit_outputs
             points[4::8] = points[2::8]

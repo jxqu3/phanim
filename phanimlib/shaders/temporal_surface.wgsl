@@ -31,8 +31,9 @@ const VELOCITY_KNOWN: f32 = 1.0;
 const VELOCITY_REFLECTS: f32 = 0.5;
 
 @group(3) @binding(0) var<uniform> previous_frame: FrameUniforms;
-// One of the values above, then the x, y and z of every record's previous point
-// if it is HISTORY_MOVED
+// One of the values above, then unless it is HISTORY_NONE the rows of the last
+// frame's model matrix, then the x, y and z of every record's previous mesh
+// point if it is HISTORY_MOVED
 @group(3) @binding(1) var<storage, read> history: array<f32>;
 
 struct VertexOutput {
@@ -76,9 +77,21 @@ fn vs_main(@builtin(vertex_index) index: u32) -> VertexOutput {
 
     var known = u32(history[0]);
     var previous_point = vertex.point;
-    if (known == HISTORY_MOVED) {
-        let at = 1u + 3u * vertex.index;
-        previous_point = vec3f(history[at], history[at + 1u], history[at + 2u]);
+    if (known != HISTORY_NONE) {
+        var model: array<vec4f, 3>;
+        for (var row = 0u; row < 3u; row++) {
+            let at = 1u + 4u * row;
+            model[row] = vec4f(history[at], history[at + 1u], history[at + 2u], history[at + 3u]);
+        }
+        if (known == HISTORY_MOVED) {
+            let at = 13u + 3u * vertex.index;
+            let mesh = vec3f(history[at], history[at + 1u], history[at + 2u]);
+            previous_point = place_point(model, mesh);
+        } else {
+            // Added to the point drawn, which a vertex style may have moved
+            let mesh = mesh_point(vertex.index);
+            previous_point += place_point(model, mesh) - world_point(mesh);
+        }
     }
     if (STYLE_READS_TIME && previous_frame.time != frame.time) {
         known = HISTORY_NONE;

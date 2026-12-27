@@ -66,7 +66,7 @@ _MIME_EXTENSIONS = {
 
 _NORMAL_OVERRIDE_MARKER = "///// INSERT TRIANGLE NORMAL OVERRIDE /////"
 _NORMAL_OVERRIDE_CODE = (
-    "out.normal = normalize(read_vec3(vertex_index, DATA_OFFSET_normal));"
+    "out.normal = world_normal(read_vec3(vertex_index, DATA_OFFSET_normal));"
 )
 
 
@@ -120,7 +120,7 @@ class TriangleMeshSurface(Surface):
     shader_file = "gltf_surface.wgsl"
     verts_per_record = 1
     data_dtype = np.dtype([
-        ("point", np.float32, (3,)),
+        ("mesh_point", np.float32, (3,)),
         ("normal", np.float32, (3,)),
         ("im_coords", np.float32, (2,)),
         ("opacity", np.float32, (1,)),

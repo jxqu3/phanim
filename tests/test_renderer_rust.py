@@ -913,6 +913,19 @@ class RayTracingAccelerationTests(unittest.TestCase):
         third = self.camera.renderer.acceleration_info
         self.assertGreater(third["builds"], second["builds"])
         self.assertEqual(third["triangles"], first["triangles"])
+        # A move keeps the mesh and its BLAS, and even a flat one is still traced
+        self.assertEqual(third["blas_builds"], first["blas_builds"])
+        for change, built in (
+            (lambda: sphere.rotate(1.0).stretch(-2.0, 0), 0),
+            (lambda: sphere.stretch(0.0, 2), 1),
+            (lambda: sphere.set_color(RED), 1),
+        ):
+            before = self.camera.renderer.acceleration_info["blas_builds"]
+            change()
+            frame(self.camera, group)
+            info = self.camera.renderer.acceleration_info
+            self.assertEqual(info["blas_builds"] - before, built)
+            self.assertEqual(info["instances"], 1)
 
     def test_emitters_are_listed_as_they_change(self):
         lamp, other = (Sphere(radius=0.5, resolution=(6, 4)) for _ in range(2))

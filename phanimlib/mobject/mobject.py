@@ -46,7 +46,9 @@ from phanimlib.utils.iterables import resize_with_interpolation
 from phanimlib.utils.iterables import keep_larger
 from phanimlib.utils.bezier import integer_interpolate
 from phanimlib.utils.bezier import interpolate
+from phanimlib.utils.paths import is_affine_path
 from phanimlib.utils.paths import straight_path
+from phanimlib.utils import transforms
 from phanimlib.renderer.shader_source import color_function_code
 from phanimlib.renderer.shader_source import get_colormap_code
 from phanimlib.utils.space_ops import angle_of_vector
@@ -778,6 +780,12 @@ class Mobject(object):
     # Data holding a point, which transforms act on, and which a blend of two mobjects
     # sends along a path rather than straight from one to the other.
     pointlike_data_keys = ['point']
+    # The field which holds the points
+    point_key: str = "point"
+    # Whether transforms go into a matrix which places the points in the world, the
+    # `model` uniform, instead of into the points. Its shaders have to apply it with
+    # world_point, as surface_mesh.wgsl does.
+    keeps_transform: bool = False
     # Values saying how the points are grouped rather than where they are.
     # See VMobject.set_subpath_range.
     structural_data_keys: list[str] = []
@@ -955,6 +963,7 @@ class Mobject(object):
         # Anything left unmentioned starts at zero, as with data
         self.uniforms: Uniforms = Uniforms(self.uniform_dtype)
         self.uniforms["shading"] = self.shading
+        self.uniforms["model"] = transforms.IDENTITY
         self.uniforms["style_params"] = np.zeros(4)
         # Zero model keeps the legacy lighting path. Roughness starts in the
         # middle so enabling PBR without other settings gives a plausible
@@ -987,6 +996,9 @@ class Mobject(object):
 
     def set_uniforms(self, uniforms: Uniforms) -> Self:
         self.uniforms.match(uniforms)
+        # Its points are in the world, so a matrix taken along would mean nothing
+        if not self.keeps_transform and not transforms.is_identity(self.uniforms["model"]):
+            self.uniforms["model"] = transforms.IDENTITY
         return self
 
     @property
@@ -1050,18 +1062,82 @@ class Mobject(object):
         return self
 
     def set_points(self, points: Vect3Array | list[Vect3]) -> Self:
+        self._bake_transform()
         self.resize_points(len(points), resize_func=resize_preserving_order)
-        self.data["point"] = points
+        self.data[self.point_key] = points
         return self
 
+    # Transforms kept apart from the points, see keeps_transform
+
+    def get_transform(self) -> np.ndarray:
+        """
+        The 3x4 matrix which places the points in the world: rows for x, y and z, with the
+        translation in the last column. The identity for kinds which apply every transform
+        to their points at once, and for groups, whose members each have their own.
+        """
+        return np.array(self.uniforms["model"], dtype=float)
+
+    def set_transform(self, matrix: npt.ArrayLike) -> Self:
+        """Place the mesh by this matrix, 3x4 or an affine 4x4, in place of its own."""
+        if not self.keeps_transform:
+            raise TypeError(f"{type(self).__name__} keeps no transform of its own")
+        matrix = np.asarray(matrix, dtype=float)
+        if matrix.shape == (4, 4) and np.array_equal(matrix[3], [0, 0, 0, 1]):
+            matrix = matrix[:3]
+        if matrix.shape != (3, 4) or not np.isfinite(matrix).all():
+            raise ValueError("A transform is a finite 3x4 or affine 4x4 matrix")
+        self.uniforms["model"] = matrix
+        self.refresh_bounding_box()
+        return self
+
+    def _is_moved(self) -> bool:
+        return self.keeps_transform and not transforms.is_identity(self.uniforms["model"])
+
+    def _bake_transform(self) -> None:
+        """Apply the matrix to the points and normals, leaving the world as it is."""
+        if not self._is_moved():
+            return
+        model = self.uniforms["model"].copy()
+        if len(self.data):
+            self.data[self.point_key] = transforms.place(self.data[self.point_key], model)
+            if "normal" in self.data:
+                self.data["normal"] = transforms.place_normals(self.data["normal"], model)
+        self.uniforms["model"] = transforms.IDENTITY
+
+    def _same_mesh(self, mobject: Mobject) -> bool:
+        return self.data.same_field(self.point_key, mobject.data, mobject.point_key)
+
+    def _blends_by_transform(
+        self, mobject1: Mobject, mobject2: Mobject, path_func: Callable
+    ) -> bool:
+        """
+        Settles how a blend between two states moves the points. True where their matrices
+        are to be blended along the path and the mesh left alone. Where only blending points
+        is right, the matrices are first applied to the points of all three.
+        """
+        if not (mobject1._is_moved() or mobject2._is_moved()):
+            return False
+        if self.keeps_transform:
+            # Both ends placed alike, a straight blend of their meshes is right
+            if path_func is straight_path and np.array_equal(
+                mobject1.uniforms["model"], mobject2.uniforms["model"]
+            ):
+                return False
+            if is_affine_path(path_func) and mobject1._same_mesh(mobject2):
+                return True
+        for mob in (self, mobject1, mobject2):
+            mob._bake_transform()
+        return False
+
     def append_points(self, new_points: Vect3Array) -> Self:
+        self._bake_transform()
         n = self.get_num_points()
         self.resize_points(n + len(new_points))
         # Have most data default to the last value
         self.data[n:] = self.data[n - 1]
         # Then read in the new points
         with self.data.being_written() as data:
-            data["point"][n:] = new_points
+            data[self.point_key][n:] = new_points
         self.refresh_bounding_box()
         return self
 
@@ -1105,8 +1181,13 @@ class Mobject(object):
         for mob in self.get_family():
             box = mob.get_bounding_box() if works_on_bounding_box else None
             if mob.has_points():
-                for key in mob.pointlike_data_keys:
-                    mob.data[key] = moved(mob.data[key])
+                if mob.keeps_transform:
+                    mob.uniforms["model"] = transforms.compose(
+                        matrix, offset, about, mob.uniforms["model"]
+                    )
+                else:
+                    for key in mob.pointlike_data_keys:
+                        mob.data[key] = moved(mob.data[key])
             for key in mob.pointlike_uniform_keys:
                 mob.uniforms.apply(key, moved)
             if box is not None:
@@ -1141,6 +1222,8 @@ class Mobject(object):
             # them, and moving it is only right for the box the points had
             box = mob.get_bounding_box() if works_on_bounding_box else None
             if mob.has_points():
+                # Not known to be affine, so it needs the points themselves
+                mob._bake_transform()
                 for key in mob.pointlike_data_keys:
                     mob.data[key] = moved(mob.data[key])
             for key in mob.pointlike_uniform_keys:
@@ -1159,22 +1242,43 @@ class Mobject(object):
         return self
 
     def match_points(self, mobject: Mobject) -> Self:
+        if self.keeps_transform != mobject.keeps_transform:
+            return self.set_points(mobject.get_points())
         self.resize_points(len(mobject.data), resize_func=resize_preserving_order)
-        for key in self.pointlike_data_keys:
-            self.data[key] = mobject.data[key]
+        for key, other_key in zip(self.pointlike_data_keys, mobject.pointlike_data_keys):
+            self.data[key] = mobject.data[other_key]
+        if self.keeps_transform:
+            if "normal" in self.data and "normal" in mobject.data:
+                self.data["normal"] = mobject.data["normal"]
+            self._match_transform(mobject)
         return self
+
+    def _match_transform(self, mobject: Mobject) -> None:
+        model = mobject.uniforms["model"]
+        # A write would count as a change of the uniforms
+        if not np.array_equal(self.uniforms["model"], model):
+            self.uniforms["model"] = model
+            self.refresh_bounding_box()
 
     # Others related to points
 
     def get_points(self) -> Vect3Array:
-        return self.data["point"]
+        """
+        The points in the world, read-only: change them with set_points. Where a transform
+        is kept, data holds the mesh in its own coordinates instead.
+        """
+        if self._is_moved():
+            return self.data.placed(self.point_key, self.uniforms["model"])
+        points = self.data[self.point_key]
+        points.flags.writeable = False
+        return points
 
     def clear_points(self) -> Self:
         self.resize_points(0)
         return self
 
     def get_num_points(self) -> int:
-        return len(self.get_points())
+        return len(self.data)
 
     def get_all_points(self) -> Vect3Array:
         if self.submobjects:
@@ -1183,7 +1287,7 @@ class Mobject(object):
             return self.get_points()
 
     def has_points(self) -> bool:
-        return len(self.get_points()) > 0
+        return len(self.data) > 0
 
     def get_bounding_box(self) -> Vect3Array:
         if self._needs_new_bounding_box:
@@ -1191,9 +1295,20 @@ class Mobject(object):
             self._needs_new_bounding_box = False
         return self.bounding_box
 
+    def _points_to_bound(self) -> Vect3Array:
+        """The points, or for a moved mesh two corners around them."""
+        if not (self._is_moved() and len(self.data)):
+            return self.get_points()
+        from phanimlib import _phanim
+        offset = self.data.dtype.fields[self.point_key][1]
+        return np.asarray(_phanim.geometry_transformed_bounds(
+            self.data.bytes, self.data.dtype.itemsize, offset,
+            np.ascontiguousarray(self.uniforms["model"]).ravel(),
+        ), dtype=np.float32).reshape((2, 3))
+
     def compute_bounding_box(self) -> Vect3Array:
         all_points = np.vstack([
-            self.get_points(),
+            self._points_to_bound(),
             *(
                 mob.get_bounding_box()
                 for mob in self.get_family()[1:]
@@ -1791,7 +1906,20 @@ class Mobject(object):
         return self
 
     def _become_data(self, mobject: Mobject) -> None:
-        self.set_data(mobject.data)
+        if self.point_key == mobject.point_key:
+            self.set_data(mobject.data)
+            return
+        # A plain mobject standing in for a surface, or the other way about
+        self.resize_points(len(mobject.data))
+        if not len(mobject.data):
+            return
+        for key in mobject.data.keys():
+            if key != mobject.point_key and key in self.data:
+                self.data[key] = mobject.data[key]
+        self.data[self.point_key] = (
+            mobject.data[mobject.point_key] if self.keeps_transform
+            else mobject.get_points()
+        )
 
     def looks_identical(self, mobject: Mobject) -> bool:
         if not self._snapshot_extra_equal(mobject):
@@ -2070,9 +2198,18 @@ class Mobject(object):
         pass
 
     def stretch(self, factor: float, dim: int, **kwargs) -> Self:
+        factors = np.ones(self.dim)
+        factors[dim] = factor
+        if kwargs.keys() <= {"about_point", "about_edge"} and self._apply_affine_points(
+            np.diag(factors),
+            np.zeros(self.dim),
+            works_on_bounding_box=True,
+            **kwargs,
+        ) is not None:
+            return self
+
         def func(points):
-            points[:, dim] *= factor
-            return points
+            return points * factors
         self.apply_points_function(func, works_on_bounding_box=True, **kwargs)
         return self
 
@@ -3388,6 +3525,7 @@ class Mobject(object):
         alpha: float,
         path_func: Callable[[np.ndarray, np.ndarray, float], np.ndarray] = straight_path
     ) -> Self:
+        by_transform = self._blends_by_transform(mobject1, mobject2, path_func)
         # Maps from keys to what to write over a blend of them with, none where a plain
         # blend is right for every field, which for most mobjects going straight it is
         data_keys_to_alt_func = None
@@ -3399,10 +3537,12 @@ class Mobject(object):
                 for key in self.structural_data_keys
             }
         if along_a_path:
-            data_keys_to_alt_func.update({
-                key: path_func
-                for key in self.pointlike_data_keys
-            })
+            # Where the matrices carry the motion, the path is theirs and not the mesh's
+            if not by_transform:
+                data_keys_to_alt_func.update({
+                    key: path_func
+                    for key in self.pointlike_data_keys
+                })
             uniform_keys_to_alt_func = {
                 key: path_func
                 for key in self.pointlike_uniform_keys
@@ -3412,6 +3552,15 @@ class Mobject(object):
         self.uniforms.interpolate(
             mobject1.uniforms, mobject2.uniforms, alpha, uniform_keys_to_alt_func,
         )
+        # A blend between kinds which name their points differently passes them over
+        if not mobject1.point_key == mobject2.point_key == self.point_key:
+            self.data[self.point_key] = path_func(
+                mobject1.data[mobject1.point_key], mobject2.data[mobject2.point_key], alpha,
+            )
+        if by_transform and along_a_path:
+            ends = mobject1.uniforms["model"], mobject2.uniforms["model"]
+            if not np.array_equal(*ends):
+                self.uniforms["model"] = transforms.blend_along(path_func, *ends, alpha)
         if not self.skip_box_interpolation:
             self.bounding_box[:] = path_func(
                 mobject1.bounding_box, mobject2.bounding_box, alpha,
@@ -3430,7 +3579,12 @@ class Mobject(object):
 
     # Settling what an interpolation comes to before it is made
 
-    def prepare_interpolation(self, mobject1: Mobject, mobject2: Mobject) -> Self:
+    def prepare_interpolation(
+        self,
+        mobject1: Mobject,
+        mobject2: Mobject,
+        path_func: Callable = straight_path,
+    ) -> Self:
         """
         Tells every submobject's arrays what a blend between the two ends of an animation
         comes to, before any of it is made, see StructuredArray.prepare_interpolation.
@@ -3446,6 +3600,8 @@ class Mobject(object):
         fam1 = mobject1.get_family()
         fam2 = mobject2.get_family()
         for sm, sm1, sm2 in zip(self.get_family(), fam1, fam2):
+            # First, since it may apply the matrices to the points
+            sm._blends_by_transform(sm1, sm2, path_func)
             sm.data.prepare_interpolation(sm1.data, sm2.data)
             sm.uniforms.prepare_interpolation(sm1.uniforms, sm2.uniforms)
             sm.skip_box_interpolation = arrays_match(

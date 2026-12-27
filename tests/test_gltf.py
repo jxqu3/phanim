@@ -275,7 +275,7 @@ class GLTFModelTests(unittest.TestCase):
         self.assertEqual(surface._texture_wrap, "repeat,repeat")
         self.assertEqual(
             set(surface.data.dtype.names),
-            {"point", "normal", "im_coords", "opacity", "rgba"},
+            {"mesh_point", "normal", "im_coords", "opacity", "rgba"},
         )
         self.assertIn(
             "///// INSERT TRIANGLE NORMAL OVERRIDE /////",
@@ -298,7 +298,7 @@ class GLTFModelTests(unittest.TestCase):
             [0.5, 0.0, -0.5],
             [-0.5, 0.0, 0.5],
         ])
-        np.testing.assert_allclose(surface.data["point"], expected, atol=1e-5)
+        np.testing.assert_allclose(surface.get_points(), expected, atol=1e-5)
         # The stored glTF normal +Z maps to Phanim -Y.
         np.testing.assert_allclose(
             surface.data["normal"][0], [0.0, -1.0, 0.0], atol=1e-5

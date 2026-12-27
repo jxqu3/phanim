@@ -11,6 +11,7 @@ enable wgpu_ray_query;
 
 @group(3) @binding(0) var tlas: acceleration_structure;
 
+// In the coordinates of its mesh, which the instance places in the world
 struct RtVertex {
     position: vec4f,
     normal: vec4f,
@@ -36,6 +37,8 @@ struct RtInstanceMaterial {
     flags: vec4f,
     gltf_options: vec4f,
     textures: array<RtTextureSlot, 5>,
+    // The rows of the matrix which places the mesh, as the TLAS has it
+    model: array<vec4f, 3>,
 }
 
 struct RtInstanceRange {
@@ -217,7 +220,8 @@ struct PbrRtHit {
     uv: vec2f,
     tangent: vec4f,
     // 1.0 when the ray met the outward face of the triangle winding. A closed
-    // mesh's front face is an entry and its back face an exit.
+    // mesh's front face is an entry and its back face an exit. Judged in the
+    // coordinates of the mesh, so a mirrored body keeps its inside inside.
     front_face: f32,
 }
 
@@ -294,7 +298,8 @@ fn pbr_rt_basis(normal: vec3f) -> mat3x3f {
 confirmed in the loop so a future skip rule can ignore selected instances;
 the committed result is the nearest confirmed triangle. The instance's
 range maps the BLAS primitive index to three global vertex indices, and the
-barycentrics interpolate both position and the stored shading normal. */
+barycentrics interpolate the stored shading normal and tangent, which are then
+taken from the coordinates of the mesh to the world. */
 fn pbr_rt_trace(
     origin: vec3f,
     direction: vec3f,
@@ -371,7 +376,12 @@ fn pbr_rt_trace(
     var normal = w0 * v0.normal.xyz
         + bary.x * v1.normal.xyz
         + bary.y * v2.normal.xyz;
-    normal = pbr_safe_normal(normal, geometric);
+    // A normal goes by the inverse transpose, and so stays on its side when mirrored
+    let to_mesh = intersection.world_to_object;
+    let to_world = intersection.object_to_world;
+    normal = pbr_safe_normal(normal, geometric)
+        * mat3x3f(to_mesh[0], to_mesh[1], to_mesh[2]);
+    normal *= inverseSqrt(max(dot(normal, normal), 1e-36));
     if (!intersection.front_face) {
         normal = -normal;
     }
@@ -382,7 +392,12 @@ fn pbr_rt_trace(
     result.distance = intersection.t;
     result.color = w0 * v0.color + bary.x * v1.color + bary.y * v2.color;
     result.uv = w0 * v0.uv.xy + bary.x * v1.uv.xy + bary.y * v2.uv.xy;
-    result.tangent = w0 * v0.tangent + bary.x * v1.tangent + bary.y * v2.tangent;
+    let tangent = w0 * v0.tangent + bary.x * v1.tangent + bary.y * v2.tangent;
+    let linear = mat3x3f(to_world[0], to_world[1], to_world[2]);
+    let handed = select(1.0, -1.0, determinant(linear) < 0.0);
+    result.tangent = vec4f(
+        pbr_safe_normal(linear * tangent.xyz, vec3f(0.0)), tangent.w * handed,
+    );
     result.front_face = select(0.0, 1.0, intersection.front_face);
     return result;
 }
@@ -1460,6 +1475,17 @@ fn pbr_rt_triangle_direction(a: vec3f, b: vec3f, c: vec3f, place: vec2f) -> vec3
         * pbr_safe_normal(on_side - dot(on_side, b) * b, vec3f(0.0));
 }
 
+/* Where a corner of an instance's mesh is in the world. */
+fn pbr_rt_world_corner(instance: u32, index: u32) -> vec3f {
+    let vertex = rt_indices[index];
+    let point = vec4f(rt_vertices[min(vertex, arrayLength(&rt_vertices) - 1u)].position.xyz, 1.0);
+    return vec3f(
+        dot(rt_instances[instance].model[0], point),
+        dot(rt_instances[instance].model[1], point),
+        dot(rt_instances[instance].model[2], point),
+    );
+}
+
 /* A point on an emitter: pick chooses the triangle by its area and corner the place on
 it, all in 0..1. A ball needs no triangle, and only its near side is picked. Places are spread evenly over the triangle, or over the directions to it
 if it is large for its distance, since then most of its light comes from a small part.
@@ -1494,7 +1520,11 @@ fn pbr_rt_emitter_point(
     let scaled = pick * f32(emitter.triangle_count);
     var triangle = min(u32(scaled), emitter.triangle_count - 1u);
     let at = emitter.first_triangle + triangle;
-    if (at >= arrayLength(&rt_emitter_triangles) || emitter.instance >= arrayLength(&rt_ranges)) {
+    if (
+        at >= arrayLength(&rt_emitter_triangles)
+        || emitter.instance >= arrayLength(&rt_ranges)
+        || emitter.instance >= arrayLength(&rt_instances)
+    ) {
         return result;
     }
     let entry = rt_emitter_triangles[at];
@@ -1505,9 +1535,9 @@ fn pbr_rt_emitter_point(
     if (first + 2u >= arrayLength(&rt_indices)) {
         return result;
     }
-    let a = rt_vertices[min(rt_indices[first], arrayLength(&rt_vertices) - 1u)].position.xyz;
-    let b = rt_vertices[min(rt_indices[first + 1u], arrayLength(&rt_vertices) - 1u)].position.xyz;
-    let c = rt_vertices[min(rt_indices[first + 2u], arrayLength(&rt_vertices) - 1u)].position.xyz;
+    let a = pbr_rt_world_corner(emitter.instance, first);
+    let b = pbr_rt_world_corner(emitter.instance, first + 1u);
+    let c = pbr_rt_world_corner(emitter.instance, first + 2u);
     let from_a = sqrt(corner.x);
     result.position = mix(a, mix(b, c, corner.y), from_a);
     let doubled = cross(b - a, c - a);

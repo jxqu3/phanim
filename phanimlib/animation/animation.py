@@ -5,6 +5,7 @@ from copy import deepcopy
 from phanimlib.mobject.mobject import _AnimationBuilder
 from phanimlib.mobject.mobject import Mobject
 from phanimlib.utils.iterables import remove_list_redundancies
+from phanimlib.utils.paths import straight_path
 from phanimlib.utils.rate_functions import smooth
 from phanimlib.utils.simple_functions import clip
 
@@ -102,7 +103,11 @@ class Animation(object):
         """
         ends = self.get_interpolation_ends()
         if ends is not None:
-            self.mobject.prepare_interpolation(*ends)
+            self.mobject.prepare_interpolation(*ends, path_func=self.get_path_func())
+
+    def get_path_func(self) -> Callable:
+        """The path the points of a blend take between the two ends."""
+        return straight_path
 
     def get_interpolation_ends(self) -> tuple[Mobject, Mobject] | None:
         """

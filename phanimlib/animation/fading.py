@@ -201,7 +201,12 @@ class FadeTransform(_BlendsOpacity):
 
     def ghost_to(self, source: Mobject, target: Mobject) -> None:
         source.replace(target, stretch=self.stretch, dim_to_match=self.dim_to_match)
-        source.set_uniform(**target.get_uniforms())
+        # All but where the target is and how its mesh is laid out, which are its own
+        uniforms = target.get_uniforms()
+        source.set_uniform(**{
+            key: uniforms[key] for key in uniforms
+            if key not in ("model", "resolution", "closed_axes")
+        })
         source.set_opacity(0)
 
     def get_all_mobjects(self) -> list[Mobject]:

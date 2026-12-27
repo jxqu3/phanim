@@ -4,14 +4,14 @@ The helmet is the root of all evil. Moving it stores the WHOLE mesh data for eve
 Given how that's absolutely ridiculous and makes making long videos almost impossible it needed an optimization, which I call...
 "The Great Optimization" (because it's big)
 
-**Status:** Phase I is done and waits at its gate.
+**Status:** Phase III is done and waits at its gate.
 
 | Phase              | What it really is                     | Size | Status      |
 | ------------------ | ------------------------------------- | ---- | ----------- |
 | 0. The Reckoning   | Baseline and safety net               | S    | done        |
-| I. The Forgetting  | Record blends as recipes, not results | M-L  | at the gate |
-| II. The Severing   | Split the mesh from its placement     | L    | not started |
-| III. The Summoning | Ray tracing moves instances           | L    | not started |
+| I. The Forgetting  | Record blends as recipes, not results | M-L  | done        |
+| II. The Severing   | Split the mesh from its placement     | L    | done        |
+| III. The Summoning | Ray tracing moves instances           | L    | at the gate |
 | IV. The Long Night | Videos of one hour and more           | M-L  | not started |
 | V. The Aftermath   | Documentation and final checks        | S    | not started |
 
@@ -20,7 +20,7 @@ Phases land one at a time, and each is an improvement by itself. Work stops at e
 What needs what:
 
 - I only needs 0. II needs the blend function of I. III needs II. IV needs I and is best measured after II.
-- II and III edit the shaders that phases 4C to 6 of `PLAN.md` also edit. Do not run the two plans at the same time: finish a phase of one before starting a phase of the other.
+- II and III edit the shaders that phases IV-C to VI of `PLAN.md` also edit. Do not run the two plans at the same time: finish a phase of one before starting a phase of the other.
 
 This plan covers P-26, P-34, P-35 and B-104 of `BUGS.md`.
 
@@ -98,7 +98,7 @@ Proposed here, to be confirmed together with this plan:
 
 - Writing into the result of `get_points()`. Use `set_points()`.
 - `data["point"]` and `DATA_OFFSET_point` of surfaces.
-- A `path_func` of one's own still works, but moves the points themselves unless it is marked as affine (2.3).
+- A `path_func` of one's own still works, but moves the points themselves unless it is marked as affine (II.C).
 - Goldens may change by rounding. Those of rotated glTF models change visibly, because they are wrong today (B-104).
 
 ## Targets
@@ -127,7 +127,15 @@ Goals to check at the gates, not measurements.
 
 **Why:** the next phases change where points come from. A wrong frame has to be noticed by a test, not by an audience.
 
-### 0.1 Benchmarks
+**How:** benchmarks (A), then tests (B).
+
+**Why this way:** numbers and fixtures are taken from today's code, before it changes.
+
+### A. Benchmarks
+
+**What:** numbers for disk use and for the cost of moving meshes.
+
+**Why:** without a baseline nobody can say whether a later phase paid off.
 
 **How:**
 
@@ -137,7 +145,11 @@ Goals to check at the gates, not measurements.
 
 **Why this way:** the raster cost of a moving mesh is the one number still missing. Without it nobody can say whether phase II paid off.
 
-### 0.2 Tests
+### B. Tests
+
+**What:** a test scene, a fixture of world points and goldens.
+
+**Why:** a wrong frame has to be noticed by a test.
 
 **How:**
 
@@ -174,7 +186,15 @@ Benchmarks: `bench_timeline.py --scenes` (entry `optimization0` of `timeline_bas
 
 **Why:** the result of a blend carries no information beyond its inputs. This removes 60 to 100% of the recorded data in five of the seven scenes.
 
-### 1.1 One blend function
+**How:** one blend function (A), recipes in the blob store (B) and reading ahead (C).
+
+**Why this way:** recipes solve most of the disk problem in all scenes, and change neither the picture nor the API.
+
+### A. One blend function
+
+**What:** a single function in Rust for every blend.
+
+**Why:** recipes replay a blend, and the replay has to give the same bytes.
 
 **How:**
 
@@ -183,9 +203,13 @@ Benchmarks: `bench_timeline.py --scenes` (entry `optimization0` of `timeline_bas
 3. Leave fields alone which are equal at both ends. `prepare_interpolation` finds them once per animation. Today `a * (1 - t) + a * t` rounds, so even constant UVs change in every frame.
 4. `StructuredArray.interpolate` calls this function. Remove the NumPy versions of these paths. A `path_func` of the user's own stays in Python.
 
-**Why this way:** a recipe is only exact if the replay runs the very code which made the frame. With two implementations they would drift apart by a rounding step, and the check in 1.2 would refuse every recipe.
+**Why this way:** a recipe is only exact if the replay runs the very code which made the frame. With two implementations they would drift apart by a rounding step, and the check in I.B would refuse every recipe.
 
-### 1.2 Recipes in the blob store
+### B. Recipes in the blob store
+
+**What:** blobs which hold how to compute their bytes instead of the bytes.
+
+**Why:** the result of a blend carries no information beyond its inputs.
 
 **How:**
 
@@ -198,15 +222,19 @@ Benchmarks: `bench_timeline.py --scenes` (entry `optimization0` of `timeline_bas
 
 **Why this way:**
 
-- An updater may write to a mobject after its blend, and writes through NumPy views are not counted. Comparing bytes is the only check that is always right. It costs one more blend per frame, which 0.1 will show.
+- An updater may write to a mobject after its blend, and writes through NumPy views are not counted. Comparing bytes is the only check that is always right. It costs one more blend per frame, which 0.A will show.
 - Plain ends keep every read to one step. Chains would make a seek slower the longer the video is.
 - To the rest of the timeline it is still a blob with an id and bytes, so drawing, seeking, undo and reloads need no change.
 
-### 1.3 Reading ahead
+### C. Reading ahead
+
+**What:** recipes evaluated ahead of the playhead.
 
 **How:** `keep_memory_budget` already unpacks what is just ahead of the playhead. Let it evaluate recipes there too, on its thread.
 
 **Why:** playback should not pay for the blend in the frame that needs it.
+
+**Why this way:** the thread which already unpacks what is ahead does it, so nothing new is needed.
 
 **Gate I:** targets of phase I reached. Every frame of all example scenes is equal byte for byte to a recording without recipes. Fast-forward (`tests/tools/check_fast_forward.py`) stays clean.
 
@@ -241,7 +269,15 @@ All targets are reached (entries `optimization1` of the two baselines):
 
 **Why:** recipes save memory but no work. The mesh is still blended, compared, uploaded and drawn as if new in every frame, and motion without a blend is still recorded in full.
 
-### 2.1 The matrix
+**How:** a matrix per mobject (A), mobject methods (B), animations (C) and drawing (D).
+
+**Why this way:** a real transform on the mobject saves the work of blending, comparing and uploading, not only memory.
+
+### A. The matrix
+
+**What:** a `model` matrix in the uniforms of each mobject.
+
+**Why:** a moved mesh needs a place for its placement apart from its points.
 
 **How:**
 
@@ -255,7 +291,11 @@ All targets are reached (entries `optimization1` of the two baselines):
 - All kinds have the uniform, so a new kind gets transforms by setting one attribute and calling `world_point` in its shader.
 - 32-bit floats are enough. Points are stored in them now, and pick up the same rounding when they are turned a little in every frame.
 
-### 2.2 Mobject methods
+### B. Mobject methods
+
+**What:** mobject methods which change the matrix instead of the points.
+
+**Why:** a matrix only saves work if the usual methods use it.
 
 **How:**
 
@@ -271,7 +311,11 @@ All targets are reached (entries `optimization1` of the two baselines):
 
 **Why this way:** user code keeps thinking in world space, so the skill floor does not move. Only code which touches the raw buffer sees the difference, and that code fails loudly.
 
-### 2.3 Animations
+### C. Animations
+
+**What:** animations which blend the matrix and leave the mesh alone.
+
+**Why:** an animation which blends points would throw the gain away.
 
 **How:**
 
@@ -282,7 +326,11 @@ All targets are reached (entries `optimization1` of the two baselines):
 
 **Why this way:** the picture stays as it is now, including the arc which `.animate.rotate` follows. Turning matrices into angles and back would look different for a stretched object.
 
-### 2.4 Drawing
+### D. Drawing
+
+**What:** shaders and renderer code which apply the matrix.
+
+**Why:** the mesh is stored in its own coordinates, and the picture needs world ones.
 
 **How:**
 
@@ -295,7 +343,29 @@ All targets are reached (entries `optimization1` of the two baselines):
 
 **Why this way:** with the matrix applied at the one place where points are read, all later shader code sees what it sees today. Applying it in each shader's `vs_main` would be a dozen places to forget one.
 
-**Gate II:** the fixture of 0.2 holds, B-104 is gone, and the targets of phase II are reached. The user compares `PBRGallery` before and after, and looks at the helmet, which will at last be lit from the right side.
+**Gate II:** the fixture of 0.B holds, B-104 is gone, and the targets of phase II are reached. The user compares `PBRGallery` before and after, and looks at the helmet, which will at last be lit from the right side.
+
+### What came of it
+
+The targets are reached (entries `optimization2` of the two baselines). The fixture holds, the test of B-104 passes, and a new one in `tests/test_moving_surfaces.py` compares a surface placed by a matrix with one built in its place, in raster with shadows and ray traced. The user's look at `PBRGallery` is what is left of the gate.
+
+| What                                        | Phase I      | Now            | Target       |
+| ------------------------------------------- | ------------ | -------------- | ------------ |
+| Helmet step, straight / along an arc        | 0.21 / 0.60  | 0.04 / 0.08 ms | under 0.3 ms |
+| Helmet `shift` / `rotate`                   | 1.57 / 2.46  | 0.05 / 0.25 ms | -            |
+| Helmet `capture()`, raster moving / shadows | 2.5 / 8.1    | 1.3 / 5.4 ms   | -            |
+| `SurfaceExample`                            | 126 MB       | 97 MB          | under 100 MB |
+| `PBRGallery`                                | 7.7 MB       | 3.1 MB         | -            |
+| `ImplicitSurfaceExample`                    | about 810 MB | 520 MB         | -            |
+
+- **Different from the plan:** ray tracing still builds its BLAS from world points, so it places the records on the CPU (`placed_records`) until phase III.
+- **Different from the plan:** `pointwise_become_partial` takes part of the mesh along with its matrix, which is the same surface, instead of going through `set_points()`.
+- **Found on the way:** surfaces and plain mobjects shared a dtype by chance, which `become` relied on where an empty group pads itself. `_become_data` now handles the two names.
+- **Found on the way:** comparing the two meshes in every frame of an animation took 0.3 ms for the helmet, so the answer is kept per data version.
+- **What is left** is ray tracing of moving surfaces (helmet 9.6 ms, 40 spheres 16 ms), which is phase III.
+- **Found in a review before phase III:** `FadeTransform` gave each ghost all uniforms of the other mobject, now with its matrix, so ghosts between surfaces stood in the wrong place. They keep their own matrix and grid.
+- **Found in the same review:** a mirrored glTF model was drawn inside out in raster, since mirroring turned its triangles around but not its stored normals. Settled together with III.B.
+- **Found in the same review:** `Rotating` put back a changed mesh without its normals.
 
 ---
 
@@ -307,7 +377,15 @@ All targets are reached (entries `optimization1` of the two baselines):
 
 **Why:** a moving mesh is expanded again, gets new normals, tangents and closed test, is uploaded, and has its BLAS rebuilt. None of that depends on where it stands.
 
-### 3.1 Instances with a transform
+**How:** instances with a transform (A), hits in world space (B) and lamps (C).
+
+**Why this way:** ray tracing structures already have a transform per instance, so only that has to change.
+
+### A. Instances with a transform
+
+**What:** a BLAS per mesh, and the matrix on its instance.
+
+**Why:** building the BLAS again for every move is the cost to remove.
 
 **How:**
 
@@ -317,7 +395,11 @@ All targets are reached (entries `optimization1` of the two baselines):
 
 **Why this way:** wgpu 31 cannot refit a BLAS, so not touching it is the only cheap way.
 
-### 3.2 Hits in world space
+### B. Hits in world space
+
+**What:** normals and tangents of hits in world space.
+
+**Why:** the BLAS holds the mesh in its own coordinates, so hits come back in them.
 
 **How:**
 
@@ -326,7 +408,9 @@ All targets are reached (entries `optimization1` of the two baselines):
 
 **Why this way:** the ray query has both matrices already, so nothing has to be uploaded twice.
 
-### 3.3 Lamps
+### C. Lamps
+
+**What:** emissive surfaces which follow their matrix.
 
 **How:**
 
@@ -336,7 +420,25 @@ All targets are reached (entries `optimization1` of the two baselines):
 
 **Why:** forgotten here, a moving lamp would shine from where it was created. Atmospheric, but wrong.
 
+**Why this way:** only what depends on the matrix is computed again, so moving a lamp stays cheap.
+
 **Gate III:** targets of phase III reached, all ray tracing tests and goldens green, and `EmissiveLightsShowcase` with a moving lamp looks right to the user.
+
+### What came of it
+
+The targets are reached (entry `optimization3` of `moving_baseline.json`). All tests and goldens are green, and no golden had to be recorded again. The user's look at a moving lamp is what is left of the gate.
+
+| What                                          | Phase 0 | Phase II | Now    | Target     |
+| --------------------------------------------- | ------- | -------- | ------ | ---------- |
+| `capture()` of the moving helmet, ray traced  | 11.6 ms | 9.6 ms   | 2.0 ms | under 3 ms |
+| `capture()` of 40 moving spheres, ray traced  | 20.3 ms | 15.6 ms  | 1.5 ms | under 3 ms |
+| Building the structures for them, on the GPU  | 1.7 ms  | 1.6 ms   | 0.05 ms | -         |
+
+Moving now costs what standing still does. Tracing the rays did not get slower.
+
+- **What a mirrored object does:** the front of a triangle is judged in the coordinates of the mesh, in rays and in raster alike. Mirrored glass stays solid, and the outside of a mirrored model stays outside. In raster this takes swapping two corners of listed triangles. Before, only grids came out right.
+- **Different from the plan:** surfaces whose matrix cannot be inverted are not left out. They are placed on the CPU as before, or one pressed flat for good would lose its shadow and its mirror image.
+- **Different from the plan:** corners are welded, for the test whether a mesh is closed, by a share of its size instead of by a fixed length. The mesh is now looked at in its own units, which for a glTF file can be anything.
 
 ---
 
@@ -348,13 +450,25 @@ All targets are reached (entries `optimization1` of the two baselines):
 
 **Why:** once the meshes are gone, small things decide. The bookkeeping per frame is not in the budget and never leaves memory.
 
-### 4.1 Look again
+**How:** measure what is left (A), pack the bookkeeping (B), then add recipes where the measurement calls for them (C).
+
+**Why this way:** measuring first decides how far the work has to go.
+
+### A. Look again
+
+**What:** long recordings, with what is left listed by cause.
+
+**Why:** the next steps depend on what still takes space.
 
 **How:** record `PBRGallery` stretched to 10 minutes and to an hour, and one hour of a 2D scene with 20 moving shapes. List what is left by cause: bookkeeping, uniforms, and buffers which neither recipe nor matrix explains.
 
-**Why this way:** 4.2 is certain, but how far to take 4.3 depends on this list. Guessing now would be fortune telling, and the prophecy section is full.
+**Why this way:** IV.B is certain, but how far to take IV.C depends on this list. Guessing now would be fortune telling, and the prophecy section is full.
 
-### 4.2 Pack the bookkeeping
+### B. Pack the bookkeeping
+
+**What:** node and state data of far frames packed into tables and spilled.
+
+**Why:** the bookkeeping is neither counted toward the budget nor ever leaves memory.
 
 **How:**
 
@@ -365,9 +479,13 @@ All targets are reached (entries `optimization1` of the two baselines):
 
 **Why this way:** nodes are Python objects because attributes lead back to the scene, and the garbage collector has to see that. The tables keep this true: attribute records stay visible to it, and everything else is plain numbers.
 
-### 4.3 More recipes, where 4.1 calls for them
+### C. More recipes, where 4.1 calls for them
 
-**How:** likely candidates, each with the same check by bytes as in 1.2:
+**What:** further recipes and better packing.
+
+**Why:** some buffers may be explained by neither recipe nor matrix.
+
+**How:** likely candidates, each with the same check by bytes as in I.B:
 
 1. **Partial shapes** (`ShowCreation`, `Write`): the full shape and two numbers. Needs `pointwise_become_partial` in Rust.
 2. **A matrix for 2D shapes, in the timeline only.** The batches of the renderer stay whole.
@@ -383,6 +501,8 @@ All targets are reached (entries `optimization1` of the two baselines):
 
 *It is quiet now. Someone must update the documentation.*
 
+**What:** documentation and final checks.
+
 **How:**
 
 1. `USAGE/`: transforms and `keeps_transform` for custom surfaces, what `get_points()` promises, and the breaks in `migration-notes.md`.
@@ -393,6 +513,8 @@ All targets are reached (entries `optimization1` of the two baselines):
 
 **Why:** an undocumented break is just a bug with a plan.
 
+**Why this way:** the documents and numbers describe what was finally built, so they come last.
+
 **Gate V:** a full run of `tests/tools/check_gpu.py`, and the user's blessing.
 
 ---
@@ -401,7 +523,7 @@ All targets are reached (entries `optimization1` of the two baselines):
 
 1. The build and test steps of `AGENTS.md`, goldens included.
 2. `tests/tools/check_gpu.py`, and `tests/tools/check_fast_forward.py` after I, II and IV.
-3. The benchmarks of 0.1 against the baseline.
+3. The benchmarks of 0.A against the baseline.
 4. Update the status at the top, and stop at the gate.
 
 ## Omens
@@ -411,12 +533,12 @@ What may go wrong, and how it would be noticed.
 | Risk                                                              | Answer                                                                                                |
 | ----------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
 | A recipe replays to something else                                | It is compared by bytes when recorded, so it is refused instead. The gate compares all example scenes |
-| Checking recipes makes recording slower                           | Measured in 0.1. If it is too much, check in a thread and keep the bytes until then                   |
+| Checking recipes makes recording slower                           | Measured in 0.A. If it is too much, check in a thread and keep the bytes until then                   |
 | Something reads world points in every frame, and the gain is gone | `get_points()` is cached and correct, only slow. `bench_moving.py` shows it                           |
 | A matrix which changes splits draw batches                        | Only surfaces have one, and only vector shapes are drawn in merged batches (`renderer/drawing.py`)    |
-| Raster and ray tracing disagree on a mirrored object              | The mirrored prism in 3.2                                                                             |
-| Python, WGSL and Rust disagree on rows and columns                | The test in 2.1. It will happen at least once anyway                                                  |
-| Styles assume points in world space                               | They still get them, see 2.4.`StylesExample` and its goldens hold it                                  |
+| Raster and ray tracing disagree on a mirrored object              | The mirrored prism in III.B                                                                             |
+| Python, WGSL and Rust disagree on rows and columns                | The test in II.A. It will happen at least once anyway                                                  |
+| Styles assume points in world space                               | They still get them, see II.D.`StylesExample` and its goldens hold it                                  |
 
 ## Not part of this plan
 

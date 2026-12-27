@@ -47,7 +47,7 @@ The status should say whether the bug was explicitly fixed or instead went stale
 **Fix:** apply AO to the diffuse term, and to the reflection only when it is the untraced environment fallback.
 **Size:** S
 **Severity:** 4/10
-**Status:** fixed as proposed, in `PLAN.md` (`RTAtrousGolden` was recorded again).
+**Status:** fixed as proposed, in `PLANS/PLAN.md` (`RTAtrousGolden` was recorded again).
 
 ### B-81: Raster shadows ignore glTF alpha cutouts
 **File(s):** `phanimlib/shaders/shadow_surface.wgsl`
@@ -85,3 +85,33 @@ The status should say whether the bug was explicitly fixed or instead went stale
 **Severity:** 5/10
 **Notes:** found while running the gate of the test cleanup plan.
 **Status:** fixed as proposed: the return tuples have `type` aliases, the loop iterates over `fills`, and the command is in the gate of `AGENTS.md`.
+
+### B-104: Lighting of a glTF model does not follow its rotation
+**File(s):** `phanimlib/mobject/types/three_d_model.py` (`TriangleMeshSurface`), `phanimlib/mobject/mobject.py` (`_apply_affine_points`, `apply_points_function`)
+**Problem:** a rotated model is shaded as if it still faced the way it was loaded, both in raster and ray-traced scenes. Stretching it is wrong too.
+**Cause:** the stored `normal` field is not in `pointlike_data_keys`, so transforms move the points and leave the normals. The key cannot simply be added, since normals must not be shifted or scaled.
+**Fix:** transform normals by the inverse transpose of the matrix, and let `Rotating` restore them from its start as it does the points. A stored transform (P-26) would solve this in the shader (recommended if that is done).
+**Size:** S to M
+**Severity:** 5/10
+**Notes:** measured in `PBRGallery`: the median dot product of stored and face normals of the helmet goes from 0.998 to 0.209 over its 90 degree turn.
+**Status:** fixed by phase II of `PLANS/THE_GREAT_OPTIMIZATION.md`: surfaces keep a matrix, and stored normals take its inverse transpose.
+
+### P-35: A recorded frame of a moving mesh repeats what did not change
+**File(s):** `crates/phanim-core/src/timeline.rs`, `phanimlib/mobject/types/three_d_model.py`
+**Problem:** the timeline of a moving model is many times larger than its motion calls for, on disk past the memory budget.
+**Cause:** a buffer is recorded whole when anything in it changes, and meshes are not indexed (46356 vertices, 14356 distinct).
+**Fix:** record rigid motion as a transform (see P-26), which removes nearly all of it for rigid models. Either in the mobjects (XL), or only in the timeline by fitting a transform when a buffer is packed (M, rebuilt points differ by about 1e-7); the second is recommended for the memory problem alone. A smaller step: compress with zstd instead of LZ4.
+**Size:** M for zstd, L to XL for transforms
+**Severity:** 4/10
+**Notes:** measured in `PBRGallery` (helmet, 870 of 882 MB): compression 7.3 with LZ4, 11.9 with zstd level 3 at about 0.5 GB/s. One matrix fits the helmet's points to 1.6e-7. Only motion without a blend is left, since blends are recorded as recipes.
+**Status:** fixed for rigid motion by phase II of `PLANS/THE_GREAT_OPTIMIZATION.md`, which records only the matrix. zstd and indexed meshes are listed there.
+
+### P-26: Moving a rigid object rebuilds its mesh and BLAS
+**File(s):** `crates/phanim-render/src/acceleration.rs` (`placed_records`)
+**Problem:** a pure shift or rotation expands the mesh again, recomputes normals, tangents and the closed test, and rebuilds the BLAS. Moving a TLAS instance would be nearly free.
+**Cause:** TLAS instances always use an identity transform, and the mesh is placed on the CPU before its BLAS is built.
+**Fix:** pass the `model` matrix as the instance transform, phase III of `PLANS/THE_GREAT_OPTIMIZATION.md`.
+**Size:** L
+**Severity:** 6/10
+**Notes:** measured, per frame, with 40 ray-traced 101x51 spheres: 0.8-1.0 ms static, 1.6 ms with one moving and 17-24 ms with all moving.
+**Status:** fixed as proposed by phase III of `PLANS/THE_GREAT_OPTIMIZATION.md`: 40 moving spheres take 1.5 ms. Only a surface pressed flat by its matrix is still placed on the CPU.

@@ -45,8 +45,43 @@ fn grid_index(rc_in: vec2i) -> u32 {
     return u32(rc.x * shape.y + rc.y);
 }
 
+/*
+The mesh is held in its own coordinates. The rows of the model matrix place it in the
+world, the last number of each being the translation.
+*/
+fn place_point(model: array<vec4f, 3>, point: vec3f) -> vec3f {
+    let p = vec4f(point, 1.0);
+    return vec3f(dot(model[0], p), dot(model[1], p), dot(model[2], p));
+}
+
+fn world_point(point: vec3f) -> vec3f {
+    return place_point(mob.model, point);
+}
+
+// Whether the matrix turns the mesh inside out
+fn is_mirrored() -> bool {
+    return dot(mob.model[0].xyz, cross(mob.model[1].xyz, mob.model[2].xyz)) < 0.0;
+}
+
+// A normal stored with the mesh, by the inverse transpose of the matrix, written as
+// cofactors so that a flat matrix still gives a direction
+fn world_normal(normal: vec3f) -> vec3f {
+    let x = mob.model[0].xyz;
+    let y = mob.model[1].xyz;
+    let z = mob.model[2].xyz;
+    let across = cross(y, z);
+    let placed = vec3f(
+        dot(across, normal), dot(cross(z, x), normal), dot(cross(x, y), normal),
+    );
+    return normalize(placed) * select(1.0, -1.0, dot(x, across) < 0.0);
+}
+
+fn mesh_point(index: u32) -> vec3f {
+    return read_vec3(index, DATA_OFFSET_mesh_point);
+}
+
 fn grid_point(rc: vec2i) -> vec3f {
-    return read_vec3(grid_index(rc), DATA_OFFSET_point);
+    return world_point(mesh_point(grid_index(rc)));
 }
 
 fn apply_surface_vertex_style(point_in: vec3f, normal_in: vec3f) -> vec3f {
@@ -197,20 +232,28 @@ fn grid_normal_styled(rc_in: vec2i) -> vec3f {
 /*
 Records may be a plain list of triangles rather than a grid, three records to each, as an
 imported mesh is, which is what a resolution of zero says. Then a vertex is a record of its
-own, and the surface faces whichever way its triangle does.
+own, and the surface faces whichever way its triangle does. Where the matrix mirrors, the
+corners are taken the other way round, so that the front stays the front, as it does for
+rays: what is culled and lit depends on it. A grid needs none of this, its normals being
+worked out from the placed points and turning along with its triangles.
 */
-fn read_surface_vertex(vertex_index: u32) -> SurfaceVertex {
+fn read_surface_vertex(drawn_index: u32) -> SurfaceVertex {
     var out: SurfaceVertex;
     out.drawn = true;
+    var vertex_index = drawn_index;
     if (mob.resolution.x == 0.0) {
+        let mirrored = is_mirrored();
+        if (mirrored && drawn_index % 3u != 0u) {
+            vertex_index = drawn_index + 3u - 2u * (drawn_index % 3u);
+        }
         out.index = vertex_index;
-        out.point = read_vec3(vertex_index, DATA_OFFSET_point);
+        out.point = world_point(mesh_point(vertex_index));
         let first = 3u * (vertex_index / 3u);
-        let corner = read_vec3(first, DATA_OFFSET_point);
+        let corner = world_point(mesh_point(first));
         out.normal = normalize(cross(
-            read_vec3(first + 1u, DATA_OFFSET_point) - corner,
-            read_vec3(first + 2u, DATA_OFFSET_point) - corner,
-        ));
+            world_point(mesh_point(first + 1u)) - corner,
+            world_point(mesh_point(first + 2u)) - corner,
+        )) * select(1.0, -1.0, mirrored);
         ///// INSERT TRIANGLE NORMAL OVERRIDE /////
         return out;
     }
