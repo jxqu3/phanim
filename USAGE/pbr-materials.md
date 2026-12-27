@@ -101,11 +101,11 @@ mobjects, which stay on the legacy path.
 
 ## What PBR applies to
 
-PBR applies to 3D surfaces (`Surface` and subclasses such as `Sphere`, `Cube`
-faces, `TriangularPrism`, `ImplicitSurface`, `Planet` and `Star`).
+PBR applies to 3D surfaces (`Surface` and subclasses such as `Sphere`, `Cube`,
+`Prism`, `TriangularPrism`, `ImplicitSurface`, `Planet` and `Star`).
 `TriangularPrism(width, height, depth)` is a real triangular prism (unlike the
-scaled-cube `Prism`) drawn as one triangle-list surface, so it takes glass,
-dispersion and ray-traced materials directly. 2D vector mobjects, text, images
+scaled-cube `Prism`). Each of the three is one closed triangle-list surface, so it takes
+glass, dispersion and ray-traced materials directly. 2D vector mobjects, text, images
 and videos keep the legacy lighting, so their appearance does not change.
 `TexturedSurface` also keeps it unless you set `surface.pbr_eligible = True`. The
 path uses the scene's key/fill/rim lights from `camera.set_lighting(...)` plus

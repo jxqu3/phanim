@@ -635,3 +635,13 @@ The status should say whether the bug was explicitly fixed or instead went stale
 **Severity:** 5/10
 **Notes:** reproduced. A stripe behind a tilted pane moved from x=313-326 to 342-352. With nothing behind it, `absorption=0.05` takes a pane from 62 to 17 (black), while a sphere goes from 67 to 64. `USAGE/ray-tracing.md` cites this ID. Contradicts B-98, which describes a single `Square3D` pane as one thin interface.
 **Status:** fixed as proposed. The engine writes whether a surface is open into `pbr_light_options.w`, after the acceleration structures are updated. A surface left out of them by the budget still counts as solid. An open pane is thin for dispersion and gratings as well. A `Cube` is made of six open faces and so became a box of panes, see B-150. Tested in `tests/test_renderer_rust.py`, and `GlassPathGolden` was recorded again.
+
+### B-150: A glass `Cube` or `Prism` does not bend light
+**File(s):** `phanimlib/mobject/three_dimensions.py` (`Cube`), `crates/phanim-render/src/acceleration.rs` (`mesh_is_closed`)
+**Problem:** with ray tracing, a `Cube` or `Prism` with `transmission` looks like a box of thin panes. `ior` and `absorption` do not act on its inside.
+**Cause:** both are a group of six `Square3D` faces. Whether a mesh is closed is decided for each surface alone, so every face is an open pane.
+**Fix:** make `Cube` one closed triangle list like `TriangularPrism` (recommended, and cheaper to draw), which breaks code that reads its faces as submobjects. Or let a group mark its members as one closed mesh.
+**Size:** M
+**Severity:** 4/10
+**Notes:** found while fixing B-77. Before that, such a cube bent light at its first face, but the light never left the glass again.
+**Status:** fixed as recommended. `Cube` is one closed triangle list, and so is `Prism`. Surfaces of which one is a grid and one a list of triangles are now aligned triangle by triangle (`Surface.align_points`), as a morph between a cube and a sphere fell apart otherwise. Tested in `tests/test_mobject.py`, `tests/test_renderer_rust.py` and `tests/test_golden_renders.py`.

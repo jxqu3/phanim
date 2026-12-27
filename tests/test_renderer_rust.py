@@ -39,6 +39,7 @@ from phanimlib import (  # noqa: E402
     YELLOW,
     Camera,
     Circle,
+    Cube,
     FadeIn,
     GratingMaterial,
     ImageMobject,
@@ -2263,6 +2264,14 @@ class RayTracingShadingTests(unittest.TestCase):
             for absorption in (0.0, 2.0)
         ]
         self.assertLess(ball[1][45, 80], 0.5 * ball[0][45, 80])
+        # So does a cube, whose faces are one mesh
+        cube = [
+            picture(Cube(side_length=1).set_pbr_material(
+                PBRMaterial(transmission=1.0, roughness=0.02, absorption=absorption)
+            ))
+            for absorption in (0.0, 2.0)
+        ]
+        self.assertLess(cube[1][45, 80], 0.5 * cube[0][45, 80])
 
     def test_nested_glass_still_shows_the_target(self):
         single, _, _ = self._render_glass_path()

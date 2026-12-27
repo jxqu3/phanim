@@ -39,6 +39,18 @@ few public shapes. Keep this list in mind when porting older scene code.
   coordinates, and shaders `DATA_OFFSET_point` to `DATA_OFFSET_mesh_point`.
 - A `path_func` of your own applies the matrix to the mesh first, unless it sets `affine = True`.
 
+# Migration notes: solid cubes
+
+`Cube` and `Prism` are one closed surface each instead of a group of six `Square3D` faces, so
+that ray-traced glass bends light in them.
+
+- `cube[0]`, `for face in cube` and `cube.submobjects` no longer give the faces. For faces of
+  their own, use `Group(*square_to_cube_faces(Square3D()))`, or `VCube` for vector ones.
+- See-through cubes are drawn back to front, so their far faces now show through.
+- A morph between a grid, such as a `Sphere`, and a cube goes through triangles. After a plain
+  `Transform` the mobject stays a list of triangles with flat shading; `ReplacementTransform`
+  ends with the target itself.
+
 # Migration notes: linear light and tone mapping
 
 Everything is drawn and blended in linear light, and one curve brings the finished scene to the

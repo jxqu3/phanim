@@ -109,9 +109,8 @@ most 3 total-internal-reflection bounces (1 in preview), and stops after a
 fixed number of segments whatever the geometry. A flat open surface such as a
 `Square3D` pane is a thin interface: transmitted light keeps its direction and
 enters no medium, so `absorption` and `abbe` do nothing there, and `ior` only sets
-how much is reflected. Use a closed mesh such as a `Sphere` or a `TriangularPrism`
-where glass should bend light. A `Cube` or `Prism` is a group of six open faces, so
-it looks like a box of thin panes (B-150 in `BUGS.md`). Objects seen in reflections and through glass use each
+how much is reflected. Use a closed mesh such as a `Sphere`, a `Cube` or a
+`TriangularPrism` where glass should bend light. Objects seen in reflections and through glass use each
 surface's own vertex color, opacity, emission, thin-film coating, textures and
 normal maps from their full material record. Those hits sample the five glTF
 texture slots from a shared layered atlas at one mip level with a linear filter

@@ -23,6 +23,7 @@ from phanimlib.utils.color import color_to_rgb
 from phanimlib.utils.iterables import adjacent_pairs
 from phanimlib.utils.space_ops import compass_directions
 from phanimlib.utils.space_ops import get_norm
+from phanimlib.utils.space_ops import rotation_matrix
 from phanimlib.utils.space_ops import z_to_vector
 
 from typing import TYPE_CHECKING
@@ -740,7 +741,16 @@ def square_to_cube_faces(square: T) -> list[T]:
     return result
 
 
-class Cube(Group):
+class Cube(Surface):
+    """A cube drawn as one closed triangle list, so that glass is solid.
+
+    Each face has ``square_resolution`` points along its edges, for effects which move
+    vertices. With two different numbers, both directions take the larger one, or the
+    faces would not meet point to point.
+    """
+
+    verts_per_record = 1
+
     def __init__(
         self,
         color: ManimColor = BLUE,
@@ -750,14 +760,30 @@ class Cube(Group):
         side_length: float = 2,
         **kwargs,
     ):
-        face = Square3D(
-            resolution=square_resolution,
-            side_length=side_length,
+        self.square_resolution = square_resolution
+        self.side_length = side_length
+        super().__init__(
             color=color,
             opacity=opacity,
             shading=shading,
+            resolution=(0, 0),
+            closed_axes=(False, False),
+            **kwargs,
         )
-        super().__init__(*square_to_cube_faces(face), **kwargs)
+
+    def init_points(self):
+        n = max(*self.square_resolution, 2)
+        ticks = np.linspace(-0.5, 0.5, n) * self.side_length
+        x, y = np.meshgrid(ticks, ticks, indexing="ij")
+        grid = np.stack([x, y, np.full((n, n), 0.5 * self.side_length)], axis=-1)
+        a, b, c, d = grid[:-1, :-1], grid[1:, :-1], grid[1:, 1:], grid[:-1, 1:]
+        # Counterclockwise as seen from outside
+        top = np.stack([a, b, c, a, c, d], axis=2).reshape(-1, 3)
+        turns = [(0, RIGHT), *((PI / 2, vect) for vect in compass_directions(4)), (PI, RIGHT)]
+        self.set_points(np.vstack([
+            # Quarter turns, whose matrices hold only 0, 1 and -1
+            top @ np.round(rotation_matrix(angle, axis)).T for angle, axis in turns
+        ]))
 
 
 class Prism(Cube):

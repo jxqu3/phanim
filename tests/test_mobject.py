@@ -9,8 +9,8 @@ from pathlib import Path
 import numpy as np
 
 from phanimlib import (
-    BLUE, RED, RIGHT, BackgroundRectangle, Circle, Group, Line, Sphere, Square, ThreeDModel, VGroup,
-    VMobject,
+    BLUE, RED, RIGHT, UP, BackgroundRectangle, Circle, Cube, Group, Line, Prism, Sphere, Square,
+    ThreeDModel, Transform, VGroup, VMobject,
 )
 from phanimlib.event_handler import EVENT_DISPATCHER
 from phanimlib.utils.color import color_to_rgba
@@ -67,6 +67,46 @@ class PathTests(unittest.TestCase):
             path.add_subpath(piece.make_smooth().get_points())
         self.assertFalse(np.array_equal(path.get_points(), expected.get_points()))
         self.assert_same_data(path.change_anchor_mode("jagged"), expected)
+
+
+class SolidTests(unittest.TestCase):
+    @staticmethod
+    def triangles(mob):
+        return mob.get_points().reshape(-1, 3, 3).astype(float)
+
+    def test_a_cube_is_one_closed_mesh_which_faces_outward(self):
+        for cube, volume in (
+            (Cube(side_length=3), 27), (Cube(square_resolution=(3, 5)).rotate(0.4, UP), 8),
+            (Prism(4, 2, 0.5), 4),
+        ):
+            self.assertEqual(cube.get_family(), [cube])
+            triangles = self.triangles(cube)
+            corners = np.unique(triangles.reshape(-1, 3).round(4), axis=0, return_inverse=True)[1]
+            a, b, c = corners.reshape(-1, 3).T
+            # Each edge is passed once in either direction
+            edges = [*zip(a, b), *zip(b, c), *zip(c, a)]
+            self.assertEqual(len(set(edges)), len(edges))
+            self.assertEqual(set(edges), {(end, start) for start, end in edges})
+            # The signed volume, by the divergence theorem
+            self.assertAlmostEqual(np.linalg.det(triangles).sum() / 6, volume, places=3)
+
+    def test_a_grid_and_triangles_morph_into_each_other(self):
+        for start, end in (
+            (Cube(), Sphere(resolution=(12, 7))), (Sphere(resolution=(12, 7)), Cube()),
+            # As many points as a cube, but a grid of them
+            (Cube(), Sphere(resolution=(6, 6))),
+        ):
+            firsts, middles = end.get_triangles()
+            morph = Transform(start, end)
+            morph.begin()
+            morph.interpolate(1)
+            self.assertEqual((start.get_resolution(), start.verts_per_record), ((0, 0), 1))
+            # Every triangle of the target is there, in order, and nothing else
+            got = self.triangles(start).mean(axis=1)
+            if not end.has_grid():
+                got = got[::len(got) // len(firsts)]
+            order = np.lexsort(middles.round(3).T), np.lexsort(got.round(3).T)
+            np.testing.assert_allclose(got[order[1]], middles[order[0]], atol=2e-3)
 
 
 class ListenerTests(unittest.TestCase):

@@ -68,6 +68,21 @@ class VoxelLightScene(golden_scenes.PBRQualityGolden):
         super().construct()
 
 
+class MorphingSurfacesScene(ThreeDScene):
+    """Grids which become lists of triangles on their way to another shape."""
+
+    def construct(self):
+        self.frame.reorient(35, 60).set_height(6)
+        ball, cube = Sphere(resolution=(16, 8)).shift(2 * LEFT), Cube().shift(2 * RIGHT)
+        self.add(ball, cube)
+        self.wait(0.1)
+        self.play(
+            Transform(ball, Prism(color=RED).move_to(ball)),
+            Transform(cube, Torus(resolution=(16, 8)).move_to(cube)),
+            run_time=0.3,
+        )
+
+
 def moving(golden_class: type) -> type:
     """The golden scene with an animation of everything in it at the end."""
     class MovingScene(golden_class):
@@ -128,6 +143,7 @@ class GoldenRenderTests(unittest.TestCase):
         }
         scenes["VoxelLightScene"] = moving(VoxelLightScene)
         scenes["ChangingSettingsScene"] = ChangingSettingsScene
+        scenes["MorphingSurfacesScene"] = MorphingSurfacesScene
 
         def pixels(camera, capture, *args):
             camera.reset_history()

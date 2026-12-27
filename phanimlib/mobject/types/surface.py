@@ -100,6 +100,8 @@ class Surface(Mobject):
         # Which version of the data the answer below was worked out from, none having been,
         # see is_opaque
         self.opaque_version = 0
+        # On the surface itself, so that the timeline records it, see _become_triangles
+        self.verts_per_record = type(self).verts_per_record
 
         super().__init__(
             **kwargs,
@@ -223,16 +225,54 @@ class Surface(Mobject):
         finer of their two grids. Padding out whichever holds fewer, as mobjects are
         aligned in general, would leave its grid stretched out of shape, with rows of
         points repeated and a mesh of slivers between them.
+
+        A grid and a list of triangles both become lists of triangles, and the shorter
+        list repeats whole triangles.
         """
         both = (self, mobject)
         if not all(isinstance(mob, Surface) and mob.has_grid() for mob in both):
-            return super().align_points(mobject)
+            if not all(isinstance(mob, Surface) and mob._can_be_triangles() for mob in both):
+                return super().align_points(mobject)
+            for mob in both:
+                mob._become_triangles()
+            count = max(len(mob.data) // 3 for mob in both)
+            for mob in both:
+                own = len(mob.data) // 3
+                if own != count:
+                    firsts = 3 * (np.arange(count) * own // count)
+                    mob.set_data(mob.data[(firsts[:, np.newaxis] + np.arange(3)).ravel()])
+            return self
         if self.get_resolution() == mobject.get_resolution():
             return super().align_points(mobject)
         resolution = tuple(map(max, zip(*(mob.get_resolution() for mob in both))))
         for mob in both:
             mob.resample(resolution)
         return self
+
+    def is_aligned_with(self, mobject: Mobject) -> bool:
+        # As many points can be another grid, or triangles
+        return super().is_aligned_with(mobject) and (
+            not isinstance(mobject, Surface)
+            or self.get_resolution() == mobject.get_resolution()
+        )
+
+    def _can_be_triangles(self) -> bool:
+        if self.has_grid():
+            # Other shaders may read more from the grid than where the points are
+            return self.shader_file == Surface.shader_file
+        return self.get_resolution() == (0, 0) and len(self.data) >= 3 and len(self.data) % 3 == 0
+
+    def _become_triangles(self) -> None:
+        """Write out the triangles the vertex shader makes of a grid, see surface_mesh.wgsl."""
+        if not self.has_grid():
+            return
+        nu, nv = self.get_resolution()
+        squares = np.arange(nu - 1)[:, np.newaxis] * nv + np.arange(nv - 1)
+        corners = np.array([0, nv, 1, 1, nv, nv + 1])
+        data = self.data[(squares.reshape(-1, 1) + corners).ravel()]
+        self.set_resolution((0, 0))
+        self.verts_per_record = 1
+        self.set_data(data)
 
     def min_opacity(self) -> float:
         """The least opaque any point of the surface is"""

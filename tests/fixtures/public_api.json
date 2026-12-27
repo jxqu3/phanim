@@ -8559,6 +8559,7 @@
         "compass_directions",
         "get_norm",
         "interpolate",
+        "rotation_matrix",
         "square_to_cube_faces",
         "uniform_block_dtype",
         "z_to_vector"

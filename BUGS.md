@@ -59,11 +59,11 @@ Sorted by severity, then by ID.
 **Fix:** find the cause first. If it is the double hit, step past the face or ignore a second crossing at the same distance.
 **Size:** S to M
 **Severity:** 4/10
-**Notes:** reproduced in the last frame of `RayTracingShowcase` at 1080p, on the `TriangularPrism`; `OpticsShowcase` shows none.
+**Notes:** reproduced in the last frame of `RayTracingShowcase` at 1080p, on the `TriangularPrism`; `OpticsShowcase` shows none. Also seen on a glass `Cube`.
 
 ### B-120: Triangle-list surfaces do not support the grid methods
 **File(s):** `phanimlib/mobject/types/surface.py` (`SurfaceMesh`, `uv_to_point`, `get_unit_normals`)
-**Problem:** `SurfaceMesh`, `uv_to_point` and `get_unit_normals` raise `cannot reshape array ... into shape (0,0,3)` for an `ImplicitSurface`, a `TriangularPrism`, or an imported model.
+**Problem:** `SurfaceMesh`, `uv_to_point` and `get_unit_normals` raise `cannot reshape array ... into shape (0,0,3)` for an `ImplicitSurface`, a `Cube`, a `TriangularPrism`, or an imported model.
 **Cause:** they reshape the points to the resolution, which is `(0, 0)` for these.
 **Fix:** draw the triangle edges in `SurfaceMesh`, take normals from the triangles, and raise a clear error in `uv_to_point`.
 **Size:** M
@@ -87,15 +87,6 @@ Sorted by severity, then by ID.
 **Size:** M
 **Severity:** 4/10
 **Notes:** reproduced.
-
-### B-150: A glass `Cube` or `Prism` does not bend light
-**File(s):** `phanimlib/mobject/three_dimensions.py` (`Cube`), `crates/phanim-render/src/acceleration.rs` (`mesh_is_closed`)
-**Problem:** with ray tracing, a `Cube` or `Prism` with `transmission` looks like a box of thin panes. `ior` and `absorption` do not act on its inside.
-**Cause:** both are a group of six `Square3D` faces. Whether a mesh is closed is decided for each surface alone, so every face is an open pane.
-**Fix:** make `Cube` one closed triangle list like `TriangularPrism` (recommended, and cheaper to draw), which breaks code that reads its faces as submobjects. Or let a group mark its members as one closed mesh.
-**Size:** M
-**Severity:** 4/10
-**Notes:** found while fixing B-77. Before that, such a cube bent light at its first face, but the light never left the glass again.
 
 ### B-82: Storage buffer sizes are not checked against device limits
 **File(s):** `crates/phanim-render/src/shared_buffer.rs`, `crates/phanim-render/src/acceleration.rs`, `crates/phanim-render/src/renderer.rs`
