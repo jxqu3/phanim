@@ -1,21 +1,38 @@
 from __future__ import annotations
 
 import copy
+import functools
 from contextlib import contextmanager
 
 import numpy as np
 
+from phanimlib import _phanim
 from phanimlib._engine import storage as _storage
+from phanimlib.utils.iterables import keep_larger
 from phanimlib.utils.iterables import resize_array
 from phanimlib.utils.iterables import resize_preserving_order
 from phanimlib.utils.iterables import resize_with_interpolation
 from phanimlib.utils.bezier import interpolate
+from phanimlib.utils.paths import _ArcPath
 
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from typing import Any, Callable, Iterator, Mapping, Sequence
     from phanimlib.typing import Self
+
+
+@functools.lru_cache(maxsize=256)
+def _blend_rules(dtype: np.dtype, special: tuple[tuple[str, Callable], ...]) -> _phanim.BlendRules:
+    """How Rust is to blend arrays of this dtype, given the fields which are not just blended."""
+    larger, paths = [], []
+    for key, func in special:
+        field, offset = dtype.fields[key][:2]
+        if func is keep_larger:
+            larger.append((offset, field.itemsize))
+        else:
+            paths.append((offset, func.native))
+    return _phanim.BlendRules(dtype.itemsize, larger, paths)
 
 
 class StructuredArray(object):
@@ -65,6 +82,8 @@ class StructuredArray(object):
         # right whatever the two it blends between are laid out like.
         self.skip_interpolation = False
         self.blend_in_one_pass = False
+        # Lets the timeline record such a blend as how it was made
+        self._blend_ends: _phanim.BlendEnds | None = None
         # Counted up by every write
         self.version = 1
 
@@ -230,10 +249,18 @@ class StructuredArray(object):
             self.dtype == array1.dtype == array2.dtype
             and len(self) == len(array1) == len(array2)
         )
+        self._blend_ends = None
+        arrays = (self, array1, array2)
+        if not self.skip_interpolation and self.blend_in_one_pass and all(
+            getattr(array, "_engine_handle", None) is not None for array in arrays
+        ):
+            places = ((array._engine_handle, array._engine_field) for array in arrays)
+            self._blend_ends = _phanim.timeline_blend_ends(*places, self.array.nbytes)
 
     def turn_off_interpolation_skip(self) -> None:
         self.skip_interpolation = False
         self.blend_in_one_pass = False
+        self._blend_ends = None
 
     def interpolate(
         self,
@@ -267,18 +294,22 @@ class StructuredArray(object):
             self.note_change()
             return
 
-        # Interpolate the arrays with as much in-place computation as we can
-        from phanimlib._engine import geometry
-        if not geometry.blend_f32_into(
-            array1.floats.ravel(), array2.floats.ravel(), alpha, self.floats.ravel()
-        ):
-            np.multiply(array1.floats, 1 - alpha, out=self.floats)
-            np.add(self.floats, alpha * array2.floats, out=self.floats)
-
-        # Sweep through any keys with special interpolation functions
-        if keys_to_alt_func:
-            for key, func in keys_to_alt_func.items():
-                self[key] = func(array1[key], array2[key], alpha)
+        # A path of the user's own is left to python, the rest is one call. The timeline
+        # makes the same call again rather than store what came of it.
+        special, own = [], []
+        for key, func in (keys_to_alt_func or {}).items():
+            native = func is keep_larger or isinstance(func, _ArcPath)
+            (special if native else own).append((key, func))
+        rules = _blend_rules(self.array.dtype, tuple(special))
+        # A mobject can be animated towards itself
+        left, right = (
+            array.bytes.copy() if array is self else array.bytes for array in (array1, array2)
+        )
+        rules.blend(left, right, float(alpha), self.bytes)
+        for key, func in own:
+            self[key] = func(array1[key], array2[key], alpha)
+        if self._blend_ends is not None and not own:
+            self._blend_ends.note(rules, float(alpha))
 
         self.note_change()
 
@@ -292,6 +323,7 @@ class StructuredArray(object):
             "_engine_field",
             "_engine_buffer_id",
             "_owner",
+            "_blend_ends",
         ):
             state[key] = None
         return state
@@ -303,6 +335,7 @@ class StructuredArray(object):
         result._engine_buffer_id = None
         result._engine_descriptor = None
         result._owner = None
+        result._blend_ends = None
         result._version = self.version
         result.set_array(self.array.copy())
         result.defaults = self.defaults.copy()

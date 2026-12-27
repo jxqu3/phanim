@@ -4,12 +4,12 @@ The helmet is the root of all evil. Moving it stores the WHOLE mesh data for eve
 Given how that's absolutely ridiculous and makes making long videos almost impossible it needed an optimization, which I call...
 "The Great Optimization" (because it's big)
 
-**Status:** Phase 0 is done and waits at its gate.
+**Status:** Phase I is done and waits at its gate.
 
 | Phase              | What it really is                     | Size | Status      |
 | ------------------ | ------------------------------------- | ---- | ----------- |
-| 0. The Reckoning   | Baseline and safety net               | S    | at the gate |
-| I. The Forgetting  | Record blends as recipes, not results | M-L  | not started |
+| 0. The Reckoning   | Baseline and safety net               | S    | done        |
+| I. The Forgetting  | Record blends as recipes, not results | M-L  | at the gate |
 | II. The Severing   | Split the mesh from its placement     | L    | not started |
 | III. The Summoning | Ray tracing moves instances           | L    | not started |
 | IV. The Long Night | Videos of one hour and more           | M-L  | not started |
@@ -209,6 +209,27 @@ Benchmarks: `bench_timeline.py --scenes` (entry `optimization0` of `timeline_bas
 **Why:** playback should not pay for the blend in the frame that needs it.
 
 **Gate I:** targets of phase I reached. Every frame of all example scenes is equal byte for byte to a recording without recipes. Fast-forward (`tests/tools/check_fast_forward.py`) stays clean.
+
+### What came of it
+
+All targets are reached (entries `optimization1` of the two baselines):
+
+| What                                       | Before           | Now             | Target       |
+| ------------------------------------------ | ---------------- | --------------- | ------------ |
+| `PBRGallery`                               | 882 MB           | 7.7 MB          | under 15 MB  |
+| `OpeningManimExample`                      | 239 MB           | 59.3 MB         | under 60 MB  |
+| `AnimatingMethods`                         | 136 MB           | 5.7 MB          | under 10 MB  |
+| `SurfaceExample`                           | 306 MB           | 126 MB          | under 130 MB |
+| Reading one helmet frame from its recipe   | -                | 0.9 ms          | under 1 ms   |
+| Helmet along an arc, step / recording      | 6.0 / 0.8 ms     | 0.6 / 0.9 ms    | (phase II)   |
+| `PBRGallery` on disk, once all is packed   | 120 MB           | 1.6 MB          | -            |
+
+- **It is exact.** `tests/tools/check_recipes.py` compares every recorded buffer of all 31 example scenes with what the mobject held at that moment, after packing everything. None differs. Fast-forward is clean as well.
+- **Recording did not get slower.** Checking a recipe costs about as much as storing the bytes did. Seeking the live scene to a helmet frame takes 1.8 ms where it took 0.65, since the blend is made again. Playback reads ahead and does not notice.
+- **Different from the plan:** equal values are left alone one by one, not field by field. That needs no preparation, and also keeps still coordinates of moving points.
+- **Different from the plan:** buffers under 1 KB are stored as bytes, as are the first and last frame of a blend. A recipe takes a few hundred bytes itself and cannot be shared between mobjects as equal bytes are.
+- **What is left** is motion without a blend, partial shapes, and fades, which write over the opacity after the blend. `ImplicitSurfaceExample` holds most, about 810 MB: a knot turned by `Rotate`, which phase II solves, and a gyroid with another shape in every frame, which nothing in this plan does.
+- **Found on the way:** an arc does not reach a target which lies along its axis (B-105). It is old, and left as it was.
 
 ---
 

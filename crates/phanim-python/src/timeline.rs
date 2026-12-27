@@ -18,18 +18,26 @@ use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard};
 use numpy::{
     PyArray1, PyArrayDyn, PyArrayMethods, PyReadwriteArray1, PyUntypedArray, PyUntypedArrayMethods,
 };
-use phanim_core::storage::{Field, IdMap};
-use phanim_core::timeline::{Blob, BlobStore, Shared, keep_within};
+use phanim_core::geometry::BlendRules as Rules;
+use phanim_core::storage::{Field, IdMap, MobjectStore};
+use phanim_core::timeline::{Blob, BlobStore, Recipe, Shared, keep_within};
 use pyo3::PyTraverseError;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::gc::PyVisit;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PySet, PyTuple, PyWeakrefMethods, PyWeakrefReference};
 
+use crate::geometry::BlendRules;
 use crate::storage::store;
 
 static BLOBS: LazyLock<Mutex<BlobStore>> = LazyLock::new(|| Mutex::new(BlobStore::new()));
 static MEMBERS: LazyLock<Mutex<Members>> = LazyLock::new(Mutex::default);
+/// What the buffers of a mobject were last blended from, until they are recorded.
+static BLENDS: LazyLock<Mutex<IdMap<Notes>>> = LazyLock::new(Mutex::default);
+
+/// How many frames in a row may turn out to hold something else than their blend
+/// before the animation is recorded without recipes.
+const MAX_MISSES: u8 = 3;
 
 /// What a live mobject is known to hold.
 struct Member {
@@ -58,6 +66,128 @@ impl Members {
     fn resolve(&self, handle: u64) -> u64 {
         self.stand_ins.get(&handle).copied().unwrap_or(handle)
     }
+}
+
+/// The two buffers which an animation blends between.
+struct Ends {
+    places: [(u64, Field); 2],
+    found: Mutex<Found>,
+}
+
+#[derive(Default)]
+struct Found {
+    /// Made with the first recipe, and shared by all of them.
+    blobs: Option<Arc<[Arc<Blob>; 2]>>,
+    misses: u8,
+}
+
+/// One for each field of a mobject.
+type Notes = [Option<Blend>; 2];
+
+struct Blend {
+    ends: Arc<Ends>,
+    alpha: f64,
+    rules: Arc<Rules>,
+}
+
+impl Blend {
+    /// The blob of a buffer which holds this blend and nothing else, if it does.
+    ///
+    /// Anything may have written to the buffer since, so its bytes are compared.
+    fn blob(
+        self,
+        store: &MobjectStore,
+        dtype: &str,
+        bytes: &[u8],
+        last: Option<&Arc<Blob>>,
+    ) -> PyResult<Option<Arc<Blob>>> {
+        if !Recipe::is_between(self.alpha) {
+            return Ok(None);
+        }
+        let mut found = self.ends.found.lock().map_err(poisoned)?;
+        if found.misses >= MAX_MISSES {
+            return Ok(None);
+        }
+        let recipe = |blobs: &Arc<[Arc<Blob>; 2]>| Recipe {
+            ends: Arc::clone(blobs),
+            alpha: self.alpha,
+            rules: Arc::clone(&self.rules),
+        };
+        let mut made = None;
+        if let Some(blobs) = &found.blobs {
+            made = Some(recipe(blobs)).filter(|recipe| recipe.gives(dtype, bytes));
+        } else if let [Some(start), Some(end)] = self
+            .ends
+            .places
+            .map(|(handle, field)| store.field_content(handle, field))
+            && start.0 == dtype
+            && end.0 == dtype
+            // Checked before the ends are copied, as many blends are written over
+            && self.rules.gives(start.1, end.1, self.alpha, bytes)
+        {
+            let mut blobs = blobs()?;
+            let ends = [start, end].map(|(dtype, bytes)| blobs.store(dtype, bytes, None));
+            made = Some(recipe(found.blobs.insert(Arc::new(ends))));
+        }
+        let Some(recipe) = made else {
+            found.misses += 1;
+            if found.misses == MAX_MISSES {
+                found.blobs = None;
+            }
+            return Ok(None);
+        };
+        found.misses = 0;
+        if let Some(last) = last
+            && last.is_made_by(&recipe)
+        {
+            return Ok(Some(Arc::clone(last)));
+        }
+        Ok(Some(blobs()?.store_recipe(dtype, bytes.len(), recipe)))
+    }
+}
+
+/// Lets the frames of one blend be recorded as how it was made.
+#[pyclass(frozen, module = "phanimlib._phanim")]
+pub struct BlendEnds {
+    target: (u64, Field),
+    ends: Arc<Ends>,
+}
+
+#[pymethods]
+impl BlendEnds {
+    /// Say that the buffer was just blended this far, by these rules.
+    fn note(&self, rules: &Bound<'_, BlendRules>, alpha: f64) -> PyResult<()> {
+        let blend = Blend {
+            ends: Arc::clone(&self.ends),
+            alpha,
+            rules: Arc::clone(&rules.get().0),
+        };
+        let mut blends = BLENDS.lock().map_err(poisoned)?;
+        blends.entry(self.target.0).or_default()[self.target.1 as usize] = Some(blend);
+        Ok(())
+    }
+}
+
+/// Prepare for an animation which blends a buffer of `size` bytes between two others.
+/// Each is given as its handle and field. None if it is too small to gain from it.
+#[pyfunction]
+pub fn timeline_blend_ends(
+    target: (u64, u8),
+    start: (u64, u8),
+    end: (u64, u8),
+    size: usize,
+) -> PyResult<Option<BlendEnds>> {
+    if !Recipe::pays_off(size) {
+        return Ok(None);
+    }
+    let place = |(handle, field)| Ok::<_, PyErr>((handle, field_from_u8(field)?));
+    Ok(Some(BlendEnds {
+        target: place(target)?,
+        ends: Arc::new(Ends {
+            places: [place(start)?, place(end)?],
+            found: Mutex::default(),
+        }),
+    }))
 }
 
 fn poisoned<T>(_: T) -> PyErr {
@@ -131,6 +261,9 @@ fn field_from_u8(value: u8) -> PyResult<Field> {
 
 /// Forget a mobject which is gone.
 pub(crate) fn forget(handle: u64) {
+    if let Ok(mut blends) = BLENDS.lock() {
+        blends.remove(&handle);
+    }
     let Ok(mut members) = MEMBERS.lock() else {
         return;
     };
@@ -440,14 +573,21 @@ impl<'py> Capture<'_, 'py> {
             inexact,
         } = known(py, handle)?;
 
+        let blends = BLENDS.lock().map_err(poisoned)?.remove(&handle);
+        let [data_blend, uniforms_blend] = blends.unwrap_or_default();
         let (fields, child_handles) = {
             let store = store()?;
             let Some(child_handles) = store.children(handle) else {
                 return Ok(None);
             };
-            let field = |field: Field| -> PyResult<Arc<Blob>> {
+            let field = |field: Field, blend: Option<Blend>| -> PyResult<Arc<Blob>> {
                 let (dtype, bytes) = store.field_content(handle, field).unwrap_or(("", &[]));
                 let before = last.as_ref().map(|last| &last.get().fields[field as usize]);
+                if let Some(blend) = blend
+                    && let Some(blob) = blend.blob(&store, dtype, bytes, before)?
+                {
+                    return Ok(blob);
+                }
                 if let Some(blob) = before
                     && blob.matches(dtype, bytes)
                 {
@@ -456,7 +596,10 @@ impl<'py> Capture<'_, 'py> {
                 Ok(blobs()?.store(dtype, bytes, before))
             };
             (
-                [field(Field::Data)?, field(Field::Uniforms)?],
+                [
+                    field(Field::Data, data_blend)?,
+                    field(Field::Uniforms, uniforms_blend)?,
+                ],
                 child_handles.to_vec(),
             )
         };
@@ -1008,6 +1151,7 @@ pub fn timeline_stats(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     let stats = blobs()?.stats();
     let dict = PyDict::new(py);
     dict.set_item("live_blobs", stats.live_blobs)?;
+    dict.set_item("live_recipes", stats.live_recipes)?;
     dict.set_item("live_bytes", stats.live_bytes)?;
     dict.set_item("held_bytes", stats.held_bytes)?;
     dict.set_item("disk_bytes", stats.disk_bytes)?;
@@ -1043,8 +1187,12 @@ pub fn timeline_keep(
                 continue;
             }
             for blob in &node.fields {
-                if seen.insert(blob.id()) {
-                    found.push(Arc::clone(blob));
+                // What a recipe blends between is needed before it, and may be in no frame
+                let ends = blob.recipe().map_or(&[][..], |recipe| &recipe.ends[..]);
+                for blob in ends.iter().chain([blob]) {
+                    if seen.insert(blob.id()) {
+                        found.push(Arc::clone(blob));
+                    }
                 }
             }
             stack.extend(&node.children);

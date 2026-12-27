@@ -71,6 +71,15 @@ Sorted by severity, then by ID.
 **Severity:** 5/10
 **Notes:** measured in `PBRGallery`: the median dot product of stored and face normals of the helmet goes from 0.998 to 0.209 over its 90 degree turn.
 
+### B-105: An arc does not reach a target which lies along its axis
+**File(s):** `crates/phanim-core/src/geometry.rs` (`ArcPath::point`)
+**Problem:** an animation with `path_arc` whose points also move along the axis of the arc ends before its target, and stays there.
+**Cause:** the part of the way along the axis is treated like the part across it, and is multiplied by `1 - cos(angle)` instead of the progress.
+**Fix:** blend the part along the axis in a straight line, which makes the path a helix.
+**Size:** S
+**Severity:** 5/10
+**Notes:** found in phase I of `THE_GREAT_OPTIMIZATION.md`; the Python version it replaced did the same. `mob.animate(path_arc=1.0).shift(OUT)` moves by 0.23 instead of 1.
+
 ### B-88: Flat glass faces show their triangle edges
 **File(s):** `phanimlib/shaders/inserts/pbr_rt.wgsl` (`pbr_rt_trace_path`)
 **Problem:** a thin dark or colored dotted line crosses the glass, where a refracted path lands on the shared diagonal of two coplanar triangles.
@@ -273,16 +282,16 @@ Sorted by severity, then by ID. Timings marked "measured" were run headless on t
 **Fix:** compress blobs past a budget, then spill to disk.
 **Size:** L
 **Severity:** 5/10
-**Notes:** planned as phase 8 of `TIMELINE_PLAN.md`. `PBRGallery` uses 882 MB for 6 seconds.
+**Notes:** planned as phase 8 of `TIMELINE_PLAN.md`. Animations are recorded as recipes since phase I of `THE_GREAT_OPTIMIZATION.md`, which takes `PBRGallery` from 882 to 8 MB. What moves by an updater, `Rotating` or `play_bg` is still stored in full.
 
 ### P-35: A recorded frame of a moving mesh repeats what did not change
 **File(s):** `crates/phanim-core/src/timeline.rs`, `phanimlib/mobject/types/three_d_model.py`
 **Problem:** the timeline of a moving model is many times larger than its motion calls for, on disk past the memory budget.
-**Cause:** a buffer is recorded whole when anything in it changes, meshes are not indexed (46356 vertices, 14356 distinct), and `im_coords` and `normal` of a moved model change by 1e-7 between records, since blending two equal values as `a * (1 - t) + a * t` rounds (`blend_f32_into`).
-**Fix:** record rigid motion as a transform (see P-26), which removes nearly all of it for rigid models. Either in the mobjects (XL), or only in the timeline by fitting a transform when a buffer is packed (M, rebuilt points differ by about 1e-7); the second is recommended for the memory problem alone. Smaller steps: compress with zstd instead of LZ4, and leave fields alone which are equal at both ends of a blend.
+**Cause:** a buffer is recorded whole when anything in it changes, and meshes are not indexed (46356 vertices, 14356 distinct).
+**Fix:** record rigid motion as a transform (see P-26), which removes nearly all of it for rigid models. Either in the mobjects (XL), or only in the timeline by fitting a transform when a buffer is packed (M, rebuilt points differ by about 1e-7); the second is recommended for the memory problem alone. A smaller step: compress with zstd instead of LZ4.
 **Size:** M for zstd, L to XL for transforms
 **Severity:** 4/10
-**Notes:** measured in `PBRGallery` (helmet, 870 of 882 MB): compression 7.3 with LZ4, 11.9 with zstd level 3 at about 0.5 GB/s. One matrix fits the helmet's points to 1.6e-7. Leaving equal fields alone only takes LZ4 from 7.3 to 8.6.
+**Notes:** measured in `PBRGallery` (helmet, 870 of 882 MB): compression 7.3 with LZ4, 11.9 with zstd level 3 at about 0.5 GB/s. One matrix fits the helmet's points to 1.6e-7. Only motion without a blend is left, since blends are recorded as recipes.
 
 ### P-30: Two small changes upload everything between them
 **File(s):** `crates/phanim-render/src/shared_buffer.rs`

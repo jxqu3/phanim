@@ -5,6 +5,9 @@
 //! blob of its last record. The bytes themselves are compared, since a write
 //! through a NumPy view is not counted by any version.
 //!
+//! What an animation blended is kept as a [`Recipe`]: its two ends and how far
+//! along it was. Whoever stores one has compared the bytes it gives.
+//!
 //! Past a memory budget, blobs are compressed and then written to a temporary
 //! file, see [`keep_within`]. No bytes are ever dropped: [`Blob::read`] gets
 //! them back from wherever they are.
@@ -14,6 +17,7 @@ use std::io;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
+use crate::geometry::BlendRules;
 use crate::spill::{Extent, SpillFile};
 
 /// How many entries the lookup table holds before it is first swept.
@@ -24,12 +28,17 @@ const MIN_PACK: usize = 256;
 /// How many blobs in a row may be packed as differences from one of them. Up to
 /// this many, the ratio still grows.
 const KEYFRAME_EVERY: u8 = 16;
+/// Buffers below this size are stored as bytes even where a recipe is known. A blob
+/// alone takes about 200 bytes, and equal bytes are shared while recipes are not.
+const MIN_RECIPE: usize = 1024;
 
 /// What the blobs of one store have in common.
 #[derive(Debug, Default)]
 pub struct Shared {
     blobs: AtomicUsize,
-    /// What all blobs hold, however they are kept.
+    /// How many of them are recipes.
+    recipes: AtomicUsize,
+    /// What the others hold, however they are kept.
     bytes: AtomicUsize,
     /// What they take up in memory.
     held: AtomicUsize,
@@ -49,8 +58,69 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Where the bytes of a blob are. At least one of the three is there.
-#[derive(Debug)]
+/// How to make the bytes of a blob again.
+///
+/// The ends are never recipes themselves, so that a read takes one step however
+/// long the video is.
+#[derive(Clone, Debug)]
+pub struct Recipe {
+    pub ends: Arc<[Arc<Blob>; 2]>,
+    pub alpha: f64,
+    pub rules: Arc<BlendRules>,
+}
+
+impl Recipe {
+    /// Whether a buffer of this size is better kept as a recipe than as bytes.
+    pub fn pays_off(len: usize) -> bool {
+        len >= MIN_RECIPE
+    }
+
+    /// Whether a blend can have made a buffer of this kind, and is worth noting.
+    fn suits(&self, dtype: &str, len: usize) -> bool {
+        // The first and last frame are often what another blob holds already, and
+        // may be the end of the next animation
+        Self::pays_off(len)
+            && Self::is_between(self.alpha)
+            && self
+                .ends
+                .iter()
+                .all(|end| end.fits(dtype, len) && end.recipe.is_none())
+    }
+
+    /// Whether this far along, a frame can be a recipe at all.
+    pub fn is_between(alpha: f64) -> bool {
+        alpha > 0.0 && alpha < 1.0
+    }
+
+    /// Whether it gives exactly these bytes.
+    pub fn gives(&self, dtype: &str, bytes: &[u8]) -> bool {
+        self.suits(dtype, bytes.len())
+            && matches!(
+                (self.ends[0].read(), self.ends[1].read()),
+                (Ok(start), Ok(end)) if self.rules.gives(&start, &end, self.alpha, bytes)
+            )
+    }
+
+    fn is(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.ends, &other.ends)
+            && Arc::ptr_eq(&self.rules, &other.rules)
+            && self.alpha.to_bits() == other.alpha.to_bits()
+    }
+
+    fn follow(&self, len: usize, keep: bool) -> io::Result<Arc<[u8]>> {
+        let (start, end) = (self.ends[0].bytes(keep)?, self.ends[1].bytes(keep)?);
+        let mut bytes: Arc<[u8]> = std::iter::repeat_n(0, len).collect();
+        let out = Arc::get_mut(&mut bytes).ok_or_else(|| io::Error::other("a buffer is shared"))?;
+        self.rules
+            .blend(&start, &end, self.alpha, out)
+            .map_err(io::Error::other)?;
+        Ok(bytes)
+    }
+}
+
+/// Where the bytes of a blob are. At least one of the three is there, unless the
+/// blob has a recipe.
+#[derive(Debug, Default)]
 struct Kept {
     raw: Option<Arc<[u8]>>,
     /// Compressed with LZ4, as the difference from the base if there is one.
@@ -73,6 +143,8 @@ pub struct Blob {
     base: Option<Arc<Blob>>,
     /// How many blobs since the base, itself included.
     since_base: u8,
+    /// Makes the bytes, which are then neither compressed nor written to the file.
+    recipe: Option<Recipe>,
     kept: Mutex<Kept>,
     shared: Arc<Shared>,
 }
@@ -97,6 +169,11 @@ impl Blob {
         self.len == 0
     }
 
+    /// How to make the bytes, if that is all it holds.
+    pub fn recipe(&self) -> Option<&Recipe> {
+        self.recipe.as_ref()
+    }
+
     /// The bytes, which are then kept at hand until `keep_within` packs them.
     pub fn read(&self) -> io::Result<Arc<[u8]>> {
         self.bytes(true)
@@ -108,6 +185,24 @@ impl Blob {
     }
 
     fn bytes(&self, keep: bool) -> io::Result<Arc<[u8]>> {
+        if let Some(raw) = &lock(&self.kept).raw {
+            return Ok(Arc::clone(raw));
+        }
+        let raw = match &self.recipe {
+            Some(recipe) => recipe.follow(self.len, keep)?,
+            None => self.unpacked(keep)?,
+        };
+        if keep {
+            let mut kept = lock(&self.kept);
+            if kept.raw.is_none() {
+                self.shared.held.fetch_add(raw.len(), Ordering::Relaxed);
+                kept.raw = Some(Arc::clone(&raw));
+            }
+        }
+        Ok(raw)
+    }
+
+    fn unpacked(&self, keep: bool) -> io::Result<Arc<[u8]>> {
         let (stored, packed) = {
             let kept = lock(&self.kept);
             if let Some(raw) = &kept.raw {
@@ -122,27 +217,17 @@ impl Blob {
                 (lock(&self.shared.spill).read(extent)?.into(), packed)
             }
         };
-        let raw: Arc<[u8]> = if packed {
-            let mut bytes =
-                lz4_flex::block::decompress(&stored, self.len).map_err(io::Error::other)?;
-            if bytes.len() != self.len {
-                return Err(io::Error::other("a recorded buffer is damaged"));
-            }
-            if let Some(base) = &self.base {
-                xor(&mut bytes, &base.bytes(keep)?);
-            }
-            bytes.into()
-        } else {
-            stored
-        };
-        if keep {
-            let mut kept = lock(&self.kept);
-            if kept.raw.is_none() {
-                self.shared.held.fetch_add(raw.len(), Ordering::Relaxed);
-                kept.raw = Some(Arc::clone(&raw));
-            }
+        if !packed {
+            return Ok(stored);
         }
-        Ok(raw)
+        let mut bytes = lz4_flex::block::decompress(&stored, self.len).map_err(io::Error::other)?;
+        if bytes.len() != self.len {
+            return Err(io::Error::other("a recorded buffer is damaged"));
+        }
+        if let Some(base) = &self.base {
+            xor(&mut bytes, &base.bytes(keep)?);
+        }
+        Ok(bytes.into())
     }
 
     fn drop_raw(&self, kept: &mut Kept) {
@@ -153,6 +238,10 @@ impl Blob {
 
     /// Take less memory, by compressing where that helps.
     pub fn pack(&self) -> io::Result<()> {
+        if self.recipe.is_some() {
+            self.drop_raw(&mut lock(&self.kept));
+            return Ok(());
+        }
         if self.len < MIN_PACK {
             return Ok(());
         }
@@ -187,6 +276,9 @@ impl Blob {
 
     /// Move the bytes to the temporary file.
     pub fn spill(&self) -> io::Result<()> {
+        if self.recipe.is_some() {
+            return self.pack();
+        }
         if self.len < MIN_PACK {
             return Ok(());
         }
@@ -207,6 +299,11 @@ impl Blob {
         }
         self.drop_raw(&mut kept);
         Ok(())
+    }
+
+    /// Whether this is what storing the recipe would give.
+    pub fn is_made_by(&self, recipe: &Recipe) -> bool {
+        self.recipe.as_ref().is_some_and(|own| own.is(recipe))
     }
 
     pub fn matches(&self, dtype: &str, bytes: &[u8]) -> bool {
@@ -239,7 +336,11 @@ impl Drop for Blob {
             self.shared.disk.fetch_sub(len, Ordering::Relaxed);
         }
         self.shared.blobs.fetch_sub(1, Ordering::Relaxed);
-        self.shared.bytes.fetch_sub(self.len, Ordering::Relaxed);
+        if self.recipe.is_some() {
+            self.shared.recipes.fetch_sub(1, Ordering::Relaxed);
+        } else {
+            self.shared.bytes.fetch_sub(self.len, Ordering::Relaxed);
+        }
     }
 }
 
@@ -282,6 +383,7 @@ pub fn keep_within(
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BlobStats {
     pub live_blobs: usize,
+    pub live_recipes: usize,
     pub live_bytes: usize,
     pub held_bytes: usize,
     pub disk_bytes: usize,
@@ -340,41 +442,35 @@ impl BlobStore {
             self.dedup_bytes_saved += bytes.len();
             return blob;
         }
-        let dtype = if let Some(known) = self.dtypes.get(dtype) {
-            Arc::clone(known)
-        } else {
-            let new: Arc<str> = Arc::from(dtype);
-            self.dtypes.insert(Arc::clone(&new));
-            new
-        };
+        let dtype = self.known_dtype(dtype);
         let (base, since_base) = match last {
-            Some(last) if last.len == bytes.len() && *last.dtype == *dtype => match &last.base {
-                None => (Some(Arc::clone(last)), 1),
-                Some(base) if last.since_base < KEYFRAME_EVERY - 1 => {
-                    (Some(Arc::clone(base)), last.since_base + 1)
+            // Without its bytes a recipe would have to be followed for each difference
+            Some(last) if last.recipe.is_none() && last.fits(&dtype, bytes.len()) => {
+                match &last.base {
+                    None => (Some(Arc::clone(last)), 1),
+                    Some(base) if last.since_base < KEYFRAME_EVERY - 1 => {
+                        (Some(Arc::clone(base)), last.since_base + 1)
+                    }
+                    Some(_) => (None, 0),
                 }
-                Some(_) => (None, 0),
-            },
+            }
             _ => (None, 0),
         };
-        self.shared.blobs.fetch_add(1, Ordering::Relaxed);
         self.shared.bytes.fetch_add(bytes.len(), Ordering::Relaxed);
         self.shared.held.fetch_add(bytes.len(), Ordering::Relaxed);
-        let blob = Arc::new(Blob {
-            id: self.next_id,
+        let blob = self.new_blob(Blob {
+            id: 0,
             dtype,
             len: bytes.len(),
             base,
             since_base,
+            recipe: None,
             kept: Mutex::new(Kept {
                 raw: Some(bytes.into()),
-                packed: None,
-                disk: None,
-                incompressible: false,
+                ..Kept::default()
             }),
             shared: Arc::clone(&self.shared),
         });
-        self.next_id += 1;
         self.by_hash.insert(hash, Arc::downgrade(&blob));
         if self.by_hash.len() > self.sweep_at {
             self.by_hash.retain(|_, blob| blob.strong_count() > 0);
@@ -383,9 +479,45 @@ impl BlobStore {
         blob
     }
 
+    /// A blob which holds how to make its `len` bytes. The caller has checked with
+    /// [`Recipe::gives`] that they are the right ones.
+    ///
+    /// It is not found by its content, so it never becomes the end of a recipe.
+    pub fn store_recipe(&mut self, dtype: &str, len: usize, recipe: Recipe) -> Arc<Blob> {
+        self.shared.recipes.fetch_add(1, Ordering::Relaxed);
+        let dtype = self.known_dtype(dtype);
+        self.new_blob(Blob {
+            id: 0,
+            dtype,
+            len,
+            base: None,
+            since_base: 0,
+            recipe: Some(recipe),
+            kept: Mutex::default(),
+            shared: Arc::clone(&self.shared),
+        })
+    }
+
+    fn known_dtype(&mut self, dtype: &str) -> Arc<str> {
+        if let Some(known) = self.dtypes.get(dtype) {
+            return Arc::clone(known);
+        }
+        let new: Arc<str> = Arc::from(dtype);
+        self.dtypes.insert(Arc::clone(&new));
+        new
+    }
+
+    fn new_blob(&mut self, mut blob: Blob) -> Arc<Blob> {
+        blob.id = self.next_id;
+        self.next_id += 1;
+        self.shared.blobs.fetch_add(1, Ordering::Relaxed);
+        Arc::new(blob)
+    }
+
     pub fn stats(&self) -> BlobStats {
         BlobStats {
             live_blobs: self.shared.blobs.load(Ordering::Relaxed),
+            live_recipes: self.shared.recipes.load(Ordering::Relaxed),
             live_bytes: self.shared.bytes.load(Ordering::Relaxed),
             held_bytes: self.shared.held_bytes(),
             disk_bytes: self.shared.disk.load(Ordering::Relaxed),
@@ -437,6 +569,7 @@ mod tests {
             store.stats(),
             BlobStats {
                 live_blobs: 1,
+                live_recipes: 0,
                 live_bytes: 4,
                 held_bytes: 4,
                 disk_bytes: 0,
@@ -536,6 +669,75 @@ mod tests {
         blobs.reverse();
         keep_within(&shared, &blobs, 4, 17_000, || false).unwrap();
         assert!(blobs[..4].iter().all(kept_raw));
+    }
+
+    fn blend(ends: [&Arc<Blob>; 2], alpha: f64) -> (Recipe, Vec<u8>) {
+        let recipe = Recipe {
+            ends: Arc::new(ends.map(Arc::clone)),
+            alpha,
+            rules: Arc::new(BlendRules::new(4, Vec::new()).unwrap()),
+        };
+        let mut bytes = vec![0; ends[0].len()];
+        let [start, end] = ends.map(|end| end.read().unwrap());
+        recipe.rules.blend(&start, &end, alpha, &mut bytes).unwrap();
+        (recipe, bytes)
+    }
+
+    fn ends(store: &mut BlobStore) -> [Arc<Blob>; 2] {
+        [1_u16, 3].map(|factor| {
+            let floats = (0..2000_u16).map(|i| f32::from(i * factor));
+            let bytes: Vec<u8> = floats.flat_map(f32::to_le_bytes).collect();
+            store.store("f4", &bytes, None)
+        })
+    }
+
+    #[test]
+    fn a_recipe_gives_its_bytes_from_packed_ends() {
+        let mut store = BlobStore::new();
+        let [start, end] = ends(&mut store);
+        let (recipe, bytes) = blend([&start, &end], 0.3);
+        assert!(recipe.gives("f4", &bytes) && !recipe.gives("i4", &bytes));
+        let before = store.stats();
+        let blob = store.store_recipe("f4", bytes.len(), recipe);
+        assert_eq!(store.stats().live_bytes, before.live_bytes);
+        assert_eq!(store.stats().held_bytes, before.held_bytes);
+
+        let blobs = [start, end, blob];
+        for step in [Blob::pack, Blob::spill] {
+            blobs.iter().for_each(|blob| step(blob).unwrap());
+            assert_eq!(*blobs[2].peek().unwrap(), bytes[..]);
+        }
+        assert_eq!(store.stats().held_bytes, 0);
+        // Reading ahead makes the bytes, and packing lets go of them without a trace
+        let disk = store.stats().disk_bytes;
+        keep_within(&store.shared(), &blobs, 3, usize::MAX, || false).unwrap();
+        assert!(lock(&blobs[2].kept).raw.is_some());
+        blobs[2].spill().unwrap();
+        assert_eq!(store.stats().disk_bytes, disk);
+        assert_eq!(store.stats().held_bytes, 2 * bytes.len());
+        drop(blobs);
+        assert_eq!(store.stats(), BlobStats::default());
+    }
+
+    #[test]
+    fn recipes_are_never_built_upon() {
+        let mut store = BlobStore::new();
+        let [start, end] = ends(&mut store);
+        let (recipe, bytes) = blend([&start, &end], 0.5);
+        let made = store.store_recipe("f4", bytes.len(), recipe);
+        // Neither for the difference of the next record, nor by having the same content
+        let mut next = bytes.clone();
+        next[0] ^= 1;
+        assert!(store.store("f4", &next, Some(&made)).base.is_none());
+        let plain = store.store("f4", &bytes, Some(&made));
+        assert!(plain.recipe().is_none() && plain.equals(&made));
+        // Nor as an end, and the ends of a blend are no recipes either
+        let (chained, bytes) = blend([&made, &end], 0.5);
+        assert!(!chained.gives("f4", &bytes));
+        for alpha in [0.0, 1.0] {
+            let (recipe, bytes) = blend([&start, &end], alpha);
+            assert!(!recipe.gives("f4", &bytes));
+        }
     }
 
     #[test]

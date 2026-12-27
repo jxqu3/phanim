@@ -4,6 +4,7 @@ import math
 
 import numpy as np
 
+from phanimlib import _phanim
 from phanimlib.constants import OUT
 from phanimlib.utils.bezier import interpolate
 from phanimlib.utils.space_ops import get_norm
@@ -33,6 +34,27 @@ def straight_path(
     return interpolate(start_points, end_points, alpha)
 
 
+class _ArcPath:
+    """Moves points to others along circular arcs, see path_along_arc."""
+
+    def __init__(self, angles: np.ndarray, axis: Vect3):
+        # Animations blend whole arrays with this one, see StructuredArray.interpolate
+        self.native = _phanim.ArcPath(angles, axis)
+
+    def __call__(
+        self, start_points: Vect3Array, end_points: Vect3Array, alpha: float
+    ) -> Vect3Array:
+        start, end = (
+            np.ascontiguousarray(points, dtype=np.float64).ravel()
+            for points in (start_points, end_points)
+        )
+        return self.native.points(start, end, float(alpha)).reshape(np.shape(start_points))
+
+    def __deepcopy__(self, memo) -> _ArcPath:
+        # It never changes, and animations are copied with their path
+        return self
+
+
 def path_along_arc(
     arc_angle: float | Tuple[float, float] | np.ndarray,
     axis: Vect3 = OUT
@@ -44,35 +66,11 @@ def path_along_arc(
     If vect is vector from start to end, [vect[:,1], -vect[:,0]] is
     perpendicular to vect in the left direction.
     """
-    if isinstance(arc_angle, float | int) and abs(arc_angle) < STRAIGHT_PATH_THRESHOLD:
+    if np.ndim(arc_angle) == 0 and abs(arc_angle) < STRAIGHT_PATH_THRESHOLD:
         return straight_path
     if get_norm(axis) == 0:
         axis = OUT
-    unit_axis = axis / get_norm(axis)
-
-    def path(start_points, end_points, alpha):
-        if isinstance(arc_angle, float | int):
-            theta = arc_angle
-        else:
-            if isinstance(arc_angle, np.ndarray) and len(arc_angle) == len(start_points):
-                theta_range = arc_angle
-            else:
-                theta_range = np.linspace(arc_angle[0], arc_angle[-1], len(start_points))
-            # Avoid zero, mildly hacky
-            theta_range[np.abs(theta_range) < STRAIGHT_PATH_THRESHOLD] = STRAIGHT_PATH_THRESHOLD
-            # Get shape to match
-            theta = theta_range[:, np.newaxis] * np.ones(start_points.shape[1])
-        start_to_end = end_points - start_points
-
-        with np.errstate(divide='ignore', invalid='ignore'):
-            adjustments = np.nan_to_num(np.cross(unit_axis, start_to_end / 2.0) / np.tan(theta / 2))
-            arc_centers = start_points + 0.5 * start_to_end + adjustments
-
-        c_to_start = start_points - arc_centers
-        c_to_perp = np.cross(unit_axis, c_to_start)
-        return arc_centers + np.cos(alpha * theta) * c_to_start + np.sin(alpha * theta) * c_to_perp
-
-    return path
+    return _ArcPath(np.atleast_1d(np.asarray(arc_angle, dtype=np.float64)), axis)
 
 
 def clockwise_path() -> Callable[[Vect3Array, Vect3Array, float], Vect3Array]:

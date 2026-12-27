@@ -1,8 +1,10 @@
 //! Phase 2D PyO3 bindings for vectorized geometry kernels.
 
+use std::sync::Arc;
+
 use numpy::{PyArray1, PyReadonlyArray1, PyReadonlyArray2, PyReadwriteArray1};
 use phanim_core::error::CoreError;
-use phanim_core::geometry;
+use phanim_core::geometry::{self, FieldRule};
 use pyo3::prelude::*;
 
 use crate::bridge::{catch_core, vec_from_array1, vec_from_array2};
@@ -63,34 +65,70 @@ pub fn geometry_arrays_equal_f32(
     geometry::arrays_equal_f32(&a, &b)
 }
 
-#[pyfunction]
-pub fn geometry_blend_f32(
-    left: PyReadonlyArray1<'_, f32>,
-    right: PyReadonlyArray1<'_, f32>,
-    alpha: f32,
-    mut out: PyReadwriteArray1<'_, f32>,
-) -> PyResult<()> {
-    if let (Ok(left_slice), Ok(right_slice), Ok(out_slice)) =
-        (left.as_slice(), right.as_slice(), out.as_slice_mut())
-    {
-        return catch_core(|| geometry::blend_f32_into(left_slice, right_slice, alpha, out_slice));
+/// Moves points along arcs, see `_ArcPath` in `phanimlib/utils/paths.py`.
+#[pyclass(frozen, module = "phanimlib._phanim")]
+pub struct ArcPath(Arc<geometry::ArcPath>);
+
+#[pymethods]
+impl ArcPath {
+    #[new]
+    fn new(angles: Vec<f64>, axis: [f64; 3]) -> PyResult<Self> {
+        let path = catch_core(|| geometry::ArcPath::new(angles, axis))?;
+        Ok(Self(Arc::new(path)))
     }
-    let left_values: Vec<f32> = left.as_array().iter().copied().collect();
-    let right_values: Vec<f32> = right.as_array().iter().copied().collect();
-    catch_core(|| {
-        let mut out_view = out.as_array_mut();
-        if out_view.len() != left_values.len() || out_view.len() != right_values.len() {
-            return Err(CoreError::value_error(
-                "blend arrays must have the same length",
-            ));
-        }
-        let mut temp = vec![0.0_f32; out_view.len()];
-        geometry::blend_f32_into(&left_values, &right_values, alpha, &mut temp)?;
-        for (slot, value) in out_view.iter_mut().zip(temp) {
-            *slot = value;
-        }
-        Ok(())
-    })
+
+    /// Move a flat array of points.
+    fn points(
+        &self,
+        py: Python<'_>,
+        start: PyReadonlyArray1<'_, f64>,
+        end: PyReadonlyArray1<'_, f64>,
+        alpha: f64,
+    ) -> PyResult<Py<PyArray1<f64>>> {
+        let (start, end) = (start.as_slice()?, end.as_slice()?);
+        let out = catch_core(|| self.0.points(start, end, alpha))?;
+        Ok(PyArray1::from_vec(py, out).unbind())
+    }
+}
+
+/// How to blend two arrays of one structured dtype.
+///
+/// `larger` holds the offset and size in bytes of each field to keep the larger
+/// value of, and `paths` the offset of each point to move along an arc.
+#[pyclass(frozen, module = "phanimlib._phanim")]
+pub struct BlendRules(pub(crate) Arc<geometry::BlendRules>);
+
+#[pymethods]
+impl BlendRules {
+    #[new]
+    fn new(
+        itemsize: usize,
+        larger: Vec<(usize, usize)>,
+        paths: Vec<(usize, Bound<'_, ArcPath>)>,
+    ) -> PyResult<Self> {
+        let larger = larger
+            .into_iter()
+            .map(|(offset, len)| (offset, len, FieldRule::KeepLarger));
+        let paths = paths
+            .into_iter()
+            .map(|(offset, path)| (offset, 12, FieldRule::Along(Arc::clone(&path.get().0))));
+        let rules =
+            catch_core(|| geometry::BlendRules::new(itemsize, larger.chain(paths).collect()))?;
+        Ok(Self(Arc::new(rules)))
+    }
+
+    /// Blend the bytes of two arrays into those of a third.
+    fn blend(
+        &self,
+        left: PyReadonlyArray1<'_, u8>,
+        right: PyReadonlyArray1<'_, u8>,
+        alpha: f64,
+        mut out: PyReadwriteArray1<'_, u8>,
+    ) -> PyResult<()> {
+        let (left, right) = (left.as_slice()?, right.as_slice()?);
+        let out = out.as_slice_mut()?;
+        catch_core(|| self.0.blend(left, right, alpha, out))
+    }
 }
 
 #[pyfunction]

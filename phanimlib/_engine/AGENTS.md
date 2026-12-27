@@ -28,6 +28,12 @@ Engine wrappers and snapshot storage. Read before changing
 - Past `timeline.memory_budget_mb`, a Rust thread packs buffers and moves them to a file.
   It only sees blobs and never takes the GIL. `SceneTimeline.keep_memory_budget` tells it
   what is needed soonest, so a new holder of states which are shown often belongs there.
+- A blended buffer is recorded as a recipe: its two ends, how far along, and the
+  `BlendRules` it was made by. What a blend leaves is only a hint, and its bytes are
+  compared at capture, so code may write over a blend. A few misses in a row end the
+  recipes of that animation. This only works while `BlendRules` in `phanim-core` is the
+  one implementation: do not blend whole arrays elsewhere. After a change here, run
+  `tests/tools/check_recipes.py`.
 - `_engine/geometry.py` fast paths return `None` to fall back to Python; keep
   input dtype behaviour.
 - `try_lower_function` probes programs and returns `None` to keep the Python

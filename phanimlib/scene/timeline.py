@@ -556,9 +556,12 @@ class SceneTimeline:
         self._next_budget_check = start + _BUDGET_CHECK_SECONDS
         budget = int(manim_config.timeline.memory_budget_mb * 1024 ** 2)
         stats = _phanim.timeline_stats()
-        # Playback also needs to stay ahead of what is packed
-        unpack = self.is_playing and stats["held_bytes"] < stats["live_bytes"]
-        if stats["held_bytes"] <= budget and not unpack:
+        over = stats["held_bytes"] > budget
+        # Playback also needs to stay ahead of what is packed, or only known by its recipe
+        unpack = self.is_playing and (
+            stats["live_recipes"] > 0 or stats["held_bytes"] < stats["live_bytes"]
+        )
+        if not over and not unpack:
             return
         timelines = [self]
         window = self.scene.window
@@ -577,7 +580,8 @@ class SceneTimeline:
             later.append(far)
         roots = [root for state in soon for root in state._recorded_nodes()]
         ahead = len(roots)
-        for states in zip_longest(*later):
+        # Within the budget nothing is packed, so there is no need to list them
+        for states in zip_longest(*later) if over else ():
             for state in states:
                 if state is not None:
                     roots.extend(state._recorded_nodes())

@@ -214,7 +214,8 @@ runs the whole suite on a machine with a GPU and lists what was skipped.
   `test_timeline_frames.py` (every recorded frame against the video's),
   `test_reload.py` (the hot reload loop on a window without a surface),
   `test_fast_forward.py` (skipped plays against a run in full; all example
-  scenes: `tests/tools/check_fast_forward.py`),
+  scenes: `tests/tools/check_fast_forward.py`), a check that recorded buffers come back
+  bit for bit (`tests/tools/check_recipes.py`),
   `test_moving_surfaces.py` (world points of moving surfaces against recorded ones),
   `test_camera_frame.py`, `test_camera_keyframes.py`, `test_camera_follow.py`,
   `test_window_rust.py`, `test_sounds.py`.

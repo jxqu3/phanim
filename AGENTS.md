@@ -58,7 +58,7 @@ However, it is fundamentally different, so ignore the pretraining data concernin
   `color`, `shader_source` and `uniform_block`. `_engine/layout.py` builds
   structured-dtype descriptors and shares WGSL layout code generation.
   `_engine/geometry.py` wraps the phase Rust geometry kernels (transforms,
-  bounds, f32 blending, interpolation, corners and path containment).
+  bounds, interpolation, corners and path containment).
   `_engine/import_engine.py` wraps the `phanim-import` Typst/LaTeX/SVG
   pipeline, structured shape records and caches. `_engine/frames.py` records
   and restores scene states as Rust `TimelineNode` trees. `_engine/expr.py`
@@ -195,9 +195,8 @@ it from the index) instead of growing a single file.
 
 - Match the style of the nearest code. Keep new behaviour beside the closest
   existing feature.
-- When a change adds public API, changes the design, architecture or behaviour across crates or across Python and Rust, or is large, plan in `PLAN.md` first, and do not implement until the user confirms. A small fix within the existing design needs no plan, even if it touches both. Before writing a plan, ask the user for any design, architectural, and behavioural decisions.
+- When a change adds public API, changes the design, architecture or behaviour across crates or across Python and Rust, or is large, plan in a new markdown file in `PLANS/` (read PLANS/README.md for the style guide) first, and do not implement until the user confirms. A small fix within the existing design needs no plan, even if it touches both. Before writing a plan, ask the user for any design, architectural, and behavioural decisions.
 - Update the status at the top of `PLAN.md` after every phase gate.
-  These plans should be divided in phases, subphases, and steps. Each phase and subphase needs to explain how it will be done, why it will be done, and why it will be done that way.
 - **Do not refactor, reformat, or "clean up"** code outside the exact scope of the requested task. Preserve existing architectural quirks, naming conventions, and workarounds, even if they seem suboptimal, unless one of those tasks is specifically requested.
 - If you encounter a complex issue that requires deep architectural changes, **stop and explain the trade-offs** rather than guessing or writing speculative code.
 - If you encounter an older bug during your work, fix it if it's directly related to your task. If not, add it to BUGS.md following its style guide and report it to the user.

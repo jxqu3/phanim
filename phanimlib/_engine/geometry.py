@@ -93,30 +93,6 @@ def arrays_equal_f32(left, right):
         return None
 
 
-def blend_f32_into(left, right, alpha, out):
-    """Blend flat float32 arrays into ``out``; return True when handled."""
-    core = _core()
-    if core is None:
-        return False
-    if (not isinstance(left, np.ndarray) or not isinstance(right, np.ndarray)
-            or not isinstance(out, np.ndarray)
-            or left.dtype != np.float32 or right.dtype != np.float32
-            or out.dtype != np.float32):
-        return False
-    if out.ndim != 1 or not out.flags.writeable:
-        return False
-    try:
-        core.geometry_blend_f32(
-            np.ascontiguousarray(left).ravel(),
-            np.ascontiguousarray(right).ravel(),
-            float(alpha),
-            out,
-        )
-        return True
-    except Exception:
-        return False
-
-
 def resize_with_interpolation(array, length):
     """Rust 2D float64 resize-by-interpolation, or None for fallback."""
     core = _core()
@@ -172,7 +148,6 @@ def path_contains(points, queries):
 
 __all__ = [
     "arrays_equal_f32",
-    "blend_f32_into",
     "bounds",
     "corner_handles",
     "enabled",

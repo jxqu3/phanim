@@ -11,10 +11,12 @@ from unittest.mock import patch
 import numpy as np
 
 from phanimlib import _phanim
+from phanimlib.animation.transform import Transform
 from phanimlib.config import manim_config
 from phanimlib.constants import BLUE, ORANGE, RED, RIGHT, UP
 from phanimlib.mobject.changing import TracedPath
 from phanimlib.mobject.geometry import Dot, Square
+from phanimlib.mobject.three_dimensions import Sphere
 from phanimlib.mobject.types.vectorized_mobject import VGroup
 from phanimlib.mobject.value_tracker import ValueTracker
 from phanimlib.renderer.postprocess import Bloom, Posterize, PostProcessingEffect
@@ -204,6 +206,38 @@ class TimelineFrameTests(unittest.TestCase):
         with patch.dict(manim_config.timeline, {"memory_budget_mb": 0}), \
                 patch("phanimlib.scene.timeline._BUDGET_CHECK_SECONDS", 0):
             self.check(MovingScene)
+
+    def test_blends_are_recorded_as_recipes(self):
+        class BlendingScene(Scene):
+            def construct(self):
+                sphere = Sphere(resolution=(21, 11))
+                self.play(sphere.animate.shift(RIGHT).set_color(RED), run_time=1.0)
+                self.play(sphere.animate(path_arc=2.0).shift(UP), run_time=1.0)
+                self.play(Transform(sphere, sphere.copy().shift(UP), path_arc=(1.0, 2.0)))
+                # Written over after every blend, from some point on
+                self.count = 0
+
+                def push(mob):
+                    self.count += 1
+                    if self.count > 8:
+                        mob.data["point"][3] += 0.1
+
+                sphere.add_updater(push)
+                self.play(Transform(
+                    sphere, sphere.copy().clear_updaters().shift(RIGHT), run_time=1.5,
+                    suspend_mobject_updating=False,
+                ))
+
+        def pack(timeline):
+            roots = [root for frame in timeline.frames for root in frame.state._recorded_nodes()]
+            frames = len({root.blob_id(0) for root in roots})
+            recipes = _phanim.timeline_stats()["live_recipes"] - before
+            self.assertGreater(recipes, frames / 2)
+            self.assertLess(recipes, frames - 5)
+            _phanim.timeline_keep(roots, 0, 0, True)
+
+        before = _phanim.timeline_stats()["live_recipes"]
+        self.check(BlendingScene, pack)
 
     def test_integrator(self):
         self.check(IntegratorScene)

@@ -122,5 +122,129 @@
         }
       }
     }
+  },
+  "optimization1": {
+    "recorded_at": "2026-12-27T12:28:20.212687+00:00",
+    "machine": {
+      "platform": "Windows-11-10.0.26100-SP0",
+      "system": "Windows",
+      "machine": "AMD64",
+      "processor": "AMD64 Family 25 Model 68 Stepping 1, AuthenticAMD",
+      "cpu_count": 16,
+      "python": "3.12.14",
+      "python_implementation": "CPython"
+    },
+    "results": {
+      "resolution": "1920x1080",
+      "msaa": 4,
+      "helmet": {
+        "step": {
+          "straight_ms": 0.2127,
+          "straight_record_ms": 0.4426,
+          "arc_ms": 0.6011,
+          "arc_record_ms": 0.912,
+          "shift_ms": 1.5724,
+          "rotate_ms": 2.4634
+        },
+        "capture": {
+          "ray_traced_still": {
+            "cpu_ms": 1.826,
+            "gpu_accel_ms": 0.001,
+            "gpu_shadow_ms": 0.001,
+            "gpu_scene_ms": 2.534,
+            "gpu_post_ms": 4.893
+          },
+          "ray_traced_moving": {
+            "cpu_ms": 9.425,
+            "gpu_accel_ms": 0.286,
+            "gpu_shadow_ms": 0.001,
+            "gpu_scene_ms": 2.312,
+            "gpu_post_ms": 4.337
+          },
+          "raster_still": {
+            "cpu_ms": 1.302,
+            "gpu_accel_ms": 0.001,
+            "gpu_shadow_ms": 0.001,
+            "gpu_scene_ms": 0.575,
+            "gpu_post_ms": 0.024
+          },
+          "raster_moving": {
+            "cpu_ms": 2.457,
+            "gpu_accel_ms": 0.001,
+            "gpu_shadow_ms": 0.001,
+            "gpu_scene_ms": 0.628,
+            "gpu_post_ms": 0.026
+          },
+          "raster_shadows_still": {
+            "cpu_ms": 5.216,
+            "gpu_accel_ms": 0.001,
+            "gpu_shadow_ms": 0.001,
+            "gpu_scene_ms": 1.247,
+            "gpu_post_ms": 0.027
+          },
+          "raster_shadows_moving": {
+            "cpu_ms": 8.06,
+            "gpu_accel_ms": 0.002,
+            "gpu_shadow_ms": 0.093,
+            "gpu_scene_ms": 1.247,
+            "gpu_post_ms": 0.026
+          }
+        }
+      },
+      "spheres": {
+        "step": {
+          "straight_ms": 1.3818,
+          "straight_record_ms": 1.0714,
+          "arc_ms": 3.0855,
+          "arc_record_ms": 2.7273,
+          "shift_ms": 5.6147,
+          "rotate_ms": 8.4342
+        },
+        "capture": {
+          "ray_traced_still": {
+            "cpu_ms": 1.557,
+            "gpu_accel_ms": 0.001,
+            "gpu_shadow_ms": 0.001,
+            "gpu_scene_ms": 5.446,
+            "gpu_post_ms": 4.237
+          },
+          "ray_traced_moving": {
+            "cpu_ms": 16.695,
+            "gpu_accel_ms": 1.596,
+            "gpu_shadow_ms": 0.001,
+            "gpu_scene_ms": 5.047,
+            "gpu_post_ms": 3.963
+          },
+          "raster_still": {
+            "cpu_ms": 0.833,
+            "gpu_accel_ms": 0.001,
+            "gpu_shadow_ms": 0.001,
+            "gpu_scene_ms": 1.298,
+            "gpu_post_ms": 0.026
+          },
+          "raster_moving": {
+            "cpu_ms": 3.523,
+            "gpu_accel_ms": 0.001,
+            "gpu_shadow_ms": 0.001,
+            "gpu_scene_ms": 1.299,
+            "gpu_post_ms": 0.026
+          },
+          "raster_shadows_still": {
+            "cpu_ms": 5.433,
+            "gpu_accel_ms": 0.001,
+            "gpu_shadow_ms": 0.001,
+            "gpu_scene_ms": 2.714,
+            "gpu_post_ms": 0.027
+          },
+          "raster_shadows_moving": {
+            "cpu_ms": 16.755,
+            "gpu_accel_ms": 0.002,
+            "gpu_shadow_ms": 0.495,
+            "gpu_scene_ms": 2.714,
+            "gpu_post_ms": 0.027
+          }
+        }
+      }
+    }
   }
 }

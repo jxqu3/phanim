@@ -5,6 +5,8 @@
 //! flat row-major buffers so they can be shared by the PyO3 bindings and the
 //! import crate without depending on NumPy.
 
+use std::sync::Arc;
+
 use crate::error::CoreError;
 
 /// Apply an affine map `out = (points - about) * matrix^T + offset + about`.
@@ -91,25 +93,260 @@ pub fn arrays_equal_f32(left: &[f32], right: &[f32]) -> bool {
     left.len() == right.len() && left.iter().zip(right).all(|(a, b)| a == b)
 }
 
-/// Single-pass in-place float32 blend matching
-/// `np.multiply(a, 1 - alpha, out=out); np.add(out, alpha * b, out=out)`.
-pub fn blend_f32_into(
-    left: &[f32],
-    right: &[f32],
-    alpha: f32,
-    out: &mut [f32],
-) -> Result<(), CoreError> {
-    if left.len() != right.len() || left.len() != out.len() {
-        return Err(CoreError::value_error(
-            "blend arrays must have the same length",
-        ));
+/// Angles closer to zero than this give a straight path, as in `utils/paths.py`.
+const SMALLEST_ARC: f64 = 0.01;
+/// How many rows `BlendRules::gives` blends before it compares them.
+const ROWS_COMPARED: usize = 256;
+
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+/// Moves points to others along circular arcs, see `path_along_arc` in Python.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ArcPath {
+    axis: [f64; 3],
+    /// One for all points, one for each of them, or the ends of a range.
+    angles: Vec<f64>,
+}
+
+/// What all points with the same angle have in common at one time.
+#[derive(Clone, Copy)]
+struct Turn {
+    half_tan: f64,
+    cos: f64,
+    sin: f64,
+}
+
+impl Turn {
+    fn new(angle: f64, alpha: f64) -> Self {
+        let (sin, cos) = (alpha * angle).sin_cos();
+        Self {
+            half_tan: (angle / 2.0).tan(),
+            cos,
+            sin,
+        }
     }
-    let one_minus = 1.0_f32 - alpha;
-    for i in 0..out.len() {
-        let blended = left[i] * one_minus;
-        out[i] = blended + alpha * right[i];
+}
+
+impl ArcPath {
+    pub fn new(angles: Vec<f64>, axis: [f64; 3]) -> Result<Self, CoreError> {
+        let length = axis.iter().map(|x| x * x).sum::<f64>().sqrt();
+        if angles.is_empty() || length == 0.0 {
+            return Err(CoreError::value_error("an arc needs an angle and an axis"));
+        }
+        Ok(Self {
+            axis: axis.map(|x| x / length),
+            angles,
+        })
     }
-    Ok(())
+
+    fn angle(&self, row: usize, rows: usize) -> f64 {
+        let first = self.angles[0];
+        let last = self.angles[self.angles.len() - 1];
+        let angle = if self.angles.len() == rows {
+            self.angles[row]
+        } else if rows < 2 {
+            first
+        } else {
+            first + (last - first) * (row as f64 / (rows - 1) as f64)
+        };
+        // An arc of no angle has its center infinitely far away
+        if angle.abs() < SMALLEST_ARC {
+            SMALLEST_ARC
+        } else {
+            angle
+        }
+    }
+
+    /// The turn of each row from `first` on, out of `rows` in all.
+    fn turns(&self, alpha: f64, first: usize, rows: usize) -> impl Iterator<Item = Turn> + '_ {
+        let shared = (self.angles.len() == 1).then(|| Turn::new(self.angles[0], alpha));
+        (first..).map(move |row| shared.unwrap_or_else(|| Turn::new(self.angle(row, rows), alpha)))
+    }
+
+    fn point(&self, turn: Turn, start: [f64; 3], end: [f64; 3]) -> [f64; 3] {
+        // Exactly where it is, rather than off by a rounding step
+        if start == end {
+            return start;
+        }
+        let half: [f64; 3] = std::array::from_fn(|i| 0.5 * (end[i] - start[i]));
+        let across = cross(self.axis, half);
+        let to_center: [f64; 3] = std::array::from_fn(|i| {
+            let aside = across[i] / turn.half_tan;
+            half[i] + if aside.is_finite() { aside } else { 0.0 }
+        });
+        let from_center = to_center.map(|x| -x);
+        let ahead = cross(self.axis, from_center);
+        std::array::from_fn(|i| {
+            start[i] + to_center[i] + turn.cos * from_center[i] + turn.sin * ahead[i]
+        })
+    }
+
+    /// Move a flat array of points.
+    pub fn points(&self, start: &[f64], end: &[f64], alpha: f64) -> Result<Vec<f64>, CoreError> {
+        let (starts, rest) = start.as_chunks::<3>();
+        if start.len() != end.len() || !rest.is_empty() {
+            return Err(CoreError::value_error("a path needs two arrays of points"));
+        }
+        let mut out = Vec::with_capacity(start.len());
+        for ((start, end), turn) in
+            starts
+                .iter()
+                .zip(end.as_chunks::<3>().0)
+                .zip(self.turns(alpha, 0, starts.len()))
+        {
+            out.extend_from_slice(&self.point(turn, *start, *end));
+        }
+        Ok(out)
+    }
+}
+
+/// What happens to a field which is not simply blended.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FieldRule {
+    /// Counts something, so that a value between the two would mean nothing.
+    KeepLarger,
+    /// Three floats, a point which moves along an arc.
+    Along(Arc<ArcPath>),
+}
+
+/// How to blend two buffers of the same dtype, which holds nothing but `f32`.
+///
+/// Animations blend with this, and so does the timeline when it repeats a blend
+/// instead of storing what it came to. The bytes have to come out the same, so
+/// there must be no second implementation.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BlendRules {
+    /// Floats per row.
+    stride: usize,
+    /// Where a field begins, how many floats it has, and its rule.
+    fields: Vec<(usize, usize, FieldRule)>,
+}
+
+impl BlendRules {
+    /// Sizes and offsets are in bytes.
+    pub fn new(itemsize: usize, fields: Vec<(usize, usize, FieldRule)>) -> Result<Self, CoreError> {
+        const SIZE: usize = size_of::<f32>();
+        if itemsize == 0 || !itemsize.is_multiple_of(SIZE) {
+            return Err(CoreError::value_error("only rows of f32 can be blended"));
+        }
+        let fields = fields
+            .into_iter()
+            .map(|(offset, len, rule)| {
+                if !offset.is_multiple_of(SIZE)
+                    || !len.is_multiple_of(SIZE)
+                    || offset + len > itemsize
+                    || (matches!(rule, FieldRule::Along(_)) && len != 3 * SIZE)
+                {
+                    return Err(CoreError::value_error("a blended field has a wrong size"));
+                }
+                Ok((offset / SIZE, len / SIZE, rule))
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(Self {
+            stride: itemsize / SIZE,
+            fields,
+        })
+    }
+
+    /// Blend two buffers into a third of the same size.
+    pub fn blend(
+        &self,
+        left: &[u8],
+        right: &[u8],
+        alpha: f64,
+        out: &mut [u8],
+    ) -> Result<(), CoreError> {
+        let rows = self.rows(left, right, out.len())?;
+        self.blend_rows(left, right, alpha, 0, rows, out);
+        Ok(())
+    }
+
+    /// Whether blending two buffers gives exactly these bytes.
+    pub fn gives(&self, left: &[u8], right: &[u8], alpha: f64, bytes: &[u8]) -> bool {
+        let Ok(rows) = self.rows(left, right, bytes.len()) else {
+            return false;
+        };
+        let size = 4 * self.stride * ROWS_COMPARED;
+        let mut blended = vec![0; size.min(bytes.len())];
+        left.chunks(size)
+            .zip(right.chunks(size))
+            .zip(bytes.chunks(size))
+            .enumerate()
+            .all(|(index, ((left, right), bytes))| {
+                let out = &mut blended[..bytes.len()];
+                self.blend_rows(left, right, alpha, index * ROWS_COMPARED, rows, out);
+                *out == *bytes
+            })
+    }
+
+    fn rows(&self, left: &[u8], right: &[u8], len: usize) -> Result<usize, CoreError> {
+        if left.len() != len || right.len() != len || !len.is_multiple_of(4 * self.stride) {
+            return Err(CoreError::value_error(
+                "blend arrays must have the same length",
+            ));
+        }
+        Ok(len / (4 * self.stride))
+    }
+
+    /// Blend a run of rows, of which the first is number `first` out of `rows`.
+    fn blend_rows(
+        &self,
+        left: &[u8],
+        right: &[u8],
+        alpha: f64,
+        first: usize,
+        rows: usize,
+        out: &mut [u8],
+    ) {
+        // Read from bytes, which have no alignment to rely on
+        let left = left.as_chunks::<4>().0;
+        let right = right.as_chunks::<4>().0;
+        let out = out.as_chunks_mut::<4>().0;
+        let weight = alpha as f32;
+        let rest = 1.0 - weight;
+        for ((out, left), right) in out.iter_mut().zip(left).zip(right) {
+            let (a, b) = (f32::from_le_bytes(*left), f32::from_le_bytes(*right));
+            let blended = a * rest + b * weight;
+            // Two equal values would come out a rounding step away from both
+            *out = (if a == b { a } else { blended }).to_le_bytes();
+        }
+        for (offset, len, rule) in &self.fields {
+            let field = *offset..offset + len;
+            let ends = left
+                .chunks_exact(self.stride)
+                .zip(right.chunks_exact(self.stride));
+            let outs = out.chunks_exact_mut(self.stride);
+            match rule {
+                FieldRule::KeepLarger => {
+                    for (out, (left, right)) in outs.zip(ends) {
+                        for index in field.clone() {
+                            let a = f32::from_le_bytes(left[index]);
+                            let b = f32::from_le_bytes(right[index]);
+                            out[index] = a.max(b).to_le_bytes();
+                        }
+                    }
+                }
+                FieldRule::Along(path) => {
+                    let point = |row: &[[u8; 4]]| -> [f64; 3] {
+                        std::array::from_fn(|i| f64::from(f32::from_le_bytes(row[offset + i])))
+                    };
+                    let turns = path.turns(alpha, first, rows);
+                    for ((out, (left, right)), turn) in outs.zip(ends).zip(turns) {
+                        let moved = path.point(turn, point(left), point(right));
+                        for (out, value) in out[field.clone()].iter_mut().zip(moved) {
+                            *out = (value as f32).to_le_bytes();
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Resize rows of a 2D float64 array by linear interpolation.
@@ -372,10 +609,76 @@ mod tests {
         assert_eq!(mask, vec![true, false, true, false]);
     }
 
+    fn bytes(values: &[f32]) -> Vec<u8> {
+        values.iter().flat_map(|x| x.to_le_bytes()).collect()
+    }
+
+    fn blended(rules: &BlendRules, left: &[f32], right: &[f32], alpha: f64) -> Vec<f32> {
+        let mut out = vec![0; 4 * left.len()];
+        rules
+            .blend(&bytes(left), &bytes(right), alpha, &mut out)
+            .unwrap();
+        assert!(rules.gives(&bytes(left), &bytes(right), alpha, &out));
+        let floats = out.as_chunks::<4>().0;
+        floats.iter().map(|x| f32::from_le_bytes(*x)).collect()
+    }
+
     #[test]
-    fn blend_uses_float32_arithmetic() {
-        let mut out = [0.0_f32; 3];
-        blend_f32_into(&[1.0, 2.0, 4.0], &[3.0, 4.0, 8.0], 0.25, &mut out).unwrap();
-        assert_eq!(out, [1.5, 2.5, 5.0]);
+    fn equal_values_are_not_rounded() {
+        let rules = BlendRules::new(4, Vec::new()).unwrap();
+        let left: Vec<f32> = (1..200_u8).map(|i| 0.1 * f32::from(i)).collect();
+        for step in 0..=60 {
+            let alpha = f64::from(step) / 60.0;
+            assert_eq!(blended(&rules, &left, &left, alpha), left);
+        }
+        assert_eq!(
+            blended(&rules, &[1.0, 2.0, 4.0], &[3.0, 4.0, 8.0], 0.25),
+            [1.5, 2.5, 5.0]
+        );
+    }
+
+    #[test]
+    fn each_field_follows_its_own_rule() {
+        // A half circle about the z axis, a count and a plain value
+        let arc = Arc::new(ArcPath::new(vec![std::f64::consts::PI], [0.0, 0.0, 2.0]).unwrap());
+        let fields = vec![
+            (0, 12, FieldRule::Along(arc)),
+            (12, 4, FieldRule::KeepLarger),
+        ];
+        let rules = BlendRules::new(20, fields).unwrap();
+        let left = [1.0, 0.0, 5.0, 2.0, 0.0];
+        let right = [-1.0, 0.0, 5.0, 7.0, 1.0];
+        let out = blended(&rules, &left, &right, 0.5);
+        for (value, expected) in out.iter().zip([0.0, 1.0, 5.0, 7.0, 0.5]) {
+            assert!((value - expected).abs() < 1e-6, "{out:?}");
+        }
+        assert!(BlendRules::new(20, vec![(12, 12, FieldRule::KeepLarger)]).is_err());
+    }
+
+    #[test]
+    fn a_range_of_angles_is_spread_over_the_points() {
+        let arc = ArcPath::new(vec![0.0, 2.0], [0.0, 0.0, 1.0]).unwrap();
+        // Halfway along, a point is off its straight path by half of tan(angle / 4)
+        let start = [0.0; 15];
+        let end: Vec<f64> = [1.0, 0.0, 0.0].repeat(5);
+        let out = arc.points(&start, &end, 0.5).unwrap();
+        for (point, angle) in out.chunks(3).zip([SMALLEST_ARC, 0.5, 1.0, 1.5, 2.0]) {
+            assert!((point[0] - 0.5).abs() < 1e-9);
+            assert!((point[1] + 0.5 * (angle / 4.0).tan()).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn rows_are_compared_in_their_place() {
+        // The angles depend on the row, and the last block of rows is not full
+        let rows = 2 * ROWS_COMPARED + 7;
+        let arc = Arc::new(ArcPath::new(vec![0.5, 2.5], [0.0, 0.0, 1.0]).unwrap());
+        let rules = BlendRules::new(12, vec![(0, 12, FieldRule::Along(arc))]).unwrap();
+        let left: Vec<f32> = (0..3 * rows).map(|i| i as f32 * 0.01).collect();
+        let right: Vec<f32> = left.iter().map(|x| x.cos()).collect();
+        let mut out = bytes(&blended(&rules, &left, &right, 0.3));
+        *out.last_mut().unwrap() ^= 1;
+        assert!(!rules.gives(&bytes(&left), &bytes(&right), 0.3, &out));
+        assert!(!rules.gives(&bytes(&left), &bytes(&right[3..]), 0.3, &out));
     }
 }
