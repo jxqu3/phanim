@@ -8,13 +8,8 @@ import math
 from phanimlib.animation.composition import AnimationGroup
 from phanimlib.animation.rotation import Rotating
 from phanimlib.constants import BLACK
-from phanimlib.constants import BLUE_A
-from phanimlib.constants import BLUE_B
-from phanimlib.constants import BLUE_C
-from phanimlib.constants import BLUE_D
 from phanimlib.constants import DOWN
 from phanimlib.constants import DOWN
-from phanimlib.constants import FRAME_WIDTH
 from phanimlib.constants import GREEN
 from phanimlib.constants import GREEN_SCREEN
 from phanimlib.constants import GREEN_E
@@ -73,39 +68,20 @@ from phanimlib.utils.space_ops import rotate_vector
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from typing import Tuple, Sequence, Callable
+    from typing import Tuple, Callable
     from phanimlib.typing import ManimColor, Vect3
 
 
 class Checkmark(TexTextFromPresetString):
     tex: str = R"\ding{51}"
+    additional_preamble: str = R"\usepackage{pifont}"
     default_color: ManimColor = GREEN
 
 
 class Exmark(TexTextFromPresetString):
     tex: str = R"\ding{55}"
+    additional_preamble: str = R"\usepackage{pifont}"
     default_color: ManimColor = RED
-
-
-class Lightbulb(SVGMobject):
-    file_name = "lightbulb"
-
-    def __init__(
-        self,
-        height: float = 1.0,
-        color: ManimColor = YELLOW,
-        stroke_width: float = 3.0,
-        fill_opacity: float = 0.0,
-        **kwargs
-    ):
-        super().__init__(
-            height=height,
-            color=color,
-            stroke_width=stroke_width,
-            fill_opacity=fill_opacity,
-            **kwargs
-        )
-        self.insert_n_curves(25)
 
 
 class Speedometer(VMobject):
@@ -263,36 +239,6 @@ class Laptop(VGroup):
         self.add(body, screen_plate, axis)
 
 
-class VideoIcon(SVGMobject):
-    file_name: str = "video_icon"
-
-    def __init__(
-        self,
-        width: float = 1.2,
-        color=BLUE_A,
-        **kwargs
-    ):
-        super().__init__(color=color, **kwargs)
-        self.set_width(width)
-
-
-class VideoSeries(VGroup):
-    def __init__(
-        self,
-        num_videos: int = 11,
-        gradient_colors: Sequence[ManimColor] = [BLUE_B, BLUE_D],
-        width: float = FRAME_WIDTH - MED_LARGE_BUFF,
-        **kwargs
-    ):
-        super().__init__(
-            *(VideoIcon() for x in range(num_videos)),
-            **kwargs
-        )
-        self.arrange(RIGHT)
-        self.set_width(width)
-        self.set_color_by_gradient(*gradient_colors)
-
-
 class Clock(VGroup):
     def __init__(
         self,
@@ -347,6 +293,7 @@ class ClockPassesTime(AnimationGroup):
             ),
             group=clock,
             run_time=run_time,
+            rate_func=rate_func,
             **kwargs
         )
 
@@ -568,26 +515,6 @@ class OldThoughtBubble(Bubble):
     def make_green_screen(self):
         self.body[-1].set_fill(GREEN_SCREEN, opacity=1)
         return self
-
-
-class VectorizedEarth(SVGMobject):
-    file_name: str = "earth"
-
-    def __init__(
-        self,
-        height: float = 2.0,
-        **kwargs
-    ):
-        super().__init__(height=height, **kwargs)
-        self.insert_n_curves(20)
-        circle = Circle(
-            stroke_width=3,
-            stroke_color=GREEN,
-            fill_opacity=1,
-            fill_color=BLUE_C,
-        )
-        circle.replace(self)
-        self.add_to_back(circle)
 
 
 class Piano(VGroup):

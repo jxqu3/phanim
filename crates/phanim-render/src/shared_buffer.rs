@@ -1,11 +1,29 @@
 //! Shared GPU buffers packed per frame with dynamic offsets.
 
 use std::num::NonZeroU64;
+use std::ops::Range;
 
 use wgpu::{
     BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindingResource, Buffer,
     BufferBinding, BufferUsages, Device, Queue,
 };
+
+/// Changes closer together than this are uploaded as one, since each write has a cost of its own.
+const MERGE_GAP: usize = 64 * 1024;
+
+/// Add a stretch to a sorted list, merged with those it touches or nearly touches.
+fn mark_dirty(ranges: &mut Vec<Range<usize>>, mut added: Range<usize>) {
+    if added.is_empty() {
+        return;
+    }
+    let first = ranges.partition_point(|range| range.end + MERGE_GAP < added.start);
+    let last = ranges.partition_point(|range| range.start <= added.end + MERGE_GAP);
+    if first < last {
+        added.start = added.start.min(ranges[first].start);
+        added.end = added.end.max(ranges[last - 1].end);
+    }
+    ranges.splice(first..last, [added]);
+}
 
 pub struct SharedBuffer {
     pub layout: BindGroupLayout,
@@ -19,8 +37,8 @@ pub struct SharedBuffer {
     pub blocks: Vec<u8>,
     pub buffer: Option<Buffer>,
     pub bind_group: Option<BindGroup>,
-    pub dirty_start: Option<usize>,
-    pub dirty_end: usize,
+    /// Stretches of `blocks` which the GPU does not have yet, sorted and apart.
+    dirty: Vec<Range<usize>>,
     pub generation: u64,
     window_changed_since_last_bind: bool,
 }
@@ -44,8 +62,7 @@ impl SharedBuffer {
             blocks: Vec::new(),
             buffer: None,
             bind_group: None,
-            dirty_start: None,
-            dirty_end: 0,
+            dirty: Vec::new(),
             generation: 0,
             window_changed_since_last_bind: false,
         }
@@ -128,11 +145,10 @@ impl SharedBuffer {
             usage: self.usage,
             mapped_at_creation: false,
         }));
-        self.dirty_start = Some(0);
-        self.dirty_end = (self.used as usize)
-            .max(self.dirty_end)
-            .max(copy_len)
-            .min(capacity as usize);
+        // The new buffer is empty, so it needs everything
+        let end = (self.used as usize).max(copy_len).min(capacity as usize);
+        self.dirty.clear();
+        mark_dirty(&mut self.dirty, 0..end);
         true
     }
 
@@ -156,24 +172,15 @@ impl SharedBuffer {
             }
             written_end = at;
         }
-        self.dirty_start = Some(match self.dirty_start {
-            Some(existing) => existing.min(start),
-            None => start,
-        });
-        if written_end > self.dirty_end {
-            self.dirty_end = written_end;
-        }
+        mark_dirty(&mut self.dirty, start..written_end);
     }
 
     pub fn upload(&mut self, queue: &Queue, device: &Device) -> bool {
         let mut rebind = false;
-        if let (Some(start), Some(buffer)) = (self.dirty_start, self.buffer.as_ref()) {
-            let end = self.dirty_end.min(self.blocks.len());
-            if start < end {
-                queue.write_buffer(buffer, start as u64, &self.blocks[start..end]);
+        if let Some(buffer) = self.buffer.as_ref() {
+            for range in self.dirty.drain(..) {
+                queue.write_buffer(buffer, range.start as u64, &self.blocks[range]);
             }
-            self.dirty_start = None;
-            self.dirty_end = 0;
         }
         if self.widest != 0 {
             let window = self.widest.max(self.alignment.max(1));
@@ -205,5 +212,29 @@ impl SharedBuffer {
             *slot = a == b;
         }
         same
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_nearby_changes_are_uploaded_together() {
+        const G: usize = MERGE_GAP;
+        let mut ranges = Vec::new();
+        // Out of order, and far apart
+        for start in [10 * G, 0, 5 * G] {
+            mark_dirty(&mut ranges, start..start + 16);
+        }
+        assert_eq!(ranges, [0..16, 5 * G..5 * G + 16, 10 * G..10 * G + 16]);
+        // Nothing, one inside another, and a neighbor
+        mark_dirty(&mut ranges, 3 * G..3 * G);
+        mark_dirty(&mut ranges, 5 * G + 4..5 * G + 8);
+        mark_dirty(&mut ranges, 16 + G..32 + G);
+        assert_eq!(ranges, [0..32 + G, 5 * G..5 * G + 16, 10 * G..10 * G + 16]);
+        // One which reaches over several
+        mark_dirty(&mut ranges, 4 * G + 1..9 * G + 1);
+        assert_eq!(ranges, [0..32 + G, 4 * G + 1..10 * G + 16]);
     }
 }

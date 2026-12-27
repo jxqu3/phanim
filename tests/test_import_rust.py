@@ -158,6 +158,30 @@ class ImportKernelTests(unittest.TestCase):
         ):
             char_to_cached_mob("1", t2c={"1": "red"})
 
+    def test_tex_size_and_symbols(self):
+        if not HAS_LATEX:
+            self.skipTest("latex or dvisvgm not found")
+        from phanimlib import Checkmark, Exmark, Tex
+
+        self.assertAlmostEqual(Tex("x", height=2).get_height(), 2, places=4)
+        for symbol in (Checkmark, Exmark):
+            self.assertGreater(symbol().get_height(), 0)
+
+    def test_the_latex_cache_does_not_depend_on_the_message(self):
+        from unittest.mock import patch
+
+        from phanimlib.utils import tex_file_writing
+
+        calls = []
+        with patch.object(
+            tex_file_writing, "full_tex_to_svg", lambda *args: calls.append(args) or "",
+        ):
+            for show in (True, False):
+                tex_file_writing.latex_to_svg.__wrapped__(
+                    "x", show_message_during_execution=show,
+                )
+        self.assertEqual(calls[0], calls[1])
+
     def test_latex_errors(self):
         if not HAS_LATEX:
             self.skipTest("latex or dvisvgm not found")
@@ -168,9 +192,9 @@ class ImportKernelTests(unittest.TestCase):
         )
 
         with self.assertRaises(LatexError):
-            full_tex_to_svg.__wrapped__(get_full_tex(r"\frac{1}{", ""), "latex", "")
+            full_tex_to_svg.__wrapped__(get_full_tex(r"\frac{1}{", ""), "latex")
         with self.assertRaises(NotImplementedError):
-            full_tex_to_svg.__wrapped__(get_full_tex("$x$", ""), "unknown", "")
+            full_tex_to_svg.__wrapped__(get_full_tex("$x$", ""), "unknown")
 
 
 if __name__ == "__main__":

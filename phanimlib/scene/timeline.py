@@ -390,9 +390,10 @@ class SceneTimeline:
         self._active_slide = None
 
     def _slide_index_for_time(self, time_value: float) -> int:
+        # Where one slide ends and the next starts, the first one is still shown
         index = 0
         for slide in self.slides:
-            if slide.start_time <= time_value + 1e-9:
+            if slide.start_time < time_value - 1e-9:
                 index = slide.index
             else:
                 break
@@ -872,6 +873,8 @@ class SceneTimeline:
         if reset_play_clock:
             # A jump. Playback also seeks, from frame to frame, but keeps its clock.
             self.scene.camera.reset_history()
+            if self.slides:
+                self.current_slide = self._slide_index_for_time(self.current_time)
         if sync_audio:
             self._sync_audio()
         if self.is_playing and reset_play_clock:

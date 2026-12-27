@@ -63,14 +63,13 @@ class ShaderPostProcessingEffect(PostProcessingEffect):
         return tuple(float(value) for value in self.params)
 
     def _timeline_state(self):
-        return self.get_params()
+        return self.get_params(), self.wgsl_code, self.helper_functions
 
     def _restore_timeline_state(self, state) -> None:
         if state is None:
             return
-        values = np.asarray(state, dtype=np.float32)
-        if values.shape == (4,):
-            self.params = values.copy()
+        params, self.wgsl_code, self.helper_functions = state
+        self.params = np.array(params, dtype=np.float32)
 
     def set_shader_code(
         self,
@@ -452,4 +451,5 @@ class Posterize(ShaderPostProcessingEffect):
     def _restore_timeline_state(self, state) -> None:
         if state is None:
             return
-        self.set_params(state)
+        super()._restore_timeline_state(state)
+        self.set_params(self.params)

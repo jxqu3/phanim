@@ -1,3 +1,4 @@
+import traceback
 import unittest
 from unittest.mock import patch
 
@@ -753,6 +754,24 @@ class FieldLinesTests(unittest.TestCase):
                 self.assertIsNotNone(compiled._lowered_field)
                 self.assertIsNone(callback._lowered_field)
                 self.assert_matches_fresh(callback, compiled)
+
+    def test_an_error_in_a_callback_keeps_its_type_and_traceback(self):
+        def broken_field(coords):
+            for _ in coords:
+                raise KeyError("in the field")
+
+        for quality in ("accurate", "fast"):
+            with self.subTest(quality=quality):
+                try:
+                    FieldLines(
+                        broken_field, make_system(), quality=quality,
+                        seeds=np.array([[1.0, 0.0]]),
+                    )
+                except KeyError as error:
+                    names = [frame.name for frame in traceback.extract_tb(error.__traceback__)]
+                    self.assertEqual(names[-1], "broken_field")
+                else:
+                    self.fail("the error was lost")
 
     def test_callback_refresh_matches_fresh_build(self):
         state = {"tx": 0.0, "ty": 0.0}

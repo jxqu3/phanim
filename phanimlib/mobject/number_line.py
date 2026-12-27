@@ -50,7 +50,7 @@ class NumberLine(Line):
         ),
         decimal_number_config: dict = dict(
             num_decimal_places=0,
-            font_size=36,
+            font_size=24,
         ),
         numbers_to_exclude: list | None = None,
         **kwargs,
@@ -200,12 +200,15 @@ class NumberLine(Line):
         self,
         x_values: Iterable[float] | None = None,
         excluding: Iterable[float] | None = None,
-        font_size: int = 24,
+        # By default the one of decimal_number_config
+        font_size: int | None = None,
         **kwargs
     ) -> VGroup:
         if x_values is None:
             x_values = self.get_tick_range()
 
+        if font_size is None:
+            font_size = self.decimal_number_config.get("font_size", 24)
         kwargs["font_size"] = font_size
 
         if excluding is None:

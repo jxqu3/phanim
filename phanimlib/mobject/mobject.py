@@ -1773,6 +1773,9 @@ class Mobject(object):
         # won't have changed, just directly match.
         result.updaters = list(self.updaters)
 
+        # Listeners call back with the mobject they were added to, so a copy has none
+        result.event_listners = []
+
         family = self.get_family()
         for attr, value in self.__dict__.items():
             if isinstance(value, Mobject) and value is not self:
@@ -2609,8 +2612,12 @@ class Mobject(object):
         Func should accept an (N, 3) array and return an (N, 4) array of RGB values in [0,1]
         """
         for mob in self.get_family(recurse):
-            mob.set_rgba_array(func(mob.get_points()))
+            if mob.has_points():
+                mob._color_own_points(func)
         return self
+
+    def _color_own_points(self, func: Callable[[Vect3Array], Vect4Array]) -> None:
+        self.set_rgba_array(func(self.get_points()))
 
     def set_color_by_rgb_func(
         self,
@@ -2621,11 +2628,10 @@ class Mobject(object):
         """
         Func should accept an (N, 3) array and return an (N, 3) array of RGB values in [0,1]
         """
-        for mob in self.get_family(recurse):
-            points = mob.get_points()
-            opacities = np.full((points.shape[0], 1), opacity)
-            mob.set_rgba_array(np.hstack((func(points), opacities)))
-        return self
+        def rgba_func(points):
+            return np.hstack((func(points), np.full((len(points), 1), opacity)))
+
+        return self.set_color_by_rgba_func(rgba_func, recurse)
 
     def set_rgba_array_by_color(
         self,

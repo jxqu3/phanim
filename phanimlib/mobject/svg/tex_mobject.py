@@ -46,6 +46,9 @@ class Tex(StringMobject):
         t2c: dict = dict(),
         isolate: Selector = [],
         use_labelled_svg: bool = True,
+        # These take the place of font_size
+        height: float | None = None,
+        width: float | None = None,
         **kwargs
     ):
         # Combine multi-string arg, but mark them to isolate
@@ -77,6 +80,10 @@ class Tex(StringMobject):
         self.scale(get_tex_mob_scale_factor() * font_size)
 
         self.font_size = font_size  # Important for this to go after the scale call
+        if height is not None:
+            self.set_height(height)
+        if width is not None:
+            self.set_width(width)
 
     def get_svg_string_by_content(self, content: str) -> str:
         return latex_to_svg(content, self.template, self.additional_preamble, short_tex=self.tex_string)

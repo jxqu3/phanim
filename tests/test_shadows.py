@@ -17,7 +17,9 @@ from phanimlib.scene.scene import Scene
 from phanimlib import _phanim
 from phanimlib.camera.camera import FRAME_DTYPE
 from phanimlib.mobject.types.three_d_model import TriangleMeshSurface, neutral_texture_path
-from phanimlib.renderer.lighting import _fitted_shadow_cone, shadow_view_projection
+from phanimlib.renderer.lighting import (
+    _fitted_shadow_cone, _narrowest_cone, shadow_view_projection,
+)
 from phanimlib.renderer.pbr_quality import PBR_QUALITIES
 from phanimlib.renderer.shader_source import TONE_MAPPINGS
 from phanimlib.renderer.texture import ImageFile
@@ -68,6 +70,20 @@ class LightShadowTests(unittest.TestCase):
             target, angle = _fitted_shadow_cone(own, own.position, points)
             np.testing.assert_array_equal(target, own.shadow_target)
             self.assertEqual(angle, own.shadow_angle)
+
+    def test_a_cone_is_fitted_again_only_after_a_change(self):
+        corners = np.random.default_rng(4).uniform(-1, 1, (8, 3))
+        light = Light([-4, -3, 9])
+        _narrowest_cone.cache_clear()
+        first = _fitted_shadow_cone(light, light.position, corners)
+        _fitted_shadow_cone(light, light.position, corners.copy())
+        self.assertEqual(_narrowest_cone.cache_info().misses, 1)
+        # Both are changed in place, as an array of a scene may be
+        corners *= 3
+        wider = _fitted_shadow_cone(light, light.position, corners)
+        self.assertGreater(wider[1], first[1])
+        light.position *= 4
+        self.assertLess(_fitted_shadow_cone(light, light.position, corners)[1], wider[1])
 
     def test_matrix_centers_the_target_and_increases_depth_with_distance(self):
         light = Light([-3, -2, 8])
@@ -191,6 +207,32 @@ class LightingSeekScene(Scene):
             fill=Light([7, 8, 9], color=RED), rim=Light([1, 0, 0], intensity=0.9),
         )
         self.wait(0.5)
+
+
+class KeyLightTests(unittest.TestCase):
+    def test_the_light_and_its_mobject_share_one_position(self):
+        state = Camera(resolution=(32, 32)).render_state
+
+        def check(position):
+            for place in (
+                state.key_position(), state.key_light.position, state.light_source.get_location(),
+            ):
+                np.testing.assert_allclose(place, position)
+
+        check([-10, 10, 10])
+        state.key_light.position = np.array([1.0, 2.0, 3.0])
+        check([1, 2, 3])
+        state.key_light.position[0] = 4.0
+        check([4, 2, 3])
+        state.light_source.move_to([0, 0, 5])
+        check([0, 0, 5])
+        before = state.snapshot()
+        state.key_light = Light([7, 8, 9])
+        check([7, 8, 9])
+        state.light_source.move_to([6, 6, 6])
+        state.restore(before)
+        check([0, 0, 5])
+        self.assertIs(state.snapshot(), before)
 
 
 class LightingTimelineTests(unittest.TestCase):

@@ -920,6 +920,7 @@ impl Renderer {
         self.environment.reload(&self.shader_dir)?;
         self.screen_gi.reload(&self.shader_dir)?;
         self.voxels.reload(&self.shader_dir)?;
+        self.post.reload(&self.device, &self.shader_dir)?;
         self.brdf_table
             .reload(&self.device, &self.queue, &self.shader_dir)
     }

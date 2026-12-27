@@ -91,13 +91,12 @@ class RenderState:
     of which the uniforms and data are kept.
     """
 
+    # Where the key light is, as a mobject. The two share one position, see key_position.
     light_source: Point
     key_light: Light
     fill_light: Light
     rim_light: Light
     background_rgba: list[float]
-    # Whether the key light sits at light_source rather than at a position of its own
-    use_legacy_key_position: bool = True
     ambient_color: np.ndarray = field(default_factory=lambda: np.ones(3))
     ambient_intensity: float = 0.12
     # Whether the ambient light is the built-in one, which the light of a sky replaces
@@ -122,12 +121,14 @@ class RenderState:
 
     def __post_init__(self):
         self._snapshot: dict[str, Any] = {}
+        self._shared_position = self._key_positions()
 
     def snapshot(self) -> dict[str, Any]:
         """
         The settings by name, as values. A state which has not changed gives the same object
         again, since one is taken for every frame.
         """
+        self.key_position()
         state = {item.name: _freeze(getattr(self, item.name)) for item in fields(self)}
         if state != self._snapshot:
             self._snapshot = state
@@ -138,6 +139,7 @@ class RenderState:
             for name, value in snapshot.items():
                 setattr(self, name, _thaw(value))
             self.background_rgba = list(self.background_rgba)
+            self._shared_position = self._key_positions()
         self._snapshot = snapshot
 
     @classmethod
@@ -148,9 +150,27 @@ class RenderState:
         return cls(**{name: _thaw_copy(value, copies) for name, value in snapshot.items()})
 
     def key_position(self) -> np.ndarray:
-        if self.use_legacy_key_position:
-            return self.light_source.get_location()
+        """
+        Where the key light is. Both light_source and key_light can be moved, also in place,
+        so the one which was moved since the last call takes the other one along.
+        """
+        source, light = self._key_positions()
+        last_source, last_light = self._shared_position
+        if source != last_source:
+            self.key_light.position = np.array(source)
+        elif light != last_light:
+            self.light_source.set_location(light)
+        else:
+            return self.key_light.position
+        self._shared_position = self._key_positions()
         return self.key_light.position
+
+    def _key_positions(self) -> tuple[tuple, tuple]:
+        # A Point keeps single precision, so the two are not compared with each other
+        return (
+            tuple(self.light_source.get_location().tolist()),
+            tuple(np.asarray(self.key_light.position, dtype=float).tolist()),
+        )
 
     def shadows_on(self, quality: str | None = None) -> bool:
         """Whether there are raster shadows, for a frame of this quality or of the set one."""

@@ -524,7 +524,7 @@ class InteractiveScene(Scene):
             self.clear_selection()
         elif char in GRAB_KEYS and not (modifiers & Mods.ANY):
             self.prepare_grab()
-        elif char == RESIZE_KEY and (modifiers & Mods.SHIFT):
+        elif char == RESIZE_KEY and not (modifiers & Mods.CTRL_OR_CMD):
             self.prepare_resizing(about_corner=((modifiers & Mods.SHIFT) > 0))
         elif symbol == Keys.SHIFT:
             if self.window.is_key_pressed(ord("t")):

@@ -145,9 +145,10 @@ def read_shader_file(filename: str) -> str | None:
     # Functions shared between shaders live in files of their own, named by "#INSERT" lines
     insertions = re.findall(r"^#INSERT .*\.wgsl$", result, flags=re.MULTILINE)
     for line in insertions:
-        inserted_code = read_shader_file(
-            os.path.join("inserts", line.replace("#INSERT ", ""))
-        )
+        name = line.replace("#INSERT ", "")
+        inserted_code = read_shader_file(os.path.join("inserts", name))
+        if inserted_code is None:
+            raise FileNotFoundError(f"Shader {filename!r} inserts {name!r}, which does not exist")
         result = result.replace(line, inserted_code)
     return result
 

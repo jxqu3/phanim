@@ -598,12 +598,6 @@ class ThreeDAxes(Axes):
     ) -> ParametricSurface:
         u_range = self.x_range[:2] if u_range is None else u_range
         v_range = self.y_range[:2] if v_range is None else v_range
-        # Basis vectors defining the (possibly rotated) axes' linear transform
-        matrix = np.array([
-            self.x_axis.n2p(1) - self.x_axis.n2p(0),
-            self.y_axis.n2p(1) - self.y_axis.n2p(0),
-            self.z_axis.n2p(1) - self.z_axis.n2p(0),
-        ]).T
         surface = ParametricSurface(
             lambda u, v: [u, v, func(u, v)],
             u_range=u_range,
@@ -612,9 +606,7 @@ class ThreeDAxes(Axes):
             opacity=opacity,
             **kwargs
         )
-        surface.apply_matrix(matrix, about_point=ORIGIN)
-        surface.shift(self.c2p(0, 0, 0))
-        return surface
+        return self._place_surface(surface)
 
     def get_parametric_surface(
         self,
@@ -624,9 +616,17 @@ class ThreeDAxes(Axes):
         **kwargs
     ) -> ParametricSurface:
         surface = ParametricSurface(func, color=color, opacity=opacity, **kwargs)
-        axes = [self.x_axis, self.y_axis, self.z_axis]
-        for dim, axis in zip(range(3), axes):
-            surface.stretch(axis.get_unit_size(), dim, about_point=ORIGIN)
+        return self._place_surface(surface)
+
+    def _place_surface(self, surface: ParametricSurface) -> ParametricSurface:
+        """Move a surface given in coordinates to where the axes have them"""
+        # Basis vectors defining the (possibly rotated) axes' linear transform
+        matrix = np.array([
+            self.x_axis.n2p(1) - self.x_axis.n2p(0),
+            self.y_axis.n2p(1) - self.y_axis.n2p(0),
+            self.z_axis.n2p(1) - self.z_axis.n2p(0),
+        ]).T
+        surface.apply_matrix(matrix, about_point=ORIGIN)
         surface.shift(self.get_origin())
         return surface
 

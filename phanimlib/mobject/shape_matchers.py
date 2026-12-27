@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from colour import Color
-
 from phanimlib.config import manim_config
 from phanimlib.constants import BLACK, RED, YELLOW, DEFAULT_MOBJECT_COLOR
 from phanimlib.constants import DL, DOWN, DR, LEFT, RIGHT, UL, UR
@@ -82,18 +80,15 @@ class BackgroundRectangle(SurroundingRectangle):
         family: bool = True,
         **kwargs
     ) -> Self:
-        # Unchangeable style, except for fill_opacity
+        # Unchangeable style, except for fill_opacity. The color is the one given at first.
         VMobject.set_style(
             self,
             stroke_color=BLACK,
             stroke_width=0,
-            fill_color=BLACK,
+            fill_color=self.fill_color,
             fill_opacity=fill_opacity
         )
         return self
-
-    def get_fill_color(self) -> Color:
-        return Color(self.color)
 
 
 class Cross(VGroup):

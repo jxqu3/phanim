@@ -428,10 +428,10 @@ def get_output_directory(args: Namespace, config: Dict) -> str:
         prefix = dir_config.removed_mirror_prefix
         if prefix and str(file_path).startswith(prefix):
             rel_path = file_path.relative_to(dir_config.removed_mirror_prefix)
-            rel_path = Path(str(rel_path).lstrip("_"))
+            rel_path = Path(str(rel_path).lstrip("_")).with_suffix("")
         else:
             rel_path = file_path.stem
-        out_dir = Path(out_dir, rel_path).with_suffix("")
+        out_dir = Path(out_dir, rel_path)
     return out_dir
 
 

@@ -194,6 +194,7 @@ class DecimalNumber(VMobject):
         - group_with_commas
         - num_decimal_places
         - field_name (e.g. 0 or 0.real)
+        - whole_format (without decimals, "d" being for integers only)
         """
         config = dict([
             (attr, getattr(self, attr))
@@ -213,14 +214,14 @@ class DecimalNumber(VMobject):
             "+" if config["include_sign"] else "",
             "0" + str(config.get("min_total_width", "")) if config.get("min_total_width") else "",
             "," if config["group_with_commas"] else "",
-            f".{ndp}f" if ndp > 0 else "d",
+            f".{ndp}f" if ndp > 0 else config.get("whole_format", "d"),
             "}",
         ])
 
     def get_complex_formatter(self, **kwargs) -> str:
         return "".join([
-            self.get_formatter(field_name="0.real"),
-            self.get_formatter(field_name="0.imag", include_sign=True),
+            self.get_formatter(field_name="0.real", whole_format=".0f"),
+            self.get_formatter(field_name="0.imag", include_sign=True, whole_format=".0f"),
             "i"
         ])
 

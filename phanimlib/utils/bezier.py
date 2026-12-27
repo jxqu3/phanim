@@ -432,11 +432,7 @@ def get_smooth_cubic_bezier_handle_points(
     b[0] = points[0]
     b[-1] = points[-1]
 
-    def solve_func(b):
-        return linalg.solve_banded((l, u), diag, b)
-
-    use_closed_solve_function = is_closed(points)
-    if use_closed_solve_function:
+    if is_closed(points):
         # Get equations to relate first and last points
         matrix = diag_to_matrix((l, u), diag)
         # last row handles second derivative
@@ -446,16 +442,9 @@ def get_smooth_cubic_bezier_handle_points(
         matrix[0, [0, -1]] = [1, 1]
         b[0] = 2 * points[0]
         b[-1] = np.zeros(dim)
-
-        def closed_curve_solve_func(b):
-            return linalg.solve(matrix, b)
-
-    handle_pairs = np.zeros((2 * num_handles, dim))
-    for i in range(dim):
-        if use_closed_solve_function:
-            handle_pairs[:, i] = closed_curve_solve_func(b[:, i])
-        else:
-            handle_pairs[:, i] = solve_func(b[:, i])
+        handle_pairs = linalg.solve(matrix, b)
+    else:
+        handle_pairs = linalg.solve_banded((l, u), diag, b)
     return handle_pairs[0::2], handle_pairs[1::2]
 
 

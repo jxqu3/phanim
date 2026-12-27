@@ -27,6 +27,14 @@ def blended(start: CameraFrame, end: CameraFrame, alpha: float) -> CameraFrame:
 
 
 class CameraFrameInterpolationTests(unittest.TestCase):
+    def test_a_turn_about_a_point_moves_the_frame(self):
+        frame = CameraFrame().rotate(90 * DEG, about_point=[1.0, 0.0, 0.0])
+        np.testing.assert_allclose(frame.get_center(), [1.0, -1.0, 0.0], atol=1e-6)
+        np.testing.assert_allclose(
+            rotation_of(frame).as_matrix(),
+            rotation_of(CameraFrame().rotate(90 * DEG)).as_matrix(), atol=1e-6,
+        )
+
     def test_orientation_turns_at_a_uniform_speed(self):
         start = CameraFrame()
         end = CameraFrame().reorient(theta_degrees=120)

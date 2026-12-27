@@ -6,9 +6,9 @@ from phanimlib.mobject.mobject import _AnimationBuilder
 from phanimlib.mobject.mobject import Group
 from phanimlib.mobject.types.vectorized_mobject import VGroup
 from phanimlib.mobject.types.vectorized_mobject import VMobject
-from phanimlib.utils.bezier import integer_interpolate
 from phanimlib.utils.bezier import interpolate
 from phanimlib.utils.iterables import remove_list_redundancies
+from phanimlib.utils.rate_functions import linear
 from phanimlib.utils.simple_functions import clip
 
 from typing import TYPE_CHECKING, Union, Iterable
@@ -33,13 +33,16 @@ class AnimationGroup(Animation):
         group: Optional[Mobject] = None,
         group_type: Optional[type] = None,
         time_span: tuple[float, float] | None = None,
+        # On top of the rate functions which the animations have themselves
+        rate_func: Callable[[float], float] = linear,
         **kwargs
     ):
         animations = args[0] if args and isinstance(args[0], Iterable) else args
         self.animations = [prepare_animation(anim) for anim in animations]
         self.build_animations_with_timings(lag_ratio)
-        self.max_end_time = max((awt[2] for awt in self.anims_with_timings), default=0)
         self.run_time = self.max_end_time if run_time is None else run_time
+        # Whether the run time follows from those of the animations
+        self.has_natural_run_time = run_time is None
         if time_span is not None:
             # The contents are laid out over their own natural stretch of time, and it is
             # time_spanned_alpha which fits that stretch into the span, see interpolate. So
@@ -61,6 +64,7 @@ class AnimationGroup(Animation):
             run_time=self.run_time,
             lag_ratio=lag_ratio,
             time_span=time_span,
+            rate_func=rate_func,
             **kwargs
         )
 
@@ -77,6 +81,35 @@ class AnimationGroup(Animation):
         self.group.set_animating_status(False)
         for anim in self.animations:
             anim.finish()
+        self.settle()
+
+    def settle(self) -> None:
+        """
+        The animations have all finished by now, which is not where a rate function like
+        there_and_back ends.
+        """
+        if abs(self.rate_func(1) - 1) > 1e-9:
+            self.interpolate(1)
+
+    def update_rate_info(
+        self,
+        run_time: float | None = None,
+        rate_func: Callable[[float], float] | None = None,
+        lag_ratio: float | None = None,
+    ):
+        super().update_rate_info(run_time, rate_func, lag_ratio)
+        if run_time is not None:
+            self.has_natural_run_time = False
+        if lag_ratio is not None:
+            self.build_animations_with_timings(lag_ratio)
+            if self.has_natural_run_time:
+                span_end = 0 if self.time_span is None else self.time_span[1]
+                self.run_time = max(self.max_end_time, span_end)
+        return self
+
+    def set_run_time(self, run_time: float):
+        self.has_natural_run_time = False
+        return super().set_run_time(run_time)
 
     def clean_up_from_scene(self, scene: Scene) -> None:
         for anim in self.animations:
@@ -104,6 +137,11 @@ class AnimationGroup(Animation):
             curr_time = interpolate(
                 start_time, end_time, lag_ratio
             )
+        self.max_end_time = max((awt[2] for awt in self.anims_with_timings), default=0)
+
+    def get_inner_time(self, alpha: float) -> float:
+        """Where in the timings of the animations the group is"""
+        return self.rate_func(self.time_spanned_alpha(alpha)) * self.max_end_time
 
     def interpolate(self, alpha: float) -> None:
         # Note, if the run_time of AnimationGroup has been
@@ -111,7 +149,7 @@ class AnimationGroup(Animation):
         # times might not correspond to actual times,
         # e.g. of the surrounding scene.  Instead they'd
         # be a rescaled version.  But that's okay!
-        time = self.time_spanned_alpha(alpha) * self.max_end_time
+        time = self.get_inner_time(alpha)
         for anim, start_time, end_time in self.anims_with_timings:
             anim_time = end_time - start_time
             if anim_time == 0:
@@ -135,11 +173,14 @@ class Succession(AnimationGroup):
 
     def begin(self) -> None:
         assert len(self.animations) > 0
+        self.active_index = 0
+        self.n_begun = 1
         self.active_animation = self.animations[0]
         self.active_animation.begin()
 
     def finish(self) -> None:
         self.active_animation.finish()
+        self.settle()
 
     def update_reference_mobjects(self, dt: float, frame_rate: float | None = None) -> None:
         # Only the active animation, since the rest are yet to begin, and so
@@ -147,18 +188,29 @@ class Succession(AnimationGroup):
         self.active_animation.update_reference_mobjects(dt, frame_rate)
 
     def interpolate(self, alpha: float) -> None:
-        index, subalpha = integer_interpolate(
-            0, len(self.animations), self.time_spanned_alpha(alpha)
+        time = self.get_inner_time(alpha)
+        # The last one which has started by now
+        index = max(
+            (i for i, awt in enumerate(self.anims_with_timings) if awt[1] <= time),
+            default=0,
         )
-        animation = self.animations[index]
-        if animation is not self.active_animation:
-            # A long step may pass over whole animations, which still have to happen
-            start = self.animations.index(self.active_animation) + 1
-            for anim in self.animations[start:index + 1] or [animation]:
-                self.active_animation.finish()
-                anim.begin()
-                self.active_animation = anim
-        animation.interpolate(subalpha)
+        # A long step may pass over whole animations, which still have to happen
+        while self.active_index < index:
+            self.active_animation.finish()
+            self.active_index += 1
+            self.active_animation = self.animations[self.active_index]
+            if self.active_index == self.n_begun:
+                self.active_animation.begin()
+                self.n_begun += 1
+        # A rate function may also go back, over animations which have begun already
+        while self.active_index > index:
+            self.active_animation.interpolate(0)
+            self.active_index -= 1
+            self.active_animation = self.animations[self.active_index]
+
+        animation, start_time, end_time = self.anims_with_timings[index]
+        anim_time = end_time - start_time
+        animation.interpolate(clip((time - start_time) / anim_time, 0, 1) if anim_time else 1)
 
 
 class LaggedStart(AnimationGroup):

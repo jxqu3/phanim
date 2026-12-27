@@ -287,12 +287,15 @@ class VectorField(VMobject):
     def update_sample_points(self):
         self.sample_points = self.coordinate_system.c2p(*self.sample_coords.T)
 
+    def get_outputs(self) -> VectArray:
+        return self.func(self.sample_coords)
+
     def update_vectors(self):
         tip_width = self.tip_width_ratio * self.stroke_width
         tip_len = self.tip_len_to_width * tip_width
 
         # Outputs in the coordinate system
-        outputs = self.func(self.sample_coords)
+        outputs = self.get_outputs()
         output_norms = np.linalg.norm(outputs, axis=1)[:, np.newaxis]
 
         # Corresponding vector values in global coordinates
@@ -354,13 +357,14 @@ class TimeVaryingVectorField(VectorField):
         **kwargs
     ):
         self.time = 0
-
-        def func(coords):
-            return time_func(coords, self.time)
-
-        super().__init__(func, coordinate_system, **kwargs)
+        self.time_func = time_func
+        super().__init__(lambda coords: time_func(coords, 0), coordinate_system, **kwargs)
         self.add_updater(lambda m, dt: m.increment_time(dt))
         self.always.update_vectors()
+
+    def get_outputs(self) -> VectArray:
+        # From the time of this very mobject, which a copy has one of its own of
+        return self.time_func(self.sample_coords, self.time)
 
     def increment_time(self, dt):
         self.time += dt
@@ -426,8 +430,13 @@ class StreamLines(VGroup):
         # Todo, it feels like coordinate system should just have
         # the ODE solver built into it, no?
         lines = []
+
+        def velocity(coords):
+            # The solver moves one point at a time, the function takes an array of them
+            return self.func(coords[np.newaxis, :])[0]
+
         for coords in self.get_sample_coords():
-            solution_coords = ode_solution_points(self.func, coords, self.solution_time, self.dt)
+            solution_coords = ode_solution_points(velocity, coords, self.solution_time, self.dt)
             line = VMobject()
             line.set_points_smoothly(self.coordinate_system.c2p(*solution_coords.T))
             # TODO, account for arc length somehow?
@@ -456,10 +465,8 @@ class StreamLines(VGroup):
             )
             cs = self.coordinate_system
             for line in self.submobjects:
-                norms = [
-                    get_norm(self.func(cs.p2c(point)))
-                    for point in line.get_points()
-                ]
+                coords = np.array(cs.p2c(line.get_points())).T
+                norms = np.linalg.norm(self.func(coords), axis=1)
                 rgbs = values_to_rgbs(norms)
                 rgbas = np.zeros((len(rgbs), 4))
                 rgbas[:, :3] = rgbs
@@ -1834,9 +1841,9 @@ class AnimatedStreamLines(VGroup):
             line.time = -lag_range * np.random.random()
             self.add(line.anim.mobject)
 
-        self.add_updater(lambda m, dt: m.update(dt))
+        self.add_updater(lambda m, dt: m.advance_lines(dt))
 
-    def update(self, dt: float = 0) -> None:
+    def advance_lines(self, dt: float) -> None:
         stream_lines = self.stream_lines
         for line in stream_lines:
             line.time += dt

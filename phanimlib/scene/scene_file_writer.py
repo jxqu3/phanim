@@ -25,6 +25,17 @@ if TYPE_CHECKING:
     from phanimlib.scene.scene import Scene
 
 
+# What a name given for an output may end with already
+_MEDIA_EXTENSIONS = (".mp4", ".mov", ".gif", ".png")
+
+
+def _with_extension(path: Path, extension: str) -> Path:
+    """Unlike Path.with_suffix, this keeps a name like "take1.5" whole."""
+    if path.suffix.lower() in (*_MEDIA_EXTENSIONS, extension.lower()):
+        path = path.with_suffix("")
+    return path.with_name(path.name + extension)
+
+
 class SceneFileWriter(object):
     def __init__(
         self,
@@ -91,10 +102,10 @@ class SceneFileWriter(object):
             self.partial_movie_directory = self.init_partial_movie_directory()
 
     def init_image_file_path(self) -> Path:
-        return self.get_output_file_rootname().with_suffix(".png")
+        return _with_extension(self.get_output_file_rootname(), ".png")
 
     def init_movie_file_path(self) -> Path:
-        return self.get_output_file_rootname().with_suffix(self.movie_file_extension)
+        return _with_extension(self.get_output_file_rootname(), self.movie_file_extension)
 
     def init_partial_movie_directory(self):
         return guarantee_existence(self.get_output_file_rootname())
@@ -268,7 +279,9 @@ class SceneFileWriter(object):
         scene_name = movie_path.stem
         insert_dir = Path(movie_path.parent, "inserts")
         guarantee_existence(insert_dir)
-        return Path(insert_dir, f"{scene_name}_{index}").with_suffix(self.movie_file_extension)
+        return _with_extension(
+            Path(insert_dir, f"{scene_name}_{index}"), self.movie_file_extension
+        )
 
     def begin_insert(self):
         # Begin writing process

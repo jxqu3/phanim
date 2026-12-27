@@ -60,8 +60,8 @@ class VideoSource(object):
         source = cls._sources.get(path)
         if source is not None and source.signature != _file_signature(path):
             # The file changed on disk, so the open container and its decoded
-            # frames are stale. Reopen it instead of dropping every source.
-            source.close()
+            # frames are stale. Reopen it instead of dropping every source. The old
+            # one closes once no mobject reads it.
             cls._sources.pop(path, None)
             source = None
         if source is None:
@@ -73,9 +73,10 @@ class VideoSource(object):
 
     @classmethod
     def clear(cls) -> None:
-        """Close every cached container and forget the sources, e.g. on scene reload."""
-        for source in list(cls._sources.values()):
-            source.close()
+        """
+        Forget the sources, e.g. on scene reload. Each one closes with the last mobject
+        which reads it.
+        """
         cls._sources.clear()
 
     def close(self) -> None:
@@ -112,6 +113,8 @@ class VideoSource(object):
         self.width = self.stream.codec_context.width
         self.height = self.stream.codec_context.height
         self.frame_rate = Fraction(self.stream.average_rate or self.stream.guessed_rate or 30)
+        # In seconds, as the first frame of a stream need not be at 0
+        self.start_time = float((self.stream.start_time or 0) * (self.stream.time_base or 0))
         self.num_frames = self.get_num_frames()
         self.duration = float(self.num_frames / self.frame_rate)
 
@@ -180,7 +183,7 @@ class VideoSource(object):
     def seek(self, index: int) -> None:
         """Put the read at the last keyframe at or before this frame."""
         time_base = self.stream.time_base or Fraction(1, int(self.frame_rate))
-        offset = int(index / self.frame_rate / time_base)
+        offset = int(index / self.frame_rate / time_base) + (self.stream.start_time or 0)
         self.container.seek(offset, stream=self.stream, backward=True, any_frame=False)
         self.decoder = self.container.decode(self.stream)
         self.next_index = None
@@ -236,7 +239,7 @@ class VideoSource(object):
         """Which frame of the video a decoded one is, from its timestamp."""
         if frame.pts is None or self.stream.time_base is None:
             return self.next_index or 0
-        seconds = float(frame.pts * self.stream.time_base)
+        seconds = float(frame.pts * self.stream.time_base) - self.start_time
         return round(seconds * float(self.frame_rate))
 
     def remember(self, index: int, pixels: np.ndarray) -> None:

@@ -22,6 +22,19 @@ class TracedPathTests(unittest.TestCase):
         self.assertGreaterEqual(len(path.traced_points), 55)
         self.assertLessEqual(len(path.traced_points), 65)
 
+    def test_an_infinite_trace_tapers_over_its_whole_length(self):
+        index = [0]
+
+        def point():
+            index[0] += 1
+            return np.array([index[0], np.sin(index[0]), 0.0])
+
+        path = TracedPath(point, time_per_anchor=1.0, stroke_width=(0, 10))
+        for _ in range(30):
+            path.update_path(1.0)
+        widths = path.data["stroke_width"][:, 0]
+        np.testing.assert_allclose(widths, np.linspace(0, 10, len(widths)), atol=1e-4)
+
     def test_infinite_trace_matches_a_full_smooth_rebuild(self):
         index = [0]
 

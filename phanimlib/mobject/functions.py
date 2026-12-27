@@ -114,8 +114,9 @@ class ImplicitFunction(VMobject):
             for curve in curves
             if curve != []
         ]  # add z coord as 0
-        for curve in curves:
-            self.start_new_path(curve[0])
-            self.add_points_as_corners(curve[1:])
+        with self.deferred_refresh():
+            for curve in curves:
+                self.start_new_path(curve[0])
+                self.add_points_as_corners(curve[1:])
         if use_smoothing:
             self.make_smooth()

@@ -1,8 +1,10 @@
 //! Input translation from winit events into manim-style event payloads.
 
+use std::collections::HashMap;
+
 use winit::dpi::PhysicalSize;
 use winit::event::{KeyEvent, MouseButton, MouseScrollDelta};
-use winit::keyboard::{Key, ModifiersState, NamedKey};
+use winit::keyboard::{Key, ModifiersState, NamedKey, PhysicalKey};
 
 use crate::overlay::OverlayAction;
 
@@ -146,6 +148,50 @@ pub fn translate_key_event(event: &KeyEvent) -> Option<String> {
     translate_key(&event.logical_key, event.text.as_deref())
 }
 
+/// The keys which are down, by the names they were pressed as.
+///
+/// A key is named by what it types, which changes with shift, so its release has
+/// to give the name of its press.
+#[derive(Debug, Default)]
+pub struct HeldKeys(HashMap<PhysicalKey, String>);
+
+impl HeldKeys {
+    /// Note a press. Returns another name the key was held as, which is up now.
+    pub fn press(&mut self, code: PhysicalKey, name: &str) -> Option<String> {
+        self.0
+            .insert(code, name.to_string())
+            .filter(|held| held != name)
+    }
+
+    /// Note a release. Returns the name to release, `name` if the press was not seen.
+    pub fn release(&mut self, code: PhysicalKey, name: Option<String>) -> Option<String> {
+        self.0.remove(&code).or(name)
+    }
+}
+
+/// The mouse buttons whose press went to the scene, which has to get their release
+/// as well, wherever the pointer is by then.
+#[derive(Debug, Default)]
+pub struct SceneButtons(Vec<u32>);
+
+impl SceneButtons {
+    /// Note a press. Returns whether the scene gets it.
+    pub fn press(&mut self, button: u32, consumed: bool) -> bool {
+        self.0.retain(|held| *held != button);
+        if !consumed {
+            self.0.push(button);
+        }
+        !consumed
+    }
+
+    /// Note a release. Returns whether the scene gets it.
+    pub fn release(&mut self, button: u32, consumed: bool) -> bool {
+        let count = self.0.len();
+        self.0.retain(|held| *held != button);
+        self.0.len() < count || !consumed
+    }
+}
+
 pub fn wheel_units(delta: MouseScrollDelta) -> (f64, f64) {
     // Match the old canvas convention: positive dy means scroll down, so scrolling
     // up gives a negative dy and zooms in.
@@ -174,7 +220,7 @@ pub fn logical_size_from_physical(size: PhysicalSize<u32>, scale_factor: f64) ->
 mod tests {
     use super::*;
     use winit::event::Modifiers;
-    use winit::keyboard::{ModifiersState, SmolStr};
+    use winit::keyboard::{KeyCode, ModifiersState, SmolStr};
 
     #[test]
     fn translates_named_and_character_keys() {
@@ -198,6 +244,28 @@ mod tests {
             translate_key(&Key::Named(NamedKey::Escape), None),
             Some("Escape".to_string())
         );
+    }
+
+    #[test]
+    fn a_key_is_released_by_the_name_it_was_pressed_as() {
+        let code = PhysicalKey::Code(KeyCode::Digit1);
+        let mut held = HeldKeys::default();
+        assert_eq!(held.press(code, "!"), None);
+        assert_eq!(held.release(code, Some("1".into())), Some("!".into()));
+        // Shift is released first, and the key repeats as another one
+        held.press(code, "!");
+        assert_eq!(held.press(code, "1"), Some("!".into()));
+        assert_eq!(held.release(code, Some("1".into())), Some("1".into()));
+        assert_eq!(held.release(code, Some("1".into())), Some("1".into()));
+    }
+
+    #[test]
+    fn a_release_goes_where_its_press_went() {
+        let mut buttons = SceneButtons::default();
+        assert!(buttons.press(0, false));
+        assert!(buttons.release(0, true));
+        assert!(!buttons.press(0, true));
+        assert!(!buttons.release(0, true));
     }
 
     #[test]

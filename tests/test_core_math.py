@@ -354,6 +354,24 @@ class CoreBezierTests(unittest.TestCase):
         self.assertTrue(np.allclose(_phanim.bezier_approx_handles(parabola).reshape(5, 2), expected_handles, atol=1e-12))
 
 
+    def test_smooth_handles_of_open_and_closed_paths(self):
+        points = np.random.default_rng(5).normal(size=(9, 3))
+        for closed in (False, True):
+            if closed:
+                points[-1] = points[0]
+            h1, h2 = bezier.get_smooth_cubic_bezier_handle_points(points)
+            # First and second derivatives on both sides of each joint
+            out1, in1 = h1 - points[:-1], points[1:] - h2
+            out2, in2 = points[:-1] - 2 * h1 + h2, points[1:] - 2 * h2 + h1
+            np.testing.assert_allclose(out1[1:], in1[:-1], atol=1e-12)
+            np.testing.assert_allclose(out2[1:], in2[:-1], atol=1e-12)
+            if closed:
+                np.testing.assert_allclose(out1[0], in1[-1], atol=1e-12)
+                np.testing.assert_allclose(out2[0], in2[-1], atol=1e-12)
+            else:
+                np.testing.assert_allclose([out2[0], in2[-1]], 0, atol=1e-12)
+
+
 class CoreColorTests(unittest.TestCase):
     def test_hex_rgb_round_trip_and_errors(self):
         for text in ("#abc", "#ABC", "#123456", "#a1B2c3", "#000000", "#ffffff"):

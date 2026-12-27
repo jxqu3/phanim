@@ -108,3 +108,15 @@ lit in linear light under every curve, so they need their exposure or lights adj
 - `ShowSubmobjectsOneByOne` shows its last submobject, and `VShowPassingFlash` tapers up to its full width.
 - `arrange_in_grid(n_rows=...)` gives that number of rows when the mobjects do not fill the grid.
 - An updater like `lambda m, i=i: ...` keeps its own `i`. Name the argument `dt` to be given the time step.
+- The `rate_func` of an `AnimationGroup`, `LaggedStart` or `Succession` applies to the group, on top of those
+  of its animations, and `play(group, lag_ratio=...)` spreads them.
+- `Succession` gives each animation its own `run_time` instead of the same share.
+- An animation with `path_arc` reaches a target which also lies along the axis of the arc.
+- `Typst`, `MathTypst`, `Tex` and `TexText` respect `height` and `width`, which take the place of `font_size`.
+- `BackgroundRectangle` respects `color`. By default it has the color of the background.
+- `StreamLines` calls its function with an array of points, as `VectorField` does, not with one point.
+- Number line labels respect the `font_size` of `decimal_number_config`, which is 24 by default.
+- `camera.light_source` and `camera.key_light` always share one position, also after `set_lighting(key=...)`.
+- A copy of a mobject has none of its event listeners.
+- `frame.rotate(..., about_point=...)` moves the camera around the point.
+- `Lightbulb`, `VideoIcon`, `VideoSeries` and `VectorizedEarth` are removed. Their drawings were never shipped.

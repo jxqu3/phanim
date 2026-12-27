@@ -57,7 +57,7 @@ SubVmobjectType = TypeVar('SubVmobjectType', bound='VMobject')
 
 if TYPE_CHECKING:
     from typing import Callable, Tuple, Any, Optional
-    from phanimlib.typing import ManimColor, Vect3, Vect4, Vect3Array, Self
+    from phanimlib.typing import ManimColor, Vect3, Vect4, Vect3Array, Vect4Array, Self
 
 
 GRADIENT_POINT_KEYS = ['gradient_start', 'gradient_end']
@@ -301,6 +301,15 @@ class VMobject(Mobject):
         if gradient_direction is not None or (set_colors and self.has_fill_gradient()):
             self.set_fill_gradient_points(gradient_direction, recurse)
         return self
+
+    def _color_own_points(self, func: Callable[[Vect3Array], Vect4Array]) -> None:
+        # A stroke has a color at each point, a fill one for all of it
+        self.set_rgba_array(func(self.get_points()), "stroke_rgba")
+        rgba = np.array(func(self.get_center()[np.newaxis, :])[0], dtype=float)
+        if not self.has_fill():
+            rgba[3] = 0
+        self.uniforms["fill_rgba"] = rgba
+        self.uniforms["fill_rgba_end"] = rgba
 
     def set_fill_gradient_points(
         self,
@@ -832,9 +841,16 @@ class VMobject(Mobject):
         return self
 
     def add_points_as_corners(self, points: Iterable[Vect3]) -> Self:
-        with self.deferred_refresh():
-            for point in points:
-                self.add_line_to(point)
+        ends = np.array(list(points))
+        if len(ends) == 0:
+            return self
+        self.throw_error_if_no_points()
+        # Each line starts at the last point as it is stored, like in add_line_to
+        last = self.get_last_point()
+        starts = np.vstack([last, ends[:-1]]).astype(last.dtype)
+        alphas = np.linspace(0, 1, 5 if self.long_lines else 3)[1:, np.newaxis]
+        lines = (1 - alphas) * starts[:, np.newaxis] + alphas * ends[:, np.newaxis]
+        self.append_points(lines.reshape(-1, 3))
         return self
 
     def set_points_as_corners(self, points: Iterable[Vect3]) -> Self:
@@ -879,7 +895,8 @@ class VMobject(Mobject):
         if self.get_num_points() == 0:
             return self
         subpaths = self.get_subpaths()
-        self.clear_points()
+        # Appending each subpath to the data would copy all of it every time
+        pieces = []
         for subpath in subpaths:
             anchors = subpath[::2]
             new_subpath = np.array(subpath)
@@ -899,7 +916,16 @@ class VMobject(Mobject):
             # Avoid degenerate handles (duplicate points) to prevent visual bug
             degenerate_handles = np.equal(h, a1).all(1)
             h[degenerate_handles] = 0.5 * (a0[degenerate_handles] + a1[degenerate_handles])
-            self.add_subpath(new_subpath)
+            new_subpath = new_subpath.astype(subpath.dtype)
+            if pieces:
+                # The same joints as in add_subpath
+                last = pieces[-1][-1]
+                if not self.consider_points_equal(new_subpath[0], last):
+                    pieces.append(np.array([last, new_subpath[0]]))
+                new_subpath = new_subpath[1:]
+            pieces.append(new_subpath)
+        self.clear_points()
+        self.set_points(np.vstack(pieces))
         return self
 
     def make_smooth(self, approx=True, recurse=True) -> Self:

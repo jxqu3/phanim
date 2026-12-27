@@ -28,9 +28,53 @@ type RefreshedLines = (f64, f64, Vec<usize>, usize, OverflowArrows);
 /// Minimum and maximum magnitude, arrow count, rows needed and overflow.
 type RefreshedBatch = (f64, f64, usize, usize, OverflowArrows);
 
+/// Calls a field function written in Python for the tracer.
+///
+/// The tracer only knows errors as text, so the exception itself is kept here and
+/// raised again by `finish`, with its type and traceback.
+struct FieldCallback<'a, 'py> {
+    callable: &'a Bound<'py, PyAny>,
+    raised: Option<PyErr>,
+}
+
+impl<'a, 'py> FieldCallback<'a, 'py> {
+    fn new(callable: &'a Bound<'py, PyAny>) -> Self {
+        Self {
+            callable,
+            raised: None,
+        }
+    }
+
+    fn call(&mut self, coords: &[f64], dim: usize, out: &mut Vec<f64>) -> Result<(), String> {
+        let rows = coords.len() / dim;
+        let flat = PyArray1::from_vec(self.callable.py(), coords.to_vec());
+        let array = flat.reshape([rows, dim]).map_err(|e| e.to_string())?;
+        let result = self.callable.call1((array,)).map_err(|e| {
+            let text = e.to_string();
+            self.raised = Some(e);
+            text
+        })?;
+        let readonly: PyReadonlyArray2<'_, f64> = result
+            .extract()
+            .map_err(|e| format!("field callback must return a 2D float array: {e}"))?;
+        let (values, got_rows, got_dim) = vec_from_array2(&readonly);
+        if got_rows != rows || got_dim != dim {
+            return Err(format!(
+                "field callback returned shape ({got_rows}, {got_dim}), expected ({rows}, {dim})"
+            ));
+        }
+        out.clear();
+        out.extend_from_slice(&values);
+        Ok(())
+    }
+
+    fn finish<T>(self, result: PyResult<T>) -> PyResult<T> {
+        result.map_err(|error| self.raised.unwrap_or(error))
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn trace_callback_paths(
-    py: Python<'_>,
     callable: &Bound<'_, PyAny>,
     seeds: &[[f64; 3]],
     base_config: &FieldTraceConfig,
@@ -38,26 +82,11 @@ fn trace_callback_paths(
     bidirectional: bool,
     min_magnitude_ratio: f64,
 ) -> PyResult<TracedLines> {
-    catch_core(|| {
+    let mut callback = FieldCallback::new(callable);
+    let result = catch_core(|| {
         let mut config = base_config.clone();
-        let mut eval = |coords: &[f64], dim: usize, out: &mut Vec<f64>| -> Result<(), String> {
-            let rows = coords.len() / dim;
-            let flat = PyArray1::from_vec(py, coords.to_vec());
-            let array = flat.reshape([rows, dim]).map_err(|e| e.to_string())?;
-            let result = callable.call1((array,)).map_err(|e| e.to_string())?;
-            let readonly: PyReadonlyArray2<'_, f64> = result
-                .extract()
-                .map_err(|e| format!("field callback must return a 2D float array: {e}"))?;
-            let (values, got_rows, got_dim) = vec_from_array2(&readonly);
-            if got_rows != rows || got_dim != dim {
-                return Err(format!(
-                    "field callback returned shape ({got_rows}, {got_dim}), expected ({rows}, {dim})"
-                ));
-            }
-            out.clear();
-            out.extend_from_slice(&values);
-            Ok(())
-        };
+        let mut eval =
+            |coords: &[f64], dim: usize, out: &mut Vec<f64>| callback.call(coords, dim, out);
         let speeds =
             field_speeds_at_points(seeds, affine, &mut eval).map_err(CoreError::value_error)?;
         let max_speed = speeds.iter().copied().fold(0.0_f64, f64::max);
@@ -128,7 +157,8 @@ fn trace_callback_paths(
             out_mags.push(mag);
         }
         Ok((min_magnitude, max_speed, slots, out_paths, out_mags))
-    })
+    });
+    callback.finish(result)
 }
 
 #[pyclass]
@@ -439,6 +469,7 @@ impl FieldLinesState {
         let signs = vec_from_array1(&signs);
         let config = self.config.clone();
         let affine = self.affine.clone();
+        let mut callback = FieldCallback::new(callable);
         let output = catch_core(|| {
             trace_field_lines(
                 &initial,
@@ -446,27 +477,13 @@ impl FieldLinesState {
                 &config,
                 &affine,
                 &mut |coords: &[f64], dim: usize, out: &mut Vec<f64>| {
-                    let rows = coords.len() / dim;
-                    let flat = PyArray1::from_vec(py, coords.to_vec());
-                    let array = flat.reshape([rows, dim]).map_err(|e| e.to_string())?;
-                    let result = callable.call1((array,)).map_err(|e| e.to_string())?;
-                    let readonly: PyReadonlyArray2<'_, f64> = result
-                        .extract()
-                        .map_err(|e| format!("field callback must return a 2D float array: {e}"))?;
-                    let (values, got_rows, got_dim) = vec_from_array2(&readonly);
-                    if got_rows != rows || got_dim != dim {
-                        return Err(format!(
-                            "field callback returned shape ({got_rows}, {got_dim}), expected ({rows}, {dim})"
-                        ));
-                    }
-                    out.clear();
-                    out.extend_from_slice(&values);
-                    Ok(())
+                    callback.call(coords, dim, out)
                 },
                 step_abs_override,
             )
             .map_err(CoreError::value_error)
-        })?;
+        });
+        let output = callback.finish(output)?;
         Ok(output_to_arrays(py, output))
     }
 
@@ -533,7 +550,6 @@ impl FieldLinesState {
             ));
         }
         let (min_magnitude, max_speed, slot_indices, paths, magnitudes) = trace_callback_paths(
-            py,
             callable,
             &seeds,
             &self.config,
@@ -639,7 +655,6 @@ impl FieldLinesState {
             ));
         }
         let (min_magnitude, max_speed, slot_indices, paths, magnitudes) = trace_callback_paths(
-            py,
             callable,
             &seeds,
             &self.config,

@@ -15,6 +15,7 @@ from phanimlib.mobject.style import (
 )
 from phanimlib.mobject.value_tracker import ValueTracker
 from phanimlib.renderer.postprocess import (
+    ShaderPostProcessingEffect,
     Bloom,
     Posterize,
     ShaderPostProcessingEffect,
@@ -156,6 +157,15 @@ class PostProcessingParameterTests(unittest.TestCase):
         )
         effect.set_params((5.0, 6.0, 7.0, 8.0))
         self.assertEqual(effect.get_params(), (5.0, 6.0, 7.0, 8.0))
+
+    def test_the_code_of_an_effect_is_part_of_its_state(self):
+        effect = ShaderPostProcessingEffect("color = color;", helper_functions="fn a() {}")
+        before = effect._timeline_state()
+        effect.set_shader_code("color = -color;", "fn b() {}").set_params((1, 2, 3, 4))
+        effect._restore_timeline_state(before)
+        self.assertEqual(effect.wgsl_code, "color = color;")
+        self.assertEqual(effect.helper_functions, "fn a() {}")
+        self.assertEqual(effect.get_params(), (0, 0, 0, 0))
 
     def test_timeline_restores_style_and_effect_parameters(self):
         from phanimlib.scene.scene import Scene

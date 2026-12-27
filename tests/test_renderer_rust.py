@@ -6,9 +6,11 @@ These tests need a GPU adapter and are skipped when none is available.
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 import tempfile
 import unittest
+from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -62,7 +64,7 @@ from phanimlib import (  # noqa: E402
     linear,
 )
 from phanimlib.camera.camera import FrameStream  # noqa: E402
-from phanimlib.renderer.shader_source import TONE_MAPPINGS  # noqa: E402
+from phanimlib.renderer.shader_source import TONE_MAPPINGS, read_shader_file  # noqa: E402
 from phanimlib.utils.color import rgb_to_color  # noqa: E402
 from phanimlib.renderer.texture import ImageFile, LayeredPixels  # noqa: E402
 from phanimlib.mobject.types.three_d_model import (  # noqa: E402
@@ -614,6 +616,66 @@ class RustRendererTests(unittest.TestCase):
             camera.capture(image)
             pixel = np.asarray(camera.get_image())[45, 80, :3].tolist()
             self.assertEqual(pixel, [0, 255, 0])
+
+    def test_edited_postprocess_shaders_are_picked_up_by_a_reload(self):
+        with tempfile.TemporaryDirectory() as folder:
+            shaders = Path(folder, "shaders")
+            shutil.copytree(get_shader_dir(), shaders)
+            with patch("phanimlib.renderer.rust_backend.get_shader_dir", lambda: str(shaders)):
+                camera = Camera(resolution=(32, 32))
+            camera.add_post_processing_effect(ShaderPostProcessingEffect("color = color;"))
+            square = Square(side_length=20, fill_color=WHITE, fill_opacity=1)
+
+            def pixel():
+                camera.capture(square)
+                return np.asarray(camera.get_image())[16, 16, :3].tolist()
+
+            self.assertEqual(pixel(), [255, 255, 255])
+            path = shaders / "postprocess" / "shader_postprocess.wgsl"
+            marker = "///// INSERT POSTPROCESS COLOR HERE /////"
+            source = path.read_text(encoding="utf-8")
+            self.assertIn(marker, source)
+            path.write_text(
+                source.replace(marker, marker + "\n    color = vec4f(0.0, 1.0, 0.0, 1.0);"),
+                encoding="utf-8",
+            )
+            camera.renderer.new_generation()
+            self.assertEqual(pixel(), [0, 255, 0])
+
+    def test_a_missing_insert_is_named(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, "outer.wgsl")
+            path.write_text("#INSERT no_such_file.wgsl\n", encoding="utf-8")
+            with self.assertRaisesRegex(FileNotFoundError, "outer.wgsl.*no_such_file.wgsl"):
+                read_shader_file(str(path))
+
+    def test_a_video_which_does_not_start_at_zero(self):
+        import av
+
+        from phanimlib.mobject.types.video_mobject import VideoSource
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+            path = Path(folder, "late.mkv")
+            with av.open(str(path), mode="w") as container:
+                stream = container.add_stream("ffv1", rate=10)
+                stream.width = stream.height = 16
+                stream.pix_fmt = "bgr0"
+                for index in range(8):
+                    pixels = np.full((16, 16, 3), 30 * index, dtype=np.uint8)
+                    video_frame = av.VideoFrame.from_ndarray(pixels, format="rgb24")
+                    video_frame.pts = 20 + index
+                    video_frame.time_base = Fraction(1, 10)
+                    container.mux(stream.encode(video_frame))
+                container.mux(stream.encode())
+            source = VideoSource(str(path), preload=False)
+            self.assertGreater(source.start_time, 1)
+            for index in (0, 5, 2):
+                self.assertEqual(int(source.get_frame(index)[0, 0, 0]), 30 * index)
+            VideoSource._sources[str(path)] = source
+            # One which is still read from stays open
+            VideoSource.clear()
+            self.assertEqual(int(source.get_frame(7)[0, 0, 0]), 210)
+            source.close()
 
     def test_switching_to_an_existing_material_updates_a_cached_bundle(self):
         # A mobject moving onto a material another mobject already registered

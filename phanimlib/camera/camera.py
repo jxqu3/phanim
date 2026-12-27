@@ -211,7 +211,6 @@ class Camera(object):
     pbr_quality = _render_setting("pbr_quality")
     tone_mapping = _render_setting("tone_mapping")
     exposure = _render_setting("exposure")
-    _use_legacy_key_position = _render_setting("use_legacy_key_position")
 
     def __init__(
         self,
@@ -488,7 +487,8 @@ class Camera(object):
         Pass a :class:`Light` for any light to replace it. A light with zero
         intensity is disabled. Omitting an argument leaves that setting alone.
         ``ambient_intensity`` is between 0 and 1. The original
-        ``light_source_position`` remains the default key light.
+        ``light_source_position`` remains the default key light. ``light_source`` is a
+        mobject which is always where the key light is, and moves it when it is moved.
 
         A :class:`Skybox` lights PBR surfaces in place of the default ambient
         light. One that is set here is added to the light of the sky.
@@ -513,8 +513,6 @@ class Camera(object):
                 if not isinstance(value, Light):
                     raise TypeError(f"{name} must be a Light instance")
                 setattr(self, f"{name}_light", value)
-                if name == "key":
-                    self._use_legacy_key_position = False
         return self
 
     def set_environment(self, skybox: Skybox | None) -> Camera:

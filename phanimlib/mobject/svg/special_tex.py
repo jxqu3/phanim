@@ -48,12 +48,15 @@ class BulletedList(VGroup):
 
 class TexTextFromPresetString(TexText):
     tex: str = ""
+    # What the string needs on top of the template
+    additional_preamble: str = ""
     default_color: ManimColor = DEFAULT_MOBJECT_COLOR
 
     def __init__(self, **kwargs):
         super().__init__(
             self.tex,
             color=kwargs.pop("color", self.default_color),
+            additional_preamble=kwargs.pop("additional_preamble", self.additional_preamble),
             **kwargs
         )
 

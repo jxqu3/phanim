@@ -1158,6 +1158,16 @@
             "name": "use_labelled_svg"
           },
           {
+            "default": "None",
+            "kind": "KEYWORD_ONLY",
+            "name": "height"
+          },
+          {
+            "default": "None",
+            "kind": "KEYWORD_ONLY",
+            "name": "width"
+          },
+          {
             "default": "<required>",
             "kind": "VAR_KEYWORD",
             "name": "kwargs"
@@ -1600,6 +1610,16 @@
             "default": "True",
             "kind": "KEYWORD_ONLY",
             "name": "use_labelled_svg"
+          },
+          {
+            "default": "None",
+            "kind": "KEYWORD_ONLY",
+            "name": "height"
+          },
+          {
+            "default": "None",
+            "kind": "KEYWORD_ONLY",
+            "name": "width"
           },
           {
             "default": "<required>",
@@ -7257,8 +7277,8 @@
         "VMobject",
         "annotations",
         "clip",
-        "integer_interpolate",
         "interpolate",
+        "linear",
         "prepare_animation",
         "remove_list_redundancies"
       ]
@@ -7705,6 +7725,7 @@
         "BLUE_E",
         "DEFAULT_MOBJECT_COLOR",
         "GREY_BROWN",
+        "Iterable",
         "Mobject",
         "TYPE_CHECKING",
         "TracedPath",
@@ -8189,7 +8210,6 @@
       "names": [
         "BLACK",
         "BackgroundRectangle",
-        "Color",
         "Cross",
         "DEFAULT_MOBJECT_COLOR",
         "DL",
@@ -8276,10 +8296,6 @@
         "AnnularSector",
         "Arc",
         "BLACK",
-        "BLUE_A",
-        "BLUE_B",
-        "BLUE_C",
-        "BLUE_D",
         "Bubble",
         "Checkmark",
         "Circle",
@@ -8294,7 +8310,6 @@
         "Dot",
         "DoubleSpeechBubble",
         "Exmark",
-        "FRAME_WIDTH",
         "GREEN",
         "GREEN_E",
         "GREEN_SCREEN",
@@ -8305,7 +8320,6 @@
         "Integer",
         "LEFT",
         "Laptop",
-        "Lightbulb",
         "Line",
         "MED_LARGE_BUFF",
         "MED_SMALL_BUFF",
@@ -8341,9 +8355,6 @@
         "VCube",
         "VGroup",
         "VMobject",
-        "VectorizedEarth",
-        "VideoIcon",
-        "VideoSeries",
         "WHITE",
         "YELLOW",
         "adjacent_pairs",
@@ -9585,7 +9596,6 @@
       "LatexError",
       "LayeredPixels",
       "Light",
-      "Lightbulb",
       "Line",
       "Line3D",
       "LineBrace",
@@ -9827,12 +9837,9 @@
       "ValueTracker",
       "Vector",
       "VectorField",
-      "VectorizedEarth",
       "VectorizedPoint",
       "VideoFrames",
-      "VideoIcon",
       "VideoMobject",
-      "VideoSeries",
       "VideoSource",
       "WHEEL_NOTCH",
       "WHITE",

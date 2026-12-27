@@ -172,7 +172,7 @@ def insert_embed_line_to_module(module: Module, run_config: Dict) -> None:
         if classes:
             from re import search
 
-            scene_name = search(r"(\w+)\(", classes[-1])
+            scene_name = search(r"class\s+(\w+)", classes[-1])
             run_config.update(scene_names=[scene_name.group(1)])
         else:
             log.error(f"No 'class' found above {line_number}!")

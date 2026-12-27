@@ -117,6 +117,7 @@ pub struct ArcPath {
 /// What all points with the same angle have in common at one time.
 #[derive(Clone, Copy)]
 struct Turn {
+    alpha: f64,
     half_tan: f64,
     cos: f64,
     sin: f64,
@@ -126,6 +127,7 @@ impl Turn {
     fn new(angle: f64, alpha: f64) -> Self {
         let (sin, cos) = (alpha * angle).sin_cos();
         Self {
+            alpha,
             half_tan: (angle / 2.0).tan(),
             cos,
             sin,
@@ -174,7 +176,10 @@ impl ArcPath {
         if start == end {
             return start;
         }
-        let half: [f64; 3] = std::array::from_fn(|i| 0.5 * (end[i] - start[i]));
+        // Only the way across the axis is an arc, along it the points go straight ahead
+        let rise: f64 = (0..3).map(|i| self.axis[i] * (end[i] - start[i])).sum();
+        let half: [f64; 3] =
+            std::array::from_fn(|i| 0.5 * (end[i] - start[i] - rise * self.axis[i]));
         let across = cross(self.axis, half);
         let to_center: [f64; 3] = std::array::from_fn(|i| {
             let aside = across[i] / turn.half_tan;
@@ -183,7 +188,11 @@ impl ArcPath {
         let from_center = to_center.map(|x| -x);
         let ahead = cross(self.axis, from_center);
         std::array::from_fn(|i| {
-            start[i] + to_center[i] + turn.cos * from_center[i] + turn.sin * ahead[i]
+            start[i]
+                + turn.alpha * rise * self.axis[i]
+                + to_center[i]
+                + turn.cos * from_center[i]
+                + turn.sin * ahead[i]
         })
     }
 
@@ -666,6 +675,18 @@ mod tests {
             assert!((point[0] - 0.5).abs() < 1e-9);
             assert!((point[1] + 0.5 * (angle / 4.0).tan()).abs() < 1e-9);
         }
+    }
+
+    #[test]
+    fn an_arc_goes_straight_along_its_axis() {
+        let arc = ArcPath::new(vec![1.0], [0.0, 0.0, 1.0]).unwrap();
+        let (start, end) = ([0.0, 0.0, 1.0], [2.0, 0.0, 5.0]);
+        for (alpha, height) in [(0.0, 1.0), (0.25, 2.0), (1.0, 5.0)] {
+            let out = arc.points(&start, &end, alpha).unwrap();
+            assert!((out[2] - height).abs() < 1e-9, "{out:?}");
+        }
+        let out = arc.points(&start, &end, 1.0).unwrap();
+        assert!((out[0] - 2.0).abs() < 1e-9 && out[1].abs() < 1e-9);
     }
 
     #[test]

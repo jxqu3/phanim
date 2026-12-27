@@ -781,6 +781,28 @@ class TimelineTests(unittest.TestCase):
         self.assertAlmostEqual(scene.nested_height, scene.base_height / 4, places=5)
         np.testing.assert_allclose(scene.nested_center, [0.0, 1.0, 0.0], atol=1e-6)
 
+    def test_a_jump_changes_the_current_slide(self):
+        scene = SlideDemoScene(
+            camera_config={"fps": 10},
+            file_writer_config={"write_to_movie": False, "quiet": True},
+            slides_mode=True,
+        )
+        scene.setup()
+        scene.timeline.begin_recording()
+        scene.construct()
+        scene.timeline.finish_recording()
+        tl = scene.timeline
+        first, second = tl.slides
+
+        tl.show_slide(1)
+        # Where the second one starts, the first one is what is shown
+        for time, slide in ((0.2, 0), (0.7, 1), (second.start_time, 0)):
+            tl.seek(time)
+            self.assertEqual(tl.current_slide, slide)
+        tl.next_slide(play=False)
+        self.assertEqual(tl.current_slide, 1)
+        self.assertEqual(tl.current_index, second.end_frame)
+
     def test_slides_mode_pauses_at_slide_end_and_space_advances(self):
         scene = SlideDemoScene(
             camera_config={"fps": 10},

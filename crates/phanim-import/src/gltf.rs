@@ -6,7 +6,7 @@
 //! added here.
 //!
 //! Parsed scenes are cached by canonical path, file length and modification
-//! time. The cache is cleared on hot reload.
+//! time, also of the external files a scene reads.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -92,9 +92,18 @@ pub struct GltfScene {
     pub images: Vec<GltfImage>,
 }
 
+/// Length and modification time of a file, or none if it cannot be read.
+type FileStamp = Option<(u64, Option<SystemTime>)>;
+
+fn file_stamp(path: &Path) -> FileStamp {
+    let metadata = std::fs::metadata(path).ok()?;
+    Some((metadata.len(), metadata.modified().ok()))
+}
+
 struct CachedScene {
-    modified: Option<SystemTime>,
-    len: u64,
+    stamp: FileStamp,
+    /// The buffers and images stored in files of their own.
+    external: Vec<(PathBuf, FileStamp)>,
     scene: Arc<GltfScene>,
 }
 
@@ -247,6 +256,29 @@ fn collect_images(
     images
 }
 
+/// The files a document reads besides its own, as they are now.
+fn external_files(document: &gltf::Document, base: &Path) -> Vec<(PathBuf, FileStamp)> {
+    let buffers = document
+        .buffers()
+        .filter_map(|buffer| match buffer.source() {
+            gltf::buffer::Source::Uri(uri) => Some(uri),
+            gltf::buffer::Source::Bin => None,
+        });
+    let images = document.images().filter_map(|image| match image.source() {
+        gltf::image::Source::Uri { uri, .. } => Some(uri),
+        gltf::image::Source::View { .. } => None,
+    });
+    buffers
+        .chain(images)
+        .filter(|uri| !uri.starts_with("data:"))
+        .map(|uri| {
+            let path = base.join(decode_uri(uri));
+            let stamp = file_stamp(&path);
+            (path, stamp)
+        })
+        .collect()
+}
+
 fn read_primitive(
     primitive: &gltf::Primitive<'_>,
     buffers: &[gltf::buffer::Data],
@@ -327,11 +359,13 @@ fn read_primitive(
     })
 }
 
-fn parse_file(path: &Path) -> Result<GltfScene, CoreError> {
+fn parse_file(path: &Path) -> Result<(GltfScene, Vec<(PathBuf, FileStamp)>), CoreError> {
     let gltf =
         gltf::Gltf::open(path).map_err(|err| error(format!("failed to import glTF: {err}")))?;
     let base = path.parent().unwrap_or_else(|| Path::new("."));
     let document = gltf.document;
+    // Taken before the files are read, so that a change in between is not missed
+    let external = external_files(&document, base);
     let buffers = gltf::import_buffers(&document, Some(base), gltf.blob)
         .map_err(|err| error(format!("failed to load glTF buffers: {err}")))?;
 
@@ -430,13 +464,14 @@ fn parse_file(path: &Path) -> Result<GltfScene, CoreError> {
 
     let images = collect_images(&document, &buffers, base);
 
-    Ok(GltfScene {
+    let scene = GltfScene {
         nodes,
         meshes,
         materials,
         textures,
         images,
-    })
+    };
+    Ok((scene, external))
 }
 
 /// Parse a glTF/GLB file, reusing a cached result while the file is unchanged.
@@ -449,16 +484,19 @@ pub fn load_scene(path: &str) -> Result<GltfScene, CoreError> {
             source.display()
         ))
     })?;
-    let modified = metadata.modified().ok();
-    let len = metadata.len();
+    let stamp = Some((metadata.len(), metadata.modified().ok()));
     if let Some(cache) = GLTF_CACHE.lock().ok()
         && let Some(entry) = cache.get(&canonical)
-        && entry.len == len
-        && entry.modified == modified
+        && entry.stamp == stamp
+        && entry
+            .external
+            .iter()
+            .all(|(path, stamp)| file_stamp(path) == *stamp)
     {
         return Ok((*entry.scene).clone());
     }
-    let scene = Arc::new(parse_file(&canonical)?);
+    let (scene, external) = parse_file(&canonical)?;
+    let scene = Arc::new(scene);
     if let Ok(mut cache) = GLTF_CACHE.lock() {
         if cache.len() >= CACHE_LIMIT && !cache.contains_key(&canonical) {
             cache.clear();
@@ -466,8 +504,8 @@ pub fn load_scene(path: &str) -> Result<GltfScene, CoreError> {
         cache.insert(
             canonical,
             CachedScene {
-                modified,
-                len,
+                stamp,
+                external,
                 scene: scene.clone(),
             },
         );
@@ -495,6 +533,12 @@ mod tests {
         let mut path = std::env::temp_dir();
         path.push(format!("phanim_gltf_test_{}_{name}", std::process::id()));
         path
+    }
+
+    fn cached_scene(path: &Path) -> Option<Arc<GltfScene>> {
+        let path = std::fs::canonicalize(path).unwrap();
+        let cache = GLTF_CACHE.lock().unwrap();
+        cache.get(&path).map(|entry| entry.scene.clone())
     }
 
     /// Build a tiny GLB with one triangle, a material and an embedded PNG image.
@@ -590,7 +634,6 @@ mod tests {
     fn loads_a_glb_with_hierarchy_material_and_image() {
         let path = temp_path("triangle.glb");
         write_triangle_glb(&path);
-        clear_cache();
         let scene = load_scene(path.to_str().unwrap()).unwrap();
         assert_eq!(scene.nodes.len(), 1);
         assert_eq!(scene.nodes[0].name.as_deref(), Some("tri"));
@@ -621,13 +664,13 @@ mod tests {
         assert_eq!(scene.images.len(), 1);
         assert_eq!(scene.images[0].mime_type, "image/png");
         assert_eq!(scene.images[0].bytes, vec![137, 80, 78, 71, 13, 10, 26, 10]);
-        // Second load is a cache hit.
-        let size = cache_size();
+        // Second load is a cache hit. Other tests share the cache, so only look at
+        // the entry of this file.
+        let cached = || cached_scene(&path).unwrap();
+        let first = cached();
         let again = load_scene(path.to_str().unwrap()).unwrap();
-        assert_eq!(cache_size(), size);
+        assert!(Arc::ptr_eq(&first, &cached()));
         assert_eq!(again.materials[0].metallic, 0.8);
-        clear_cache();
-        assert_eq!(cache_size(), 0);
         let _ = std::fs::remove_file(path);
     }
 
@@ -642,19 +685,21 @@ mod tests {
     }
 
     #[test]
-    fn modifies_cache_key_on_file_change() {
-        let path = temp_path("cache.glb");
-        write_triangle_glb(&path);
-        clear_cache();
-        let first = load_scene(path.to_str().unwrap()).unwrap();
-        assert_eq!(first.images[0].bytes.len(), 8);
-        // Rewrite with a longer image payload so the length changes.
-        write_triangle_glb(&path);
-        let metadata = std::fs::metadata(&path).unwrap();
-        assert!(metadata.len() > 0);
-        let second = load_scene(path.to_str().unwrap()).unwrap();
-        assert_eq!(second.nodes.len(), 1);
-        clear_cache();
+    fn a_changed_external_file_is_read_again() {
+        let path = temp_path("external.gltf");
+        let image = temp_path("external image.png");
+        let uri = image.file_name().unwrap().to_str().unwrap();
+        let json = format!(
+            r#"{{"asset": {{"version": "2.0"}}, "images": [{{"uri": "{}"}}]}}"#,
+            uri.replace(' ', "%20")
+        );
+        std::fs::write(&path, json).unwrap();
+        for bytes in [vec![1u8, 2], vec![3u8, 4, 5]] {
+            std::fs::write(&image, &bytes).unwrap();
+            let scene = load_scene(path.to_str().unwrap()).unwrap();
+            assert_eq!(scene.images[0].bytes, bytes);
+        }
         let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(image);
     }
 }

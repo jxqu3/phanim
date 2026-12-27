@@ -183,7 +183,7 @@ class FadeTransform(_BlendsOpacity):
         self.stretch = stretch
         self.dim_to_match = dim_to_match
 
-        mobject.save_state()
+        self.mobject_before = mobject.copy()
         super().__init__(Group(mobject, target_mobject.copy()), **kwargs)
 
     def begin(self) -> None:
@@ -226,7 +226,7 @@ class FadeTransform(_BlendsOpacity):
     def clean_up_from_scene(self, scene: Scene) -> None:
         Animation.clean_up_from_scene(self, scene)
         scene.remove(self.mobject)
-        self.mobject[0].restore()
+        self.mobject[0].become(self.mobject_before)
         if not self.remover:
             scene.add(self.to_add_on_completion)
 

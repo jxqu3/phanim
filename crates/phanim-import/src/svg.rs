@@ -343,6 +343,8 @@ pub struct Style {
     pub stroke: Option<String>,
     pub stroke_opacity: f64,
     pub stroke_width: f64,
+    /// Of the node and all groups around it, on top of the two above.
+    pub opacity: f64,
 }
 
 impl Default for Style {
@@ -353,6 +355,7 @@ impl Default for Style {
             stroke: None,
             stroke_opacity: 1.0,
             stroke_width: 0.0,
+            opacity: 1.0,
         }
     }
 }
@@ -364,36 +367,154 @@ struct StyleUpdate {
     stroke: Option<String>,
     stroke_opacity: Option<f64>,
     stroke_width: Option<f64>,
+    opacity: Option<f64>,
     has_fill: bool,
     has_stroke: bool,
 }
 
+/// The named colors of CSS.
 fn named_color(name: &str) -> Option<&'static str> {
     let lower = name.to_ascii_lowercase();
     Some(match lower.as_str() {
+        "aliceblue" => "#f0f8ff",
+        "antiquewhite" => "#faebd7",
+        "aqua" | "cyan" => "#00ffff",
+        "aquamarine" => "#7fffd4",
+        "azure" => "#f0ffff",
+        "beige" => "#f5f5dc",
+        "bisque" => "#ffe4c4",
         "black" => "#000000",
-        "white" => "#ffffff",
-        "red" => "#ff0000",
-        "green" => "#008000",
-        "lime" => "#00ff00",
+        "blanchedalmond" => "#ffebcd",
         "blue" => "#0000ff",
-        "yellow" => "#ffff00",
-        "cyan" | "aqua" => "#00ffff",
-        "magenta" | "fuchsia" => "#ff00ff",
-        "gray" | "grey" => "#808080",
-        "silver" => "#c0c0c0",
-        "maroon" => "#800000",
-        "olive" => "#808000",
-        "purple" => "#800080",
-        "teal" => "#008080",
-        "navy" => "#000080",
-        "orange" => "#ffa500",
-        "pink" => "#ffc0cb",
+        "blueviolet" => "#8a2be2",
         "brown" => "#a52a2a",
+        "burlywood" => "#deb887",
+        "cadetblue" => "#5f9ea0",
+        "chartreuse" => "#7fff00",
+        "chocolate" => "#d2691e",
+        "coral" => "#ff7f50",
+        "cornflowerblue" => "#6495ed",
+        "cornsilk" => "#fff8dc",
+        "crimson" => "#dc143c",
+        "darkblue" => "#00008b",
+        "darkcyan" => "#008b8b",
+        "darkgoldenrod" => "#b8860b",
+        "darkgray" | "darkgrey" => "#a9a9a9",
+        "darkgreen" => "#006400",
+        "darkkhaki" => "#bdb76b",
+        "darkmagenta" => "#8b008b",
+        "darkolivegreen" => "#556b2f",
+        "darkorange" => "#ff8c00",
+        "darkorchid" => "#9932cc",
+        "darkred" => "#8b0000",
+        "darksalmon" => "#e9967a",
+        "darkseagreen" => "#8fbc8f",
+        "darkslateblue" => "#483d8b",
+        "darkslategray" | "darkslategrey" => "#2f4f4f",
+        "darkturquoise" => "#00ced1",
+        "darkviolet" => "#9400d3",
+        "deeppink" => "#ff1493",
+        "deepskyblue" => "#00bfff",
+        "dimgray" | "dimgrey" => "#696969",
+        "dodgerblue" => "#1e90ff",
+        "firebrick" => "#b22222",
+        "floralwhite" => "#fffaf0",
+        "forestgreen" => "#228b22",
+        "fuchsia" | "magenta" => "#ff00ff",
+        "gainsboro" => "#dcdcdc",
+        "ghostwhite" => "#f8f8ff",
         "gold" => "#ffd700",
-        "violet" => "#ee82ee",
+        "goldenrod" => "#daa520",
+        "gray" | "grey" => "#808080",
+        "green" => "#008000",
+        "greenyellow" => "#adff2f",
+        "honeydew" => "#f0fff0",
+        "hotpink" => "#ff69b4",
+        "indianred" => "#cd5c5c",
         "indigo" => "#4b0082",
-        "transparent" => "none",
+        "ivory" => "#fffff0",
+        "khaki" => "#f0e68c",
+        "lavender" => "#e6e6fa",
+        "lavenderblush" => "#fff0f5",
+        "lawngreen" => "#7cfc00",
+        "lemonchiffon" => "#fffacd",
+        "lightblue" => "#add8e6",
+        "lightcoral" => "#f08080",
+        "lightcyan" => "#e0ffff",
+        "lightgoldenrodyellow" => "#fafad2",
+        "lightgray" | "lightgrey" => "#d3d3d3",
+        "lightgreen" => "#90ee90",
+        "lightpink" => "#ffb6c1",
+        "lightsalmon" => "#ffa07a",
+        "lightseagreen" => "#20b2aa",
+        "lightskyblue" => "#87cefa",
+        "lightslategray" | "lightslategrey" => "#778899",
+        "lightsteelblue" => "#b0c4de",
+        "lightyellow" => "#ffffe0",
+        "lime" => "#00ff00",
+        "limegreen" => "#32cd32",
+        "linen" => "#faf0e6",
+        "maroon" => "#800000",
+        "mediumaquamarine" => "#66cdaa",
+        "mediumblue" => "#0000cd",
+        "mediumorchid" => "#ba55d3",
+        "mediumpurple" => "#9370db",
+        "mediumseagreen" => "#3cb371",
+        "mediumslateblue" => "#7b68ee",
+        "mediumspringgreen" => "#00fa9a",
+        "mediumturquoise" => "#48d1cc",
+        "mediumvioletred" => "#c71585",
+        "midnightblue" => "#191970",
+        "mintcream" => "#f5fffa",
+        "mistyrose" => "#ffe4e1",
+        "moccasin" => "#ffe4b5",
+        "navajowhite" => "#ffdead",
+        "navy" => "#000080",
+        "oldlace" => "#fdf5e6",
+        "olive" => "#808000",
+        "olivedrab" => "#6b8e23",
+        "orange" => "#ffa500",
+        "orangered" => "#ff4500",
+        "orchid" => "#da70d6",
+        "palegoldenrod" => "#eee8aa",
+        "palegreen" => "#98fb98",
+        "paleturquoise" => "#afeeee",
+        "palevioletred" => "#db7093",
+        "papayawhip" => "#ffefd5",
+        "peachpuff" => "#ffdab9",
+        "peru" => "#cd853f",
+        "pink" => "#ffc0cb",
+        "plum" => "#dda0dd",
+        "powderblue" => "#b0e0e6",
+        "purple" => "#800080",
+        "rebeccapurple" => "#663399",
+        "red" => "#ff0000",
+        "rosybrown" => "#bc8f8f",
+        "royalblue" => "#4169e1",
+        "saddlebrown" => "#8b4513",
+        "salmon" => "#fa8072",
+        "sandybrown" => "#f4a460",
+        "seagreen" => "#2e8b57",
+        "seashell" => "#fff5ee",
+        "sienna" => "#a0522d",
+        "silver" => "#c0c0c0",
+        "skyblue" => "#87ceeb",
+        "slateblue" => "#6a5acd",
+        "slategray" | "slategrey" => "#708090",
+        "snow" => "#fffafa",
+        "springgreen" => "#00ff7f",
+        "steelblue" => "#4682b4",
+        "tan" => "#d2b48c",
+        "teal" => "#008080",
+        "thistle" => "#d8bfd8",
+        "tomato" => "#ff6347",
+        "turquoise" => "#40e0d0",
+        "violet" => "#ee82ee",
+        "wheat" => "#f5deb3",
+        "white" => "#ffffff",
+        "whitesmoke" => "#f5f5f5",
+        "yellow" => "#ffff00",
+        "yellowgreen" => "#9acd32",
         "currentcolor" => "#000000",
         _ => return None,
     })
@@ -418,40 +539,101 @@ fn normalize_hex(hex: &str) -> Option<String> {
     ))
 }
 
-fn parse_color(value: &str) -> Option<String> {
+/// The color of a `rgb()` or `rgba()`, with commas or spaces between the channels.
+/// The alpha is dropped, like the one of a hex color.
+fn parse_rgb(value: &str) -> Option<String> {
+    let lower = value.to_ascii_lowercase();
+    let inner = lower
+        .strip_prefix("rgb")?
+        .trim_start_matches('a')
+        .trim_start()
+        .strip_prefix('(')?
+        .strip_suffix(')')?;
+    let mut channels = inner
+        .split(|c: char| c == ',' || c == '/' || c.is_whitespace())
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let value = match part.strip_suffix('%') {
+                Some(percent) => percent.parse::<f64>().ok()? * 255.0 / 100.0,
+                None => part.parse::<f64>().ok()?,
+            };
+            Some(value.round().clamp(0.0, 255.0) as u8)
+        });
+    let mut channel = || channels.next().flatten();
+    let (r, g, b) = (channel()?, channel()?, channel()?);
+    Some(format!("#{r:02x}{g:02x}{b:02x}"))
+}
+
+/// The value of a property of a node, whose inline style comes before its attributes.
+fn property(node: &Node, key: &str) -> Option<String> {
+    node.get("style")
+        .into_iter()
+        .flat_map(parse_inline_style)
+        .rfind(|(name, _)| name == key)
+        .map(|(_, value)| value)
+        .or_else(|| node.get(key).map(str::to_string))
+}
+
+/// The color of the first stop of a gradient, which may take its stops from another.
+fn gradient_color(id: &str, ids: &HashMap<String, Node>) -> Option<String> {
+    let mut gradient = ids.get(id)?;
+    for _ in 0..8 {
+        if !matches!(gradient.tag.as_str(), "linearGradient" | "radialGradient") {
+            return None;
+        }
+        if let Some(stop) = gradient.children.iter().find(|child| child.tag == "stop") {
+            // A stop is black unless it says otherwise
+            return property(stop, "stop-color")
+                .map_or_else(|| Some("#000000".to_string()), |color| solid_color(&color));
+        }
+        let href = gradient
+            .get("href")
+            .or_else(|| gradient.get("xlink:href"))?;
+        gradient = ids.get(href.trim().strip_prefix('#')?)?;
+    }
+    None
+}
+
+fn solid_color(value: &str) -> Option<String> {
     let value = value.trim();
-    if value.eq_ignore_ascii_case("none") || value.is_empty() {
+    match value.strip_prefix('#') {
+        Some(hex) => normalize_hex(hex),
+        None => parse_rgb(value).or_else(|| named_color(value).map(str::to_string)),
+    }
+}
+
+/// The color of a `fill` or `stroke`, where the inner `None` is no paint at all.
+///
+/// Returns `None` for a paint which is not known. It counts as not given, so that the
+/// shape stays visible.
+fn parse_paint(value: &str, ids: &HashMap<String, Node>) -> Option<Option<String>> {
+    let value = value.trim();
+    if value.is_empty()
+        || value.eq_ignore_ascii_case("none")
+        || value.eq_ignore_ascii_case("transparent")
+    {
+        return Some(None);
+    }
+    if value.eq_ignore_ascii_case("inherit") {
         return None;
     }
-    if let Some(hex) = value.strip_prefix('#') {
-        return normalize_hex(hex);
-    }
-    if let Some(inner) = value
-        .strip_prefix("rgb(")
-        .or_else(|| value.strip_prefix("RGBA("))
-        .or_else(|| value.strip_prefix("rgba("))
-        .and_then(|s| s.strip_suffix(')'))
-    {
-        let parts: Vec<&str> = inner.split(',').map(|p| p.trim()).collect();
-        if parts.len() >= 3 {
-            let parse = |part: &str| -> Option<u8> {
-                if let Some(pct) = part.strip_suffix('%') {
-                    pct.parse::<f64>()
-                        .ok()
-                        .map(|v| (v * 2.55).round().clamp(0.0, 255.0) as u8)
-                } else {
-                    part.parse::<f64>()
-                        .ok()
-                        .map(|v| v.round().clamp(0.0, 255.0) as u8)
-                }
-            };
-            if let (Some(r), Some(g), Some(b)) = (parse(parts[0]), parse(parts[1]), parse(parts[2]))
-            {
-                return Some(format!("#{r:02x}{g:02x}{b:02x}"));
+    let color = match value.strip_prefix("url(").and_then(|s| s.split_once(')')) {
+        Some((target, fallback)) => {
+            let id = target
+                .trim()
+                .trim_matches(['"', '\''])
+                .trim_start_matches('#');
+            match gradient_color(id, ids) {
+                None if !fallback.trim().is_empty() => return parse_paint(fallback, ids),
+                color => color,
             }
         }
+        None => solid_color(value),
+    };
+    if color.is_none() {
+        log::warn!("SVG paint '{value}' is not supported and was ignored");
     }
-    named_color(value).map(|s| s.to_string())
+    color.map(Some)
 }
 
 fn parse_float_prefix(value: &str) -> Option<f64> {
@@ -512,22 +694,29 @@ fn parse_inline_style(value: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-fn apply_local_style(node: &Node, style: &mut Style) {
+fn apply_local_style(node: &Node, style: &mut Style, ids: &HashMap<String, Node>) {
     let mut update = StyleUpdate::default();
     let mut apply = |key: &str, value: &str| match key {
         "fill" => {
-            update.has_fill = true;
-            update.fill = parse_color(value);
+            if let Some(paint) = parse_paint(value, ids) {
+                update.has_fill = true;
+                update.fill = paint;
+            }
         }
         "stroke" => {
-            update.has_stroke = true;
-            update.stroke = parse_color(value);
+            if let Some(paint) = parse_paint(value, ids) {
+                update.has_stroke = true;
+                update.stroke = paint;
+            }
         }
         "fill-opacity" => {
             update.fill_opacity = parse_opacity(value);
         }
         "stroke-opacity" => {
             update.stroke_opacity = parse_opacity(value);
+        }
+        "opacity" => {
+            update.opacity = parse_opacity(value);
         }
         "stroke-width" => {
             update.stroke_width = parse_float_prefix(value).map(f64::abs);
@@ -575,6 +764,9 @@ fn apply_local_style(node: &Node, style: &mut Style) {
     }
     if let Some(width) = update.stroke_width {
         style.stroke_width = width;
+    }
+    if let Some(opacity) = update.opacity {
+        style.opacity *= opacity;
     }
 }
 
@@ -710,6 +902,8 @@ fn tokenize_path(d: &str) -> Option<Vec<PathToken>> {
     let mut tokens = Vec::new();
     let bytes = d.as_bytes();
     let mut i = 0;
+    // How many numbers of the current arc command were read
+    let mut arc_numbers: Option<usize> = None;
     while i < bytes.len() {
         let c = bytes[i] as char;
         if c.is_whitespace() || c == ',' {
@@ -721,8 +915,18 @@ fn tokenize_path(d: &str) -> Option<Vec<PathToken>> {
                 return None;
             }
             tokens.push(PathToken::Cmd(c));
+            arc_numbers = matches!(c, 'A' | 'a').then_some(0);
             i += 1;
             continue;
+        }
+        if let Some(count) = &mut arc_numbers {
+            *count += 1;
+            // The two flags are one digit each, and need nothing between them and the next
+            if matches!(*count % 7, 4 | 5) && matches!(c, '0' | '1') {
+                tokens.push(PathToken::Num(if c == '1' { 1.0 } else { 0.0 }));
+                i += 1;
+                continue;
+            }
         }
         let start = i;
         if bytes[i] == b'+' || bytes[i] == b'-' {
@@ -1283,9 +1487,9 @@ fn record_for_shape(
 ) {
     let style_apply = |rec: &mut Record| {
         rec.fill = style.fill.clone();
-        rec.fill_opacity = style.fill_opacity;
+        rec.fill_opacity = style.fill_opacity * style.opacity;
         rec.stroke = style.stroke.clone();
-        rec.stroke_opacity = style.stroke_opacity;
+        rec.stroke_opacity = style.stroke_opacity * style.opacity;
         rec.stroke_width = style.stroke_width;
         rec.transform = transform.tuple();
     };
@@ -1441,7 +1645,7 @@ fn walk_node(
         _ => {}
     }
     let mut style = parent_style.clone();
-    apply_local_style(node, &mut style);
+    apply_local_style(node, &mut style, ids);
     let local = node
         .get("transform")
         .map(parse_transform)
@@ -1517,7 +1721,7 @@ pub fn parse_svg_records_with_options(
         .unwrap_or_else(Matrix::identity);
     if root.tag == "svg" {
         let mut root_style = style.clone();
-        apply_local_style(&root, &mut root_style);
+        apply_local_style(&root, &mut root_style, &ids);
         for child in &root.children {
             walk_node(
                 child,
@@ -1861,6 +2065,45 @@ mod tests {
         let svg = r##"<svg xmlns="http://www.w3.org/2000/svg"><g fill-opacity="0.2"><path fill="#ff0000" stroke="#0000ff" stroke-width="0" d="M0 0 L1 0 L1 1 Z"/></g></svg>"##;
         let record = &parse_svg_records(svg).unwrap()[0];
         assert_eq!((record.fill_opacity, record.stroke_width), (0.2, 0.0));
+    }
+
+    #[test]
+    fn arc_flags_need_no_separators() {
+        let spaced = svg_path_to_points("M0 0 a10 10 0 0 1 10 10 5 5 0 1 0 3 4").unwrap();
+        let compact = svg_path_to_points("M0 0a10 10 0 0110 10 5 5 0 103 4").unwrap();
+        assert_eq!(spaced, compact);
+    }
+
+    #[test]
+    fn paint_is_read_in_every_form() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+            <linearGradient id="stops"><stop style="stop-color: tomato"/><stop stop-color="blue"/></linearGradient>
+            <radialGradient id="linked" xlink:href="#stops"/>
+            <g fill="FILL"><path d="M0 0 L1 0 L1 1 Z"/></g></svg>"##;
+        for (paint, expected) in [
+            ("tomato", Some("#ff6347")),
+            ("rgb(255 0 0)", Some("#ff0000")),
+            ("rgba(255, 50%, 0, 0.5)", Some("#ff8000")),
+            ("rgb(0 0 255 / 50%)", Some("#0000ff")),
+            ("url(#stops)", Some("#ff6347")),
+            ("url('#linked')", Some("#ff6347")),
+            ("url(#missing) red", Some("#ff0000")),
+            // Not known, so the shape keeps the default
+            ("url(#missing)", Some("#000000")),
+            ("none", None),
+            ("transparent", None),
+        ] {
+            let record = &parse_svg_records(&svg.replace("FILL", paint)).unwrap()[0];
+            assert_eq!(record.fill.as_deref(), expected, "{paint}");
+        }
+    }
+
+    #[test]
+    fn opacity_multiplies_through_groups() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg"><g opacity="0.2"><path opacity="0.4" stroke="red" fill-opacity="0.6" d="M0 0 L1 0 L1 1 Z"/></g></svg>"##;
+        let record = &parse_svg_records(svg).unwrap()[0];
+        assert!((record.fill_opacity - 0.2 * 0.4 * 0.6).abs() < 1e-9);
+        assert!((record.stroke_opacity - 0.2 * 0.4).abs() < 1e-9);
     }
 
     #[test]

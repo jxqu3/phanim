@@ -98,14 +98,17 @@ def latex_to_svg(
     preamble = preamble.replace("{PHANIM_FONT_DIR}", _get_bundled_font_dir())
     preamble = "\n".join([preamble, additional_preamble])
     full_tex = get_full_tex(latex, preamble)
-    return full_tex_to_svg(full_tex, compiler, message)
+    # Kept out of the function below, whose arguments are the key of its cache
+    if message:
+        print(message, end="\r")
+    result = full_tex_to_svg(full_tex, compiler)
+    if message:
+        print(" " * len(message), end="\r")
+    return result
 
 
 @cache_on_disk
-def full_tex_to_svg(full_tex: str, compiler: str = "latex", message: str = ""):
-    if message:
-        print(message, end="\r")
-
+def full_tex_to_svg(full_tex: str, compiler: str = "latex"):
     if compiler == "latex":
         dvi_ext = ".dvi"
     elif compiler == "xelatex":
@@ -124,8 +127,6 @@ def full_tex_to_svg(full_tex: str, compiler: str = "latex", message: str = ""):
             result = import_engine.latex_to_svg(full_tex, compiler, str(temp_dir))
         except Exception as error:
             raise LatexError(str(error)) from error
-        if message:
-            print(" " * len(message), end="\r")
         return result
 
     # Define paths for the intermediate TeX and DVI files
@@ -181,12 +182,7 @@ def full_tex_to_svg(full_tex: str, compiler: str = "latex", message: str = ""):
         raise LatexError(error_str or "dvisvgm failed to convert DVI to SVG")
 
     # Return SVG string
-    result = process.stdout.decode("utf-8")
-
-    if message:
-        print(" " * len(message), end="\r")
-
-    return result
+    return process.stdout.decode("utf-8")
 
 
 class LatexError(Exception):

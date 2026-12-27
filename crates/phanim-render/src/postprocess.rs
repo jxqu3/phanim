@@ -232,7 +232,60 @@ fn bloom_level_weights(radius: f32, height: u32, scale: u32, count: u32) -> Vec<
     weights
 }
 
+/// The WGSL of the built-in passes.
+#[derive(PartialEq)]
+struct PassSources {
+    bloom: String,
+    custom_template: String,
+    gi_accumulate: String,
+    gi_blur: String,
+    gi_composite: String,
+    rt_atrous: String,
+    copy: String,
+    display: String,
+    depth_resolve: String,
+    depth_copy: String,
+}
+
+impl PassSources {
+    fn read(shader_dir: &Path) -> Result<Self, String> {
+        let read = |name: &str| read_shader_file(&format!("postprocess/{name}.wgsl"), shader_dir);
+        let gi_common = read("gi_common")?;
+        let read_gi = |name: &str| Ok::<_, String>(with_gi_common(&read(name)?, &gi_common));
+        Ok(Self {
+            bloom: read("bloom")?,
+            custom_template: read("shader_postprocess")?,
+            gi_accumulate: read_gi("ssgi_accumulate")?,
+            gi_blur: read_gi("ssgi_blur")?,
+            gi_composite: read("ssgi_composite")?,
+            rt_atrous: read_gi("rt_atrous")?,
+            copy: read("copy")?,
+            display: read("display")?,
+            depth_resolve: read("depth_resolve")?,
+            depth_copy: read("depth_copy")?,
+        })
+    }
+
+    /// Check the passes, apart from the template, which is checked with an effect in it.
+    fn validate(&self) -> Result<(), String> {
+        [
+            &self.bloom,
+            &self.gi_accumulate,
+            &self.gi_blur,
+            &self.gi_composite,
+            &self.rt_atrous,
+            &self.copy,
+            &self.display,
+            &self.depth_resolve,
+            &self.depth_copy,
+        ]
+        .into_iter()
+        .try_for_each(|source| validate_wgsl(source))
+    }
+}
+
 pub struct PostProcessCache {
+    sources: PassSources,
     single_layout: BindGroupLayout,
     composite_layout: BindGroupLayout,
     gi_layout: BindGroupLayout,
@@ -248,8 +301,9 @@ pub struct PostProcessCache {
     sampler: Sampler,
     bloom_module: ShaderModule,
     bloom_pipelines: Option<BloomPipelines>,
-    custom_template: String,
     custom_pipelines: HashMap<(String, wgpu::TextureFormat), RenderPipeline>,
+    /// Those of before the last reload, kept for effects which did not change.
+    previous_custom_pipelines: HashMap<(String, wgpu::TextureFormat), RenderPipeline>,
     gi_accumulate_module: ShaderModule,
     gi_blur_module: ShaderModule,
     gi_accumulate_pipeline: Option<RenderPipeline>,
@@ -314,27 +368,24 @@ fn with_gi_common(source: &str, common: &str) -> String {
 
 impl PostProcessCache {
     pub fn new(device: &Device, shader_dir: &Path) -> Result<Self, String> {
-        let bloom_source = read_shader_file("postprocess/bloom.wgsl", shader_dir)?;
-        let custom_template = read_shader_file("postprocess/shader_postprocess.wgsl", shader_dir)?;
-        let gi_common = read_shader_file("postprocess/gi_common.wgsl", shader_dir)?;
-        let gi_accumulate_source = with_gi_common(
-            &read_shader_file("postprocess/ssgi_accumulate.wgsl", shader_dir)?,
-            &gi_common,
-        );
-        let gi_blur_source = with_gi_common(
-            &read_shader_file("postprocess/ssgi_blur.wgsl", shader_dir)?,
-            &gi_common,
-        );
-        let gi_composite_source = read_shader_file("postprocess/ssgi_composite.wgsl", shader_dir)?;
-        let rt_atrous_source = with_gi_common(
-            &read_shader_file("postprocess/rt_atrous.wgsl", shader_dir)?,
-            &gi_common,
-        );
-        let copy_source = read_shader_file("postprocess/copy.wgsl", shader_dir)?;
-        let display_source = read_shader_file("postprocess/display.wgsl", shader_dir)?;
-        let depth_resolve_source = read_shader_file("postprocess/depth_resolve.wgsl", shader_dir)?;
-        let depth_copy_source = read_shader_file("postprocess/depth_copy.wgsl", shader_dir)?;
+        Self::with_sources(device, PassSources::read(shader_dir)?)
+    }
 
+    /// Pick up edited shaders, and drop the custom effects not used since the last call.
+    ///
+    /// A shader which does not compile is an error, and leaves everything as it was.
+    pub fn reload(&mut self, device: &Device, shader_dir: &Path) -> Result<(), String> {
+        let sources = PassSources::read(shader_dir)?;
+        if sources != self.sources {
+            sources.validate()?;
+            *self = Self::with_sources(device, sources)?;
+        } else if !self.custom_pipelines.is_empty() {
+            self.previous_custom_pipelines = std::mem::take(&mut self.custom_pipelines);
+        }
+        Ok(())
+    }
+
+    fn with_sources(device: &Device, sources: PassSources) -> Result<Self, String> {
         let single_entries = [
             BindGroupLayoutEntry {
                 binding: 0,
@@ -554,14 +605,14 @@ impl PostProcessCache {
         // launch does not pay for effects the scene never enables. The shader
         // modules stay eager: wgpu validates them here, which keeps bad WGSL
         // an early error.
-        let bloom_module = module(&bloom_source);
-        let gi_accumulate_module = module(&gi_accumulate_source);
-        let gi_blur_module = module(&gi_blur_source);
-        let gi_composite_module = module(&gi_composite_source);
-        let copy_module = module(&copy_source);
-        let display_module = module(&display_source);
-        let depth_resolve_module = module(&depth_resolve_source);
-        let depth_copy_module = module(&depth_copy_source);
+        let bloom_module = module(&sources.bloom);
+        let gi_accumulate_module = module(&sources.gi_accumulate);
+        let gi_blur_module = module(&sources.gi_blur);
+        let gi_composite_module = module(&sources.gi_composite);
+        let copy_module = module(&sources.copy);
+        let display_module = module(&sources.display);
+        let depth_resolve_module = module(&sources.depth_resolve);
+        let depth_copy_module = module(&sources.depth_copy);
         let gi_frame_buffer = uniform_buffer_size(
             device,
             "phanim gi frame uniforms",
@@ -583,8 +634,8 @@ impl PostProcessCache {
             sampler,
             bloom_module,
             bloom_pipelines: None,
-            custom_template,
             custom_pipelines: HashMap::new(),
+            previous_custom_pipelines: HashMap::new(),
             gi_accumulate_module,
             gi_blur_module,
             gi_accumulate_pipeline: None,
@@ -604,10 +655,11 @@ impl PostProcessCache {
             next_bloom_generation: 0,
             gi_slots: Vec::new(),
             next_gi_generation: 0,
-            rt_atrous: AtrousDenoiser::new(device, rt_atrous_source),
+            rt_atrous: AtrousDenoiser::new(device, sources.rt_atrous.clone()),
             gi_depth: None,
             pass_resources: Vec::new(),
             pass_bind_groups: Vec::new(),
+            sources,
         })
     }
 
@@ -1042,12 +1094,17 @@ impl PostProcessCache {
         format: wgpu::TextureFormat,
     ) -> Result<RenderPipeline, String> {
         let source = self
+            .sources
             .custom_template
             .replace("///// INSERT POSTPROCESS FUNCTIONS HERE /////", helpers)
             .replace("///// INSERT POSTPROCESS COLOR HERE /////", wgsl_code);
         let key = (source.clone(), format);
         if let Some(pipeline) = self.custom_pipelines.get(&key) {
             return Ok(pipeline.clone());
+        }
+        if let Some(pipeline) = self.previous_custom_pipelines.remove(&key) {
+            self.custom_pipelines.insert(key, pipeline.clone());
+            return Ok(pipeline);
         }
         validate_wgsl(&source)?;
         let module = device.create_shader_module(ShaderModuleDescriptor {

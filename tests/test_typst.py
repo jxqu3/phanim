@@ -43,13 +43,30 @@ class TypstTests(unittest.TestCase):
         self.assertAlmostEqual(first.get_height(), second.get_height())
         self.assertAlmostEqual(Typst("0", font_size=144).get_height(), 1.0, places=3)
 
-    def test_mathtypst_builds_glyphs_and_explicit_height_does_not_crash(self):
-        from phanimlib.mobject.svg.typst_mobject import MathTypst, Typst
+    def test_mathtypst_builds_glyphs(self):
+        from phanimlib.mobject.svg.typst_mobject import MathTypst
 
         formula = MathTypst("x^2 + y^2 = 4")
         self.assertGreater(len(formula.submobjects), 0)
         self.assertEqual(formula.formula, "x^2 + y^2 = 4")
-        Typst("height", height=2)
+
+    def test_a_requested_size_is_kept(self):
+        from phanimlib.mobject.svg.typst_mobject import MathTypst, Typst
+
+        for config in (dict(height=2), dict(width=3)):
+            mob = Typst("size", **config)
+            for name, value in config.items():
+                self.assertAlmostEqual(getattr(mob, f"get_{name}")(), value, places=4)
+            # The font size is the one which gives that size, strokes included
+            same = Typst("size", font_size=mob.font_size)
+            self.assertAlmostEqual(same.get_height(), mob.get_height(), places=4)
+        sized = MathTypst("1 / 2", height=2)
+        same = MathTypst("1 / 2", font_size=sized.font_size)
+        for one, other in zip(sized.get_family(), same.get_family()):
+            if len(one.data):
+                self.assertAlmostEqual(
+                    float(one.get_stroke_width()), float(other.get_stroke_width()), places=3,
+                )
 
     def test_stroke_widths_scale_with_font_size(self):
         from phanimlib.mobject.svg.typst_mobject import MathTypst

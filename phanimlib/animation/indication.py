@@ -416,7 +416,8 @@ class FlashyFadeIn(AnimationGroup):
         outline.set_fill(opacity=0)
         outline.set_stroke(width=stroke_width, opacity=1)
 
-        rate_func = kwargs.get("rate_func", smooth)
+        # For the fade alone, not for the group
+        rate_func = kwargs.pop("rate_func", smooth)
         super().__init__(
             FadeIn(vmobject, rate_func=squish_rate_func(rate_func, fade_lag, 1)),
             VShowPassingFlash(outline, time_width=time_width),

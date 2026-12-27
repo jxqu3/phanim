@@ -597,7 +597,9 @@ class ThreeDModel(Group):
 
         default_texture = Path(Path(obj_file).parent, "texture.png")
         if not default_texture.exists():
-            default_texture = get_full_raster_image_path("White.png")
+            from phanimlib.mobject.types.three_d_model import neutral_texture_path
+
+            default_texture = neutral_texture_path("BaseColorTexture")
 
         texture_files = self.get_textures_from_mtl(obj_file)
         mesh = trimesh.load(obj_file)

@@ -178,8 +178,19 @@ class CameraFrame(Mobject):
     def get_inv_view_matrix(self):
         return np.linalg.inv(self.get_view_matrix())
 
-    def rotate(self, angle: float, axis: np.ndarray = OUT, **kwargs):
+    def rotate(
+        self,
+        angle: float,
+        axis: np.ndarray = OUT,
+        about_point: Vect3 | None = None,
+        about_edge: Vect3 | None = None,
+    ):
         rot = Rotation.from_rotvec(angle * normalize(axis))
+        if about_point is None and about_edge is not None and np.any(about_edge):
+            about_point = self.get_bounding_box_point(about_edge)
+        if about_point is not None:
+            arm = self.get_center() - about_point
+            self.shift(rot.apply(arm) - arm)
         self.set_orientation(rot * self.get_orientation())
         return self
 

@@ -39,6 +39,24 @@ class WindowRustTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     window.get_position(monitor, position_string)
 
+    def test_the_resize_key_works_with_and_without_shift(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        from phanimlib.event_keys import Mods
+        from phanimlib.scene.interactive_scene import RESIZE_KEY, InteractiveScene
+        from phanimlib.scene.scene import Scene
+
+        scene = object.__new__(InteractiveScene)
+        scene.timeline = SimpleNamespace(detached=False, give_shown_state=lambda: None)
+        scene.save_state = scene.toggle_selection_mode = lambda: None
+        calls = []
+        scene.prepare_resizing = lambda about_corner=False: calls.append(about_corner)
+        with patch.object(Scene, "on_key_press"):
+            for modifiers in (0, Mods.SHIFT, Mods.CTRL):
+                scene.on_key_press(ord(RESIZE_KEY), modifiers)
+        self.assertEqual(calls, [False, True])
+
     def test_window_forwards_overlay_state(self):
         from types import SimpleNamespace
 

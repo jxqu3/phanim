@@ -13,8 +13,8 @@ use winit::keyboard::ModifiersState;
 use winit::window::{Fullscreen, Window, WindowId};
 
 use crate::input::{
-    HostEvent, logical_size_from_physical, mouse_button_code, translate_key_event,
-    translate_modifiers, wheel_units,
+    HeldKeys, HostEvent, SceneButtons, logical_size_from_physical, mouse_button_code,
+    translate_key_event, translate_modifiers, wheel_units,
 };
 use crate::math::{
     MonitorArea, clamp_monitor_index, default_size, monitor_containing, position_from_string,
@@ -112,6 +112,8 @@ struct App {
     modifiers: ModifiersState,
     cursor: (f64, f64),
     buttons: Vec<u32>,
+    scene_buttons: SceneButtons,
+    held_keys: HeldKeys,
     ready_tx: Option<Sender<ReadyResult>>,
 }
 
@@ -466,7 +468,7 @@ impl ApplicationHandler<UserEvent> for App {
                         if !self.buttons.contains(&code) {
                             self.buttons.push(code);
                         }
-                        if !consumed {
+                        if self.scene_buttons.press(code, consumed) {
                             self.push_event(HostEvent::PointerDown {
                                 x: self.cursor.0,
                                 y: self.cursor.1,
@@ -477,7 +479,7 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                     ElementState::Released => {
                         self.buttons.retain(|pressed| *pressed != code);
-                        if !consumed {
+                        if self.scene_buttons.release(code, consumed) {
                             self.push_event(HostEvent::PointerUp {
                                 x: self.cursor.0,
                                 y: self.cursor.1,
@@ -501,13 +503,20 @@ impl ApplicationHandler<UserEvent> for App {
                 });
             }
             WindowEvent::KeyboardInput { event, .. } => {
-                if let Some(key) = translate_key_event(&event) {
-                    let modifiers = translate_modifiers(self.modifiers);
-                    match event.state {
-                        ElementState::Pressed => {
-                            self.push_event(HostEvent::KeyDown { key, modifiers });
+                let code = event.physical_key;
+                let name = translate_key_event(&event);
+                let modifiers = translate_modifiers(self.modifiers);
+                match event.state {
+                    ElementState::Pressed => {
+                        let Some(key) = name else { return };
+                        if let Some(key) = self.held_keys.press(code, &key) {
+                            let modifiers = modifiers.clone();
+                            self.push_event(HostEvent::KeyUp { key, modifiers });
                         }
-                        ElementState::Released => {
+                        self.push_event(HostEvent::KeyDown { key, modifiers });
+                    }
+                    ElementState::Released => {
+                        if let Some(key) = self.held_keys.release(code, name) {
                             self.push_event(HostEvent::KeyUp { key, modifiers });
                         }
                     }
@@ -638,6 +647,8 @@ impl WindowHost {
                     modifiers: ModifiersState::empty(),
                     cursor: (0.0, 0.0),
                     buttons: Vec::new(),
+                    scene_buttons: SceneButtons::default(),
+                    held_keys: HeldKeys::default(),
                     ready_tx: Some(ready_tx),
                 };
                 let _ = app.proxy.send_event(UserEvent::Wake);

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 import numpy as np
 
 from phanimlib.constants import BLUE_B, BLUE_D, BLUE_E, GREY_BROWN, DEFAULT_MOBJECT_COLOR
@@ -12,7 +14,7 @@ from phanimlib.utils.rate_functions import smooth
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from typing import Callable, List, Iterable
+    from typing import Callable, List
     from phanimlib.typing import ManimColor, Vect3, Self
 
 
@@ -202,6 +204,11 @@ class TracedPath(VMobject):
             handles[n - 2 - window_start],
             points[-1],
         ]))
+        # Values which vary along the path are spread over all of it again
+        if any(
+            isinstance(self.stroke_config[key], Iterable) for key in ("width", "opacity")
+        ):
+            self.set_stroke(**self.stroke_config)
 
 
 class TracingTail(TracedPath):

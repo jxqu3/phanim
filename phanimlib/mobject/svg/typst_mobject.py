@@ -68,9 +68,9 @@ class Typst(SVGMobject):
     ):
         self.typst_string = text
         self.font_size = font_size
-        # Keep heights given explicitly by the caller from colliding with the
-        # native SVG height passed below; font_size still sets the final scale.
-        kwargs.pop("height", None)
+        # Applied last, the size of the glyphs being that of font_size until then
+        height = kwargs.pop("height", None)
+        width = kwargs.pop("width", None)
         with suspend_preview_audio_during_typst_work():
             svg = _typst_layout(text, typst_preamble)
             super().__init__(
@@ -89,6 +89,11 @@ class Typst(SVGMobject):
             # Written after the scale, whose side effect multiplies whatever the attribute
             # holds, so that the size reported is the one asked for
             self.font_size = font_size
+            if height is not None:
+                self.set_height(height)
+            if width is not None:
+                self.set_width(width)
+            self.scale_stroke_widths(self.font_size / font_size)
 
     def mobjects_from_svg_string(self, svg_string: str) -> list[VMobject]:
         return SVGMobject.mobjects_from_svg_string(
