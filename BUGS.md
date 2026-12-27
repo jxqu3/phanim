@@ -293,6 +293,15 @@ Sorted by severity, then by ID. Timings marked "measured" were run headless on t
 **Severity:** 4/10
 **Notes:** measured: two small moving spheres cost 0.3 ms per frame when adjacent, and 1.6 ms with a static 700x700 surface between them.
 
+### P-36: The cones of raster shadows are fitted again on every frame
+**File(s):** `phanimlib/renderer/lighting.py` (`_fitted_shadow_cone`, `_light_axes`)
+**Problem:** raster shadows cost several ms of CPU time per frame, even when nothing moves.
+**Cause:** up to 16 cones are tried for each of the three lights, with `np.cross` on single vectors, which is slow. The result is not kept, although it only depends on the light and the corners of the casters.
+**Fix:** keep the last result per light, by its position, target, angle and the corners (S, recommended). Writing the cross products out would also help scenes that do move.
+**Size:** S
+**Severity:** 4/10
+**Notes:** found in phase 0 of `THE_GREAT_OPTIMIZATION.md`. `capture()` of a still helmet at 1080p takes 6 to 10 ms with shadows and 1.4 to 2 ms without. In a profile this function was 3/4 of the frame (profiling inflates small calls).
+
 ### P-31: Surfaces over the RT budget are expanded and discarded every frame
 **File(s):** `crates/phanim-render/src/acceleration.rs` (`prepare`)
 **Problem:** a surface slightly over budget is fully expanded and rejected on every frame.

@@ -20,6 +20,7 @@ uv run python benchmarks/bench_timeline.py
 uv run python benchmarks/bench_reload.py
 uv run python benchmarks/bench_renderer.py
 uv run python benchmarks/bench_ssgi.py
+uv run python benchmarks/bench_moving.py
 uv run python benchmarks/bench_pbr.py
 uv run python benchmarks/bench_raster_pbr.py
 uv run python benchmarks/bench_ray_tracing.py
@@ -35,7 +36,8 @@ uv run python benchmarks/bench_import.py
   busy scene with 60 shapes, plus static-heavy snapshot payload bytes per frame.
   `--scenes [NAME ...]` replays example scenes instead, each run in its own process: with
   and without recording, seeks, showing a recorded frame as the window does (up to where it is
-  drawn), memory, a reload after an edit to the last play, and what
+  drawn), memory, the size on disk once all of it is packed, which share of the recorded points
+  could be rebuilt from a blend or a matrix, a reload after an edit to the last play, and what
   a reload could gain by jumping plays and how far their ends then differ. `--write`
   saves this to `timeline_baseline.json` under `--label`. All scenes take about 5 minutes per `--repeats`.
 - `bench_reload.py`: hot reload from a save to the first new picture, split into steps,
@@ -47,6 +49,9 @@ uv run python benchmarks/bench_import.py
 - `bench_ssgi.py`: synchronized frame time (including readback) for SSGI at
   half and full resolution and for SSAO at half resolution on a PBR floor and
   sphere, recorded as skipped when no GPU adapter is available.
+- `bench_moving.py`: `DamagedHelmet.glb` and 40 spheres, still and moving: the capture at
+  1080p with ray tracing, raster only and raster shadows, and the time to blend, record,
+  `shift` and `rotate` them. `--write` saves this to `moving_baseline.json` under `--label`.
 - `bench_pbr.py`: at 1080p, legacy lighting against PBR and raster shadows; the
   acceleration structure build for a moving `Sphere(resolution=(101, 101))`; and
   ray-traced shadows, AO and reflections at 1 to 32 samples per pixel. Shadows

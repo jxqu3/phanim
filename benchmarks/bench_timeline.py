@@ -2,14 +2,15 @@
 
 `--scenes` measures whole replays of the example scenes instead, each run in a
 process of its own: with and without recording, a seek, memory, and how far the
-plays which a reload could jump end from those which ran in full. `--write` saves
-this to `timeline_baseline.json`, where `--label` names the entry.
+plays which a reload could jump end from those which ran in full, and which share of
+the recorded points could be rebuilt instead of stored. `--write` saves this to `timeline_baseline.json`, where `--label` names the entry.
 """
 
 from __future__ import annotations
 
 import argparse
 import datetime
+import hashlib
 import json
 import pickle
 import statistics
@@ -155,8 +156,9 @@ SCENES = (
 # without it and save the state at the end of every play: "full" runs every frame,
 # "jump_still" jumps plays without updaters and "jump_all" also those whose
 # updaters take no dt. "reload" builds the scene again as a hot reload does after an edit
-# to its last play, and only times that second build.
-MODES = ("record", "plain", "full", "jump_still", "jump_all", "reload")
+# to its last play, and only times that second build. "shares" records as "record" does,
+# and then looks at what was recorded.
+MODES = ("record", "plain", "full", "jump_still", "jump_all", "reload", "shares")
 
 
 class ManyMembersScene(Scene):
@@ -191,6 +193,8 @@ def run_case(name: str, mode: str, ends_path: str | None = None) -> dict:
     from phanimlib.utils.typst_file_writing import warm_typst_compiler
     from tests.parity import scene_state
 
+    if mode == "shares":
+        blended, blend_ends = _note_blends()
     ends = []
     spent = 0.0  # Time in this benchmark's own code, to be taken off
     jumped = 0
@@ -228,7 +232,7 @@ def run_case(name: str, mode: str, ends_path: str | None = None) -> dict:
     warm_typst_compiler()
     scene = Replayed(
         file_writer_config={"write_to_movie": False, "quiet": True},
-        record_timeline=mode == "record",
+        record_timeline=mode in ("record", "shares"),
     )
     scene.virtual_animation_start_time = 0
     scene.real_animation_start_time = time.time()
@@ -281,11 +285,122 @@ def run_case(name: str, mode: str, ends_path: str | None = None) -> dict:
                         camera.renderer._recorded.collect(state, camera.renderer._collect_copied)
                     times.append((time.perf_counter() - start) * 1000)
             result[key] = round(statistics.median(times), 2)
+        # Last, since it moves every buffer to the disk
+        roots = [root for frame in timeline.frames for root in frame.state._recorded_nodes()]
+        _phanim.timeline_keep(roots, 0, 0, True)
+        result["packed_disk_mb"] = round(int(_phanim.timeline_stats()["disk_bytes"]) / 1e6, 1)
+    if mode == "shares":
+        result["shares"] = recorded_shares(scene.timeline, blended)
+        result["shares"]["recipe_ends_mb"] = round(sum(blend_ends.values()) / 1e6, 2)
     if ends_path is not None:
         result["plays"] = scene.num_plays
         result["jumped"] = jumped
         Path(ends_path).write_bytes(pickle.dumps(ends))
     return result
+
+
+def _digest(data) -> bytes:
+    return hashlib.blake2b(data, digest_size=16).digest()
+
+
+def _note_blends() -> tuple[set[bytes], dict[bytes, int]]:
+    """
+    From now on, collect what every blend of a mobject's data comes to, and the size of each
+    different array it starts from or ends at.
+    """
+    from phanimlib.utils.structured_array import StructuredArray
+
+    results: set[bytes] = set()
+    ends: dict[bytes, int] = {}
+    blend = StructuredArray.interpolate
+
+    def interpolate(self, array1, array2, *args, **kwargs):
+        blend(self, array1, array2, *args, **kwargs)
+        # Field 0 is the data and field 1 the uniforms
+        if self.skip_interpolation or self._engine_field != 0:
+            return
+        results.add(_digest(self.array.tobytes()))
+        for end in (array1, array2):
+            ends[_digest(end.array.tobytes())] = end.array.nbytes
+
+    StructuredArray.interpolate = interpolate
+    return results, ends
+
+
+class _MatrixFit:
+    """Whether records of one mobject are its reference record times a matrix."""
+
+    def __init__(self, array):
+        import numpy as np
+
+        self.array = array
+        points = np.column_stack([array["point"].astype(np.float64), np.ones(len(array))])
+        self.points = points
+        self.inverse = np.linalg.pinv(points)
+
+    def holds(self, array) -> bool:
+        import numpy as np
+
+        if array.dtype != self.array.dtype or len(array) != len(self.array):
+            return False
+        # Blends of equal values are off by a rounding step, see P-35
+        if not all(
+            np.allclose(array[name], self.array[name], rtol=1e-6, atol=1e-6)
+            for name in array.dtype.names if name != "point"
+        ):
+            return False
+        points = array["point"].astype(np.float64)
+        off = np.abs(self.points @ (self.inverse @ points) - points).max()
+        return bool(off <= 5e-7 * max(1.0, np.abs(points).max()))
+
+
+def recorded_shares(timeline, blended: set[bytes]) -> dict:
+    """
+    Which share of the bytes recorded as points could be rebuilt: as the result of a blend
+    (exactly), or as an earlier record of the same mobject times a matrix.
+    """
+    import numpy as np
+
+    from phanimlib.mobject.types.surface import Surface
+
+    kinds = ("recipe", "matrix", "surface_matrix", "recipe_or_matrix", "plan")
+    found = dict.fromkeys(kinds, 0)
+    total = 0
+    references: dict[int, _MatrixFit] = {}
+    seen_nodes: set[int] = set()
+    seen_blobs: set[int] = set()
+    for frame in timeline.frames:
+        stack = list(frame.state._recorded_nodes())
+        while stack:
+            node = stack.pop()
+            if id(node) in seen_nodes:
+                continue
+            seen_nodes.add(id(node))
+            stack.extend(node.children)
+            blob = node.blob_id(0)
+            if blob in seen_blobs or not node.blob_len(0):
+                continue
+            seen_blobs.add(blob)
+            record = node.attributes.record
+            raw = node.blob_bytes(0)
+            recipe = _digest(raw) in blended
+            matrix = False
+            array = np.frombuffer(raw, dtype=record.dtypes[0])
+            if "point" in array.dtype.names:
+                reference = references.get(node.handle)
+                matrix = reference is not None and reference.holds(array)
+                if not matrix:
+                    references[node.handle] = _MatrixFit(array)
+            surface = matrix and issubclass(record.type, Surface)
+            total += len(raw)
+            for kind, holds in zip(
+                kinds, (recipe, matrix, surface, recipe or matrix, recipe or surface)
+            ):
+                found[kind] += len(raw) * holds
+    return {
+        "data_mb": round(total / 1e6, 1),
+        **{f"{kind}_percent": round(100 * size / max(total, 1), 1) for kind, size in found.items()},
+    }
 
 
 def run_reload(name: str) -> dict:
@@ -378,9 +493,10 @@ def measure_scene(name: str, repeats: int = 1) -> dict:
             mode: [
                 _run_child(
                     name, mode,
-                    None if mode in ("record", "plain", "reload") else Path(folder, mode),
+                    Path(folder, mode) if mode in ("full", "jump_still", "jump_all") else None,
                 )
-                for _ in range(repeats)
+                # The shares are the same every time
+                for _ in range(1 if mode == "shares" else repeats)
             ]
             for mode in MODES
         }
@@ -401,6 +517,8 @@ def measure_scene(name: str, repeats: int = 1) -> dict:
             "playback_show_ms": statistics.median(r["playback_show_ms"] for r in runs["record"]),
             "scrub_show_ms": statistics.median(r["scrub_show_ms"] for r in runs["record"]),
             "snapshot_mb": recorded["snapshot_mb"],
+            "packed_disk_mb": recorded["packed_disk_mb"],
+            "shares": runs["shares"][0]["shares"],
         }
         reloads = {key: runs["reload"][0][key] for key in ("plays", "jumped", "restarts")}
         result["reload"] = {"replay_s": round(seconds["reload"], 2), **reloads}

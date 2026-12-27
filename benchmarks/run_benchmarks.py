@@ -16,6 +16,7 @@ from common import machine_info, write_json  # noqa: E402
 import bench_field_lines  # noqa: E402
 import bench_implicit_surface  # noqa: E402
 import bench_import  # noqa: E402
+import bench_moving  # noqa: E402
 import bench_pbr  # noqa: E402
 import bench_raster_pbr  # noqa: E402
 import bench_ray_tracing  # noqa: E402
@@ -30,6 +31,7 @@ BENCHMARKS_MAP = {
     "timeline": bench_timeline,
     "renderer": bench_renderer,
     "ssgi": bench_ssgi,
+    "moving": bench_moving,
     "pbr": bench_pbr,
     "raster_pbr": bench_raster_pbr,
     "ray_tracing": bench_ray_tracing,

@@ -4,11 +4,11 @@ The helmet is the root of all evil. Moving it stores the WHOLE mesh data for eve
 Given how that's absolutely ridiculous and makes making long videos almost impossible it needed an optimization, which I call...
 "The Great Optimization" (because it's big)
 
-**Status:** Awaiting judgment.
+**Status:** Phase 0 is done and waits at its gate.
 
 | Phase              | What it really is                     | Size | Status      |
 | ------------------ | ------------------------------------- | ---- | ----------- |
-| 0. The Reckoning   | Baseline and safety net               | S    | not started |
+| 0. The Reckoning   | Baseline and safety net               | S    | at the gate |
 | I. The Forgetting  | Record blends as recipes, not results | M-L  | not started |
 | II. The Severing   | Split the mesh from its placement     | L    | not started |
 | III. The Summoning | Ray tracing moves instances           | L    | not started |
@@ -148,6 +148,21 @@ Goals to check at the gates, not measurements.
 **Why this way:** the world points are what must not change, however they are stored. Comparing them needs no GPU, so CI can hold it.
 
 **Gate 0:** numbers saved, tests green on today's code, except the one for B-104, which is marked as an expected failure.
+
+### What came of it
+
+Benchmarks: `bench_timeline.py --scenes` (entry `optimization0` of `timeline_baseline.json`) and `bench_moving.py` (`moving_baseline.json`). Tests: `tests/test_moving_surfaces.py` and the goldens `MovingSurfacesGolden` and `MovingSurfacesRTGolden`. The test for B-104 compares pictures, so it does not care where normals are stored, but it needs a GPU.
+
+- **The evidence holds.** The recipe shares come out the same to within half a point. Those of matrices are up to 5 points lower, probably because the new fit is stricter. `PBRGallery` takes 120 MB on disk once everything is packed.
+- **The missing number.** CPU time of `capture()` at 1080p, still / moving:
+
+| Scene            | Ray tracing    | Raster only  | Raster with shadows |
+| ---------------- | -------------- | ------------ | ------------------- |
+| The helmet       | 1.9 / 11.6 ms  | 1.4 / 3.6 ms | 9.9 / 12.8 ms       |
+| 40 large spheres | 1.7 / 20.3 ms  | 0.8 / 3.5 ms | 6.7 / 20.7 ms       |
+
+  In raster, phase II can save 2 to 3 ms per frame here, and more with shadows. The column with shadows varies by several ms between runs, and some of it is paid by still scenes as well (P-36).
+- **The animation step of the helmet was not what it seemed.** A straight blend takes 0.12 ms, not 3.5 ms, plus 0.5 ms to record the frame. Why the first measurement was higher is not known. Along an arc it takes 6.0 ms, plus 0.8 ms. So the target of phase II is already met for straight motion, and the gain there is in arcs (6.0), `shift` (1.8) and `rotate` (2.9).
 
 ---
 

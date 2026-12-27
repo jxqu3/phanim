@@ -215,6 +215,7 @@ runs the whole suite on a machine with a GPU and lists what was skipped.
   `test_reload.py` (the hot reload loop on a window without a surface),
   `test_fast_forward.py` (skipped plays against a run in full; all example
   scenes: `tests/tools/check_fast_forward.py`),
+  `test_moving_surfaces.py` (world points of moving surfaces against recorded ones),
   `test_camera_frame.py`, `test_camera_keyframes.py`, `test_camera_follow.py`,
   `test_window_rust.py`, `test_sounds.py`.
 - **GPU/rendering:** `test_renderer_rust.py`, `test_shadows.py`, `test_pbr_quality.py`, `test_voxel_gi.py`,
@@ -223,7 +224,8 @@ runs the whole suite on a machine with a GPU and lists what was skipped.
   `tests/tools/make_goldens.py`).
 - **Helpers/fixtures:** `tests/scenes.py` (scenes for `render_compare.py`),
   `tests/golden_scenes.py`, `tests/fixtures/` (glTF and public-API fixtures;
-  glTF fixtures made by `tests/tools/make_gltf_fixtures.py`), `tests/tools/`.
+  glTF fixtures made by `tests/tools/make_gltf_fixtures.py`, `moving_surfaces.npz`
+  by `tests/tools/make_moving_fixture.py`), `tests/tools/`.
 - **Manual checks (need a window/GPU):** `bounding_box.py`,
   `preview_window.py`, `readback.py`, `render_compare.py`, `surface_order.py`.
 

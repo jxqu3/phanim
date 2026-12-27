@@ -106,6 +106,23 @@ GOLDEN_SCENES = (
         "kind": "seek",
         "seek_time": 0.5,
     },
+    {
+        "name": "MovingSurfacesGolden",
+        "requires": (),
+        "kind": "seek",
+        "seek_time": 0.8,
+    },
+    {
+        "name": "MovingSurfacesRTGolden",
+        "requires": ("ray_tracing",),
+        "kind": "seek",
+        "seek_time": 0.8,
+        "tolerances": {
+            "mean_tolerance": 8 / 255.0,
+            "max_tolerance": 48 / 255.0,
+            "bad_fraction": 0.04,
+        },
+    },
 )
 
 
@@ -536,6 +553,85 @@ class TimelineSeekGolden(Scene):
             run_time=1.0,
             rate_func=linear,
         )
+
+
+class MovingSurfacesGolden(ThreeDScene):
+    """
+    Every way to move a surface. ``bodies`` names them, and ``test_moving_surfaces.py``
+    compares their points with recorded ones.
+    """
+
+    ray_tracing = "off"
+
+    def make_bodies(self) -> dict:
+        def patch(resolution=(9, 7)):
+            # Without any symmetry which could hide a wrong transform
+            return ParametricSurface(
+                lambda u, v: [1.3 * u, v, 0.35 * np.sin(3 * u) + 0.25 * v * v],
+                resolution=resolution,
+            )
+
+        names = (
+            "shift", "rotate", "stretch", "mirror",
+            "straight", "arc", "to_mirror", "updater", "fade",
+        )
+        bodies = {name: patch() for name in names}
+        bodies["rotating"] = Torus(r1=0.5, r2=0.2, resolution=(17, 9))
+        bodies["morph"] = patch((7, 11))
+        bodies["textured"] = TexturedSurface(patch(), checker_image())
+        colors = color_gradient([RED, YELLOW, GREEN, BLUE], len(bodies))
+        for index, (name, body) in enumerate(bodies.items()):
+            body.move_to([2.1 * (index % 4 - 1.5), 1.9 * (1 - index // 4), 0.8])
+            if name != "textured":
+                body.set_color(colors[index])
+        return bodies
+
+    def construct(self):
+        self.camera.set_lighting(
+            ambient_intensity=0.2,
+            key=Light([-4, -3, 8], color=WHITE, intensity=1.3, radius=0.3),
+        )
+        self.camera.enable_shadows(resolution=512, softness=0.0)
+        self.frame.reorient(15, 40).set_height(6.2)
+        self.bodies = bodies = self.make_bodies()
+        self.add(PBRGroup(
+            Square3D(side_length=14, resolution=(4, 4), color="#8c8c8c"),
+            *bodies.values(),
+            default_material=PBRMaterial(metallic=0.0, roughness=0.6),
+            ray_tracing=self.ray_tracing,
+        ))
+        self.wait(0.2)
+
+        mirror = [[-1.0, 0.3, 0.0], [0.0, 0.9, 0.0], [0.0, 0.0, 1.1]]
+        axis = np.array([1.0, 2.0, 0.5])
+        bodies["shift"].shift([0.2, -0.1, 0.3])
+        bodies["rotate"].rotate(0.8, axis=axis)
+        bodies["stretch"].stretch(1.3, 0).stretch(0.6, 1).stretch(1.8, 2)
+        bodies["mirror"].apply_matrix(mirror, about_point=bodies["mirror"].get_center())
+        bodies["updater"].add_updater(
+            lambda mob, dt: mob.rotate(1.5 * dt, axis=axis).shift(0.3 * dt * OUT)
+        )
+        target = Torus(r1=0.45, r2=0.2, resolution=(11, 9)).set_color(PURPLE)
+        target.move_to(bodies["morph"])
+        self.play(
+            bodies["straight"].animate.shift([0.3, 0.2, 0.4]),
+            bodies["arc"].animate.rotate(PI / 2, axis=UP).shift(0.2 * OUT),
+            # Flat at one moment on the way
+            bodies["to_mirror"].animate.apply_matrix(
+                mirror, about_point=bodies["to_mirror"].get_center(),
+            ),
+            bodies["textured"].animate.scale(0.8).rotate(PI / 3),
+            Rotating(bodies["rotating"], angle=PI, axis=axis, about_edge=ORIGIN),
+            Transform(bodies["morph"], target),
+            FadeOut(bodies["fade"], shift=0.5 * OUT),
+            run_time=1.0,
+            rate_func=linear,
+        )
+        self.wait(0.2)
+
+
+class MovingSurfacesRTGolden(MovingSurfacesGolden):
+    ray_tracing = "on"
 
 
 # Pinned so a changed Scene.samples default does not alter every golden. Change
