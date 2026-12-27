@@ -62,6 +62,15 @@ Sorted by severity, then by ID.
 **Severity:** 5/10
 **Notes:** on "AMD Radeon(TM) Graphics" (driver 24.10.38), `PHANIM_GPU_ADAPTER=amd`: `bench_raster_pbr.py` with SSGI and SSAO fails in most runs, and the ray tracing tests fail after a while. Frames without either were never affected. Not seen on the RTX 4060.
 
+### B-104: Lighting of a glTF model does not follow its rotation
+**File(s):** `phanimlib/mobject/types/three_d_model.py` (`TriangleMeshSurface`), `phanimlib/mobject/mobject.py` (`_apply_affine_points`, `apply_points_function`)
+**Problem:** a rotated model is shaded as if it still faced the way it was loaded, both in raster and ray-traced scenes. Stretching it is wrong too.
+**Cause:** the stored `normal` field is not in `pointlike_data_keys`, so transforms move the points and leave the normals. The key cannot simply be added, since normals must not be shifted or scaled.
+**Fix:** transform normals by the inverse transpose of the matrix, and let `Rotating` restore them from its start as it does the points. A stored transform (P-26) would solve this in the shader (recommended if that is done).
+**Size:** S to M
+**Severity:** 5/10
+**Notes:** measured in `PBRGallery`: the median dot product of stored and face normals of the helmet goes from 0.998 to 0.209 over its 90 degree turn.
+
 ### B-88: Flat glass faces show their triangle edges
 **File(s):** `phanimlib/shaders/inserts/pbr_rt.wgsl` (`pbr_rt_trace_path`)
 **Problem:** a thin dark or colored dotted line crosses the glass, where a refracted path lands on the shared diagonal of two coplanar triangles.
@@ -265,6 +274,15 @@ Sorted by severity, then by ID. Timings marked "measured" were run headless on t
 **Size:** L
 **Severity:** 5/10
 **Notes:** planned as phase 8 of `TIMELINE_PLAN.md`. `PBRGallery` uses 882 MB for 6 seconds.
+
+### P-35: A recorded frame of a moving mesh repeats what did not change
+**File(s):** `crates/phanim-core/src/timeline.rs`, `phanimlib/mobject/types/three_d_model.py`
+**Problem:** the timeline of a moving model is many times larger than its motion calls for, on disk past the memory budget.
+**Cause:** a buffer is recorded whole when anything in it changes, meshes are not indexed (46356 vertices, 14356 distinct), and `im_coords` and `normal` of a moved model change by 1e-7 between records, since blending two equal values as `a * (1 - t) + a * t` rounds (`blend_f32_into`).
+**Fix:** record rigid motion as a transform (see P-26), which removes nearly all of it for rigid models. Either in the mobjects (XL), or only in the timeline by fitting a transform when a buffer is packed (M, rebuilt points differ by about 1e-7); the second is recommended for the memory problem alone. Smaller steps: compress with zstd instead of LZ4, and leave fields alone which are equal at both ends of a blend.
+**Size:** M for zstd, L to XL for transforms
+**Severity:** 4/10
+**Notes:** measured in `PBRGallery` (helmet, 870 of 882 MB): compression 7.3 with LZ4, 11.9 with zstd level 3 at about 0.5 GB/s. One matrix fits the helmet's points to 1.6e-7. Leaving equal fields alone only takes LZ4 from 7.3 to 8.6.
 
 ### P-30: Two small changes upload everything between them
 **File(s):** `crates/phanim-render/src/shared_buffer.rs`

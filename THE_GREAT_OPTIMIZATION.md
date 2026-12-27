@@ -1,0 +1,391 @@
+# THE GREAT OPTIMIZATION
+
+The helmet is the root of all evil. Moving it stores the WHOLE mesh data for every single frame. That turns 10 minutes of a simple scene with it moving into 84GB of geometry data, that when compressed results in 10GB of disk usage.
+Given how that's absolutely ridiculous and makes making long videos almost impossible it needed an optimization, which I call...
+"The Great Optimization" (because it's big)
+
+**Status:** Awaiting judgment.
+
+| Phase              | What it really is                     | Size | Status      |
+| ------------------ | ------------------------------------- | ---- | ----------- |
+| 0. The Reckoning   | Baseline and safety net               | S    | not started |
+| I. The Forgetting  | Record blends as recipes, not results | M-L  | not started |
+| II. The Severing   | Split the mesh from its placement     | L    | not started |
+| III. The Summoning | Ray tracing moves instances           | L    | not started |
+| IV. The Long Night | Videos of one hour and more           | M-L  | not started |
+| V. The Aftermath   | Documentation and final checks        | S    | not started |
+
+Phases land one at a time, and each is an improvement by itself. Work stops at every gate.
+
+What needs what:
+
+- I only needs 0. II needs the blend function of I. III needs II. IV needs I and is best measured after II.
+- II and III edit the shaders that phases 4C to 6 of `PLAN.md` also edit. Do not run the two plans at the same time: finish a phase of one before starting a phase of the other.
+
+This plan covers P-26, P-34, P-35 and B-104 of `BUGS.md`.
+
+## The Manifesto
+
+- A recorded frame holds what changed, and a mesh that only moves has not changed.
+- One hour of video fits on an ordinary disk, and in the memory budget.
+- Moving a large mesh costs about as much as leaving it alone.
+- Whoever writes a scene notices nothing, except that the fans have gone quiet.
+
+## The Evidence
+
+Measured on 2026-12-27 on the development machine, without a window, at 60 fps.
+
+**The crime.** `PBRGallery` records 882 MB in 6 seconds, and 870 MB of it is the helmet: 2.4 MB for each of 361 frames. That is about 84 GB for 10 minutes and 520 GB for an hour, before compression by a factor of 7.3.
+
+**The confession.** Every one of those 360 later meshes is the first one times a single matrix, to within 0.0000005 units.
+
+**What could be left unwritten.** Share of the recorded `data` bytes which can be rebuilt instead:
+
+| Scene                     | Recorded | Recipe | Matrix, all kinds | Matrix, 3D surfaces | Recipe or matrix | This plan |
+| ------------------------- | -------- | ------ | ----------------- | ------------------- | ---------------- | --------- |
+| `PBRGallery`              | 882 MB   | 100%   | 100%              | 100%                | 100%             | 100%      |
+| `OpeningManimExample`     | 237 MB   | 78%    | 75%               | 0%                  | 79%              | 78%       |
+| `SurfaceExample`          | 305 MB   | 60%    | 40%               | 10%                 | 81%              | 70%       |
+| `AnimatingMethods`        | 131 MB   | 100%   | 36%               | 0%                  | 100%             | 100%      |
+| `CoordinateSystemExample` | 20 MB    | 62%    | 71%               | 0%                  | 71%              | 62%       |
+| `StylesExample`           | 14 MB    | 12%    | 2%                | 0%                  | 13%              | 12%       |
+| `GraphExample`            | 7 MB     | 30%    | 9%                | 0%                  | 39%              | 30%       |
+
+- **Recipe:** the bytes equal the result of an animation's blend, exactly. The start and end states of all blends together take 0.1 to 4.9 MB per scene.
+- **Matrix:** the points fit an earlier record of the same mobject times a matrix, and every other field is the same.
+- **This plan:** recipes for everything, matrices for 3D surfaces only.
+
+What this says:
+
+1. **Recipes do the most for the least.** They work for 2D and 3D, for motion, morphs and fades, and are exact. So they come first.
+2. **Matrices are still needed.** Updaters, `Rotating` and `play_bg` physics have no blend to repeat. Only a matrix saves the work of moving, uploading and tracing the mesh.
+3. **A matrix for 2D shapes gains little on top of recipes:** 1 to 9 points in the scenes with vector shapes. See the decisions.
+
+**What moving costs today**, for the helmet:
+
+| What                                                     | Time per frame  |
+| -------------------------------------------------------- | --------------- |
+| `capture()` with ray tracing, on the CPU: still / moving | 1.5 / 10.8 ms   |
+| Animation step: straight / along an arc                  | 3.5 / 7.6 ms    |
+| `shift` / `rotate`                                       | 1.5 / 2.4 ms    |
+| 40 ray-traced spheres: none / all moving (from P-26)     | 1 / 17 to 24 ms |
+
+**What waits behind it.** Every recorded frame also costs about 0.8 KB of bookkeeping, plus 0.4 KB for each member that changed. The memory budget neither counts nor spills it. One hour with 20 moving squares is 1.8 GB of it, and that is what phase IV is for.
+
+## The Pact
+
+Chosen by the user:
+
+| Topic                   | Decision                                                                    |
+| ----------------------- | --------------------------------------------------------------------------- |
+| Approach                | Real transforms on mobjects, not only a trick inside the timeline           |
+| First kinds to get them | 3D surfaces                                                                 |
+| Old code                | May be broken where the library gets better for it. No compatibility layers |
+
+Proposed here, to be confirmed together with this plan:
+
+| Topic                                    | Proposal                                       | Reason                                                                                                                                   |
+| ---------------------------------------- | ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| Order                                    | Recipes before transforms                      | They solve most of the disk problem in all scenes, and change neither the picture nor the API                                            |
+| Where the matrix lives                   | In the uniforms of each mobject, as`model`     | Uniforms are already copied, blended, recorded, restored, compared and sent to the GPU. A buffer of its own would need all of that again |
+| World or parent-relative                 | World, one matrix per member. Groups have none | A mobject can have several parents here, so there is no single chain to multiply. Moving a group writes a few bytes per member           |
+| Free matrix or position, rotation, scale | Any 3x4 matrix                                 | `stretch`, `apply_matrix` and straight blends of a rotation shear. Three separate values cannot hold that                                |
+| 2D shapes, images and dots               | Keep baked points                              | Shapes are drawn in merged batches only if their uniforms are equal. A matrix each would split every batch, for little gain              |
+| `get_points()`                           | World space, read-only, for every kind         | One meaning everywhere. A write into a computed array would be lost in silence                                                           |
+| The mesh of a surface                    | The field`point` is renamed to `mesh_point`    | `data["point"]` would still run but mean something else. Renamed, old Python fails with a `KeyError` and old shaders fail to compile     |
+
+### What shall be broken
+
+- Writing into the result of `get_points()`. Use `set_points()`.
+- `data["point"]` and `DATA_OFFSET_point` of surfaces.
+- A `path_func` of one's own still works, but moves the points themselves unless it is marked as affine (2.3).
+- Goldens may change by rounding. Those of rotated glTF models change visibly, because they are wrong today (B-104).
+
+## Targets
+
+Goals to check at the gates, not measurements.
+
+| What                                              | Today                          | Target                                | Phase |
+| ------------------------------------------------- | ------------------------------ | ------------------------------------- | ----- |
+| Recorded buffers,`PBRGallery`                     | 882 MB                         | under 15 MB                           | I     |
+| Recorded buffers,`OpeningManimExample`            | 237 MB                         | under 60 MB                           | I     |
+| Recorded buffers,`AnimatingMethods`               | 131 MB                         | under 10 MB                           | I     |
+| Recorded buffers,`SurfaceExample`                 | 305 MB                         | under 130 MB, then 100 MB             | I, II |
+| Reading one helmet frame back from its recipe     | -                              | under 1 ms                            | I     |
+| Animation step of the helmet                      | 3.5 to 7.6 ms                  | under 0.3 ms                          | II    |
+| `capture()` of the moving helmet with ray tracing | 10.8 ms                        | under 3 ms                            | III   |
+| 40 ray-traced spheres, all moving                 | 17 to 24 ms                    | under 3 ms                            | III   |
+| One hour of`PBRGallery`                           | about 520 GB, 71 GB compressed | within the budget, under 1 GB on disk | IV    |
+
+---
+
+## Phase 0. The Reckoning
+
+*Before the end, there is counting.*
+
+**What:** baseline and safety net.
+
+**Why:** the next phases change where points come from. A wrong frame has to be noticed by a test, not by an audience.
+
+### 0.1 Benchmarks
+
+**How:**
+
+1. Add to `benchmarks/bench_timeline.py`: bytes on disk after packing everything, and the shares of the evidence table (surface, matrix, recipe).
+2. Add `benchmarks/bench_moving.py`: `capture()` and animation step for the helmet and for 40 spheres, still and moving, with ray tracing, raster only, and raster with shadows.
+3. Save the results in `timeline_baseline.json` and a new `moving_baseline.json`.
+
+**Why this way:** the raster cost of a moving mesh is the one number still missing. Without it nobody can say whether phase II paid off.
+
+### 0.2 Tests
+
+**How:**
+
+1. A test scene with every kind of motion on a surface: `shift`, `rotate`, uneven `stretch`, a mirroring `apply_matrix`, `.animate` straight and along an arc, `Rotating`, an updater, a morph between two surfaces, a fade during a move.
+2. Record it with today's code. Store the world points and normals of a few frames as a fixture, along with a raster and a ray-traced golden.
+3. Leave normals of rotated glTF models out of the fixture. Their expected values come from the rotation matrix, since today's are wrong.
+
+**Why this way:** the world points are what must not change, however they are stored. Comparing them needs no GPU, so CI can hold it.
+
+**Gate 0:** numbers saved, tests green on today's code, except the one for B-104, which is marked as an expected failure.
+
+---
+
+## Phase I. The Forgetting
+
+*We do not need to remember the journey. Only where it began, where it ended, and how far along they were when we stopped watching.*
+
+**What:** a frame of an animation is stored as `(start, end, alpha, path)` instead of the blended buffer.
+
+**Why:** the result of a blend carries no information beyond its inputs. This removes 60 to 100% of the recorded data in five of the seven scenes.
+
+### 1.1 One blend function
+
+**How:**
+
+1. Write one function in `phanim-core::geometry` which blends two buffers of the same dtype: a plain blend for most fields, `keep_larger` for structural ones, and a straight or arc path for pointlike ones.
+2. Port `path_along_arc` to it, with one angle or a range of angles.
+3. Leave fields alone which are equal at both ends. `prepare_interpolation` finds them once per animation. Today `a * (1 - t) + a * t` rounds, so even constant UVs change in every frame.
+4. `StructuredArray.interpolate` calls this function. Remove the NumPy versions of these paths. A `path_func` of the user's own stays in Python.
+
+**Why this way:** a recipe is only exact if the replay runs the very code which made the frame. With two implementations they would drift apart by a rounding step, and the check in 1.2 would refuse every recipe.
+
+### 1.2 Recipes in the blob store
+
+**How:**
+
+1. `Blob` in `phanim-core/src/timeline.rs` gets a recipe as one more place its bytes can come from: two `Arc<Blob>` for the ends, alpha, path and field rules. `Blob::read` evaluates it.
+2. The blend leaves a note on the live buffer saying which recipe it holds. The ends are stored as blobs once per animation.
+3. At capture, evaluate the recipe and compare the bytes with the buffer. If they are equal, store the recipe without the bytes. If not, store the bytes as today, and stop trying for this buffer until the next animation after a few misses.
+4. The ends are always plain blobs, never recipes.
+5. Past the budget, a recipe blob is packed by dropping its bytes. No compression, no disk.
+6. A recipe blob is not used as the base for the difference of another blob.
+
+**Why this way:**
+
+- An updater may write to a mobject after its blend, and writes through NumPy views are not counted. Comparing bytes is the only check that is always right. It costs one more blend per frame, which 0.1 will show.
+- Plain ends keep every read to one step. Chains would make a seek slower the longer the video is.
+- To the rest of the timeline it is still a blob with an id and bytes, so drawing, seeking, undo and reloads need no change.
+
+### 1.3 Reading ahead
+
+**How:** `keep_memory_budget` already unpacks what is just ahead of the playhead. Let it evaluate recipes there too, on its thread.
+
+**Why:** playback should not pay for the blend in the frame that needs it.
+
+**Gate I:** targets of phase I reached. Every frame of all example scenes is equal byte for byte to a recording without recipes. Fast-forward (`tests/tools/check_fast_forward.py`) stays clean.
+
+---
+
+## Phase II. The Severing
+
+*The body and its place in the world were one. This was a mistake. We will correct it with a clean cut.*
+
+**What:** a surface holds its mesh in its own coordinates, plus a matrix which places it in the world.
+
+**Why:** recipes save memory but no work. The mesh is still blended, compared, uploaded and drawn as if new in every frame, and motion without a blend is still recorded in full.
+
+### 2.1 The matrix
+
+**How:**
+
+1. Add `model` to `COMMON_UNIFORMS`: three rows of four floats, the identity by default. It is 48 bytes per mobject.
+2. Rename `point` to `mesh_point` in the dtypes of `Surface`, `TexturedSurface`, `TriangleMeshSurface` and the other surface kinds.
+3. Add a class attribute `keeps_transform`, true for `Surface` and off for everything else. All other kinds apply a transform to their points at once, as today.
+4. Update the layout test in `shader.rs`, and hold with a test that Python, WGSL and Rust read the matrix the same way round.
+
+**Why this way:**
+
+- All kinds have the uniform, so a new kind gets transforms by setting one attribute and calling `world_point` in its shader.
+- 32-bit floats are enough. Points are stored in them now, and pick up the same rounding when they are turned a little in every frame.
+
+### 2.2 Mobject methods
+
+**How:**
+
+1. `_apply_affine_points` multiplies `model` for members which keep a transform. `shift`, `scale`, `rotate`, `apply_matrix` and `stretch` all go through it, `stretch` newly so.
+2. `get_points()` returns `mesh_point` times `model`, cached by the versions of both, read-only.
+3. `set_points()` takes world points, writes them to the mesh and resets `model` to the identity.
+4. Any other function (`apply_function`, `pointwise_become_partial`, ...) reads the world points and goes through `set_points()`.
+5. `has_points()` and `get_num_points()` count rows and no longer call `get_points()`.
+6. The bounding box comes from a Rust kernel over the mesh and the matrix, without an array in between, and only when someone asks.
+7. When a transform is applied to a mesh with stored normals, they are transformed by the inverse transpose.
+8. Add `get_transform()` and `set_transform()` for whoever wants the matrix itself.
+9. Go through all readers of `data["point"]` in `phanimlib/`, `example_scenes/` and `tests/`.
+
+**Why this way:** user code keeps thinking in world space, so the skill floor does not move. Only code which touches the raw buffer sees the difference, and that code fails loudly.
+
+### 2.3 Animations
+
+**How:**
+
+1. If the ends of a blend have the same mesh, blend `model` and leave the mesh alone. Other fields, such as colors in a fade, blend on their own.
+2. To send a matrix along a path, send the images of the origin and the three unit vectors along it and read the matrix off them. This is exact for `straight_path` and for arcs with one angle, which are marked `affine`.
+3. If the meshes differ (a morph), or the path is not affine, apply both transforms to the points when the animation begins, and blend points as today. Phase I records these.
+4. `Rotating` starts from the matrix of its start and no longer copies points.
+
+**Why this way:** the picture stays as it is now, including the arc which `.animate.rotate` follows. Turning matrices into angles and back would look different for a stretched object.
+
+### 2.4 Drawing
+
+**How:**
+
+1. In `surface_mesh.wgsl`, `grid_point` and the triangle list branch return world points. Everything else, normals from neighbors and vertex styles included, already starts from these two.
+2. Stored normals (`gltf_surface.wgsl`) use the inverse transpose of the matrix. This fixes B-104.
+3. `temporal_surface.wgsl` gets the previous matrix beside the previous points. An object which only moved needs no copy of its last points.
+4. The order of see-through triangles (`surface.rs`) is computed from world positions, and its cache key includes the matrix.
+5. `_caster_corners` takes world bounding boxes in place of `mob.data["point"]`.
+6. Shadow maps and voxels already watch the uniform version. Check it with a test and change nothing.
+
+**Why this way:** with the matrix applied at the one place where points are read, all later shader code sees what it sees today. Applying it in each shader's `vs_main` would be a dozen places to forget one.
+
+**Gate II:** the fixture of 0.2 holds, B-104 is gone, and the targets of phase II are reached. The user compares `PBRGallery` before and after, and looks at the helmet, which will at last be lit from the right side.
+
+---
+
+## Phase III. The Summoning
+
+*The rays ask where the object is. We used to rebuild the object to answer.*
+
+**What:** a moved surface becomes a moved instance in the ray tracing structures.
+
+**Why:** a moving mesh is expanded again, gets new normals, tangents and closed test, is uploaded, and has its BLAS rebuilt. None of that depends on where it stands.
+
+### 3.1 Instances with a transform
+
+**How:**
+
+1. Build BLAS and hit vertices from the mesh in its own coordinates, keyed by the data version as now.
+2. Pass `model` to `TlasInstance::new` in place of `IDENTITY_TRANSFORM`. A changed matrix rebuilds only the TLAS.
+3. Leave out instances whose matrix cannot be inverted, as when something grows from a point.
+
+**Why this way:** wgpu 31 cannot refit a BLAS, so not touching it is the only cheap way.
+
+### 3.2 Hits in world space
+
+**How:**
+
+1. In `pbr_rt.wgsl`, bring normals and tangents of a hit to world space with the `world_to_object` and `object_to_world` matrices of the ray query.
+2. Decide what a mirrored object does. The front of a triangle is judged in the coordinates of the mesh, so a mirrored glass body should keep its inside inside. Test it with a mirrored prism, against raster and against the unmirrored one.
+
+**Why this way:** the ray query has both matrices already, so nothing has to be uploaded twice.
+
+### 3.3 Lamps
+
+**How:**
+
+1. Emitters (`emitters.rs`, `pbr_rt_emitter_point`) read triangles from the hit vertices, so they need the matrix too. Put it into `RtInstanceMaterial`, which they can already reach through their instance.
+2. The table which picks triangles by area stays valid when an object is moved, turned or evenly scaled. Rebuild it only after an uneven stretch.
+3. The total area and the center of a lamp follow the matrix.
+
+**Why:** forgotten here, a moving lamp would shine from where it was created. Atmospheric, but wrong.
+
+**Gate III:** targets of phase III reached, all ray tracing tests and goldens green, and `EmissiveLightsShowcase` with a moving lamp looks right to the user.
+
+---
+
+## Phase IV. The Long Night
+
+*An hour has 216000 frames. Each of them wants something from you.*
+
+**What:** make timelines of an hour and more work.
+
+**Why:** once the meshes are gone, small things decide. The bookkeeping per frame is not in the budget and never leaves memory.
+
+### 4.1 Look again
+
+**How:** record `PBRGallery` stretched to 10 minutes and to an hour, and one hour of a 2D scene with 20 moving shapes. List what is left by cause: bookkeeping, uniforms, and buffers which neither recipe nor matrix explains.
+
+**Why this way:** 4.2 is certain, but how far to take 4.3 depends on this list. Guessing now would be fortune telling, and the prophecy section is full.
+
+### 4.2 Pack the bookkeeping
+
+**How:**
+
+1. Count nodes and states toward the budget and show them in the `F12` panel.
+2. Turn frames far from the playhead into chunks of 64: plain Rust tables of handles, blob ids, child lists and references to attribute records. Nodes shared between frames appear once.
+3. Make the `TimelineNode` objects again when a chunk comes near the playhead, or when something asks for one of its states.
+4. Spill the tables like buffers. Attribute records stay in memory as Python objects.
+
+**Why this way:** nodes are Python objects because attributes lead back to the scene, and the garbage collector has to see that. The tables keep this true: attribute records stay visible to it, and everything else is plain numbers.
+
+### 4.3 More recipes, where 4.1 calls for them
+
+**How:** likely candidates, each with the same check by bytes as in 1.2:
+
+1. **Partial shapes** (`ShowCreation`, `Write`): the full shape and two numbers. Needs `pointwise_become_partial` in Rust.
+2. **A matrix for 2D shapes, in the timeline only.** The batches of the renderer stay whole.
+3. **zstd in place of LZ4** for what goes to disk. Measured on the helmet: 11.9 against 7.3.
+
+**Why this way:** motion which follows no rule at all, such as a simulated cloth, must still be stored in full. Every frame stays exact, so nothing is dropped or thinned out to make room.
+
+**Gate IV:** one hour of `PBRGallery` stays within the budget and plays smoothly in a real window, seeks included. The user watches as much of it as they can bear.
+
+---
+
+## Phase V. The Aftermath
+
+*It is quiet now. Someone must update the documentation.*
+
+**How:**
+
+1. `USAGE/`: transforms and `keeps_transform` for custom surfaces, what `get_points()` promises, and the breaks in `migration-notes.md`.
+2. Nested `AGENTS.md` files: recipes in `_engine/`, the matrix in `mobject/` and `phanim-render/`. The note that moving a surface rebuilds its BLAS goes.
+3. `STRUCTURE.md` for new files. `BUGS.md`: move what is fixed to `archive/OLD_BUGS.md`.
+4. Regenerate the public API fixture.
+5. Run all benchmarks again and put the results into this file.
+
+**Why:** an undocumented break is just a bug with a plan.
+
+**Gate V:** a full run of `tests/tools/check_gpu.py`, and the user's blessing.
+
+---
+
+## After each phase
+
+1. The build and test steps of `AGENTS.md`, goldens included.
+2. `tests/tools/check_gpu.py`, and `tests/tools/check_fast_forward.py` after I, II and IV.
+3. The benchmarks of 0.1 against the baseline.
+4. Update the status at the top, and stop at the gate.
+
+## Omens
+
+What may go wrong, and how it would be noticed.
+
+| Risk                                                              | Answer                                                                                                |
+| ----------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| A recipe replays to something else                                | It is compared by bytes when recorded, so it is refused instead. The gate compares all example scenes |
+| Checking recipes makes recording slower                           | Measured in 0.1. If it is too much, check in a thread and keep the bytes until then                   |
+| Something reads world points in every frame, and the gain is gone | `get_points()` is cached and correct, only slow. `bench_moving.py` shows it                           |
+| A matrix which changes splits draw batches                        | Only surfaces have one, and only vector shapes are drawn in merged batches (`renderer/drawing.py`)    |
+| Raster and ray tracing disagree on a mirrored object              | The mirrored prism in 3.2                                                                             |
+| Python, WGSL and Rust disagree on rows and columns                | The test in 2.1. It will happen at least once anyway                                                  |
+| Styles assume points in world space                               | They still get them, see 2.4.`StylesExample` and its goldens hold it                                  |
+
+## Not part of this plan
+
+- Meshes with an index list. The helmet has 14356 distinct vertices of 46356, but once a mesh is stored only once, this saves little.
+- Sharing one mesh or BLAS between copies of an object. A natural next step after III.
+- Keyframes, bones and morph targets of glTF files (B-97).
+- Sending only changed draws to Rust (P-27).
+- Mercy.

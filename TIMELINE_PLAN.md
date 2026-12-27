@@ -1,6 +1,6 @@
 # Plan: an instant timeline and hot reload
 
-**Status:** Confirmed on 2026-12-26. Phases 0 to 3 are done, and gate 3 is passed, although the target for the whole replay was missed in five of the seven example scenes measured. Phase 4 is done and the user passed gate 4. Phase 5 is done and the user passed gate 5; the previous capture path and the check mode are removed. Phase 6 is done and the user passed gate 6. Phase 7 is done and the user passed gate 7. Phase 8 is built and waits at gate 8.
+**Status:** Confirmed on 2026-12-26. Phases 0 to 3 are done, and gate 3 is passed, although the target for the whole replay was missed in five of the seven example scenes measured. Phase 4 is done and the user passed gate 4. Phase 5 is done and the user passed gate 5; the previous capture path and the check mode are removed. Phase 6 is done and the user passed gate 6. Phase 7 is done and the user passed gate 7. Phase 8 is done and the user passed gate 8.
 
 | Phase | Size | Status |
 | --- | --- | --- |
@@ -12,7 +12,7 @@
 | 5. Scrubbing without touching the scene | L | done |
 | 6. Building ahead | M | done |
 | 7. Faster replays | M | done |
-| 8. Memory budget | M | at the gate |
+| 8. Memory budget | M | done |
 | 9. Resume at the edit (optional) | L | parked |
 
 Phases land one at a time and each is an improvement by itself. Work stops at every gate for the user. The plan is complete without phase 9, which is only taken up if gate 8 shows that phase 4 is not enough.
