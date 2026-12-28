@@ -62,10 +62,12 @@ uv run python benchmarks/bench_import.py
   ray-traced shadows, AO and reflections at 1 to 32 samples per pixel. Shadows
   trace up to that many rays for each of the three lights. `emissive` lights a room
   with one lamp at 0 to 32 samples and with 32 lamps, each time next to a glowing strip.
-- `bench_raster_pbr.py`: PBR without ray tracing, plain and with each level of `pbr_quality`, in nine
+- `bench_raster_pbr.py`: PBR without ray tracing, plain and with each level of `pbr_quality`, in ten
   scenes: bounced light, how much of it leaks through two walls, glowing lamps, metals under a sky, soft shadows, mirrors, glass and
   a glTF model. Gives the GPU time at 1080p per section, still and moving, and the RMS error
-  (out of 255) against the references in `reference/raster/`. `--write [setting ...]` saves the
+  (out of 255) against the references in `reference/raster/`. `lamps_once` compares with only the light that comes
+  from the lamps directly, for levels with one bounce. `street` times `CyberpunkStreet` at fixed moments, also on the
+  CPU, and `lamp` compares a glowing sphere with the exact light. `--write [setting ...]` saves the
   results for this GPU and tier to `raster_pbr_baseline.json`, `--pictures` the frames. `--reference [scene ...]`
   renders the references again (about half an hour for all, needs ray tracing). Do so when
   the BRDF or the ray tracer changes; those of `cornell`, `lamps` and `metals` come from

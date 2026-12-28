@@ -7,6 +7,9 @@ medium without light that bounces. In those of ``BOUNDED_SETTINGS`` it only boun
 scene's volume, and they are only measured if they are named after ``--write``. ``wall`` and
 ``turned_wall`` show how much of it leaks into a dark room.
 
+``street`` times ``CyberpunkStreet`` at fixed moments, on the GPU and the CPU. ``lamp`` compares
+the light of a glowing sphere on a floor with the exact one, for several sizes in voxels.
+
 The references do not depend on the raster code. Shadows, mirrors, glass and the helmet
 come from the ray tracer, averaged over many seeds. Bounced light and reflections of the
 sky, which it does not have, come from ``path_tracer.py``.
@@ -24,6 +27,7 @@ import os
 import statistics
 import sys
 import tempfile
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -51,6 +55,7 @@ from phanimlib.mobject.mobject import Group, PBRGroup, PBRMaterial
 from phanimlib.mobject.three_dimensions import Sphere, Square3D, TriangularPrism
 from phanimlib.mobject.types.image_mobject import Skybox
 from phanimlib.mobject.types.three_d_model import GLTFModel
+from phanimlib.renderer.pbr_quality import PBR_QUALITIES
 from phanimlib.renderer.lighting import Light
 from phanimlib.renderer.postprocess import RTDenoise
 from phanimlib.utils.color import _written_to_linear, color_to_rgb
@@ -64,6 +69,10 @@ WARMUP, REPEATS = 5, 15
 PATHS_PER_PIXEL = 1024
 RAY_TRACED_SEEDS = 64
 DARK = Light([0, 0, 5], intensity=0.0)
+STREET_TIMES = (0.5, 7.0)
+LAMP_RADII = (0.5, 0.9, 1.8, 3.8, 6.8)  # in voxels of 128 to a side
+LAMP_PLACES = ((0.0, 0.0, 0.0), (0.5, 0.25, 0.5), (0.25, 0.7, 0.8))  # within a voxel
+LAMP_VOLUME = 8.5
 
 
 @dataclass
@@ -179,6 +188,14 @@ def lamps(size) -> SceneParts:
     return SceneParts(
         camera, make.mobs, mover, 2.0, pt.World(make.shapes), volume=((0, 0, 1.5), 6.25)
     )
+
+
+def lamps_once(size) -> SceneParts:
+    """The same with a reference of only the light that comes from the lamps directly. That is
+    all there is with one bounce, which no longer has to look like all of them."""
+    scene = lamps(size)
+    scene.world.bounces = 1
+    return scene
 
 
 def sky_picture() -> np.ndarray:
@@ -346,6 +363,7 @@ def turned_wall(size) -> SceneParts:
 SCENES: dict[str, Callable] = {
     "cornell": cornell,
     "lamps": lamps,
+    "lamps_once": lamps_once,
     "metals": metals,
     "shadows": shadows,
     "mirrors": mirrors,
@@ -485,6 +503,97 @@ def timings(name, setting) -> dict:
     return results
 
 
+def street(setting) -> dict:
+    """The milliseconds of `CyberpunkStreet` around fixed moments, while everything moves.
+    ``cpu`` is all that Python and the engine do for a frame, without waiting for the GPU."""
+    from example_scenes import CyberpunkStreet
+    from phanimlib.scene.scene import EndScene
+
+    results = {}
+
+    class Timed(CyberpunkStreet):
+        def setup(self):
+            super().setup()
+            self.frame_start = 0.0
+            SETTINGS[setting](self.camera)
+            self.camera.renderer.set_gpu_timing(True)
+
+        def draw_frame(self, *args, **kwargs):
+            frame = round(self.time * self.camera.fps)
+            for moment in STREET_TIMES:
+                index = frame - round(moment * self.camera.fps)
+                if not 0 <= index < WARMUP + REPEATS:
+                    continue
+                self._capture_frame()
+                cpu = (time.perf_counter() - self.frame_start) * 1000
+                measured = self.camera.renderer.gpu_timings()
+                measured["total"] = sum(measured.values())
+                measured["cpu"] = cpu
+                if index >= WARMUP:
+                    sections = results.setdefault(f"{moment} s", {})
+                    for section, ms in measured.items():
+                        sections.setdefault(section, []).append(ms)
+                if moment == STREET_TIMES[-1] and index == WARMUP + REPEATS - 1:
+                    raise EndScene()
+            self.frame_start = time.perf_counter()
+
+    scene = Timed(
+        camera_config={"resolution": TIMED_SIZE, "fps": 60},
+        file_writer_config={"write_to_movie": False, "quiet": True},
+        record_timeline=False,
+    )
+    scene.setup()
+    try:
+        scene.construct()
+    except EndScene:
+        pass
+    finally:
+        scene.camera.renderer.set_gpu_timing(False)
+    return {
+        moment: {
+            section: round(statistics.median(values), 3) for section, values in sections.items()
+        }
+        for moment, sections in results.items()
+    }
+
+
+def lamp(setting) -> dict:
+    """The light of a glowing sphere on a floor as a share of the exact one, and how much this
+    share varies from place to place, for each radius in voxels."""
+    voxel = LAMP_VOLUME / PBR_QUALITIES["medium"].voxels
+    size, width = 480, 3.0
+    results = {}
+    for radius_in_voxels in LAMP_RADII:
+        radius, shares, spreads = radius_in_voxels * voxel, [], []
+        for place in LAMP_PLACES:
+            center = np.array([0.0, 0.0, 1.3]) + voxel * np.array(place)
+            camera = Camera(resolution=(size, size), samples=1)
+            camera.set_lighting(ambient_intensity=0.0, key=DARK, fill=DARK, rim=DARK)
+            camera.frame.set_shape(width, width)
+            camera.set_pbr_quality(setting, gi_bounds=((0, 0, 0), LAMP_VOLUME))
+            make = Builder()
+            # Black, so that nothing bounces twice
+            make.quad([0, 0, 0], [4, 0, 0], [0, 4, 0], "#000000")
+            make.ball(center, radius, "#000000", glow="#ffffff", strength=30.0)
+            camera.capture(*make.mobs)
+            found = camera.renderer.temporal_buffer("bounced")[..., 0].astype(float)
+            count = len(found)
+            across = ((np.arange(count) + 0.5) / count - 0.5) * width
+            x, y = np.meshgrid(across, -across)
+            distance = np.sqrt((x - center[0]) ** 2 + (y - center[1]) ** 2 + center[2] ** 2)
+            exact = 30.0 * radius**2 * center[2] / distance**3
+            # The camera is above the sphere, which hides the floor below it
+            free = np.hypot(x - center[0], y - center[1]) > 1.8 * radius + 0.1
+            share = found[free] / exact[free]
+            shares.append(share.mean())
+            spreads.append(share.std() / share.mean())
+        results[str(radius_in_voxels)] = {
+            "share": [round(float(value), 3) for value in shares],
+            "spread": [round(float(value), 3) for value in spreads],
+        }
+    return results
+
+
 def run(settings=tuple(SETTINGS), pictures=False) -> dict:
     if not parity.gpu_available():
         return {"skipped": "no GPU adapter available"}
@@ -508,6 +617,14 @@ def run(settings=tuple(SETTINGS), pictures=False) -> dict:
             if name in ("wall", "turned_wall"):
                 for setting in set(settings) - {"plain", "without_gi"}:
                     results[name][setting]["leak"] = leak(name, setting)
+        plain = [setting for setting in settings if setting in SETTINGS]
+        if (Path(parity.__file__).parent / "assets" / "DamagedHelmet.glb").exists():
+            results["street"] = {
+                setting: {"ms": street(setting)} for setting in plain if setting != "plain"
+            }
+        results["lamp"] = {
+            setting: lamp(setting) for setting in plain if setting in PBR_QUALITIES
+        }
     results["tier"] = os.environ.get("PHANIM_GPU_TIER") or "full"
     return results
 

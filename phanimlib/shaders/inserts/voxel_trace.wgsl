@@ -32,6 +32,14 @@ const VOXEL_STRIDE: f32 = 1.0;
 // A wall that fills much of a sample counts for up to this much more, since it must not let light
 // through. Small lamps fill little, and would be too bright.
 const VOXEL_WALL_BLOCKS: f32 = 1.5;
+// How many levels up a lamp is looked at to tell whether it is closed
+const VOXEL_GLOW_WIDER: f32 = 2.0;
+// How much of a cone lamps can cover. A little more than all of it, since what is found of one
+// wall varies from cone to cone, and only the average is right.
+const VOXEL_MOST_COVERED: f32 = 1.3;
+// The most by which a lamp counts more on a surface than where its cones start. Low ones would
+// otherwise leave spots.
+const VOXEL_MOST_FROM_SURFACE: f32 = 2.0;
 // A cone which is as good as blocked ends
 const VOXEL_OPAQUE: f32 = 0.98;
 // Which level of the sky a cone sees. Sharper ones would leave a pattern under a small sun.
@@ -70,11 +78,102 @@ fn voxel_sample_level(
     let shown = size / max(size.x, max(size.y, size.z));
     var sum = vec4f(0.0);
     for (var axis = 0; axis < 3; axis++) {
-        let at = vec3f((tile[axis] + inside.x) / 6.0, inside.y, depth);
+        let at = vec3f((tile[axis] + inside.x) / f32(VOXEL_TILES), inside.y, depth);
         let found = textureSampleLevel(voxel_levels, voxel_sampler, at, level);
         sum += shares[axis] * voxel_without_own(found, own * shown[axis]);
     }
     return sum;
+}
+
+/* What glows at a place, as seen along a direction. */
+struct VoxelGlow {
+    light: vec3f,
+    // How much of a voxel's face is covered by surfaces that show their front, and by others
+    front: f32,
+    back: f32,
+    // The share of all surfaces there that glows
+    share: f32,
+    // From 0 for a closed lamp, which has as many fronts as backs around here, to 1 for a sheet
+    // that both sides are seen of, or for a part of something large
+    open: f32,
+}
+
+/* away is how far the place is above the surface that the cone started from, in voxels. */
+fn voxel_sample_glow(
+    cube: u32, place: vec3f, direction: vec3f, level: f32, away: f32, start_normal: vec3f,
+) -> VoxelGlow {
+    let half_texel = 0.5 * exp2(level) / f32(voxel_grid.count / 2u);
+    let inside = clamp(place, vec3f(half_texel), vec3f(1.0 - half_texel));
+    let step = 1.0 / f32(VOXEL_TILES);
+    let at = vec3f(
+        (f32(VOXEL_GLOW_TILE) + inside.x) * step, inside.y,
+        (f32(cube) + inside.z) / f32(voxel_grid.cube_count),
+    );
+    var glow: VoxelGlow;
+    let light = textureSampleLevel(voxel_levels, voxel_sampler, at, level);
+    if (light.a <= 0.0) {
+        return glow;
+    }
+    var turned = textureSampleLevel(
+        voxel_levels, voxel_sampler, at + vec3f(step, 0.0, 0.0), level,
+    );
+    var seen = textureSampleLevel(
+        voxel_levels, voxel_sampler, at + vec3f(2.0 * step, 0.0, 0.0), level,
+    ).xyz;
+    // Without the surface that the cone starts from. A closed lamp on it has no such part.
+    let most_own = voxel_own_blocks(away / exp2(level + 1.0), start_normal);
+    let own = start_normal * clamp(dot(turned.xyz, start_normal), -most_own, most_own);
+    turned = vec4f(turned.xyz - own, turned.a);
+    seen = max(seen - abs(own), abs(turned.xyz));
+    // The front of a surface less its back. For both together, this is exact for a flat
+    // surface, for a sphere and for half of one, wherever they are seen from. Walls that meet and
+    // whose normals point to different sides look like one that is slanted, and lose some light.
+    let front_less_back = -dot(turned.xyz, direction);
+    let hidden = dot(seen * seen - turned.xyz * turned.xyz, direction * direction);
+    let both = sqrt(front_less_back * front_less_back + max(hidden, 0.0));
+    glow.light = light.rgb / light.a;
+    glow.front = 0.5 * (both + front_less_back);
+    glow.back = 0.5 * (both - front_less_back);
+    // Voxels which hold only a part of a small lamp cannot tell, but wider ones do
+    let widest = log2(f32(voxel_grid.count / VOXEL_WIDEST_PARTS));
+    let wider = min(level + VOXEL_GLOW_WIDER, max(level, widest));
+    let half_wider = 0.5 * exp2(wider) / f32(voxel_grid.count / 2u);
+    let around = clamp(place, vec3f(half_wider), vec3f(1.0 - half_wider));
+    let near = vec3f(
+        (f32(VOXEL_GLOW_TILE + 1u) + around.x) * step, around.y,
+        (f32(cube) + around.z) / f32(voxel_grid.cube_count),
+    );
+    let around_turned = textureSampleLevel(voxel_levels, voxel_sampler, near, wider).xyz;
+    let around_seen = textureSampleLevel(
+        voxel_levels, voxel_sampler, near + vec3f(step, 0.0, 0.0), wider,
+    ).xyz;
+    glow.open = clamp(length(around_turned) / max(length(around_seen), 1e-6), 0.0, 1.0);
+    glow.share = clamp(light.a / max(turned.a, 1e-6), 0.0, 1.0);
+    return glow;
+}
+
+/* How much is seen of a surface that a cone meets. Behind the front of a lamp lies its back, or
+the other way around for one that is seen from within, and must not count again, at whatever
+size of voxel. So what was met of one side hides as much of the other. unpaired is that,
+positive for fronts. */
+fn voxel_shown_glow(unpaired: ptr<function, f32>, front: f32, back: f32) -> f32 {
+    let is_front = *unpaired > 0.0 || (*unpaired == 0.0 && front >= back);
+    let first = select(back, front, is_front);
+    let second = select(front, back, is_front);
+    let open = abs(*unpaired) + first;
+    let shown = first + max(second - open, 0.0);
+    *unpaired += front - back;
+    return shown;
+}
+
+/* Cones start above their surface. This is how much light a small lamp gives to the surface
+itself, for each part that it gives to the start. */
+fn voxel_from_surface(from_start: vec3f, from_point: vec3f, normal: vec3f) -> f32 {
+    let near = dot(from_start, from_start);
+    let far = dot(from_point, from_point);
+    let share = dot(from_point, normal) / max(dot(from_start, normal), 1e-6)
+        * near * sqrt(near) / max(far * sqrt(far), 1e-12);
+    return min(share, VOXEL_MOST_FROM_SURFACE);
 }
 
 /* The finest cube from first on that a cone with this spread uses at a point, or cube_count. */
@@ -111,7 +210,14 @@ fn voxel_trace(
     let first_voxel = voxel_grid.cubes[cube].w;
     let start = point + VOXEL_START_ABOVE * first_voxel * normal;
     var along = (VOXEL_START_ALONG + (shift - 0.5) * VOXEL_STRIDE) * first_voxel;
-    while (met.a < VOXEL_OPAQUE) {
+    // Lamps must not block their own light. So it is only blocked by surfaces that do not glow,
+    // and by how much of the cone is covered by lamps that were seen already.
+    var blocked = 0.0;
+    var covered = 0.0;
+    var unpaired = 0.0;
+    var glowing = vec3f(0.0);
+    var last_step = VOXEL_STRIDE * first_voxel;
+    while (blocked < VOXEL_OPAQUE && (met.a < VOXEL_OPAQUE || covered < VOXEL_MOST_COVERED)) {
         let at = start + along * direction;
         cube = voxel_cube_at(at, cube, spread);
         if (cube >= voxel_grid.cube_count) {
@@ -130,10 +236,33 @@ fn voxel_trace(
             found = voxel_sample_level(cube, place, direction, level - 1.0, away, normal);
         }
         // What is found is met along the width of a texel
-        met = voxel_add(met, found * VOXEL_STRIDE * (1.0 + VOXEL_WALL_BLOCKS * found.a));
-        along += VOXEL_STRIDE * voxel * exp2(level);
+        let blocks = VOXEL_STRIDE * (1.0 + VOXEL_WALL_BLOCKS * found.a);
+        met = voxel_add(met, found * blocks);
+        let glow_level = max(level - 1.0, 0.0);
+        // Where no surface is, none glows. The finest voxels are smaller than glowing ones, and
+        // close to its start a sample leaves out the surface there.
+        var glow: VoxelGlow;
+        if (found.a > 0.0 || level < 1.0 || away < 2.0 * exp2(level)) {
+            glow = voxel_sample_glow(cube, place, direction, glow_level, away, normal);
+        }
+        if (glow.share > 0.0) {
+            // A sample stands for half the way to those next to it. Steps get longer, so all of
+            // the way to the next one would add light. Glowing voxels are twice as wide.
+            let step = VOXEL_STRIDE * voxel * exp2(level);
+            let width = 0.5 * (last_step + step) / (2.0 * voxel * exp2(glow_level));
+            let paired = voxel_shown_glow(&unpaired, width * glow.front, width * glow.back);
+            // Half of a closed lamp is seen from everywhere
+            let seen = mix(0.5 * width * (glow.front + glow.back), paired, glow.open);
+            let shown = min(seen, VOXEL_MOST_COVERED - covered);
+            covered += shown;
+            glowing += (1.0 - blocked) * shown * glow.light
+                * voxel_from_surface(at - start, at - point, normal);
+        }
+        blocked += found.a * blocks * (1.0 - glow.share);
+        last_step = VOXEL_STRIDE * voxel * exp2(level);
+        along += last_step;
     }
-    return met;
+    return met + vec4f(glowing, 0.0);
 }
 
 /* What a cone sees of the sky where nothing blocks it. */

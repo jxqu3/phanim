@@ -2,11 +2,11 @@
 
 Keeps the voxels of `RASTER_UPGRADE.md`, but changes how they are filled and how lamps light a scene. Also makes the scene pass cheaper, so that `high` runs in real time.
 
-**Status:** waiting for the user to confirm the plan. Nothing is implemented.
+**Status:** phase I is implemented and waits at gate I for the user to decide, see "Results of phase I".
 
 | Phase                                              | Size | Status      |
 | -------------------------------------------------- | ---- | ----------- |
-| I. Benchmarks and lamp prototype: go or no-go      | M    | not started |
+| I. Benchmarks and lamp prototype: go or no-go      | M    | at the gate |
 | II. Voxels that hold materials                     | L    | not started |
 | III. Light directly from the strongest lamps       | L    | not started |
 | IV. The screen pass and ambient light              | M    | not started |
@@ -143,6 +143,44 @@ Not chosen:
 - The error of `lamps` on `medium` is below 30 (41.3 today).
 - Leaks in `wall` and `turned_wall` are not larger than today.
 - **If it fails:** keep emission in the present voxels, and let phase III handle more lamps. Phases II, IV and V do not depend on this.
+
+### Results of phase I
+
+Pictures in `benchmarks/reference/raster/`: `fast_gi_1_lamps.png` (before, now, exact; medium above high) and `fast_gi_1_street.png` (before, now; medium above high). Times are at 1080p on the RTX 4060 Laptop.
+
+| Gate                                                       | Before       | Now          | Passed                       |
+| ---------------------------------------------------------- | ------------ | ------------ | ---------------------------- |
+| Sphere, share of the exact light on `medium`, 0.8 to 1.25  | 3.4 to 9.0   | 0.99 to 1.22 | yes                          |
+| The same on `low`, which the gate does not ask for         | 3.7 to 31.8  | 0.77 to 1.42 |                              |
+| Inside a glowing box, 0.8 to 1.05, `low`                   | 0.99 to 1.0  | 0.80 to 0.95 | yes                          |
+| Inside a glowing box, `medium`                             | 0.99 to 1.0  | 0.79 to 0.94 | **no**, 0.786 at the darkest |
+| `lamps` on `medium`, below 30                              | 41.3         | 50.0         | **no**, but see below        |
+| Leak, `wall` / `turned_wall`, `medium`                     | 2.3% / 5.3%  | 2.3% / 5.3%  | yes                          |
+
+- **The limit for `lamps` was wrong.** Its reference has all bounces, and `medium` has one. A path-traced picture with only the light that comes from the lamps directly has an error of 37.6 itself. The old 41.3 was light that is too bright making up for bounces that are missing. Against the new reference `lamps_once.png`, the error of `medium` went **from 74.5 to 17.9**. On `high`, `lamps` went from 59.9 to 35.5.
+- **The glowing box** misses by 0.014, where walls meet whose normals point to different sides, as the quads of the test do. In a voxel these look like one slanted wall. With all normals to the same side it is 0.87 to 1.02. Reading them as separate walls instead made slanted walls up to 1.7 times too bright. The test was left as it is, and fails.
+- **Glowing walls** have 0.76 to 1.26 times the exact light, over six positions. The worst are those whose place in the voxels moves them away, and slanted ones.
+- **Lamps behind walls** (new, not in the gate) leak as much as before or less: 1.5 to 1.6% behind a straight wall and 4.1 to 4.8% behind a turned one, but 3.3 and 11% for a lamp that almost touches the wall.
+- **Light still varies over the floor** by 7 to 26% of its mean, as much as before. That is left to phase III.
+- `lamps` has only 77% of the light it should have on `medium`, though single spheres have the right amount. Not looked into further.
+
+| Street at 0.5 s, ms  | Voxels       | Cones       | All sections | Memory of the voxels |
+| -------------------- | ------------ | ----------- | ------------ | -------------------- |
+| `low`                | 1.0 to 1.2   | 1.0 to 1.6  | 10.4 to 11.3 |                      |
+| `medium`             | 3.0 to 3.4   | 1.7 to 2.8  | 14.8 to 16.3 | 196 to 220 MiB       |
+| `high`               | 24.2 to 36.9 | 7.1 to 12.9 | 44.8 to 63.6 | 291 to 343 MiB       |
+
+- **It costs more** until phases II to IV: up to five samples where a cone finds a lamp, in place of one. The second bounce traces the same cones for every fragment, which phase II removes. At half size, `high` would take about 3 ms for cones, more than its budget of 2.0. Cones that no longer look for listed lamps (III.A) save part of that.
+- **CPU:** 14 to 15 ms for each frame of the street, on all levels. This alone is close to the limit for 60 fps.
+
+Changed from the plan:
+
+- **Emission is stored for blocks of 2x2x2 voxels**, with 11 words for each, so 1.4 for each voxel instead of 9. It lies next to the other levels in the same texture, and needs no new binding.
+- **Not six amounts, but the area along each axis with and without its sign.** From these, what is seen of a flat surface, a sphere or half of one is exact from every direction. Mixing six amounts would make a sphere up to 1.7 times too bright.
+- **Lamps glow on both sides**, so their far side has to be hidden: a cone remembers which side it has met, and wider voxels tell closed lamps from open ones.
+- **Two errors of the cones themselves** are corrected for emission: steps get longer along a cone, which added about 20%, and cones start above their surface, which added 10%. Bounced light has them too, where they are hidden by `VOXEL_WALL_BLOCKS`.
+
+`BouncedLightGolden` differs now, since its lamp is weaker. It is to be recorded with a go.
 
 ## Phase II. Voxels that hold materials
 

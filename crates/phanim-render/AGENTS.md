@@ -52,6 +52,9 @@ together" tripwire is in the repository root `AGENTS.md`.
   since the path tracer lights matte surfaces from them directly. Blocking adds up along a cone (`voxel_add`); when
   multiplied, thin walls let half of the light through. Judge brightness against a path-traced
   single bounce (`World.bounces = 2`), since the references have all of them.
+- What glows is kept apart from what is reflected (`voxel_sample_glow`): it adds up area, and must never go
+  through `voxel_add`, which counts lamps more than once. Judge its brightness with `lamp` and `lamps_once` of
+  `bench_raster_pbr.py`, not with `lamps` on levels with one bounce: too much light looks better there.
 - Voxel cubes only move in steps of the widest sample (`CUBE_STEPS` and `VOXEL_WIDEST_PARTS`), and
   their sizes are powers of two, or light swims while the camera moves. With two bounces, every cube
   is filled again when one changes, since the second reads the first from all of them.

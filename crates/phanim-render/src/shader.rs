@@ -422,7 +422,7 @@ pub fn voxel_variant(source: &str, store: &str) -> Option<String> {
     // A shader which culls discards the second side, after the first one is stored
     let other_side = if entry.parameters.iter().any(|parameter| is_side(&parameter)) {
         format!(
-            "\n        voxel_store({}, {input}.{point}, -normal);",
+            "\n        voxel_store({}, {input}.{point}, -normal, triangle, 0u);",
             shade("false")?
         )
     } else {
@@ -440,13 +440,13 @@ pub fn voxel_variant(source: &str, store: &str) -> Option<String> {
              return out;\n\
          }}\n\n\
          @fragment\n\
-         fn fs_main({}) {{\n    \
+         fn fs_main({}, @builtin(sample_mask) voxel_samples: u32) {{\n    \
              let triangle = cross(dpdx({input}.{point}), dpdy({input}.{point}));\n    \
              if (voxel_is_best_view({input}.{position}.z, triangle)) {{\n        \
                  let flat_normal = pbr_safe_normal(triangle, vec3f(0.0, 0.0, 1.0));\n        \
                  let turned = dot(flat_normal, {input}.{normal}) < 0.0;\n        \
                  let normal = select(flat_normal, -flat_normal, turned);\n        \
-                 voxel_store({}, {input}.{point}, normal);{other_side}\n    \
+                 voxel_store({}, {input}.{point}, normal, triangle, voxel_samples);{other_side}\n    \
              }}\n\
          }}\n",
         &code[..attribute],
@@ -460,6 +460,11 @@ pub fn voxel_variant(source: &str, store: &str) -> Option<String> {
             .replace(
                 LIGHTING,
                 "return pbr_voxel_lighting(albedo, point, normal_in);",
+            )
+            .replace(
+                "///// INSERT PBR NOISE /////",
+                "let sent = emission.rgb * max(emission.a, 0.0);\n    \
+                 voxel_glows = sent / max(color + sent, vec3f(1e-6));",
             )
             .replace(
                 "const PBR_SOFT_SHADOWS: bool = true;",
@@ -1067,6 +1072,24 @@ mod tests {
         assert!(most * constant("VOXEL_BRIGHTEST") <= u64::from(u32::MAX));
         // Normals are signed
         assert!(most <= i32::MAX as u64);
+
+        // A block has 8 voxels with two sides. The weight of a fragment is at most three times
+        // the share of a pixel in the face of the block, and along one axis just that.
+        let pixels = (2 * constant("VOXEL_PIXELS")).pow(2);
+        let fragments = 8 * constant("VOXEL_SIDES") * constant("VOXEL_MOST_FRAGMENTS");
+        let light = constant("VOXEL_GLOW_LIGHT_STEPS") * constant("VOXEL_BRIGHTEST");
+        let area = constant("VOXEL_GLOW_AREA_STEPS");
+        assert!(3 * fragments * light / pixels <= u64::from(u32::MAX));
+        assert!(3 * fragments * area / pixels <= u64::from(u32::MAX));
+        assert!(fragments * area / pixels <= i32::MAX as u64);
+        assert_eq!(
+            constant("VOXEL_PIXELS"),
+            u64::from(crate::voxels::PIXELS_PER_VOXEL)
+        );
+        assert_eq!(
+            constant("VOXEL_SAMPLES"),
+            u64::from(crate::pipeline::VOXEL_TARGET_SAMPLES)
+        );
     }
 
     #[test]

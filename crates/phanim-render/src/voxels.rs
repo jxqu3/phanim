@@ -44,7 +44,7 @@ const VOXEL_GRID_SIZE: u64 = 128;
 /// `VOXEL_MOST_CUBES` there.
 pub const MOST_CUBES: usize = 3;
 /// Pixels of the target for each voxel, or thin triangles would miss some of them.
-const PIXELS_PER_VOXEL: u32 = 2;
+pub(crate) const PIXELS_PER_VOXEL: u32 = 2;
 
 /// One of the cubes that light bounces in.
 pub struct VoxelCube<'a> {
@@ -176,8 +176,11 @@ struct Passes {
     cone_layout: BindGroupLayout,
     /// Voxels along each side of a compute group.
     group: u32,
-    /// Bytes of the sums of one voxel.
+    /// Bytes of the sums of one voxel, and of what glows in a block of 2 by 2 by 2.
     voxel_bytes: u64,
+    block_bytes: u64,
+    /// How many tiles the blurred levels have next to each other.
+    tiles: u32,
 }
 
 pub(crate) struct Voxels {
@@ -654,6 +657,7 @@ impl Levels {
         device: &Device,
         passes: &Passes,
         volume_buffers: &[Buffer],
+        sums: &Buffer,
         colors: &TextureView,
         normals: &TextureView,
         count: u32,
@@ -663,7 +667,7 @@ impl Levels {
         let texture = volume_texture(
             device,
             "phanim voxel levels",
-            (6 * half, half, cubes * half),
+            (passes.tiles * half, half, cubes * half),
             level_count,
             SCENE_FORMAT,
         );
@@ -688,6 +692,7 @@ impl Levels {
                     &from_voxels,
                     &[
                         (0, volume.clone()),
+                        (1, sums.as_entire_binding()),
                         (4, view(colors)),
                         (5, view(normals)),
                         (6, view(&level_views[0])),
@@ -720,7 +725,8 @@ impl Volume {
         input: &VoxelInput,
     ) -> Result<Self, String> {
         let (count, cubes) = (input.count, input.cubes.len() as u32);
-        let bytes = passes.voxel_bytes * u64::from(count).pow(3);
+        let bytes = passes.voxel_bytes * u64::from(count).pow(3)
+            + passes.block_bytes * u64::from(count / 2).pow(3);
         let limits = device.limits();
         if bytes
             > limits
@@ -777,7 +783,7 @@ impl Volume {
             .iter()
             .map(|fill| fill.volume_buffers[0].clone())
             .collect();
-        let levels = || Levels::new(device, passes, &volumes, &colors, &normals, count);
+        let levels = || Levels::new(device, passes, &volumes, &sums, &colors, &normals, count);
         let size = PIXELS_PER_VOXEL * count;
         let target = device.create_texture(&TextureDescriptor {
             label: Some("phanim voxel target"),
@@ -849,6 +855,8 @@ impl Passes {
         };
         let group = constant("GROUP")?;
         let words = constant("VOXEL_SIDES")? + constant("VOXEL_SUMS")?;
+        let block_words = constant("VOXEL_GLOW_SUMS")?;
+        let tiles = constant("VOXEL_TILES")?;
 
         let module = caches.module(device, &filter_source)?;
         let compute = |entry_point| {
@@ -914,6 +922,8 @@ impl Passes {
             cone_layout,
             group,
             voxel_bytes: 4 * u64::from(words),
+            block_bytes: 4 * u64::from(block_words),
+            tiles,
             filter_source,
             cone_source,
         })

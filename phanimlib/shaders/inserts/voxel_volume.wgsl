@@ -57,6 +57,31 @@ const VOXEL_MOST_FRAGMENTS: u32 = 1024u;
 const VOXEL_BRIGHTEST: u32 = 1023u;
 const VOXEL_STEPS: u32 = 4096u;
 
+// Light that surfaces send out by themselves is kept apart from what they reflect, since what
+// shines into a cone and what blocks it follow different rules: walls must not let light
+// through, but a lamp must count only once. Blocks of 2 by 2 by 2 voxels have sums of their own
+// for it, after all others: the light, weighed by the area it comes from, that area, the area
+// of all surfaces, and what is seen of the area along each axis, with its sign and without.
+// Areas are in units of the side of a block. They are weighed by the sum of the parts of the
+// normal, which is what the axes see of them together.
+const VOXEL_GLOW_SUMS: u32 = 11u;
+const VOXEL_GLOW_LIGHT_STEPS: u32 = 1024u;
+const VOXEL_GLOW_AREA_STEPS: u32 = 65536u;
+// The target that surfaces are drawn into, see voxels.rs, which tests them
+const VOXEL_PIXELS: u32 = 2u;
+const VOXEL_SAMPLES: u32 = 4u;
+
+// What lies next to each other along x in the blurred levels: six directions of what surfaces
+// reflect, see voxels.wgsl, and three tiles of what glows. Those have the light and its area,
+// the area with its sign and that of all surfaces, and the area without its sign.
+const VOXEL_TILES: u32 = 9u;
+const VOXEL_GLOW_TILE: u32 = 6u;
+
+fn voxel_glow_at(block: vec3u, count: u32) -> u32 {
+    return count * count * count * (VOXEL_SIDES + VOXEL_SUMS)
+        + VOXEL_GLOW_SUMS * voxel_index(block, count / 2u);
+}
+
 fn voxel_index(place: vec3u, count: u32) -> u32 {
     return place.x + count * (place.y + count * place.z);
 }
