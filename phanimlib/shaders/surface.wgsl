@@ -11,7 +11,8 @@ grid itself rather than handed over, see surface_mesh.wgsl.
 #INSERT clip_test.wgsl
 
 struct VertexOutput {
-    @builtin(position) position: vec4f,
+    // Drawn twice, see build_depth_pipeline in pipeline.rs, and both have to agree
+    @builtin(position) @invariant position: vec4f,
     @location(0) clip_distances: vec4f,
     @location(1) color: vec4f,
     @location(2) point: vec3f,

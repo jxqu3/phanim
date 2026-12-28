@@ -47,7 +47,7 @@ const CONE_SHADER: &str = "voxel_cones.wgsl";
 const STORE_SHADER: &str = "inserts/voxel_store.wgsl";
 /// The structs of the same names in `voxel_volume.wgsl`.
 const VOXEL_VOLUME_SIZE: u64 = 32;
-const VOXEL_GRID_SIZE: u64 = 128;
+const VOXEL_GRID_SIZE: u64 = 144;
 /// `VOXEL_MOST_CUBES` there.
 pub const MOST_CUBES: usize = 3;
 const REACH_FORMAT: TextureFormat = TextureFormat::R16Float;
@@ -74,8 +74,10 @@ pub struct VoxelInput<'a> {
     pub edge: f32,
     /// How many voxels each cube has along each side, a power of two.
     pub count: u32,
-    /// How many cones each texel of the prepass traces.
+    /// How many cones each texel traces, and whether all of the prepass do (1) or every second
+    /// one along both axes (2).
     pub cones: u32,
+    pub cone_step: u32,
     /// How many lamps light surfaces directly at most, and how many of them each texel looks for
     /// shadows of, see `lamps.rs`.
     pub lamps: u32,
@@ -85,10 +87,10 @@ pub struct VoxelInput<'a> {
     /// How often light bounces, at least once.
     pub bounces: u32,
     pub intensity: f32,
+    /// The even light from everywhere, where nothing blocks it.
+    pub ambient: [f32; 3],
     /// What the light of the sky is multiplied by, 0 without one.
     pub sky_light: f32,
-    /// The members of `LightingUniforms`, which Python generates.
-    pub lighting_members: &'a str,
 }
 
 fn bytes_of(numbers: &[f32]) -> impl Iterator<Item = u8> + '_ {
@@ -143,7 +145,11 @@ impl VoxelInput<'_> {
         for value in [self.cubes.len() as u32, self.count, self.cones] {
             bytes.extend_from_slice(&value.to_le_bytes());
         }
-        bytes.extend(bytes_of(&[self.intensity, self.sky_light, 0.0, 0.0, 0.0]));
+        bytes.extend(bytes_of(&[self.intensity]));
+        bytes.extend(bytes_of(&self.ambient));
+        bytes.extend(bytes_of(&[self.sky_light]));
+        bytes.extend_from_slice(&self.cone_step.to_le_bytes());
+        bytes.resize(VOXEL_GRID_SIZE as usize, 0);
         bytes
     }
 
@@ -160,6 +166,9 @@ impl VoxelInput<'_> {
                 "light cannot bounce in {} voxel cubes",
                 self.cubes.len()
             ));
+        }
+        if !(1..=2).contains(&self.cone_step) || (self.cone_step > 1 && self.lamps > 0) {
+            return Err("cones cannot be this far apart".to_string());
         }
         if !self.count.is_power_of_two() || !(8..=256).contains(&self.count) {
             return Err(format!(
@@ -190,7 +199,8 @@ struct Fill {
     store: BindGroup,
     /// Empties the textures of what they held before, by the list of it.
     clear: BindGroup,
-    average: BindGroup,
+    /// How many voxels were put back from the list of `kept` in this frame.
+    restored_size: Buffer,
     /// The voxels that hold a surface, and how many do.
     filled: Buffer,
     filled_size: Buffer,
@@ -205,6 +215,7 @@ struct Fill {
 
 /// What puts sums in the list of `Fill::kept`, and back.
 struct Keeping {
+    average: BindGroup,
     list: BindGroup,
     list_glow: BindGroup,
     restore: BindGroup,
@@ -249,6 +260,7 @@ struct Passes {
     trace: RenderPipeline,
     /// In the order they are drawn.
     blurs: [RenderPipeline; 3],
+    widen: RenderPipeline,
     /// The light of the listed lamps, and the blurs that take it along. Built when a frame first
     /// has some.
     lamps: Option<(RenderPipeline, [RenderPipeline; 3])>,
@@ -283,11 +295,14 @@ pub(crate) struct Voxels {
     /// What voxels are lit with, for each cube.
     light_bind_groups: Vec<BindGroup>,
     volume: Option<Volume>,
-    /// For the pass that traces, then for blurs that read `traced` and that read `bounced`.
+    /// For the pass that traces, then for those that read `traced` and that read `blurred`, or
+    /// `bounced` without it.
     cone_bind_groups: Option<[BindGroup; 3]>,
     /// One texel while there are no voxels, since the scene pass binds it anyway.
     bounced: TextureView,
     traced: TextureView,
+    /// Takes the place of `bounced` until the last pass, while cones are traced for fewer places.
+    blurred: Option<TextureView>,
     pub lamps: LampList,
     /// How much of the lamps' light arrives, for the passes between `fs_lamps` and the last blur,
     /// or one texel on frames without lamps.
@@ -331,6 +346,7 @@ impl Voxels {
             cone_bind_groups: None,
             bounced: bounced_target(device, (1, 1)),
             traced: bounced_target(device, (1, 1)),
+            blurred: None,
             lamps: LampList::new(device, queue),
             lamps_reach: reach_targets(device, (1, 1)),
             no_levels: volume_texture(device, "phanim no voxels", (1, 1, 1), 1, SCENE_FORMAT)
@@ -406,6 +422,7 @@ impl Voxels {
         shader_dir: &Path,
         caches: &mut ShaderCaches,
         input: Option<&VoxelInput>,
+        lighting_members: &str,
         screen: &ScreenGi,
     ) -> Result<bool, String> {
         let input = input.filter(|_| screen.is_active());
@@ -416,7 +433,7 @@ impl Voxels {
             self.signatures = [None; MOST_CUBES];
             self.still = StillDraws::default();
             let had_volume = self.volume.take().is_some();
-            return Ok(self.resize(device, (1, 1)) || had_volume);
+            return Ok(self.resize(device, (1, 1), 1) || had_volume);
         };
         self.active = true;
         self.bounces = input.bounces;
@@ -424,12 +441,7 @@ impl Voxels {
             self.store_source = read_shader_file(STORE_SHADER, shader_dir)?;
         }
         if self.passes.is_none() {
-            self.passes = Some(Passes::new(
-                device,
-                shader_dir,
-                caches,
-                input.lighting_members,
-            )?);
+            self.passes = Some(Passes::new(device, shader_dir, caches, lighting_members)?);
         }
         let passes = self.passes.as_mut().unwrap();
         if input.bounces > 1 {
@@ -455,7 +467,7 @@ impl Voxels {
         }
         queue.write_buffer(&self.grid_buffer, 0, &input.grid_bytes());
         let size = screen.normals().texture().size();
-        Ok(self.resize(device, (size.width, size.height)) || !fits)
+        Ok(self.resize(device, (size.width, size.height), input.cone_step) || !fits)
     }
 
     /// Bind what the cones read, once all of it is there for this frame, and the lamps are listed.
@@ -483,9 +495,12 @@ impl Voxels {
         {
             // What the first pass binds as its input is not read there
             let inputs = [
-                (screen.depths(), screen.depths()),
+                (screen.normals(), screen.depths()),
                 (&self.traced, &self.lamps_reach[0]),
-                (&self.bounced, &self.lamps_reach[1]),
+                (
+                    self.blurred.as_ref().unwrap_or(&self.bounced),
+                    &self.lamps_reach[1],
+                ),
             ];
             self.cone_bind_groups = Some(inputs.map(|(traced, reach)| {
                 bind(
@@ -511,13 +526,16 @@ impl Voxels {
         Ok(())
     }
 
-    fn resize(&mut self, device: &Device, size: (u32, u32)) -> bool {
+    fn resize(&mut self, device: &Device, size: (u32, u32), cone_step: u32) -> bool {
         let old = self.bounced.texture().size();
-        if (old.width, old.height) == size {
+        let is_same = (old.width, old.height) == size;
+        if is_same && self.blurred.is_some() == (cone_step > 1) {
             return false;
         }
         self.bounced = bounced_target(device, size);
-        self.traced = bounced_target(device, size);
+        let traced_size = (size.0.div_ceil(cone_step), size.1.div_ceil(cone_step));
+        self.traced = bounced_target(device, traced_size);
+        self.blurred = (cone_step > 1).then(|| bounced_target(device, traced_size));
         // Those for lamps are made when there are some
         self.lamps_reach = reach_targets(device, (1, 1));
         self.cone_bind_groups = None;
@@ -581,7 +599,8 @@ impl Voxels {
                     &volume.sums,
                     &fill.volume_buffer,
                     (&fill.filled, &fill.filled_size),
-                    &fill.kept,
+                    (&fill.kept, &fill.restored_size),
+                    &volume.normals,
                 );
             }
         }
@@ -683,6 +702,11 @@ impl Voxels {
             };
             copy(encoder, &volume.empty_list, blocks);
             let (keeping, kept) = (&fill.keeping, &fill.kept);
+            let restored = match keep {
+                Keep::Restore => &kept.size,
+                _ => &volume.empty_list,
+            };
+            copy(encoder, restored, &fill.restored_size);
             match keep {
                 Keep::Nothing => copy(encoder, &volume.empty_list, filled),
                 Keep::Restore => {
@@ -713,7 +737,7 @@ impl Voxels {
             }
             volume.encode_draws(encoder, |pass| draw(pass, &fill.store, place, false));
             compute(encoder, &|pass| {
-                passes.run_list(pass, &passes.average, &fill.average, filled);
+                passes.run_list(pass, &passes.average, &keeping.average, filled);
                 (passes.light).encode_light(pass, &self.light_bind_groups[cube], &fill.lit);
                 passes.run_list(pass, &passes.list_blocks, &fill.list_blocks, filled);
                 if let Some(first) = &volume.first_levels {
@@ -794,9 +818,10 @@ impl Voxels {
             &[(&self.traced, load)],
         );
         let blurs = lamps.map_or(&passes.blurs, |(_, blurs)| blurs);
+        let blurred = self.blurred.as_ref().unwrap_or(&self.bounced);
         for (target, reach, pipeline, bind_group) in [
             (
-                &self.bounced,
+                blurred,
                 (&self.lamps_reach[1], clear),
                 &blurs[0],
                 &bind_groups[1],
@@ -808,7 +833,7 @@ impl Voxels {
                 &bind_groups[2],
             ),
             (
-                &self.bounced,
+                blurred,
                 (visibility, LoadOp::Load),
                 &blurs[2],
                 &bind_groups[1],
@@ -817,6 +842,14 @@ impl Voxels {
             let targets = [(target, clear), reach];
             let count = if lamps.is_some() { 2 } else { 1 };
             draw_screen(encoder, pipeline, bind_group, &targets[..count]);
+        }
+        if self.blurred.is_some() {
+            draw_screen(
+                encoder,
+                &passes.widen,
+                &bind_groups[2],
+                &[(&self.bounced, clear)],
+            );
         }
     }
 }
@@ -1155,6 +1188,7 @@ impl Volume {
                 });
                 let blocks_size = list_size_buffer(device, "phanim filled blocks size");
                 let kept = KeptCube::new(device, count, passes.kept_bytes);
+                let restored_size = list_size_buffer(device, "phanim restored size");
                 let list = (&filled, &filled_size);
                 let filter = |pipeline: &ComputePipeline, others: &[(u32, BindingResource)]| {
                     let shared = [
@@ -1183,10 +1217,6 @@ impl Volume {
                         ],
                     ),
                     clear: filter(&passes.clear, &[(2, view(&colors)), (3, view(&normals))]),
-                    average: filter(
-                        &passes.average,
-                        &[(1, sums.as_entire_binding()), (3, view(&normals))],
-                    ),
                     list_blocks: filter(
                         &passes.list_blocks,
                         &[
@@ -1203,7 +1233,15 @@ impl Volume {
                         (&filled_blocks, &blocks_size),
                         blocks.as_ref(),
                     ),
-                    keeping: passes.bind_kept(device, &sums, &volume_buffer, list, &kept),
+                    keeping: passes.bind_kept(
+                        device,
+                        &sums,
+                        &volume_buffer,
+                        list,
+                        (&kept, &restored_size),
+                        &normals,
+                    ),
+                    restored_size,
                     volume_buffer,
                     filled,
                     filled_size,
@@ -1424,22 +1462,42 @@ impl Passes {
         sums: &Buffer,
         volume: &Buffer,
         (filled, filled_size): (&Buffer, &Buffer),
-        kept: &KeptCube,
+        (kept, restored_size): (&KeptCube, &Buffer),
+        normals: &TextureView,
     ) -> Keeping {
-        let bind = |pipeline: &ComputePipeline, others: &[(u32, &Buffer)]| {
-            let resources: Vec<_> = ([(0, volume), (1, sums)].iter().chain(others))
+        let bind = |pipeline: &ComputePipeline,
+                    others: &[(u32, &Buffer)],
+                    texture: Option<(u32, &TextureView)>| {
+            let mut resources: Vec<_> = ([(1, sums)].iter().chain(others))
                 .map(|(binding, buffer)| (*binding, buffer.as_entire_binding()))
                 .collect();
+            resources.extend(texture.map(|(at, view)| (at, BindingResource::TextureView(view))));
             bind_all(device, &pipeline.get_bind_group_layout(0), &resources)
         };
         let (entries, size, glows) = (&kept.entries, &kept.size, &kept.glows);
-        let list = [(8, filled), (10, filled_size), (11, entries)];
+        let list = [(0, volume), (8, filled), (10, filled_size), (11, entries)];
         let restored = [(8, filled), (13, entries), (14, size)];
+        let averaged = [
+            (0, volume),
+            (8, filled),
+            (10, filled_size),
+            (13, entries),
+            (14, restored_size),
+        ];
         Keeping {
-            list: bind(&self.list_kept, &list),
-            list_glow: bind(&self.list_glow, &[(11, entries), (12, glows)]),
-            restore: bind(&self.restore_kept, &restored),
-            restore_glow: bind(&self.restore_glow, &[(13, entries), (14, glows)]),
+            average: bind(&self.average, &averaged, Some((3, normals))),
+            list: bind(&self.list_kept, &list, None),
+            list_glow: bind(
+                &self.list_glow,
+                &[(0, volume), (11, entries), (12, glows)],
+                None,
+            ),
+            restore: bind(&self.restore_kept, &restored, None),
+            restore_glow: bind(
+                &self.restore_glow,
+                &[(0, volume), (13, entries), (14, glows)],
+                None,
+            ),
         }
     }
 
@@ -1499,7 +1557,7 @@ impl Passes {
                 entry(5, texture(true, TextureViewDimension::D3)),
                 entry(6, texture(true, TextureViewDimension::D3)),
                 entry(7, BindingType::Sampler(SamplerBindingType::Filtering)),
-                entry(8, texture(false, TextureViewDimension::D2)),
+                entry(8, texture(true, TextureViewDimension::D2)),
                 entry(9, texture(true, TextureViewDimension::Cube)),
                 entry(10, uniforms()),
                 entry(11, texture(false, TextureViewDimension::D2)),
@@ -1552,6 +1610,7 @@ impl Passes {
                 }),
             ),
             blurs: ["fs_blur_2", "fs_blur_4", "fs_blur_8"].map(cones),
+            widen: cones("fs_widen"),
             lamps: None,
             cone_layout,
             cone_pipeline_layout,

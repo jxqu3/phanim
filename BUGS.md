@@ -231,6 +231,15 @@ Sorted by severity, then by ID.
 **Severity:** 1/10
 **Notes:** found during phase II of `PLANS/FAST_GI.md`. Users are not affected.
 
+### B-154: Bumps catch light on the side that faces away from it
+**File(s):** `phanimlib/shaders/inserts/raster_shadows.wgsl` (`pbr_shadows`)
+**Problem:** where a normal map tilts a surface towards a light behind it, a part of that light shows, although the surface is in its own shadow.
+**Cause:** the shadow is looked up a little above the surface, which here is nearer to the light. Only the mapped normal decides whether a light reaches this side.
+**Fix:** also return 0 where `pbr_surface_normal` faces away from the light. `screen_shadows.wgsl` does that already.
+**Size:** S
+**Severity:** 2/10
+**Notes:** found during phase V of `PLANS/FAST_GI.md`. It mostly shows with `ao=False` and `gi=False` or without a `pbr_quality`, as other frames take most shadows from the screen (all of them on `low` and `medium`).
+
 ---
 
 ## 2. Performance bottlenecks
@@ -254,6 +263,15 @@ Sorted by severity, then by ID. Timings marked "measured" were run headless on t
 **Size:** M
 **Severity:** 5/10
 **Notes:** measured: 1,000 static squares take 4.3 ms, 1.8 ms of it to describe them. The first step is done: the PBR group and PBR state of a surface are remembered, which took 1,000 spheres in nested groups from 9.6 to 4.9 ms. What is left needs S-28.
+
+### P-48: The shadow cones of moving scenes are fitted in Python on every frame
+**File(s):** `phanimlib/renderer/lighting.py` (`_narrowest_cone`, `_light_axes`), `phanimlib/renderer/rust_backend.py` (`_caster_corners`)
+**Problem:** with shadows, `CyberpunkStreet` needs 15.5 ms on the CPU for each frame of the preview, and 7.4 without a `pbr_quality`. So it only just reaches 60 fps, whatever the GPU does.
+**Cause:** whenever anything moves, the box of each caster that changed is worked out from its points, and each of the three lights tries up to 16 cones around the corners of all boxes. Both are Python loops over small NumPy calls.
+**Fix:** move the fit to `phanim-core`, with the boxes of the casters as its input (recommended, it is pure math without other dependencies). Or find the box of a moved caster from its box in the mesh's own coordinates, which only saves the first half.
+**Size:** M
+**Severity:** 5/10
+**Notes:** profiled in the preview at 1080p during phase VI of `PLANS/FAST_GI.md`.
 
 ### P-37: The soundtrack is copied for each sound
 **File(s):** `phanimlib/scene/scene_file_writer.py` (`add_audio_segment`), `phanimlib/scene/timeline.py` (`audio_changed`)
@@ -344,6 +362,15 @@ Sorted by severity, then by ID. Timings marked "measured" were run headless on t
 **Size:** S
 **Severity:** 3/10
 **Notes:** found by reading the code, not run. With `prerun`, each scene also runs once in full before.
+
+### P-49: The preview shows 57 pictures in a second instead of 60
+**File(s):** `phanimlib/scene/timeline.py` (`_pace_frame`)
+**Problem:** playback leaves out about 3 of 60 frames in each second, also for scenes that need only half of the time.
+**Cause:** each frame sleeps for what is left of its own 1/60 s. The sleep always ends a little late, and the next frame starts to count only then, so the delays add up.
+**Fix:** count from a deadline that moves on by 1/60 s with each frame, and start again when it is missed by more than one.
+**Size:** S
+**Severity:** 3/10
+**Notes:** measured in the preview at 1080p during phase VI of `PLANS/FAST_GI.md`: 57.3 fps while 9 of 17 ms were spent waiting.
 
 ---
 

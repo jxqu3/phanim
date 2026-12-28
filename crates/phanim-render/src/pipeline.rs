@@ -103,6 +103,8 @@ pub struct PipelineState {
     pub traces_voxels: bool,
     /// Whether a PBR surface shows highlights of the lamps in `lamps.rs`.
     pub shows_lamps: bool,
+    /// Whether a PBR surface takes its shadows from the screen alone, see `pbr_read_blended`.
+    pub only_screen: bool,
 }
 
 const KEEP: [StencilOp; 3] = [StencilOp::Keep, StencilOp::Keep, StencilOp::Keep];
@@ -122,6 +124,7 @@ impl Default for PipelineState {
             stencil_reference: 0,
             traces_voxels: false,
             shows_lamps: false,
+            only_screen: false,
         }
     }
 }
@@ -140,6 +143,7 @@ impl PipelineState {
         stencil_reference: 0,
         traces_voxels: false,
         shows_lamps: false,
+        only_screen: false,
     };
 
     pub const WINDING_COUNT: Self = Self {
@@ -164,6 +168,7 @@ impl PipelineState {
         stencil_reference: GI_MASK_BIT,
         traces_voxels: false,
         shows_lamps: false,
+        only_screen: false,
     };
 
     pub const FILL_BORDER: Self = Self {
@@ -179,6 +184,7 @@ impl PipelineState {
         stencil_reference: GI_MASK_BIT,
         traces_voxels: false,
         shows_lamps: false,
+        only_screen: false,
     };
 
     pub const WINDING_COVER: Self = Self {
@@ -197,6 +203,7 @@ impl PipelineState {
         stencil_reference: GI_MASK_BIT,
         traces_voxels: false,
         shows_lamps: false,
+        only_screen: false,
     };
 
     /// Stencil-only pass that clears the GI mask bit on visible vector fills.
@@ -215,6 +222,7 @@ impl PipelineState {
         stencil_reference: GI_MASK_BIT,
         traces_voxels: false,
         shows_lamps: false,
+        only_screen: false,
     };
 
     /// A stroke sits on top of its own fill and border, and its quads overlap each other at
@@ -235,6 +243,7 @@ impl PipelineState {
         stencil_reference: GI_MASK_BIT,
         traces_voxels: false,
         shows_lamps: false,
+        only_screen: false,
     };
 
     /// Non-PBR draws clear the GI mask bit so an overlay is not tinted by GI.
@@ -253,6 +262,7 @@ impl PipelineState {
         stencil_reference: GI_MASK_BIT,
         traces_voxels: false,
         shows_lamps: false,
+        only_screen: false,
     };
 
     /// PBR surfaces set the GI mask bit without changing the vector winding bits.
@@ -269,6 +279,7 @@ impl PipelineState {
         stencil_reference: GI_MASK_BIT,
         traces_voxels: false,
         shows_lamps: false,
+        only_screen: false,
     };
 
     /// Full-screen GI composite: draw only where the PBR mask bit is set.
@@ -285,6 +296,7 @@ impl PipelineState {
         stencil_reference: GI_MASK_BIT,
         traces_voxels: false,
         shows_lamps: false,
+        only_screen: false,
     };
 
     pub fn resolved(self, depth_test: bool) -> Self {
@@ -305,6 +317,11 @@ impl PipelineState {
 
     pub fn showing_lamps(mut self, shows: bool) -> Self {
         self.shows_lamps = shows;
+        self
+    }
+
+    pub fn reading_only_screen(mut self, reads: bool) -> Self {
+        self.only_screen = reads;
         self
     }
 
@@ -430,6 +447,7 @@ pub fn build_pipeline(
     let constants: Vec<(&str, f64)> = [
         ("PBR_TRACES_VOXELS", state.traces_voxels),
         ("PBR_HAS_LAMPS", state.shows_lamps),
+        ("PBR_ONLY_SCREEN", state.only_screen),
     ]
     .into_iter()
     .filter_map(|(name, is_on)| is_on.then_some((name, 1.0)))
@@ -602,6 +620,38 @@ pub fn build_depth_resolve_pipeline(
             compilation_options: Default::default(),
             targets: &[],
         }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// Draws only the depth of a scene pipeline's triangles, with the same vertex code, so that
+/// both come to the same depths.
+pub fn build_depth_pipeline(
+    device: &Device,
+    layout: &PipelineLayout,
+    module: &ShaderModule,
+    samples: u32,
+) -> RenderPipeline {
+    device.create_render_pipeline(&RenderPipelineDescriptor {
+        label: Some("phanim depth pipeline"),
+        layout: Some(layout),
+        vertex: VertexState {
+            module,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: PrimitiveState {
+            topology: PrimitiveTopology::TriangleList,
+            ..Default::default()
+        },
+        depth_stencil: Some(depth_stencil_state(PipelineState::DEFAULT.resolved(true))),
+        multisample: MultisampleState {
+            count: samples,
+            ..Default::default()
+        },
+        fragment: None,
         multiview_mask: None,
         cache: None,
     })

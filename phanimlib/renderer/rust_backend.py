@@ -698,6 +698,18 @@ class RustEngineRenderer:
             [ends[:, x, 0], ends[:, y, 1], ends[:, z, 2]], axis=-1
         ).reshape(-1, 3)
 
+    def _set_light_colors(self) -> None:
+        """Convert the colors of the three lights once, instead of in every pixel."""
+        frame = self.camera.gpu.frame_uniforms
+        self.camera.gpu.lighting_uniforms["light_colors"] = [
+            [*_written_to_linear(frame[f"{light}_color"][:3]), intensity]
+            for light, intensity in (
+                ("key", frame["key_color"][3]),
+                ("fill", frame["fill_intensity"]),
+                ("rim", frame["rim_intensity"]),
+            )
+        ]
+
     def _shadow_inputs(
         self, active: list[DrawItem]
     ) -> list[tuple[int, bytes, int, bool]]:
@@ -734,10 +746,12 @@ class RustEngineRenderer:
 
     # -- light on the screen -------------------------------------------------
 
-    def _screen_gi_input(self, reads_it: bool) -> tuple[float, int, int] | None:
+    def _screen_gi_input(
+        self, reads_it: bool, has_hard_shadows: bool
+    ) -> tuple[float, int, int, bool] | None:
         """
         Set the uniforms of ambient occlusion, and describe it for the engine, if this frame
-        has any surface that reads it.
+        has any surface that reads it. The last value is ``ScreenGiInput.only_screen``.
         """
         camera = self.camera
         state = camera.render_state
@@ -752,7 +766,10 @@ class RustEngineRenderer:
         radius = state.ao_radius
         if radius is None:
             radius = automatic_ao_radius(quality, FRAME_HEIGHT * scale, state.gi_bounds, gi=gi)
-        return (float(radius / scale), quality.ao_slices, quality.ao_steps)
+        return (
+            float(radius / scale), quality.ao_slices, quality.ao_steps,
+            not quality.sharp_shadows and not has_hard_shadows,
+        )
 
     def _voxel_input(self, reads_it: bool) -> dict[str, Any] | None:
         """
@@ -785,6 +802,11 @@ class RustEngineRenderer:
         for name in ("frame_rescale_factors", "frame_scale", "fovy", "exposure"):
             frame[name] = 1.0
         frame["sample_frame"] = 0
+        # As pbr_ambient_light in pbr.wgsl has it
+        ambient = (
+            _written_to_linear(state.ambient_color) * np.clip(state.ambient_intensity, 0, 1)
+            * camera.gpu.lighting_uniforms["ambient_share"]
+        )
         cubes = []
         for cube in grid.cubes:
             frame["pixel_size"] = cube.size / quality.voxels
@@ -795,13 +817,14 @@ class RustEngineRenderer:
             edge=grid.edge,
             count=quality.voxels,
             cones=quality.cones,
+            cone_step=quality.cone_step,
             lamps=quality.lamps,
             lamp_cones=quality.lamp_cones,
             height=float(view.get_height()),
             bounces=quality.bounces,
             intensity=state.gi_intensity,
+            ambient=ambient.tolist(),
             sky_light=float(camera.gpu.lighting_uniforms["sky_light"]),
-            lighting_members=uniform_block_code(camera.gpu.lighting_uniforms.dtype),
         )
 
     def _warn_of_voxels(self, message: str) -> None:
@@ -927,9 +950,11 @@ class RustEngineRenderer:
         environment = self._environment_input(self._find_sky(active), pending_textures)
 
         width, height = camera.pixel_shape
+        self._set_light_colors()
         shadow_lights = self._shadow_inputs(active)
         voxels = self._voxel_input(reads_screen_gi)
-        screen_gi = self._screen_gi_input(reads_screen_gi)
+        has_hard_shadows = not all(soft for *_, soft in shadow_lights)
+        screen_gi = self._screen_gi_input(reads_screen_gi, has_hard_shadows)
         frame_uniforms = camera.gpu.frame_uniforms.bytes
         evicted_textures = self.native.render_frame(
             int(width),
@@ -938,6 +963,7 @@ class RustEngineRenderer:
             self._background(),
             frame_uniforms,
             camera.gpu.lighting_uniforms.bytes,
+            uniform_block_code(camera.gpu.lighting_uniforms.dtype),
             environment,
             self._effects(
                 denoise_only=not camera._preview_allows("effects_enabled"),

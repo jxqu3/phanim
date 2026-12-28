@@ -298,25 +298,29 @@ class VoxelLightTests(unittest.TestCase):
                 np.testing.assert_array_equal(self.bounced(alone, *self.scene()), last)
                 np.testing.assert_array_equal(np.asarray(alone.get_image()), shown)
 
-    def test_walls_block_the_light_of_the_sky(self):
-        """A white surface under an even sky is as bright as it, and dark in a closed box."""
+    def test_walls_block_the_light_of_the_sky_and_ambient_light(self):
+        """A white surface in even light is as bright as it, and dark in a closed box."""
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "white.png"
             Image.new("RGB", (64, 32), (255, 255, 255)).save(path)
             sky = Skybox(str(path))
             floor = quad([0, 0, 0], [3, 0, 0], [0, 3, 0])
             for level in ("low", "medium", "high"):
-                with self.subTest(level):
-                    camera = self.camera(level=level, height=0.8)
-                    camera.set_environment(sky)
-                    found = self.bounced(camera, floor)
-                    np.testing.assert_allclose(found[..., :3], 1.0, atol=0.03)
-                    axes = 2.0 * np.eye(3)
-                    box = [
-                        quad(side * axes[i], axes[i - 2], axes[i - 1], BLACK)
-                        for i in range(3) for side in (-1, 1)
-                    ]
-                    self.assertLess(self.bounced(camera, floor, *box)[..., :3].mean(), 0.03)
+                for source in ("sky", "ambient"):
+                    with self.subTest(level=level, source=source):
+                        camera = self.camera(level=level, height=0.8)
+                        if source == "sky":
+                            camera.set_environment(sky)
+                        else:
+                            camera.set_lighting(ambient_intensity=1.0, ambient_color=WHITE)
+                        found = self.bounced(camera, floor)
+                        np.testing.assert_allclose(found[..., :3], 1.0, atol=0.03)
+                        axes = 2.0 * np.eye(3)
+                        box = [
+                            quad(side * axes[i], axes[i - 2], axes[i - 1], BLACK)
+                            for i in range(3) for side in (-1, 1)
+                        ]
+                        self.assertLess(self.bounced(camera, floor, *box)[..., :3].mean(), 0.03)
             sky.image.close()
 
     def test_light_that_bounced_twice_gets_behind_a_screen(self):

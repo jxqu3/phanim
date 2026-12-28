@@ -116,8 +116,13 @@ lit in linear light under every curve, so they need their exposure or lights adj
   `pbr_quality = "medium"` in the scene, instead of adding them.
 - With any `pbr_quality` but `off`, light now bounces between surfaces, and ones with `emission`
   light what is around them. `set_pbr_quality(..., gi=False)` brings the old look back.
-- The default `ao_radius` is much shorter with bounced light. Scenes lit mostly by
-  `ambient_intensity` lose soft shadows where things touch, unless you set `ao_radius`.
+- Walls and objects now block ambient light where light bounces, so things have soft shadows in it.
+  Closed rooms lit by `ambient_intensity` alone turn black: add a lamp, or use `gi=False`.
+- Lamps (surfaces with `emission`) light what is around them with their right brightness. They were up to
+  seven times too bright, so raise their `emission` if a scene was made to look good with that.
+- `medium` bounces light twice and `high` three times, which makes closed rooms brighter.
+- A surface shader of your own can have one texture less, 7 on GPUs with the lowest limits.
+- The default `ao_radius` is much shorter with bounced light, which darkens larger corners itself.
 
 # Migration notes: fixes which change existing scenes
 

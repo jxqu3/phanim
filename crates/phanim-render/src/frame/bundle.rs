@@ -143,6 +143,7 @@ impl Renderer {
                     resource_bg,
                     state.fixed_in_frame,
                     state.traces_voxels,
+                    state.only_screen,
                 )
             };
             let (
@@ -160,6 +161,7 @@ impl Renderer {
                 resource_bg,
                 fixed_in_frame,
                 traces_voxels,
+                only_screen,
             ) = needs;
             let mut passes: Vec<PassDraw> = Vec::new();
             let material = self
@@ -206,6 +208,7 @@ impl Renderer {
                             .resolved(depth_test)
                             .tracing_voxels(traces_voxels)
                             .showing_lamps(has_lamps)
+                            .reading_only_screen(only_screen)
                     } else {
                         PipelineState::CLEAR_GI_MASK.resolved(depth_test)
                     };

@@ -210,13 +210,14 @@ struct ParsedVoxels {
     edge: f32,
     count: u32,
     cones: u32,
+    cone_step: u32,
     lamps: u32,
     lamp_cones: u32,
     height: f32,
     bounces: u32,
     intensity: f32,
+    ambient: [f32; 3],
     sky_light: f32,
-    lighting_members: String,
 }
 
 impl ParsedVoxels {
@@ -237,13 +238,14 @@ impl ParsedVoxels {
             edge: self.edge,
             count: self.count,
             cones: self.cones,
+            cone_step: self.cone_step,
             lamps: self.lamps,
             lamp_cones: self.lamp_cones,
             height: self.height,
             bounces: self.bounces,
             intensity: self.intensity,
+            ambient: self.ambient,
             sky_light: self.sky_light,
-            lighting_members: &self.lighting_members,
         }
     }
 }
@@ -520,7 +522,7 @@ impl RustRenderer {
     #[allow(clippy::too_many_arguments)]
     #[pyo3(signature = (
         width, height, samples, background, frame_uniforms, lighting_uniforms,
-        environment, effects, draws,
+        lighting_members, environment, effects, draws,
         bundle=true, together=true, shadow_lights=Vec::new(), shadow_resolution=2048,
         screen_gi=None, voxels=None,
         tone_mapping=0, exposure=1.0, history_epoch=None
@@ -534,6 +536,7 @@ impl RustRenderer {
         background: (f32, f32, f32, f32),
         frame_uniforms: PyReadonlyArray1<'_, u8>,
         lighting_uniforms: PyReadonlyArray1<'_, u8>,
+        lighting_members: &str,
         environment: &Bound<'_, PyAny>,
         effects: &Bound<'_, PyAny>,
         draws: &Bound<'_, PyAny>,
@@ -541,7 +544,7 @@ impl RustRenderer {
         together: bool,
         shadow_lights: Vec<(usize, Vec<u8>, u64, bool)>,
         shadow_resolution: u32,
-        screen_gi: Option<(f32, u32, u32)>,
+        screen_gi: Option<(f32, u32, u32, bool)>,
         voxels: Option<ParsedVoxels>,
         tone_mapping: u32,
         exposure: f32,
@@ -583,6 +586,7 @@ impl RustRenderer {
             background: [background.0, background.1, background.2, background.3],
             frame_uniforms: frame_slice,
             lighting_uniforms: lighting_slice,
+            lighting_members,
             environment: sky.as_ref().map(|sky| EnvironmentInput {
                 material_key: &sky.material_key,
                 uniforms: &sky.uniforms,
@@ -604,7 +608,8 @@ impl RustRenderer {
                 })
                 .collect(),
             shadow_resolution,
-            screen_gi: screen_gi.map(|(radius, slices, steps)| ScreenGiInput {
+            screen_gi: screen_gi.map(|(radius, slices, steps, only_screen)| ScreenGiInput {
+                only_screen,
                 radius,
                 slices,
                 steps,

@@ -9,6 +9,7 @@ use crate::frame::{Changes, SurfaceDraw};
 use crate::lamps::LampSource;
 use crate::material::{DrawingKind, Material};
 use crate::renderer::{BufferKey, FrameInput, Renderer, array_view, create_frame_bind_group};
+use crate::screen_shadows::ScreenShadows;
 use crate::shadow_mips::ShadowMips;
 use crate::voxel_keep::Keep;
 use crate::voxels::{TIME, VoxelInput};
@@ -19,6 +20,10 @@ pub(super) struct Ahead {
     /// levels. What casts the shadows is in `Renderer::shadow_batches`.
     pub shadows: Vec<(usize, bool)>,
     pub prepass: Vec<SurfaceDraw>,
+    /// Surfaces whose depth is drawn first, so that nothing behind them is shaded.
+    pub depths: Vec<SurfaceDraw>,
+    /// Whether shadows are looked up on the screen first.
+    pub screen_shadows: bool,
     pub voxels: Vec<VoxelDraws>,
 }
 
@@ -45,12 +50,53 @@ impl Renderer {
                 material.prepass_pipeline.as_ref()
             });
         }
+        let screen_shadows = self.screen_gi.is_active() && !frame.shadow_lights.is_empty();
+        if screen_shadows && self.screen_shadows.is_none() {
+            self.screen_shadows = Some(ScreenShadows::new(
+                &self.device,
+                &self.shader_dir,
+                &mut self.caches,
+                frame.lighting_members,
+            )?);
+        }
         let voxels = self.prepare_voxels(frame, order)?;
         Ok(Ahead {
             shadows,
             prepass,
+            depths: self.prepare_depths(frame, order)?,
+            screen_shadows,
             voxels,
         })
+    }
+
+    /// Surfaces that cover all of their triangles, on frames that spend much on shading them.
+    fn prepare_depths(
+        &mut self,
+        frame: &FrameInput,
+        order: &[usize],
+    ) -> Result<Vec<SurfaceDraw>, String> {
+        if !self.screen_gi.is_active() {
+            return Ok(Vec::new());
+        }
+        for input in frame.draws.iter().filter(|input| input.depth_test) {
+            let (Some(material), Some(state)) = (
+                self.materials.get_mut(input.material_key),
+                self.draws.get(&input.id),
+            ) else {
+                continue;
+            };
+            if !material.desc.ray_tracing && material.is_plain(&state.uniforms) {
+                material.ensure_depth_pipeline(&self.device, &mut self.caches, self.samples)?;
+            }
+        }
+        Ok(
+            self.build_surface_draws(frame, order, |material, uniforms| {
+                let pipeline = material.depth_pipeline.as_ref();
+                pipeline
+                    .filter(|_| material.is_plain(uniforms))
+                    .map(|(_, pipeline)| pipeline)
+            }),
+        )
     }
 
     /// A shadow map only depends on its light and the shadow-casting
@@ -99,7 +145,7 @@ impl Renderer {
             let is_lit = input.depth_test
                 && state.surface_order.opaque()
                 && !state.fixed_in_frame
-                && material.glows_evenly(&state.uniforms);
+                && material.is_plain(&state.uniforms);
             is_lit.then(|| LampSource {
                 draw_id: input.id,
                 data: &state.data,

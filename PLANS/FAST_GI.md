@@ -2,16 +2,17 @@
 
 Keeps the voxels of `RASTER_UPGRADE.md`, but changes how they are filled and how lamps light a scene. Also makes the scene pass cheaper, so that `high` runs in real time.
 
-**Status:** gates I and II were a go. Phase III is implemented and waits at gate III for the user to look at the pictures. IV.A is done too, as lamps were too slow on `high` without it. The error of `lamps` misses its limit, see "Results of phase III".
+**Status:** gates I to V were a go. Phase VII went after the goals that phase VI had missed, and waits at gate VII for the user to look at its picture and to accept what is still missed, see "Results of phase VII". The error of `lamps` misses its limit, which the user accepted, see "Results of phase III".
 
 | Phase                                              | Size | Status      |
 | -------------------------------------------------- | ---- | ----------- |
 | I. Benchmarks and lamp prototype: go or no-go      | M    | done        |
 | II. Voxels that hold materials                     | L    | done        |
-| III. Light directly from the strongest lamps       | L    | at the gate |
-| IV. The screen pass and ambient light              | M    | A done, B not started |
-| V. A cheaper scene pass                            | M    | not started |
-| VI. Documentation and final checks                 | S    | not started |
+| III. Light directly from the strongest lamps       | L    | done        |
+| IV. The screen pass and ambient light              | M    | done        |
+| V. A cheaper scene pass                            | M    | done        |
+| VI. Documentation and final checks                 | S    | done        |
+| VII. Goals that were missed                        | M    | at the gate |
 
 Work stops at every gate for the user to look at the pictures. This plan takes over the open points of gate IV-C in `RASTER_UPGRADE.md` (budget, lamps, ambient light). Its phase V, reflections, should follow this plan, since it reads the same voxels.
 
@@ -476,6 +477,28 @@ Changed from the plan:
 - `cornell` and `lamps` are not worse than after phase III, and `helmet` has an error of at most 8.5.
 - No halos or steps at edges in the street at 1080p.
 
+### Results of phase IV
+
+Pictures in `benchmarks/reference/raster/`: `fast_gi_4_ambient.png` (`helmet` above `shadows` on `high`: before, now, exact) and `fast_gi_4_ball.png` (a ball in ambient light: before, now). "Before" is phase III. The street has no ambient light, so its picture differs by at most 2 of 255 from `fast_gi_3_street.png`.
+
+| Gate                                                       | Before       | Now          | Passed |
+| ---------------------------------------------------------- | ------------ | ------------ | ------ |
+| Cones and blurs in the street on `high`, at most 2.0 ms    | 2.2 to 2.4   | 1.89 to 2.01 | just   |
+| Error of `cornell` on `medium` / `high`, not worse         | 7.9 / 6.4    | 7.9 / 6.4    | yes    |
+| Error of `lamps`, not worse                                | 25.9 / 20.7  | 25.9 / 20.7  | yes    |
+| Error of `helmet`, at most 8.5                             | 10.05 / 10.04 | 6.65 / 6.64 | yes    |
+| No halos or steps at edges in the street                   |              | none found   | yes    |
+
+- **Other errors** on `medium` / `high`: `shadows` went from 5.2 / 5.4 to 4.3 / 4.5. `mirrors` went from 24.4 / 24.5 to 26.3 / 26.3 and `glass` from 20.6 / 20.6 to 21.5 / 21.4, since nothing blocks ambient light in their references, which are ray traced without AO. On `low`, `helmet` went from 9.2 to 7.5 and `shadows` from 4.9 to 3.9. Leaks are the same.
+- **The street** takes 16.2 to 16.6 ms on `medium`, with 1.6 to 1.7 for the cones, and 21.2 to 22.5 on `high`. The goal of 16.7 on `high` is left to phase V: the scene pass takes 13.1 to 13.7 of it, and its budget is 6.5.
+- **On the integrated GPU**, `low` takes 40 to 55 ms in the street, of which the scene pass takes 24 to 36 and the cones 6 to 9. That is far from the 60 fps under "Goal", and was so before this plan.
+
+Changed from the plan:
+
+- **Ambient light is an even sky for the cones**, instead of being multiplied by the open share. So it also bounces, and see-through surfaces get it in the same way. What it adds to highlights is multiplied by the open share.
+- **One read tells a cone what is around a sample**: the area of all surfaces and that of what glows. Looking for what glows took 1 of the 2.4 ms. This changes no error.
+- **Two cones for each texel stay.** One takes 1.3 ms and looks the same in a still picture, but while the camera zooms, light jumps by 2.4% within a frame instead of 1.1%.
+
 ## Phase V. A cheaper scene pass
 
 **What:** the scene pass of the street on `high` in 6.5 ms instead of 11.
@@ -522,6 +545,39 @@ Changed from the plan:
 - `shadows` keeps its error on the setting without GI (1.35).
 - Goldens without PBR are unchanged. Reload times are not longer than before this phase.
 
+### Results of phase V
+
+Picture in `benchmarks/reference/raster/`: `fast_gi_5_street.png` (the street on `high`: before, now). "Before" is phase IV. 0.1% of its pixels differ by more than 8 of 255, on edges of shadows and where surfaces of the scene lie in each other. Times are from three runs, at 1080p on the RTX 4060 Laptop.
+
+| Gate                                                        | Before       | Now          | Passed |
+| ----------------------------------------------------------- | ------------ | ------------ | ------ |
+| All of the street on `high` at 0.5 s, at most 16.7 ms       | 21.2         | 15.3 to 15.5 | yes    |
+| The same at 7 s                                             | 22.3 to 22.5 | 15.9 to 16.2 | yes    |
+| Error of `shadows` without GI, 1.35                         | 1.36         | 1.37         | no, by 0.02 |
+| Goldens without PBR                                         |              | unchanged    | yes    |
+| First frame / reload / reload with an edited style, in ms   | 145 / 62 / 3410 | 152 / 63 / 3430 | yes, within the spread |
+
+| Street, in ms    | Voxels     | Soft shadows | Lamps      | Cones      | Depths | Scene      | All          |
+| ---------------- | ---------- | ------------ | ---------- | ---------- | ------ | ---------- | ------------ |
+| `medium`, before | 2.2 to 2.4 |              | 0.7 to 0.8 | 1.6 to 1.7 |        | 10.0 to 10.7 | 16.2 to 16.6 |
+| `medium`, now    | 2.1 to 2.3 | 0.4 to 0.5   | 0.7 to 0.9 | 1.6 to 1.8 | 0.3    | 5.1 to 5.5 | 11.8 to 12.0 |
+| `high`, before   | 3.9 to 4.4 |              | 0.9 to 1.0 | 1.9 to 2.0 |        | 13.1 to 13.7 | 21.2 to 22.5 |
+| `high`, now      | 3.8 to 4.3 | 0.6          | 0.9 to 1.0 | 1.9 to 2.0 | 0.3    | 6.2 to 6.8 | 15.3 to 16.2 |
+
+- **On the integrated GPU**, the street on `low` takes 30 to 31 ms instead of 40 to 55. That is still not the 60 fps under "Goal".
+- **CPU** time is 15.0 to 15.6 ms for each frame of the street, and runs partly beside the GPU. It is now about as long as the GPU's, so a real preview may not reach 60 fps for that reason, which this plan does not solve.
+- **Errors** of all scenes at every level are within 0.02 of phase IV.
+- **Hidden surfaces** were 20% of the scene pass, as an upper limit that a test in the shader gave. Fragments were not counted one by one.
+- **Shadows** took about 7 of the 13 ms, highlights of lamps 2. The highlights still do: cheaper formulas and leaving out lamps behind a surface saved nothing.
+
+Changed from the plan:
+
+- **Soft shadows moved to the screen**, step 4 of B, since steps 1 and 2 were there already and step 3 alone saved 1 to 1.5 ms. A pass of half the size works them out for each texel of the prepass. A pixel takes its answer where the four texels around it are on its surface and differ by at most 0.1. Others work it out as before, but with at most 32 taps, as these pixels lie on narrow edges.
+- **Depths are drawn by the scene's own vertex shader**, only for surfaces without clip planes, textures or styles, so nothing that cuts a part away can hide what is behind it. glTF models are left out.
+- **Shaders of a surface may have one texture less**, as the frame binds one more: 7 on GPUs with WebGPU's least limits.
+
+Older bug found: B-154.
+
 ## Phase VI. Documentation and final checks
 
 **What:** documentation, tests and final numbers.
@@ -539,6 +595,107 @@ Changed from the plan:
 **Why this way:** numbers and documentation describe the finished state, so they come last.
 
 **Gate VI:** all checks in `AGENTS.md` pass, `check_gpu.py` skips nothing on the RTX 4060, `test_voxel_gi.py` passes on the integrated GPU, and all targets under "Goal" are met or the user accepts what is missed. No GTX 1060 is at hand, so its target is only estimated.
+
+### Results of phase VI
+
+| Gate                                                       | Result                                                                                 | Passed |
+| ---------------------------------------------------------- | -------------------------------------------------------------------------------------- | ------ |
+| Checks in `AGENTS.md`                                      | Lint and cargo tests pass. 1 of 538 Python tests fails: B-153, older than this plan    | but for B-153 |
+| `check_gpu.py` skips nothing on the RTX 4060               | 0 skipped                                                                              | yes    |
+| `test_voxel_gi.py` on the integrated GPU                   | passes, also `test_shadows.py` and `test_pbr_quality.py`                               | yes    |
+
+| Goal                                                       | Result                                                                                 | Met    |
+| ---------------------------------------------------------- | -------------------------------------------------------------------------------------- | ------ |
+| Street on `high`, at most 16.7 ms of GPU time              | 15.3 to 16.2                                                                           | yes    |
+| `medium` at 60 fps on a GTX 1060 / RX 580                  | Not measured. If these are 2 to 2.5 times slower, small scenes take 6 to 12 ms and the street 24 to 30 | small scenes only, by estimate |
+| `low` at 60 fps on the integrated GPU                      | Small scenes 8 to 15 ms, the street 30                                                 | not in the street |
+| Lamps of any size have the right brightness                | 99.7 to 99.9% of the exact light on `medium` and `high`. On `low`, 77 to 142% for lamps smaller than a voxel | not small lamps on `low` |
+| No noise, and a frame alone is the same byte for byte      | held by tests                                                                          | yes    |
+| No new call or setting                                     | none                                                                                   | yes    |
+
+- **In the preview window**, full screen at 1080p, the street plays at 57 fps on `high`, on `medium` and also without a `pbr_quality`. The missing 3 come from how the preview waits between frames (P-49). With a quality, the CPU takes 15.5 of the 16.7 ms, about half of it for fitting shadow maps to what moves (P-48).
+- **Pictures:** `PBRQualityGolden` is the only golden that changed since phase III, on purpose.
+- **`raster_pbr_baseline.json`** has all levels on the RTX 4060 and `low` on the integrated GPU.
+
+## Phase VII. Goals that were missed
+
+**What:** the street on `low` in 16.7 ms on the integrated GPU instead of 30, and on `medium` fast enough for older GPUs.
+
+**Why:** phase VI missed both. Without any quality the street already takes 10 ms on the integrated GPU, so shadows, AO and bounced light have to fit into the 6 that are left.
+
+**How:** the scene pass (A), the cones (B), then the voxels (C).
+
+**Why this way:** ordered by what each took on `low`: 12.5, 6.6 and 3.2 ms.
+
+### A. A smaller shader for the scene pass
+
+**What:** surfaces that take everything from the screen, without a loop and without code to look for shadows themselves.
+
+**Why:** reading the screen and the code for shadows took 8 of the 12.5 ms. It is their size that costs, not what they read: with a shortcut for flat surfaces next to them, the pass got slower.
+
+**How**
+
+1. Gather the four texels around a pixel at once and weigh them as before. Then move one blended sample to where it reads only those that fit (`screen_blend`).
+2. Leave out the code for shadows (`PBR_ONLY_SCREEN`). Lights without a radius bring it back, since they are meant to be sharp.
+3. Work out what the three lights have in common once for each pixel, and convert their colors once for each frame.
+
+**Why this way:** the same weights keep light from leaking around edges, which a plain blended sample does not.
+
+### B. Cones for every second texel
+
+**What:** on `low`, cones and blurs at a quarter of the picture's size, widened to half the size along the surfaces.
+
+**Why:** tracing takes 5 of the 6.6 ms, and bounced light has no fine detail.
+
+**How:** `voxel_grid.cone_step` and `fs_widen`, which uses `screen_blend` too.
+
+**Why this way:** the scene pass still reads one size, see IV.A.
+
+### C. Kept voxels are not put back
+
+**What:** `average_sums` reads the sums of still surfaces from their list. Only a mark is put back for each voxel, not its ten other sums.
+
+**Why:** putting them back took 1.4 ms for two small cubes, more than all else that is done with them.
+
+**How:** where the mark is unchanged, nothing moving was drawn, and the list is enough. Elsewhere both are added.
+
+**Why this way:** sums are whole numbers, so frames stay the same byte for byte.
+
+**Gate VII**
+
+- The street takes at most 16.7 ms on `low` on the integrated GPU.
+- No error on `medium` is larger than before by more than 0.1, and `high` looks the same.
+- The user accepts what is missed.
+
+### Results of phase VII
+
+Picture in `benchmarks/reference/raster/`: `fast_gi_7_street.png` (the street, `low` above `medium`: before, now). "Before" is phase VI. Times are medians at 1080p.
+
+| Gate                                                      | Before       | Now          | Passed |
+| --------------------------------------------------------- | ------------ | ------------ | ------ |
+| Street on `low`, integrated GPU at full clock, 0.5 s      | 29.5 to 30.1 | 16.6 to 16.7 | just   |
+| The same at 7 s                                           | 30.6 to 31.6 | about 17.3   | no, by 0.6 |
+| Errors on `medium`                                        |              | up to 0.08 more | yes |
+| Errors and leaks on `high`                                |              | the same     | yes    |
+
+| Goal                                      | Before                | Now                                                       | Met |
+| ----------------------------------------- | --------------------- | --------------------------------------------------------- | --- |
+| Street on `high`, RTX 4060                | 15.3 to 16.2          | 14.8 to 15.8                                              | yes |
+| Street on `medium`, RTX 4060              | 11.6 to 13.2          | 9.2 to 9.9                                                |     |
+| `medium` on a GTX 1060 / RX 580           | 24 to 30, by estimate | 19 to 25, by the same estimate                            | small scenes only, by estimate |
+| Small scenes on `low`, integrated GPU     | 8 to 15               | 4 to 9                                                    | yes |
+| Small lamps on `low`                      | 77 to 142%            | the same                                                  | no  |
+
+- **The integrated GPU often lowers its clock** in this benchmark now, since it waits for the CPU half of the time. Then the street takes 21 to 23 ms. Whether it stays at full clock while it is busy in the preview was not measured.
+- **The RTX 4060 does so too, less often.** Some runs of the street on `medium` take 11 to 12 ms, among them the one at 7 s in
+  `raster_pbr_baseline.json`. Compare several runs, not one.
+- **Small lamps on `low`** need the list of lamps, which was decided against for `low`. The pass for 8 lamps takes 7 to 8 ms there at half the size, so about 2 ms at a quarter, by estimate, and highlights come on top.
+- **Other errors on `low`:** `lamps_once` went from 20.4 to 21.9 and the leaks of `wall` / `turned_wall` from 2.3% / 4.9% to 3.3% / 5.4%, as the blurs reach farther on the floor. `cornell`, `shadows` and `helmet` got better by 0.1 to 0.2. While the camera zooms, light jumps about 10% more than before from frame to frame.
+- **Edges:** shadows as thin as a pixel or two get softer on `low` and `medium`. The picture has slightly fewer single bright pixels than before.
+- **What is left on `low`:** scene 5.0 to 5.7, shadow maps 2.8, cones 2.2, voxels 1.5, bloom and curve 1.5, soft shadows 1.0 to 1.2, depths 1.0, AO 0.7, prepass 0.5.
+- **Tried without a gain:** fewer taps for shadows (0.4 ms, but steps in soft ones), AO that reads one texture less, and no depths ahead of the scene (3 ms slower).
+
+`BouncedLightGolden` and `ManyLampsGolden` were recorded again. They changed at the edge of a shadow and around a few outlines.
 
 ## Tests
 

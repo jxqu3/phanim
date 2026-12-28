@@ -12,7 +12,8 @@ use crate::frame::{DrawBatch, SurfaceDraw};
 use crate::material::DrawingKind;
 use crate::pipeline::GI_MASK_BIT;
 use crate::postprocess::EffectDesc;
-use crate::renderer::{BufferKey, FrameInput, Renderer};
+use crate::renderer::{BufferKey, FrameInput, Renderer, array_view};
+use crate::screen_shadows::ShadowSources;
 use crate::temporal::{TemporalDraw, TemporalHistory};
 
 impl Renderer {
@@ -39,7 +40,13 @@ impl Renderer {
         self.encode_sky(&mut encoder);
         self.encode_voxels(&mut encoder, ahead);
         self.encode_screen_gi(&mut encoder, ahead);
-        self.encode_scene(&mut encoder, frame.background, batches);
+        self.encode_depths(&mut encoder, &ahead.depths);
+        self.encode_scene(
+            &mut encoder,
+            frame.background,
+            batches,
+            !ahead.depths.is_empty(),
+        );
         self.encode_temporal(&mut encoder, frame, order)?;
         self.post.record(
             &self.device,
@@ -161,6 +168,17 @@ impl Renderer {
             record_surface_draws(pass, &ahead.prepass, 1);
         });
         self.mark(encoder, "prepass");
+        if let (true, Some(shadows)) = (ahead.screen_shadows, &self.screen_shadows) {
+            let sources = ShadowSources {
+                frame: &self.frame_buffer,
+                samplers: &self.shadow_samplers,
+                maps: &self.shadow_view,
+                nearest: &array_view(&self.shadow_nearest),
+                lighting: &self.lighting_buffer,
+            };
+            shadows.encode(&self.device, encoder, &self.screen_gi, &sources);
+            self.mark(encoder, "soft");
+        }
         self.screen_gi.encode_visibility(encoder);
         self.mark(encoder, "ao");
         if self.voxels.is_active() {
@@ -173,11 +191,41 @@ impl Renderer {
         }
     }
 
+    /// Draw the depths of surfaces into those of the scene pass.
+    fn encode_depths(&mut self, encoder: &mut CommandEncoder, draws: &[SurfaceDraw]) {
+        if draws.is_empty() {
+            return;
+        }
+        let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+            label: Some("phanim depths"),
+            color_attachments: &[],
+            depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+                view: &self.targets.depth_view,
+                depth_ops: Some(Operations {
+                    load: LoadOp::Clear(1.0),
+                    store: StoreOp::Store,
+                }),
+                stencil_ops: Some(Operations {
+                    load: LoadOp::Clear(0),
+                    store: StoreOp::Store,
+                }),
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_bind_group(0, &self.frame_bind_group, &[]);
+        record_surface_draws(&mut pass, draws, 1);
+        drop(pass);
+        self.mark(encoder, "depth");
+    }
+
     fn encode_scene(
         &mut self,
         encoder: &mut CommandEncoder,
         background: [f32; 4],
         batches: Option<&[DrawBatch]>,
+        has_depths: bool,
     ) {
         let mut attachments = vec![Some(RenderPassColorAttachment {
             view: self.targets.drawn_view(),
@@ -214,7 +262,11 @@ impl Renderer {
         let depth = RenderPassDepthStencilAttachment {
             view: &self.targets.depth_view,
             depth_ops: Some(Operations {
-                load: LoadOp::Clear(1.0),
+                load: if has_depths {
+                    LoadOp::Load
+                } else {
+                    LoadOp::Clear(1.0)
+                },
                 store: StoreOp::Store,
             }),
             stencil_ops: Some(Operations {

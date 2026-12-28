@@ -23,6 +23,7 @@ use crate::postprocess::{EffectDesc, PostProcessCache};
 use crate::readback::{ReadbackRing, ReadbackScratch, padded_row, read_output_rgba};
 use crate::resources::{ResourceStore, RtAtlas, TextureKind, TextureUpload};
 use crate::screen_gi::{ScreenGi, ScreenGiInput};
+use crate::screen_shadows::ScreenShadows;
 use crate::shadow_mips::{ShadowMips, create_nearest_depths, level_view};
 use crate::shared_buffer::SharedBuffer;
 use crate::targets::RenderTargets;
@@ -107,6 +108,8 @@ pub struct FrameInput<'a> {
     pub frame_uniforms: &'a [u8],
     /// The block of `lighting_uniforms.wgsl`, which Python lays out.
     pub lighting_uniforms: &'a [u8],
+    /// The members of that block in WGSL.
+    pub lighting_members: &'a str,
     /// The sky that lights PBR surfaces, if any.
     pub environment: Option<EnvironmentInput<'a>>,
     pub effects: Vec<EffectDesc>,
@@ -295,6 +298,10 @@ pub(crate) fn create_frame_bind_group(
                 binding: 16,
                 resource: voxels.lamps.buffer().as_entire_binding(),
             },
+            BindGroupEntry {
+                binding: 17,
+                resource: BindingResource::TextureView(screen_gi.shadows()),
+            },
         ],
     })
 }
@@ -328,6 +335,8 @@ pub struct Renderer {
     pub(crate) shadow_layers: [ShadowLayer; SHADOW_LAYERS],
     pub(crate) shadow_batches: Vec<SurfaceDraw>,
     pub(crate) screen_gi: ScreenGi,
+    /// Built when a frame first needs it.
+    pub(crate) screen_shadows: Option<ScreenShadows>,
     pub(crate) voxels: Voxels,
     /// What Python has yet to tell the user, see `take_warnings`.
     pub(crate) warnings: Vec<String>,
@@ -469,7 +478,7 @@ impl Renderer {
                     binding: 10,
                     visibility: ShaderStages::FRAGMENT,
                     ty: BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
                         view_dimension: wgpu::TextureViewDimension::D2,
                         multisampled: false,
                     },
@@ -479,7 +488,7 @@ impl Renderer {
                     binding: 11,
                     visibility: ShaderStages::FRAGMENT,
                     ty: BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
                         view_dimension: wgpu::TextureViewDimension::D2,
                         multisampled: false,
                     },
@@ -489,7 +498,7 @@ impl Renderer {
                     binding: 12,
                     visibility: ShaderStages::FRAGMENT,
                     ty: BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
                         view_dimension: wgpu::TextureViewDimension::D2,
                         multisampled: false,
                     },
@@ -513,6 +522,16 @@ impl Renderer {
                     count: None,
                 },
                 lighting_block(16),
+                BindGroupLayoutEntry {
+                    binding: 17,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let frame_buffer = create_frame_buffer(&device);
@@ -688,6 +707,7 @@ impl Renderer {
             shadow_layers,
             shadow_batches: Vec::new(),
             screen_gi,
+            screen_shadows: None,
             voxels,
             warnings: Vec::new(),
             mobject_layout,
@@ -737,6 +757,11 @@ impl Renderer {
         }
         self.environment.reload(&self.shader_dir)?;
         self.screen_gi.reload(&self.shader_dir)?;
+        if let Some(shadows) = &self.screen_shadows
+            && !shadows.is_current(&self.shader_dir)?
+        {
+            self.screen_shadows = None;
+        }
         self.voxels.reload(&self.shader_dir)?;
         self.post.reload(&self.device, &self.shader_dir)?;
         self.brdf_table
@@ -770,8 +795,9 @@ impl Renderer {
 
     /// Wait for the last frame and return `(section, milliseconds)` pairs:
     /// `accel`, `shadow`, `sky` (on frames that draw it again), `voxels` (on frames that
-    /// fill them again), `prepass` and `ao` (on frames with ambient occlusion), `lamps` (on frames that light with some
-    /// directly), `cones` (on frames with voxels), `scene`, `temporal`
+    /// fill them again), `prepass` and `ao` (on frames with ambient occlusion), `soft`
+    /// (on those that also have shadow maps), `lamps` (on frames that light with some
+    /// directly), `cones` (on frames with voxels), `depth` (on frames with ambient occlusion), `scene`, `temporal`
     /// (on frames with a history) and `post` (which holds the RT denoise).
     /// Empty while timing is off.
     pub fn gpu_timings(&self) -> Result<Vec<(&'static str, f64)>, String> {

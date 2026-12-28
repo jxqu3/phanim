@@ -11,7 +11,9 @@ use wgpu::{
 };
 
 use crate::acceleration::{RtInstanceMaterial, SurfaceRtOffsets, surface_rt_material};
-use crate::pipeline::{NoiseTarget, PipelineState, build_pipeline};
+use crate::pipeline::{
+    DEPTH_STENCIL_FORMAT, NoiseTarget, PipelineState, build_depth_pipeline, build_pipeline,
+};
 use crate::resources::TextureKind;
 use crate::shader::{
     ShaderLayout, build_shader_source, build_shader_source_with_directives, frame_uniforms_read,
@@ -111,6 +113,8 @@ pub struct Material {
     pub temporal_pipeline: Option<RenderPipeline>,
     /// Built by `ensure_prepass_pipeline` when a frame first needs it.
     pub prepass_pipeline: Option<RenderPipeline>,
+    /// Built by `ensure_depth_pipeline` for this many samples.
+    pub depth_pipeline: Option<(u32, RenderPipeline)>,
     /// Built by `ensure_voxel_pipeline` when a frame first needs it, if it can be.
     pub voxel_pipeline: Option<RenderPipeline>,
     tried_voxels: bool,
@@ -121,7 +125,7 @@ pub struct Material {
 /// The textures of the frame bind group, the shadow map with its nearest depths, the BRDF table,
 /// the sky, and the visibility of the screen with its normals and its bounced light, which count
 /// against the same limit as a material's own. Ray tracing adds its atlas.
-const FRAME_TEXTURES: u32 = 8;
+const FRAME_TEXTURES: u32 = 9;
 
 /// The main module of a PBR surface, writing to the noise target too. Only made
 /// for frames that have one, see `ensure_noise_module`.
@@ -136,8 +140,11 @@ const SHADOW_CUTOUT_MODULE: &str = "shadow_cutout";
 const PREPASS_MODULE: &str = "prepass";
 /// What bounces light in place of a shader that cannot, see `Material::ensure_voxel_pipeline`.
 const VOXEL_FALLBACK: &str = "voxel_surface.wgsl";
-/// The shader whose surfaces can be lamps, see `Material::glows_evenly`.
-const LAMP_SHADER: &str = "surface.wgsl";
+/// See `Material::is_plain`.
+const PLAIN_SHADER: &str = "surface.wgsl";
+/// Makes `build_depth_pipeline` agree with the scene pass. It is slow to compile with a vertex
+/// style, so it is only left where both are drawn.
+const INVARIANT: &str = "@invariant ";
 /// Most frames never draw these, so they are not compiled with the others.
 const LATE_MODULES: [&str; 4] = [
     TEMPORAL_MODULE,
@@ -206,6 +213,11 @@ impl Material {
             None
         };
 
+        let styled_vertices = desc.modules.iter().any(|spec| {
+            spec.replacements
+                .iter()
+                .any(|(_, code)| code.contains("HAS_SURFACE_VERTEX_STYLE: bool = true"))
+        });
         let mut module_sources = HashMap::new();
         let early = |spec: &&ModuleSpec| !LATE_MODULES.contains(&spec.name.as_str());
         for spec in desc.modules.iter().filter(early) {
@@ -227,7 +239,7 @@ impl Material {
                 ));
                 directives = rt_directives.clone();
             }
-            let source = build_shader_source_with_directives(
+            let mut source = build_shader_source_with_directives(
                 &spec.filename,
                 shader_dir,
                 &data_layout,
@@ -237,6 +249,9 @@ impl Material {
                 &replacements,
                 &directives,
             )?;
+            if styled_vertices {
+                source = source.replace(INVARIANT, "");
+            }
             module_sources.insert(spec.name.clone(), source);
         }
         // The stroke shader decides how many vertices a curve takes, so the draw
@@ -285,11 +300,6 @@ impl Material {
             .field("closed_axes")
             .map(|field| field.offset);
         let texture_names = desc.texture_names.clone();
-        let styled_vertices = desc.modules.iter().any(|spec| {
-            spec.replacements
-                .iter()
-                .any(|(_, code)| code.contains("HAS_SURFACE_VERTEX_STYLE: bool = true"))
-        });
 
         Ok(Self {
             desc,
@@ -314,6 +324,7 @@ impl Material {
             styled_vertices,
             temporal_pipeline: None,
             prepass_pipeline: None,
+            depth_pipeline: None,
             voxel_pipeline: None,
             tried_voxels: false,
             voxel_reads: FrameReads::default(),
@@ -494,6 +505,24 @@ impl Material {
         Ok(())
     }
 
+    /// Whether the prepass can draw it.
+    pub fn has_prepass(&self) -> bool {
+        self.desc.modules.iter().any(|m| m.name == PREPASS_MODULE)
+    }
+
+    /// Build the pipeline that draws the depths of the scene pass ahead of it.
+    pub fn ensure_depth_pipeline(
+        &mut self,
+        device: &Device,
+        caches: &mut ShaderCaches,
+        samples: u32,
+    ) -> Result<(), String> {
+        if (self.depth_pipeline.as_ref()).is_none_or(|(built_for, _)| *built_for != samples) {
+            self.depth_pipeline = Some((samples, caches.depth_pipeline(device, self, samples)?));
+        }
+        Ok(())
+    }
+
     /// Build the pipeline that fills voxels with what this material looks like. Returns what
     /// to tell the user if its own shader cannot do that.
     #[allow(clippy::too_many_arguments)]
@@ -524,7 +553,7 @@ impl Material {
             )
         };
         let usable = |source: &String| validate_wgsl(source).is_ok();
-        let own_source = build(&main.filename)?;
+        let own_source = build(&main.filename)?.replace(INVARIANT, "");
         let mut source = voxel_variant(&own_source, store).filter(usable);
         let mut warning = None;
         if source.is_none() {
@@ -569,12 +598,13 @@ impl Material {
             .is_some_and(|bytes| f32::from_le_bytes(bytes.try_into().unwrap()) > 0.5)
     }
 
-    /// Whether a mobject with these uniforms sends out just what its emission says, everywhere.
-    pub fn glows_evenly(&self, uniforms: &[u8]) -> bool {
+    /// Whether a mobject with these uniforms is a PBR surface with nothing of its own in the
+    /// shader. Then it covers all of its triangles, and sends out just what its emission says.
+    pub fn is_plain(&self, uniforms: &[u8]) -> bool {
         // Python always fills in the lighting uniforms
         let is_plain = self.desc.modules.iter().any(|module| {
             module.name == "main"
-                && module.filename == LAMP_SHADER
+                && module.filename == PLAIN_SHADER
                 && module.replacements.len() <= 1
         });
         let is_cut = (0..4).any(|index| {
@@ -952,7 +982,10 @@ impl ShaderCaches {
         // A shader of the user's need not have what only PBR surfaces do
         let traces = state.traces_voxels && source.contains("override PBR_TRACES_VOXELS");
         let shows = state.shows_lamps && source.contains("override PBR_HAS_LAMPS");
-        let state = state.tracing_voxels(traces).showing_lamps(shows);
+        let reads = state.only_screen && source.contains("override PBR_ONLY_SCREEN");
+        let state = (state.tracing_voxels(traces))
+            .showing_lamps(shows)
+            .reading_only_screen(reads);
         let key = PipelineKey {
             program: material.program_ids[module_name],
             state,
@@ -977,6 +1010,32 @@ impl ShaderCaches {
                 noise,
             )
         };
+        self.pipelines.insert(key, pipeline.clone());
+        Ok(pipeline)
+    }
+
+    /// See `build_depth_pipeline`.
+    fn depth_pipeline(
+        &mut self,
+        device: &Device,
+        material: &Material,
+        samples: u32,
+    ) -> Result<RenderPipeline, String> {
+        let key = PipelineKey {
+            program: material.program_ids["main"],
+            state: PipelineState::DEFAULT.resolved(true),
+            samples,
+            // No other pipeline of the scene has this one
+            format: DEPTH_STENCIL_FORMAT,
+            noise: NoiseTarget::Absent,
+        };
+        if let Some(pipeline) = self.pipelines.get(&key) {
+            return Ok(pipeline.clone());
+        }
+        let module = self.module(device, material.module_source("main")?)?;
+        let pipeline = self.previous_pipelines.remove(&key).unwrap_or_else(|| {
+            build_depth_pipeline(device, &material.pipeline_layout, &module, samples)
+        });
         self.pipelines.insert(key, pipeline.clone());
         Ok(pipeline)
     }

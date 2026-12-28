@@ -43,7 +43,7 @@ const GLOW_TILES: u32 = 3u;
 @group(0) @binding(11) var<storage, read_write> kept: array<u32>;
 @group(0) @binding(12) var<storage, read_write> kept_glows: VoxelListSize;
 @group(0) @binding(13) var<storage, read> kept_before: array<u32>;
-// How many there are of what a pass puts back
+// How many there are of what a pass puts back, or for average_sums, of what was
 @group(0) @binding(14) var<storage, read> kept_size: array<u32, 4>;
 
 // The blocks with a surface, by their index
@@ -123,21 +123,33 @@ fn average_sums(@builtin(global_invocation_id) thread: vec3u) {
     let count = volume.count;
     let index = filled[entry];
     let first = voxel_sums_at(index, count);
+    var all_sums = array<u32, VOXEL_SUMS>();
+    let place = voxel_list_place(thread);
+    let is_kept = place < kept_size[3];
+    if (is_kept) {
+        for (var i = 0u; i < VOXEL_SUMS; i++) {
+            all_sums[i] = kept_before[KEPT_WORDS * place + 2u + i];
+        }
+    }
+    // Most of what is kept has nothing else drawn over it
+    if (!is_kept || sums[index] != kept_before[KEPT_WORDS * place + 1u]) {
+        for (var i = 0u; i < VOXEL_SUMS; i++) {
+            all_sums[i] += sums[first + i];
+            sums[first + i] = 0u;
+        }
+    }
     let fragments = vec2u(sums[index] & 0xffffu, sums[index] >> 16u);
     let added = vec2f(min(fragments, vec2u(VOXEL_MOST_FRAGMENTS)));
     var reflects = array<vec3f, 2>();
     var normal = vec3f(0.0);
     for (var i = 0u; i < 3u; i++) {
-        reflects[0][i] = f32(sums[first + i]);
-        reflects[1][i] = f32(sums[first + 3u + i]);
-        normal[i] = f32(bitcast<i32>(sums[first + 6u + i]));
+        reflects[0][i] = f32(all_sums[i]);
+        reflects[1][i] = f32(all_sums[3u + i]);
+        normal[i] = f32(bitcast<i32>(all_sums[6u + i]));
     }
     let share = 1.0 / f32(VOXEL_STEPS);
     let mean = share / (added.x + added.y);
-    let away = f32(bitcast<i32>(sums[first + 9u])) * mean;
-    for (var i = 0u; i < VOXEL_SUMS; i++) {
-        sums[first + i] = 0u;
-    }
+    let away = f32(bitcast<i32>(all_sums[9])) * mean;
     sums[index] = 0u;
     filled[entry] = voxel_packed_place(index, away);
     filled[entry + 1u] = voxel_packed_share(reflects[0] * share / max(added.x, 1.0));
@@ -188,7 +200,8 @@ fn list_glow(@builtin(global_invocation_id) place: vec3u) {
     }
 }
 
-/* Fill the empty sums and the empty list with what was listed. */
+/* Fill the empty list with the voxels that were listed. Their fragments mark them as filled, and
+average_sums takes the other sums from the list. */
 @compute @workgroup_size(VOXEL_LIST_GROUP)
 fn restore_kept(@builtin(global_invocation_id) thread: vec3u) {
     let place = voxel_list_place(thread);
@@ -199,10 +212,6 @@ fn restore_kept(@builtin(global_invocation_id) thread: vec3u) {
     let index = kept_before[entry];
     filled[VOXEL_LIST_WORDS * place] = index;
     sums[index] = kept_before[entry + 1u];
-    let first = voxel_sums_at(index, volume.count);
-    for (var i = 0u; i < VOXEL_SUMS; i++) {
-        sums[first + i] = kept_before[entry + 2u + i];
-    }
 }
 
 @compute @workgroup_size(VOXEL_LIST_GROUP)
@@ -278,7 +287,11 @@ fn store_glow(place: vec3u, light: u32) {
             tiles[2][i] = f32(sums[first + 8u + i]) * share;
         }
         tiles[0].a = f32(sums[first + 3u]) * share;
-        tiles[1].a = f32(sums[first + 4u]) * share;
+        // Lamps whose light is all in lamps.wgsl only block, like other surfaces
+        if (all(tiles[0].rgb <= vec3f(0.0))) {
+            tiles = array<vec4f, GLOW_TILES>();
+        }
+        tiles[2].a = f32(sums[first + 4u]) * share;
     }
     for (var i = 0u; i < GLOW_TILES; i++) {
         let tile = vec3u(VOXEL_GLOW_TILE + i, 0u, volume.cube) * (volume.count / 2u);

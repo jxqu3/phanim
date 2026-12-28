@@ -78,6 +78,8 @@ LIGHTING_UNIFORMS = (
     ("ao_strength", 1),
     # 1 on frames where light bounces, see voxel_cones.wgsl
     ("has_gi", 1),
+    # The key, fill and rim light as linear light, with their intensities
+    ("light_colors", 4, 3),
     # The shadow maps of the key, fill and rim light: the columns of their matrices, and
     # the settings and depth of lighting._ShadowView. The first setting is 0 without a map.
     ("shadow_columns", 4, 12),
@@ -549,7 +551,7 @@ class Camera(object):
         ``ao`` turns ambient occlusion off, or scales it by a number from 0 to 1.
         ``ao_radius`` is how far away things darken a place, in scene units. By default it is
         15% of the frame's height, or far less with ``gi``, which darkens larger corners.
-        That leaves out ``ambient_intensity``, so set a radius in scenes lit mostly by it.
+        With ``gi``, no ambient light gets into closed rooms.
         Every call sets all of these.
 
         ``enable_shadows`` takes precedence over the shadows chosen here, and so does a

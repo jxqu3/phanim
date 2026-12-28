@@ -95,6 +95,8 @@ pub(crate) struct DrawState {
     pub surface_order: SurfaceOrder,
     /// See `PipelineState::traces_voxels`.
     pub traces_voxels: bool,
+    /// See `PipelineState::only_screen`.
+    pub only_screen: bool,
     pub ordered: bool,
     pub order_count: u32,
     pub texture_keys: Vec<String>,
@@ -129,6 +131,7 @@ impl DrawState {
             repeats_uniforms: false,
             surface_order: SurfaceOrder::new(),
             traces_voxels: false,
+            only_screen: false,
             ordered: false,
             order_count: 0,
             texture_keys: Vec::new(),
@@ -321,6 +324,7 @@ impl Renderer {
             &self.shader_dir,
             &mut self.caches,
             frame.voxels.as_ref(),
+            frame.lighting_members,
             &self.screen_gi,
         )?;
         if new_views || new_voxel_view {

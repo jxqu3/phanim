@@ -42,6 +42,17 @@ together" tripwire is in the repository root `AGENTS.md`.
 - Do not draw the small levels of a depth texture from each other: the integrated AMD GPU then
   reads wrong depths. `shadow_nearest` is a color texture for that reason. Run
   `tests.test_shadows` with `PHANIM_GPU_ADAPTER=amd` after changing it.
+- `screen_shadows.wgsl` has half the size, and a pixel only uses it where all four texels around it fit and
+  agree. Judge changes on `CyberpunkStreet` against `PBR_SHADOW_STEP = -1`, which turns it off: errors hide
+  sparkles on thin edges. Few pixels need their own shadow, but they lie along lines, and each slows down
+  all that the GPU shades with it.
+- `PBR_ONLY_SCREEN` (`low` and `medium`, with soft lights only) has no other way to a shadow than the screen. Keep loops
+  and fallbacks out of `pbr_read_blended` and `screen_blend`: code that hardly ever runs still made the whole
+  scene pass up to twice as slow, on both GPUs. So time changes to `pbr.wgsl` there, not only on `high`.
+- A constant vector or array that only WGSL `let`s use can make a module with overrides invalid, but only once a
+  pipeline is built from it. The cargo tests do not see that, `test_pbr_quality.py` does.
+- Frames with a prepass draw the depths of plain surfaces first (`prepare_depths`). Whatever may cut a part of a
+  surface away has to stay out of that (`Material::is_plain`), or it hides what is behind the part.
 - `ambient_occlusion.wgsl` must leave an open surface at exactly 1, or whole floors change their
   color with the quality. Compare changes with ray-traced AO (`rt_ao`) at the same radius, as the
   bias alone can look like an improvement.
@@ -65,6 +76,8 @@ together" tripwire is in the repository root `AGENTS.md`.
   in wider steps is cheaper, but leaks 26 to 70% through walls.
 - Surfaces are drawn into voxels as materials, without light. What they leave must not depend on the
   order the GPU draws in or on which draws were kept (`voxel_keep.rs`), so only add whole numbers.
+  Kept voxels only get their fragments back, which `average_sums` takes as a mark: whatever draws into one
+  has to add to them.
   A material shader that reads textures or uniforms of the frame, other than the frame uniforms, is
   drawn again in every frame (`FrameReads`).
 - Voxel passes work on lists of what is filled, about 5% of a cube. Give a pass its own list rather

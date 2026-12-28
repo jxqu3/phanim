@@ -18,7 +18,7 @@ const SHADER: &str = "voxel_light.wgsl";
 const SOFT_SHADOWS: &str = "const PBR_SOFT_SHADOWS: bool = ";
 
 /// The line of `lighting_uniforms.wgsl` that Python has the members for.
-const LIGHTING_MEMBERS: &str = "// LIGHTING_UNIFORMS";
+pub(crate) const LIGHTING_MEMBERS: &str = "// LIGHTING_UNIFORMS";
 
 fn read_source(shader_dir: &Path, lighting_members: &str) -> Result<String, String> {
     let source = read_shader_file(SHADER, shader_dir)?;

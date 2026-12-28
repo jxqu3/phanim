@@ -19,13 +19,16 @@ use wgpu::{
 
 use crate::material::ShaderCaches;
 use crate::pipeline::{
-    GI_DEPTH_FORMAT, PREPASS_DEPTH_FORMAT, TEMPORAL_FORMAT, build_postprocess_pipeline_entry,
+    GI_DEPTH_FORMAT, PREPASS_DEPTH_FORMAT, SCENE_FORMAT, TEMPORAL_FORMAT,
+    build_postprocess_pipeline_entry,
 };
 use crate::shader::{read_shader_file, validate_wgsl};
 
 const SHADER: &str = "ambient_occlusion.wgsl";
 /// Eight bits would show steps in dark places. The second channel is for `voxel_cones.wgsl`.
 pub(crate) const VISIBILITY_FORMAT: TextureFormat = TextureFormat::Rg16Float;
+/// Eight bits would show steps in shadows too.
+pub(crate) const SHADOW_FORMAT: TextureFormat = SCENE_FORMAT;
 /// The four floats of `OcclusionSettings`.
 const SETTINGS_SIZE: u64 = 16;
 
@@ -37,6 +40,8 @@ pub struct ScreenGiInput {
     /// How many lines through each texel are searched, and in how many steps to each side.
     pub slices: u32,
     pub steps: u32,
+    /// See `PipelineState::only_screen`.
+    pub only_screen: bool,
 }
 
 struct Targets {
@@ -47,6 +52,7 @@ struct Targets {
     depth_buffer: TextureView,
     raw_visibility: TextureView,
     visibility: TextureView,
+    shadows: TextureView,
 }
 
 impl Targets {
@@ -78,6 +84,7 @@ impl Targets {
             depth_buffer: view("phanim prepass depth buffer", GI_DEPTH_FORMAT),
             raw_visibility: view("phanim raw visibility", VISIBILITY_FORMAT),
             visibility: view("phanim visibility", VISIBILITY_FORMAT),
+            shadows: view("phanim screen shadows", SHADOW_FORMAT),
         }
     }
 }
@@ -129,6 +136,11 @@ impl ScreenGi {
     /// Only how far away they are, exactly.
     pub fn depths(&self) -> &TextureView {
         &self.targets.depths
+    }
+
+    /// How much of the three lights gets past their shadow maps, see `screen_shadows.rs`.
+    pub fn shadows(&self) -> &TextureView {
+        &self.targets.shadows
     }
 
     /// Whether the last frame drew any of this.
@@ -263,7 +275,7 @@ impl ScreenGi {
     }
 }
 
-fn cleared(view: &TextureView) -> Option<RenderPassColorAttachment<'_>> {
+pub(crate) fn cleared(view: &TextureView) -> Option<RenderPassColorAttachment<'_>> {
     Some(RenderPassColorAttachment {
         view,
         depth_slice: None,

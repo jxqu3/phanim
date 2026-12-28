@@ -2,13 +2,16 @@
 The light that reaches each place of the prepass from the surfaces around it, by tracing a few
 cones through the voxel volume (Crassin and others, 2011).
 
-rgb is what a white matte surface there reflects, also of the sky where a cone meets nothing.
-Alpha is how much of its surroundings is open.
+rgb is what a white matte surface there reflects, also of the sky and the ambient light where a
+cone meets nothing. Alpha is how much of its surroundings is open.
 
 A few cones wide enough to fill the hemisphere would leak, and blur a whole room into one texel.
 So fs_trace takes narrow ones, in other directions for each texel of a pattern that repeats
 every PATTERN texels, and the blurs average over whole periods of it, as in
 ambient_occlusion.wgsl. No noise is left, and no frame depends on another.
+
+With a voxel_grid.cone_step of 2, all of that is done for every second texel of the prepass along
+both axes, and fs_widen fills in the others.
 */
 #INSERT frame_uniforms.wgsl
 #INSERT screen_surface.wgsl
@@ -86,17 +89,15 @@ struct Seen {
     number: i32,
 }
 
-fn seen_at(pixel: vec2i) -> Seen {
+/* The place that a texel of the prepass shows, for a cell of the pattern. */
+fn seen_at(texel: vec2i, pixel: vec2i) -> Seen {
     var seen: Seen;
-    seen.w = textureLoad(depths, pixel, 0).r;
+    seen.w = textureLoad(depths, texel, 0).r;
     if (seen.w <= 0.0) {
         return seen;
     }
-    seen.normal = normalize(textureLoad(normals, pixel, 0).xyz);
-    let place = screen_place((vec2f(pixel) + 0.5) / vec2f(textureDimensions(depths)), seen.w);
-    // frame.view turns and scales evenly, so its transpose undoes it but for the scale
-    let turn = mat3x3f(frame.view[0].xyz, frame.view[1].xyz, frame.view[2].xyz);
-    seen.point = frame.camera_position + (place * turn) / dot(turn[0], turn[0]);
+    seen.normal = normalize(textureLoad(normals, texel, 0).xyz);
+    seen.point = screen_point((vec2f(texel) + 0.5) / vec2f(textureDimensions(depths)), seen.w);
 
     let cell = pixel % PATTERN;
     // The order of Bayer, in which texels next to each other are far apart
@@ -109,7 +110,8 @@ fn seen_at(pixel: vec2i) -> Seen {
 
 @fragment
 fn fs_trace(@builtin(position) position: vec4f) -> @location(0) vec4f {
-    let seen = seen_at(vec2i(position.xy));
+    let pixel = vec2i(position.xy);
+    let seen = seen_at(i32(voxel_grid.cone_step) * pixel, pixel);
     if (seen.w <= 0.0) {
         return vec4f(0.0, 0.0, 0.0, 1.0);
     }
@@ -144,7 +146,8 @@ time does not grow with their number. Which ones, and which places of them, repe
 pattern. */
 @fragment
 fn fs_lamps(@builtin(position) position: vec4f) -> Lit {
-    let seen = seen_at(vec2i(position.xy));
+    let pixel = vec2i(position.xy);
+    let seen = seen_at(i32(voxel_grid.cone_step) * pixel, pixel);
     if (seen.w <= 0.0) {
         return Lit(vec4f(0.0), 1.0);
     }
@@ -204,32 +207,34 @@ fn fs_lamps(@builtin(position) position: vec4f) -> Lit {
 /* Average what is drawn on the same surface around a pixel, with weights of 1, 2 and 1 along both
 axes. That removes whatever repeats every two steps. */
 fn blur(position: vec4f, step: i32, with_lamps: bool) -> Lit {
+    let apart = i32(voxel_grid.cone_step);
     let pixel = vec2i(position.xy);
-    let w = textureLoad(depths, pixel, 0).r;
+    let w = textureLoad(depths, apart * pixel, 0).r;
     if (w <= 0.0) {
         return Lit(vec4f(0.0, 0.0, 0.0, 1.0), 1.0);
     }
     let size = vec2i(textureDimensions(depths));
-    let place = screen_place((vec2f(pixel) + 0.5) / vec2f(size), w);
-    let normal = textureLoad(normals, pixel, 0).xyz;
+    let place = screen_place((vec2f(apart * pixel) + 0.5) / vec2f(size), w);
+    let normal = textureLoad(normals, apart * pixel, 0).xyz;
     let view_normal = normalize((frame.view * vec4f(normal, 0.0)).xyz);
-    let texel_size = screen_texel_size(w, f32(size.y));
+    let texel_size = f32(apart) * screen_texel_size(w, f32(size.y));
     var sum = vec4f(0.0);
     var arrived = 0.0;
     var weights = 0.0;
     for (var y = -1; y <= 1; y++) {
         for (var x = -1; x <= 1; x++) {
             let other = pixel + step * vec2i(x, y);
-            if (any(other < vec2i(0)) || any(other >= size)) {
+            let texel = apart * other;
+            if (any(texel < vec2i(0)) || any(texel >= size)) {
                 continue;
             }
             // 16 bits of depth are enough here, and come with the normal
-            let found = textureLoad(normals, other, 0);
+            let found = textureLoad(normals, texel, 0);
             if (found.w <= 0.0) {
                 continue;
             }
             let ends = select(vec2f(1.0), vec2f(0.5), abs(vec2i(x, y)) == vec2i(1));
-            let other_place = screen_place((vec2f(other) + 0.5) / vec2f(size), found.w);
+            let other_place = screen_place((vec2f(texel) + 0.5) / vec2f(size), found.w);
             // A curved surface leaves its plane, but turns only a little
             let facing = max(dot(normal, found.xyz), 0.0);
             let reach = texel_size * (1.0 + CURVED * f32(step) * length(vec2f(vec2i(x, y))));
@@ -284,4 +289,39 @@ struct LitLast {
 fn fs_blur_lamps_8(@builtin(position) position: vec4f) -> LitLast {
     let lit = blur(position, 4, true);
     return LitLast(lit.light, vec4f(0.0, lit.reach, 0.0, 0.0));
+}
+
+/* The light at every texel of the prepass, from that of the nearest ones that cones were traced
+for. */
+@fragment
+fn fs_widen(@builtin(position) position: vec4f) -> @location(0) vec4f {
+    let apart = i32(voxel_grid.cone_step);
+    let pixel = vec2i(position.xy);
+    let w = textureLoad(depths, pixel, 0).r;
+    if (w <= 0.0) {
+        return vec4f(0.0, 0.0, 0.0, 1.0);
+    }
+    let size = vec2i(textureDimensions(depths));
+    let place = screen_place((vec2f(pixel) + 0.5) / vec2f(size), w);
+    let normal = textureLoad(normals, pixel, 0).xyz;
+    let view_normal = normalize((frame.view * vec4f(normal, 0.0)).xyz);
+    let traced_size = vec2i(textureDimensions(traced));
+    let first = pixel / apart;
+    let last = min(first + 1, traced_size - 1);
+    let right_lower = textureLoad(normals, apart * last, 0);
+    let left_lower = textureLoad(normals, apart * vec2i(first.x, last.y), 0);
+    let right_upper = textureLoad(normals, apart * vec2i(last.x, first.y), 0);
+    let left_upper = textureLoad(normals, apart * first, 0);
+    let found = transpose(mat4x4f(left_lower, right_lower, right_upper, left_upper));
+    let low = (vec2f(apart * first) + 0.5) / vec2f(size);
+    let high = (vec2f(apart * last) + 0.5) / vec2f(size);
+    let shift = screen_blend(
+        mix(vec4f(low.x), vec4f(high.x), SCREEN_RIGHT),
+        mix(vec4f(low.y), vec4f(high.y), SCREEN_LOWER),
+        found[3], normal.x * found[0] + normal.y * found[1] + normal.z * found[2],
+        vec2f(pixel % apart) / f32(apart), place, view_normal,
+        f32(apart) * screen_texel_size(w, f32(size.y)),
+    );
+    let at = (vec2f(first) + 0.5 + shift) / vec2f(traced_size);
+    return textureSampleLevel(traced, voxel_sampler, at, 0.0);
 }

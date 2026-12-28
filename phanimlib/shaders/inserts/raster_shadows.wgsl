@@ -5,6 +5,9 @@ The raster shadows of the key, fill and rim light, for PBR surfaces (pbr.wgsl) a
 // The key, fill and rim light, which have a layer of the shadow map each
 const PBR_LIGHTS: u32 = 3u;
 const PBR_SHADOW_SEARCH_TAPS: i32 = 16;
+// Both kinds of taps, where shadows are only looked up along thin lines, see pbr_is_thin
+const PBR_SHADOW_THIN_SEARCH_TAPS: i32 = 8;
+const PBR_SHADOW_THIN_TAPS: f32 = 32.0;
 // How often the search for them is narrowed down first
 const PBR_SHADOW_NARROWINGS: i32 = 4;
 // Half-shadows are not wider than those of something at this share of the distance
@@ -21,6 +24,14 @@ const PBR_SOFT_SHADOWS: bool = true;
 
 // The normal before normal mapping, for shaders that have one. See pbr_horizon.
 var<private> pbr_surface_normal: vec3f = vec3f(0.0);
+// How much of each light gets here, as far as that is known already, or below 0
+var<private> pbr_known_shadows: vec3f = vec3f(-1.0);
+// Whether that is known all around here, and only not good enough for this pixel. Then it is on
+// a narrow edge, where fewer taps leave no bands.
+var<private> pbr_is_thin: bool = false;
+// Whether surfaces take all that they need of the screen as it is there, also at the edges of
+// shadows. Only pipelines for surfaces in the prepass turn this on, see pbr_read_blended.
+override PBR_ONLY_SCREEN: bool = false;
 
 fn pbr_safe_normal(direction: vec3f, fallback: vec3f) -> vec3f {
     let length2 = dot(direction, direction);
@@ -152,17 +163,18 @@ fn pbr_soft_shadow(
     var direction = vec2f(1.0, 0.0);
     var width = texel;
     if (search > 2.0 * texel) {
+        let looks = select(PBR_SHADOW_SEARCH_TAPS, PBR_SHADOW_THIN_SEARCH_TAPS, pbr_is_thin);
         // Each tap reads the nearest depth of about its share of the disk, so nothing thin
         // slips through
-        let level = clamp(i32(log2(search * size * 0.25)), 0, last_level);
+        let level = clamp(i32(log2(search * size / sqrt(f32(looks)))), 0, last_level);
         let level_size = vec2f(textureDimensions(shadow_nearest, level));
         // What the depth of the surface changes by from the center of such a texel
         let slack = dot(abs(slope), 0.5 / level_size - 0.5 * texel);
         var blockers = 0.0;
         var blocker_depth = 0.0;
-        for (var i = 0; i < PBR_SHADOW_SEARCH_TAPS; i++) {
+        for (var i = 0; i < looks; i++) {
             let place = uv + direction * search
-                * sqrt((f32(i) + 0.5) / f32(PBR_SHADOW_SEARCH_TAPS));
+                * sqrt((f32(i) + 0.5) / f32(looks));
             direction = turn * direction;
             let cell = clamp(floor(place * level_size), vec2f(0.0), level_size - 1.0);
             let found = textureLoad(shadow_nearest, vec2i(cell), light, level).r;
@@ -179,7 +191,8 @@ fn pbr_soft_shadow(
     }
 
     // Each tap blends across two texels. With more space between them there would be bands.
-    let taps = i32(clamp(3.0 * width * size, 8.0, max(settings.w, 8.0)));
+    let most_taps = select(settings.w, min(settings.w, PBR_SHADOW_THIN_TAPS), pbr_is_thin);
+    let taps = i32(clamp(3.0 * width * size, 8.0, max(most_taps, 8.0)));
     direction = vec2f(1.0, 0.0);
     var visibility = 0.0;
     for (var i = 0; i < taps; i++) {
@@ -197,6 +210,13 @@ fn pbr_soft_shadow(
     return visibility / f32(taps);
 }
 
+fn pbr_light_position(light: u32) -> vec3f {
+    if (light == 1u) {
+        return frame.fill_position;
+    }
+    return select(frame.light_position, frame.rim_position, light == 2u);
+}
+
 /* pbr_shadow of the key, fill and rim light, where they reach this side of the surface. */
 fn pbr_shadows(point: vec3f, normal: vec3f) -> vec3f {
     var visibility = vec3f(1.0);
@@ -204,14 +224,12 @@ fn pbr_shadows(point: vec3f, normal: vec3f) -> vec3f {
         if (lighting.shadow_settings[light].x <= 0.0) {
             continue;
         }
-        var position = frame.light_position;
-        if (light == 1u) {
-            position = frame.fill_position;
-        } else if (light == 2u) {
-            position = frame.rim_position;
-        }
+        let position = pbr_light_position(light);
         if (dot(normal, position - point) > 0.0) {
-            let visible = pbr_shadow(light, point, normal, position);
+            var visible = pbr_known_shadows[light];
+            if (!PBR_ONLY_SCREEN && visible < 0.0) {
+                visible = pbr_shadow(light, point, normal, position);
+            }
             visibility = select(
                 visibility, vec3f(visible), vec3u(light) == vec3u(0u, 1u, 2u),
             );

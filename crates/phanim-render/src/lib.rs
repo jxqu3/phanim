@@ -15,6 +15,7 @@ pub mod renderer;
 pub mod resources;
 mod rt_atrous;
 pub mod screen_gi;
+pub(crate) mod screen_shadows;
 pub mod shader;
 pub mod shadow_mips;
 pub mod shared_buffer;

@@ -21,8 +21,9 @@ impl Renderer {
         for buffer in self.shared_buffers.values_mut() {
             buffer.reset();
         }
+        let only_screen = (frame.screen_gi.as_ref()).is_some_and(|input| input.only_screen);
         for &index in &order {
-            changes |= self.settle_draw(&frame.draws[index])?;
+            changes |= self.settle_draw(&frame.draws[index], only_screen)?;
         }
         Ok((order, changes))
     }
@@ -94,7 +95,7 @@ impl Renderer {
     }
 
     /// Claim the uniforms of a drawing, and note what else of it decides how it is drawn.
-    fn settle_draw(&mut self, input: &DrawInput) -> Result<Changes, String> {
+    fn settle_draw(&mut self, input: &DrawInput, only_screen: bool) -> Result<Changes, String> {
         let material_key = input.material_key;
         let Some(material) = self.materials.get(material_key) else {
             return Err(format!("material '{material_key}' is not registered"));
@@ -147,6 +148,8 @@ impl Renderer {
                 let in_prepass = input.depth_test && state.surface_order.opaque();
                 let traces = self.voxels.is_active() && material.desc.gi_mask && !in_prepass;
                 changes |= replace(&mut state.traces_voxels, traces);
+                let reads = only_screen && in_prepass && !fixed_in_frame && material.has_prepass();
+                changes |= replace(&mut state.only_screen, reads);
             }
             DrawingKind::Vector => {
                 changes |= replace(&mut state.stroke_behind, input.stroke_behind);

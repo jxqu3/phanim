@@ -8,7 +8,7 @@ three scene lights and the ambient term come from the same frame block the
 legacy path reads.
 
 Material colors are linear light, so callers convert written ones. The colors of
-the lights are written and converted here.
+the lights in the frame block are written, and lighting.light_colors has them converted.
 */
 #INSERT color_space.wgsl
 #INSERT lighting_uniforms.wgsl
@@ -43,14 +43,22 @@ const PBR_MOST_WIDENING: f32 = 0.18;
 @group(0) @binding(14) var<uniform> voxel_grid: VoxelGrid;
 @group(0) @binding(15) var voxel_sampler: sampler;
 @group(0) @binding(16) var<uniform> lamps: Lamps;
+// What screen_shadows.wgsl has found of the three lights at the places of the prepass
+@group(0) @binding(17) var screen_shadows: texture_2d<f32>;
 
 // How much reflections vary within this pixel, in the units of alpha squared
 var<private> pbr_reflection_spread: f32 = 0.0;
+// Where texels next to each other differ by more than this in how much of a light gets there, an
+// edge of a shadow is too sharp for their size
+const PBR_SHADOW_STEP: f32 = 0.1;
 // How much light from all around gets here past what is near. See pbr_read_screen.
 var<private> pbr_open: f32 = 1.0;
-// Whether light bounces, and what of it and of the sky's light a white, diffuse surface reflects
+// Whether light bounces, and what of it, of the sky's and of the ambient light a white, diffuse
+// surface reflects
 var<private> pbr_has_bounced: bool = false;
 var<private> pbr_bounced_light: vec3f = vec3f(0.0);
+// How much of the ambient light gets past what light bounces between
+var<private> pbr_ambient_reach: f32 = 1.0;
 
 // How much of the light of the lamps gets here, for their highlights, 0 where they give none
 var<private> pbr_lamps_reach: f32 = 0.0;
@@ -88,9 +96,9 @@ fn pbr_sky_diffuse(n: vec3f) -> vec3f {
 fn pbr_indirect_light(normal: vec3f) -> vec3f {
     var light = pbr_bounced_light;
     if (!pbr_has_bounced) {
-        light = pbr_sky_diffuse(normal);
+        light = pbr_ambient_light() + pbr_sky_diffuse(normal);
     }
-    return (pbr_ambient_light() + light) * pbr_open;
+    return light * pbr_open;
 }
 
 /* Whether what this surface shows stays in place on it, so that ray-traced
@@ -170,6 +178,26 @@ fn pbr_horizon(direction: vec3f) -> f32 {
     return above * above;
 }
 
+/* What of the BRDF is the same for all lights. */
+struct PbrSurfaceTerms {
+    n_dot_v: f32,
+    compensation: vec3f,
+    diffuse: vec3f,
+};
+
+fn pbr_surface_terms(
+    albedo: vec3f, metallic: f32, roughness: f32, f0: vec3f, normal: vec3f, view_dir: vec3f,
+) -> PbrSurfaceTerms {
+    var surface: PbrSurfaceTerms;
+    surface.n_dot_v = max(dot(normal, view_dir), 1e-3);
+    let table = pbr_table(surface.n_dot_v, roughness);
+    surface.compensation = pbr_compensation(f0, table);
+    let reflectance = (f0 * table.x + table.y) * surface.compensation;
+    surface.diffuse = (vec3f(1.0) - reflectance)
+        * (1.0 - clamp(metallic, 0.0, 1.0)) * albedo / PBR_PI;
+    return surface;
+}
+
 /* The shared direct-light BRDF for one light whose direction reaches the
 surface. Diffuse and specular are separate so a coating can reweight the
 specular term without changing the diffuse term. */
@@ -191,22 +219,30 @@ fn pbr_brdf_terms(
     light_dir: vec3f,
     n_dot_l: f32,
 ) -> PbrBrdfTerms {
+    let surface = pbr_surface_terms(albedo, metallic, roughness, f0, normal, view_dir);
+    return pbr_lit_terms(surface, roughness, f0, normal, view_dir, light_dir, n_dot_l);
+}
+
+fn pbr_lit_terms(
+    surface: PbrSurfaceTerms,
+    roughness: f32,
+    f0: vec3f,
+    normal: vec3f,
+    view_dir: vec3f,
+    light_dir: vec3f,
+    n_dot_l: f32,
+) -> PbrBrdfTerms {
     let half_dir = pbr_safe_normal(light_dir + view_dir, normal);
-    let n_dot_v = max(dot(normal, view_dir), 1e-3);
     let n_dot_h = max(dot(normal, half_dir), 0.0);
     let v_dot_h = max(dot(view_dir, half_dir), 0.0);
     let sine = cross(normal, half_dir);
     let alpha = roughness * roughness;
 
-    let table = pbr_table(n_dot_v, roughness);
-    let compensation = pbr_compensation(f0, table);
-    let reflectance = (f0 * table.x + table.y) * compensation;
     var terms: PbrBrdfTerms;
-    terms.diffuse = (vec3f(1.0) - reflectance)
-        * (1.0 - clamp(metallic, 0.0, 1.0)) * albedo / PBR_PI;
+    terms.diffuse = surface.diffuse;
     terms.fresnel = pbr_fresnel_schlick(v_dot_h, f0);
     terms.lobe = ggx_distribution(n_dot_h, dot(sine, sine), alpha)
-        * ggx_visibility(n_dot_v, n_dot_l, alpha) * compensation;
+        * ggx_visibility(surface.n_dot_v, n_dot_l, alpha) * surface.compensation;
     terms.specular = terms.lobe * terms.fresnel;
     return terms;
 }
@@ -274,7 +310,28 @@ fn pbr_direct_light_coated(
     film_reflectance: f32,
     use_film_reflectance: bool,
 ) -> vec3f {
-    if (light_intensity <= 0.0) {
+    return pbr_light_coated(
+        pbr_surface_terms(albedo, metallic, roughness, f0, normal, view_dir),
+        roughness, f0, point, normal, view_dir, light_position, vec4f(light_color, light_intensity),
+        film_color, film_reflectance, use_film_reflectance,
+    );
+}
+
+/* The same for a light with its intensity in alpha. */
+fn pbr_light_coated(
+    surface: PbrSurfaceTerms,
+    roughness: f32,
+    f0: vec3f,
+    point: vec3f,
+    normal: vec3f,
+    view_dir: vec3f,
+    light_position: vec3f,
+    light: vec4f,
+    film_color: vec3f,
+    film_reflectance: f32,
+    use_film_reflectance: bool,
+) -> vec3f {
+    if (light.a <= 0.0) {
         return vec3f(0.0);
     }
     let to_light = light_position - point;
@@ -283,13 +340,11 @@ fn pbr_direct_light_coated(
     if (n_dot_l <= 0.0) {
         return vec3f(0.0);
     }
-    let terms = pbr_brdf_terms(
-        albedo, metallic, roughness, f0, normal, view_dir, light_dir, n_dot_l,
-    );
+    let terms = pbr_lit_terms(surface, roughness, f0, normal, view_dir, light_dir, n_dot_l);
     let specular = pbr_coated_specular(
         terms, film_color, film_reflectance, use_film_reflectance,
     );
-    return (terms.diffuse + specular) * light_color * light_intensity * n_dot_l;
+    return (terms.diffuse + specular) * light.rgb * light.a * n_dot_l;
 }
 
 /* The sum of the three scene lights with one visibility per light. The film
@@ -310,19 +365,20 @@ fn pbr_light_sum(
     film_reflectance: f32,
     use_film_reflectance: bool,
 ) -> vec3f {
-    var color = pbr_direct_light_coated(
-        albedo, metallic, roughness, f0, point, normal, view_dir,
-        frame.light_position, written_to_linear(frame.key_color.rgb), frame.key_color.a,
+    let surface = pbr_surface_terms(albedo, metallic, roughness, f0, normal, view_dir);
+    var color = pbr_light_coated(
+        surface, roughness, f0, point, normal, view_dir,
+        frame.light_position, lighting.light_colors[0],
         film_color, film_reflectance, use_film_reflectance,
     ) * key_visibility;
-    color += pbr_direct_light_coated(
-        albedo, metallic, roughness, f0, point, normal, view_dir,
-        frame.fill_position, written_to_linear(frame.fill_color.rgb), frame.fill_intensity,
+    color += pbr_light_coated(
+        surface, roughness, f0, point, normal, view_dir,
+        frame.fill_position, lighting.light_colors[1],
         film_color, film_reflectance, use_film_reflectance,
     ) * fill_visibility;
-    color += pbr_direct_light_coated(
-        albedo, metallic, roughness, f0, point, normal, view_dir,
-        frame.rim_position, written_to_linear(frame.rim_color.rgb), frame.rim_intensity,
+    color += pbr_light_coated(
+        surface, roughness, f0, point, normal, view_dir,
+        frame.rim_position, lighting.light_colors[2],
         film_color, film_reflectance, use_film_reflectance,
     ) * rim_visibility;
     return color;
@@ -356,7 +412,7 @@ fn pbr_environment(reflection: vec3f, roughness: f32) -> vec3f {
     let up = clamp(reflection.z * 0.5 + 0.5, 0.0, 1.0);
     // Neutral, so a metal's own reflectance is what tints its reflection.
     let studio = mix(vec3f(0.04), vec3f(0.20), up) * (1.0 - lighting.sky_cover);
-    let ambient = pbr_ambient_light();
+    let ambient = pbr_ambient_light() * pbr_ambient_reach;
     let even = mix(studio, ambient, clamp(roughness, 0.0, 1.0));
     if (lighting.sky_light <= 0.0) {
         return even;
@@ -423,16 +479,19 @@ fn voxel_finest(
 /* The light that voxel_cones.wgsl finds, for a place that it left out. */
 fn pbr_trace_bounced(point: vec3f, normal: vec3f) -> vec3f {
     var light = vec3f(0.0);
+    var open = 0.0;
     for (var i = 0; i < PBR_WIDE_CONES; i++) {
         let direction = voxel_direction(normal, f32(i), f32(PBR_WIDE_CONES));
         let met = voxel_trace(
             point, normal, direction, PBR_WIDE_FOOTPRINT, 0.5,
             (f32(i) + 0.5) / f32(PBR_WIDE_CONES),
         );
-        light += met.rgb * voxel_grid.intensity
-            + (1.0 - min(met.a, 1.0)) * voxel_sky(direction);
+        let left = 1.0 - min(met.a, 1.0);
+        light += met.rgb * voxel_grid.intensity + left * voxel_sky(direction);
+        open += left;
     }
     light /= f32(PBR_WIDE_CONES);
+    pbr_ambient_reach = open / f32(PBR_WIDE_CONES);
     if (PBR_HAS_LAMPS) {
         var given = 0.0;
         var reached = 0.0;
@@ -454,6 +513,32 @@ fn pbr_trace_bounced(point: vec3f, normal: vec3f) -> vec3f {
         pbr_lamps_reach = select(1.0, reached / max(given, 1e-20), given > 0.0);
     }
     return light;
+}
+
+/* pbr_read_screen for frames with PBR_ONLY_SCREEN: the four texels are weighed in the same way, but
+then read at once with one blended sample, moved towards those on this surface. It has no loop and
+no other way to find a shadow, since a shader that merely could takes twice as long. */
+fn pbr_read_blended(uv: vec2f, size: vec2f, place: vec3f, normal: vec3f, view_normal: vec3f, texel_size: f32) {
+    let first = floor(uv * size - 0.5);
+    // In the order of SCREEN_RIGHT and SCREEN_LOWER
+    let u = (clamp(first.x + SCREEN_RIGHT, vec4f(0.0), vec4f(size.x - 1.0)) + 0.5) / size.x;
+    let v = (clamp(first.y + SCREEN_LOWER, vec4f(0.0), vec4f(size.y - 1.0)) + 0.5) / size.y;
+    let middle = (first + 1.0) / size;
+    let facing = normal.x * textureGather(0, screen_normals, brdf_sampler, middle)
+        + normal.y * textureGather(1, screen_normals, brdf_sampler, middle)
+        + normal.z * textureGather(2, screen_normals, brdf_sampler, middle);
+    let shift = screen_blend(
+        u, v, textureGather(3, screen_normals, brdf_sampler, middle), facing,
+        uv * size - 0.5 - first, place, view_normal, texel_size,
+    );
+    let at = (first + 0.5 + shift) / size;
+    let visibility = textureSampleLevel(screen_visibility, brdf_sampler, at, 0.0).rg;
+    pbr_open = mix(1.0, visibility.r, lighting.ao_strength);
+    pbr_lamps_reach = visibility.g;
+    let bounced = textureSampleLevel(screen_bounced, brdf_sampler, at, 0.0);
+    pbr_bounced_light = bounced.rgb;
+    pbr_ambient_reach = select(1.0, bounced.a, pbr_has_bounced);
+    pbr_known_shadows = textureSampleLevel(screen_shadows, brdf_sampler, at, 0.0).rgb;
 }
 
 /* Read what was found on the screen about the light that reaches a point from all around: how
@@ -478,13 +563,21 @@ fn pbr_read_screen(point: vec3f, normal_in: vec3f) {
     let texel_size = screen_texel_size(w, f32(size.y));
     let grid = uv * vec2f(size) - 0.5;
     let first = vec2i(floor(grid));
+    if (PBR_ONLY_SCREEN) {
+        pbr_read_blended(uv, vec2f(size), place, normal, view_normal, texel_size);
+        return;
+    }
 
     // The four nearest texels, and the ones around them if none of these fits, as in a corner
     // between two other surfaces
     for (var ring = 0; ring < 2; ring++) {
         var sum = vec2f(0.0);
-        var bounced = vec3f(0.0);
+        var bounced = vec4f(0.0);
         var weights = 0.0;
+        var shadows = vec3f(0.0);
+        var darkest = vec3f(1.0);
+        var brightest = vec3f(0.0);
+        var fitting = 0;
         for (var y = -ring; y <= 1 + ring; y++) {
             for (var x = -ring; x <= 1 + ring; x++) {
                 let texel = first + vec2i(x, y);
@@ -498,24 +591,41 @@ fn pbr_read_screen(point: vec3f, normal_in: vec3f) {
                 let other = screen_place((vec2f(texel) + 0.5) / vec2f(size), found.w);
                 let near = max(1.0 + f32(ring) - abs(grid - vec2f(texel)), vec2f(0.0));
                 let facing = max(dot(found.xyz, normal), 0.0);
-                let weight = near.x * near.y * (0.05 + facing * facing * facing * facing)
-                    * screen_same_surface(place, view_normal, other, texel_size);
+                let same = screen_same_surface(place, view_normal, other, texel_size);
+                let weight = near.x * near.y * (0.05 + facing * facing * facing * facing) * same;
                 sum += weight * textureLoad(screen_visibility, texel, 0).rg;
                 if (pbr_has_bounced) {
-                    bounced += weight * textureLoad(screen_bounced, texel, 0).rgb;
+                    bounced += weight * textureLoad(screen_bounced, texel, 0);
                 }
                 weights += weight;
+                if (ring == 0 && same > 0.5) {
+                    let found_shadows = textureLoad(screen_shadows, texel, 0).rgb;
+                    shadows += weight * found_shadows;
+                    darkest = min(darkest, found_shadows);
+                    brightest = max(brightest, found_shadows);
+                    fitting += 1;
+                }
             }
         }
         if (weights > 1e-3) {
+            pbr_is_thin = true;
+            if (fitting == 4) {
+                pbr_known_shadows = select(
+                    vec3f(-1.0), shadows / weights, brightest - darkest <= vec3f(PBR_SHADOW_STEP),
+                );
+            }
             pbr_open = mix(1.0, sum.r / weights, lighting.ao_strength);
             pbr_lamps_reach = sum.g / weights;
-            pbr_bounced_light = bounced / weights;
+            if (pbr_has_bounced) {
+                pbr_bounced_light = bounced.rgb / weights;
+                pbr_ambient_reach = bounced.a / weights;
+            }
             return;
         }
     }
     // See-through surfaces are not in the prepass. Tiny opaque ones may be missing too, and get
     // the light of the sky as if nothing was in its way.
+    pbr_is_thin = pbr_has_bounced && !PBR_TRACES_VOXELS;
     pbr_has_bounced = pbr_has_bounced && PBR_TRACES_VOXELS;
     if (pbr_has_bounced) {
         pbr_bounced_light = pbr_trace_bounced(point, normal);
@@ -542,8 +652,8 @@ fn pbr_lighting_ex(
     let view_dir = pbr_safe_normal(frame.camera_position - point, normal);
     pbr_measure_reflection(reflect(-view_dir, normal));
 
-    let visibility = pbr_shadows(point, normal);
     pbr_read_screen(point, normal);
+    let visibility = pbr_shadows(point, normal);
     let highlight_roughness = pbr_highlight_roughness(normal, roughness);
     var color = pbr_light_sum(
         albedo, metallic, highlight_roughness, f0, point, normal, view_dir,

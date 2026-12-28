@@ -1,9 +1,11 @@
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+from PIL import Image
 
 TESTS = Path(__file__).parent
 if str(TESTS) not in sys.path:
@@ -11,8 +13,11 @@ if str(TESTS) not in sys.path:
 
 import parity
 
-from phanimlib import WHITE, Camera, Light, ShaderStyle, Sphere, Square3D
+from phanimlib import (
+    RED, RIGHT, WHITE, Camera, Light, Prism, ShaderStyle, Sphere, Square3D,
+)
 from phanimlib.mobject.types.three_d_model import TriangleMeshSurface, neutral_texture_path
+from phanimlib.renderer.pbr_quality import PBR_QUALITIES
 from phanimlib.renderer.texture import ImageFile
 
 LEVELS = ("low", "medium", "high")
@@ -82,6 +87,22 @@ class QualityRenderTests(unittest.TestCase):
         wall = Square3D(side_length=2, resolution=(2, 2), color=WHITE, **settings)
         return pbr(wall.rotate(np.pi / 2, axis=[0, 1, 0]).move_to([0, 0, 1]))
 
+    @classmethod
+    def leaf(cls, alpha, cutoff, **textures):
+        """The wall as a glTF model has it, with these textures for some of the neutral ones."""
+        points = cls.wall().get_points()[[0, 2, 1, 1, 2, 3]]
+        slots = ("BaseColor", "MetallicRoughness", "Normal", "Emissive", "Occlusion")
+        return TriangleMeshSurface(
+            points, np.tile([1.0, 0.0, 0.0], (6, 1)), np.zeros((6, 2)),
+            np.array([1.0, 1.0, 1.0, alpha]), alpha_cutoff=cutoff, double_sided=True,
+            textures={
+                f"{slot}Texture": ImageFile(
+                    textures.get(slot, neutral_texture_path(f"{slot}Texture"))
+                )
+                for slot in slots
+            },
+        )
+
     @staticmethod
     def picture(camera, *mobs):
         camera.capture(*mobs)
@@ -141,27 +162,15 @@ class QualityRenderTests(unittest.TestCase):
         self.assertGreater(reach(1.0, 1.0), 1.5 * reach(1.0, 0.4))
 
     def test_only_opaque_places_that_are_seen_block_light(self):
-        def leaf(alpha, cutoff, double_sided=True):
-            points = self.wall().get_points()[[0, 2, 1, 1, 2, 3]]
-            textures = {
-                f"{slot}Texture": ImageFile(neutral_texture_path(f"{slot}Texture"))
-                for slot in ("BaseColor", "MetallicRoughness", "Normal", "Emissive", "Occlusion")
-            }
-            return TriangleMeshSurface(
-                points, np.tile([1.0, 0.0, 0.0], (6, 1)), np.zeros((6, 2)),
-                np.array([1.0, 1.0, 1.0, alpha]), alpha_cutoff=cutoff,
-                double_sided=double_sided, textures=textures,
-            )
-
         def darkest(mob):
             camera = self.camera()
             camera.frame.reorient(90, 20)
             return float(self.visibility(camera, self.floor(), mob).min())
 
         self.assertLess(darkest(self.wall()), 0.8)
-        self.assertLess(darkest(leaf(1.0, 0.0)), 0.8)
-        self.assertLess(darkest(leaf(0.8, 0.5)), 0.8)
-        self.assertGreater(darkest(leaf(0.2, 0.5)), 0.99)
+        self.assertLess(darkest(self.leaf(1.0, 0.0)), 0.8)
+        self.assertLess(darkest(self.leaf(0.8, 0.5)), 0.8)
+        self.assertGreater(darkest(self.leaf(0.2, 0.5)), 0.99)
         self.assertGreater(darkest(self.wall().set_opacity(0.5)), 0.99)
 
     def test_a_displaced_surface_blocks_light_where_it_is_seen(self):
@@ -207,6 +216,43 @@ class QualityRenderTests(unittest.TestCase):
         for level in LEVELS:
             with self.subTest(level=level):
                 self.assertGreater(edge(level, None), edge(level, 0.0))
+
+    def test_shadows_and_hidden_surfaces_look_the_same_from_the_screen(self):
+        """Only frames with a prepass draw depths first and read shadows of half the size. That
+        shows a little on the edges of soft ones, unless pixels there look for themselves."""
+        rods = [
+            pbr(Prism(0.04, 3, 0.04, color=WHITE)).move_to([x, 0, height])
+            for x, height in ((-3, 0.1), (-2, 1), (-1, 2))
+        ]
+        ball = pbr(Sphere(radius=0.8, resolution=(48, 24), color=WHITE)).move_to([2, 1, 0.8])
+        cut = pbr(Square3D(side_length=3, resolution=(2, 2), color=RED)).move_to([2, -2, 1])
+        cut.set_clip_plane(RIGHT, -2)
+        for level in LEVELS:
+            for radius in (0.0, None, 1.0):
+                with self.subTest(level=level, radius=radius):
+                    pictures = []
+                    for ao in (False, 1e-4):
+                        camera = self.camera(level, key=2.0, radius=radius, ao=ao, size=480)
+                        camera.frame.reorient(20, 50)
+                        pictures.append(self.picture(camera, self.floor(), cut, ball, *rods))
+                    off = np.abs(pictures[0] - pictures[1])
+                    is_exact = radius == 0.0 or PBR_QUALITIES[level].sharp_shadows
+                    self.assertLess(off.mean(), 0.1 if is_exact else 0.13)
+                    self.assertLess((off > 8).mean(), 1e-3 if is_exact else 3e-3)
+
+    def test_bumps_do_not_shine_on_the_side_without_light(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temporary:
+            path = Path(temporary) / "tilted.png"
+            # Far up from the surface, and so towards the light behind it
+            Image.new("RGB", (4, 4), (248, 128, 165)).save(path)
+            leaf = self.leaf(1.0, 0.0, Normal=str(path))
+            shown = []
+            for key in (0.0, 2.0):
+                camera = self.camera("high", key=key)
+                camera.frame.reorient(90, 70).move_to([0, 0, 1])
+                shown.append(self.picture(camera, leaf)[self.SIZE // 2, self.SIZE // 2])
+            self.assertGreater(shown[0], 20)
+            self.assertAlmostEqual(*shown, delta=2)
 
     def test_the_effects_toggle_of_a_preview_turns_quality_off(self):
         window = SimpleNamespace(

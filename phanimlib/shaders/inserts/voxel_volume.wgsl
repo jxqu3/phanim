@@ -41,12 +41,16 @@ struct VoxelGrid {
     shares: vec4f,
     cube_count: u32,
     count: u32,
-    // How many cones each texel of the screen traces
+    // How many cones each texel that traces some has
     cones: u32,
     // What light that bounces is multiplied by
     intensity: f32,
-    // The same for that of the sky, 0 without one
+    // The even light from everywhere, where nothing blocks it
+    ambient: vec3f,
+    // What the light of the sky is multiplied by, 0 without one
     sky_light: f32,
+    // Cones are traced for every texel of the prepass, or every second along both axes
+    cone_step: u32,
 }
 
 // While surfaces are drawn, each voxel has sums of fixed-point numbers, which do not depend on
@@ -81,7 +85,7 @@ const VOXEL_SAMPLES: u32 = 4u;
 
 // What lies next to each other along x in the blurred levels: six directions of what surfaces
 // reflect, see voxels.wgsl, and three tiles of what glows. Those have the light and its area,
-// the area with its sign and that of all surfaces, and the area without its sign.
+// the area with its sign, and the area without its sign and that of all surfaces.
 const VOXEL_TILES: u32 = 9u;
 const VOXEL_GLOW_TILE: u32 = 6u;
 
