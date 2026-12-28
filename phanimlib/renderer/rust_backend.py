@@ -20,7 +20,7 @@ from phanimlib._engine import hardware_capability
 from phanimlib._engine import storage as _storage
 from phanimlib._engine.layout import describe_layout
 from phanimlib.constants import FRAME_HEIGHT
-from phanimlib.mobject.mobject import _pbr_eligible, _pbr_ray_tracing_group
+from phanimlib.mobject.mobject import PBRGroup, _is_3d_surface, _pbr_ray_tracing_group
 from phanimlib.renderer.display_list import DrawItem, RecordedItems
 from phanimlib.renderer.drawing import SurfaceDrawing, VDrawing
 from phanimlib.renderer.lighting import _shadow_view
@@ -110,6 +110,11 @@ class RustEngineRenderer:
         self._resolved_cache: list[tuple[Mobject, type, int, bool]] | None = None
         self._resolved_tops: tuple[Any, ...] = ()
         self._resolved_revision: int | None = None
+        # uid -> nearest PBR group, for as long as neither the tree nor a binding changes
+        self._pbr_groups: dict[int, PBRGroup | None] = {}
+        self._pbr_groups_revision: tuple[int, int] | None = None
+        # uid -> (uniforms, their version, whether it takes part in PBR, whether it uses it)
+        self._pbr_states: dict[int, tuple[Any, int, bool, bool]] = {}
         self._textures_sent: dict[str, tuple[int, int, int, int]] = {}
         # path -> (file signature, width, height, pixels)
         self._image_cache: dict[
@@ -221,9 +226,33 @@ class RustEngineRenderer:
         """Like ``ray_tracing_active``, but also true while the HUD toggle has it off."""
         return self._ray_tracing_wanted
 
-    def _in_ray_tracing_scope(self, mob: Mobject) -> bool:
+    def _forget_old_pbr_groups(self) -> None:
+        """Called once per frame, before the live mobjects are described."""
+        revision = (int(_storage.core().storage_tree_revision()), PBRGroup._binding_revision)
+        if revision != self._pbr_groups_revision:
+            self._pbr_groups_revision = revision
+            self._pbr_groups.clear()
+            self._pbr_states.clear()
+
+    def _pbr_state(self, mob: Mobject, uid: int, version: int) -> tuple[bool, bool]:
+        """Whether a mobject takes part in PBR (see `_pbr_eligible`), and whether it uses it."""
+        if not _is_3d_surface(mob):
+            return False, False
+        uniforms = mob.uniforms
+        known = self._pbr_states.get(uid)
+        if known is None or known[0] is not uniforms or known[1] != version:
+            is_3d = not mob.is_fixed_in_frame()
+            uses_pbr = is_3d and bool(uniforms["pbr_params"][3] > 0.5)
+            known = self._pbr_states[uid] = (uniforms, version, is_3d, uses_pbr)
+        return known[2], known[3]
+
+    def _in_ray_tracing_scope(self, mob: Mobject, uid: int) -> bool:
         """Whether this mobject belongs to a group which traces rays where the GPU can."""
-        group = _pbr_ray_tracing_group(mob)
+        if not PBRGroup._was_used:
+            return False
+        if uid not in self._pbr_groups:
+            self._pbr_groups[uid] = _pbr_ray_tracing_group(mob)
+        group = self._pbr_groups[uid]
         if group is None:
             return False
         supported = bool(hardware_capability("ray_tracing"))
@@ -796,18 +825,18 @@ class RustEngineRenderer:
         item.texture_filter = mob.texture_filter
         item.texture_wrap = getattr(mob, "_texture_wrap", "clamp,clamp")
         item.textures = mob.textures
-        item.is_3d = _pbr_eligible(mob)
-        item.uses_pbr = item.is_3d and bool(mob.uniforms["pbr_params"][3] > 0.5)
-        item.ray_traced = item.is_3d and self._in_ray_tracing_scope(mob)
+        item.uniform_version = mob.uniforms.version
+        item.is_3d, item.uses_pbr = self._pbr_state(mob, uid, item.uniform_version)
+        item.ray_traced = item.is_3d and self._in_ray_tracing_scope(mob, uid)
         handle = getattr(mob, "_engine_handle", None)
         item.data = mob.data.bytes if handle is None else handle
         item.uniforms = mob.uniforms.bytes if handle is None else handle
         item.data_version = mob.data.version
-        item.uniform_version = mob.uniforms.version
         return item
 
     def _collect(self, mobjects: Iterable[Mobject]) -> list[DrawItem]:
         """Describe live mobjects as they are now."""
+        self._forget_old_pbr_groups()
         return [
             self._live_item(mob, drawing_class, uid)
             for mob, drawing_class, uid, draws in self._resolve(mobjects)
@@ -816,6 +845,7 @@ class RustEngineRenderer:
 
     def _collect_copied(self, root: Mobject) -> list[DrawItem]:
         """Describe a mobject which a recorded state holds a copy of."""
+        self._forget_old_pbr_groups()
         return [
             self._live_item(mob, mob.drawing_class, self._id_of(mob))
             for mob in root.get_family()

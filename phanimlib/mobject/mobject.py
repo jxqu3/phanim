@@ -3972,8 +3972,11 @@ class PBRGroup(Group):
     ``Mobject.clear_ray_tracing_settings`` drops those overrides again.
     """
 
-    # Whether any group has held a surface yet, so that other scenes need not look for one
+    # Whether there has been any group yet, so that other scenes need not look for one
     _was_used = False
+    # Changes whenever a member is bound or unbound, which can decide between two groups
+    # (see `_pbr_ray_tracing_group`) without a change to the tree
+    _binding_revision = 0
 
     def __init__(
         self,
@@ -3983,6 +3986,7 @@ class PBRGroup(Group):
         ray_tracing_settings=None,
         **kwargs,
     ):
+        PBRGroup._was_used = True
         self.default_material = (
             PBRMaterial() if default_material is None else default_material
         )
@@ -4080,7 +4084,6 @@ class PBRGroup(Group):
 
     def _bind_rt(self, member: Mobject) -> None:
         """Bind this group's RT settings, even around a material override."""
-        PBRGroup._was_used = True
         stack = getattr(member, "_rt_stack", None)
         if stack is None:
             stack = []
@@ -4110,6 +4113,7 @@ class PBRGroup(Group):
             _release_rt_member(member)
 
     def _bind(self, members) -> None:
+        PBRGroup._binding_revision += 1
         for member in members:
             if not _pbr_eligible(member):
                 continue
@@ -4132,6 +4136,7 @@ class PBRGroup(Group):
             self._bind_rt(member)
 
     def _unbind(self, members) -> None:
+        PBRGroup._binding_revision += 1
         for member in members:
             self._unbind_rt(member)
             stack = getattr(member, "_pbr_stack", None)

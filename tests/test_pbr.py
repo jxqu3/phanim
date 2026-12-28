@@ -459,9 +459,37 @@ class PBRGroupTests(unittest.TestCase):
         try:
             renderer = RustEngineRenderer.__new__(RustEngineRenderer)
             renderer._rt_warned = set()
-            self.assertTrue(renderer._live_item(sphere, sphere.drawing_class, 1).ray_traced)
-            self.assertFalse(renderer._live_item(vector, vector.drawing_class, 1).ray_traced)
-            self.assertFalse(renderer._live_item(fixed, fixed.drawing_class, 1).ray_traced)
+            renderer._resolved_cache = renderer._pbr_groups_revision = None
+            renderer._pbr_groups, renderer._pbr_states = {}, {}
+
+            def traced(*mobjects):
+                return [item.ray_traced for item in renderer._collect(mobjects)]
+
+            self.assertEqual(traced(sphere, vector, fixed), [True, False, False])
+            # What the renderer remembers must follow each of these
+            fixed.unfix_from_frame()
+            self.assertEqual(traced(sphere, vector, fixed), [True, False, True])
+            group.ray_tracing = "off"
+            self.assertEqual(traced(sphere, vector, fixed), [False, False, False])
+            group.ray_tracing = "on"
+            inner = PBRGroup(sphere, ray_tracing="off")
+            outer = Group(inner)
+            group.remove(sphere)
+            self.assertEqual(traced(sphere), [False])
+            inner.remove(sphere)
+            outer.remove(inner)
+            outer.add(sphere)
+            group.add(outer)
+            self.assertEqual(traced(sphere), [True])
+            # Two groups at the same distance: the one bound last wins
+            other = PBRGroup(sphere, ray_tracing="off")
+            group.remove(outer)
+            group.add(sphere)
+            self.assertEqual(traced(sphere), [True])
+            other._bind([sphere])
+            self.assertEqual(traced(sphere), [False])
+            sphere.pbr_eligible = False
+            self.assertFalse(renderer._collect((sphere,))[0].is_3d)
         finally:
             if previous is None:
                 from phanimlib._engine import _HARDWARE_CAPABILITIES

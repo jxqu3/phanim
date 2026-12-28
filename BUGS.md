@@ -25,8 +25,7 @@ When a bug is fixed, it must be removed from this file and added to `archive/OLD
 
 ## Suggested order
 
-1. The first step of P-27.
-2. S-26.
+1. S-26.
 
 ---
 
@@ -221,13 +220,13 @@ Sorted by severity, then by ID.
 Sorted by severity, then by ID. Timings marked "measured" were run headless on the development GPU; they are medians at 640x360 and show relative cost, not a target.
 
 ### P-27: Every mobject is inspected in Python on every frame, even a static one
-**File(s):** `phanimlib/renderer/rust_backend.py` (`draw`, `_ray_tracing_for`)
+**File(s):** `phanimlib/renderer/rust_backend.py` (`_live_item`, `_submit`)
 **Problem:** frame time grows with the number of mobjects, even when nothing changes.
-**Cause:** the draw list is cached, but each frame still checks material, versions, `_pbr_eligible` and the nearest PBR group for every mobject, and builds a 15-element tuple. The PBR group walk goes through the parent proxies even if the scene has no `PBRGroup`.
-**Fix:** first cache the ray-tracing and PBR results by tree revision plus a PBR revision, and skip the walk when no `PBRGroup` exists (S). Then send only changed draws and let Rust keep the rest (M).
+**Cause:** the draw list is cached, but each frame still reads the settings and versions of every mobject into a `DrawItem`, checks its material, and builds a 15-element tuple.
+**Fix:** send only changed draws and let Rust keep the rest.
 **Size:** M
 **Severity:** 5/10
-**Notes:** measured: 1,000 static squares take 6.9 ms, 2.6 ms of it in Rust. In a profile, `_ray_tracing_for` was about 40% of the frame (profiling inflates small calls). The second step needs S-28.
+**Notes:** measured: 1,000 static squares take 4.3 ms, 1.8 ms of it to describe them. The first step is done: the PBR group and PBR state of a surface are remembered, which took 1,000 spheres in nested groups from 9.6 to 4.9 ms. What is left needs S-28.
 
 ### P-37: The soundtrack is copied for each sound
 **File(s):** `phanimlib/scene/scene_file_writer.py` (`add_audio_segment`), `phanimlib/scene/timeline.py` (`audio_changed`)
@@ -350,7 +349,7 @@ Sorted by severity, then by ID.
 **Fix:** a small `#[pyclass]` draw record and named effect structs, and one validity check.
 **Size:** M
 **Severity:** 4/10
-**Notes:** also enables the second step of P-27.
+**Notes:** also enables the rest of P-27.
 
 ### S-29: The frame uniform layout is kept by hand in four places
 **File(s):** `phanimlib/camera/camera.py` (`FRAME_DTYPE`), `phanimlib/shaders/inserts/frame_uniforms.wgsl`, the `FramePrefix` copies in the GI and denoise shaders, `crates/phanim-render/src/renderer.rs` (`camera_position`, `FRAME_UNIFORM_SIZE`)
