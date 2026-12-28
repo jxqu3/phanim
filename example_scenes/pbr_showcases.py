@@ -1,80 +1,24 @@
-"""Larger demo scenes for the PBR renderer without ray tracing."""
+"""Larger demo scenes for the PBR renderer, with and without ray tracing.
+
+They show what the engine does by itself, so that they change as it gets better. Leave gaps
+of the renderer visible, instead of hiding them with tricks in the scene, such as mirrored
+copies for reflections or shader styles which fake light and fog."""
 
 import numpy as np
 
 from phanimlib import *
 
-# Linear light of the smog in a direction, shared by the sky and by everything that fades
-# into it, so that far buildings dissolve without an edge. Below the horizon it is mirrored,
-# which is what the wet road shows.
-SMOG_WGSL = """
-    let smog_up = abs(smog_ray.z);
-    let smog_ahead = pow(max(smog_ray.y, 0.0), 6.0);
+# Smog above a city, which its lights color near the horizon and at the end of the street
+SKY_WGSL = """
+fn procedural_skybox_color(direction: vec3f, time: f32, params: vec4f) -> vec4f {
+    let up = abs(direction.z);
+    let ahead = pow(max(direction.y, 0.0), 6.0);
     var smog = mix(vec3f(0.075, 0.012, 0.085), vec3f(0.003, 0.007, 0.022),
-        smoothstep(0.0, 0.65, smog_up));
-    smog += vec3f(0.30, 0.035, 0.16) * smog_ahead * exp(-smog_up * 5.0);
-    smog += vec3f(0.0, 0.05, 0.075) * exp(-smog_up * 9.0);
-"""
-
-SKY_WGSL = (
-    "fn procedural_skybox_color(direction: vec3f, time: f32, params: vec4f) -> vec4f {\n"
-    "    let smog_ray = normalize(direction);\n"
-    + SMOG_WGSL
-    + "    return vec4f(smog, 1.0);\n}"
-)
-
-# style_params.x is how much smog there is per unit of distance, from a few units away
-HAZE_WGSL = (
-    "{\n"
-    "    let smog_way = point - frame.camera_position;\n"
-    "    let smog_ray = normalize(smog_way);\n"
-    + SMOG_WGSL
-    + """
-    let smog_share = 1.0 - exp(-max(length(smog_way) - 7.0, 0.0) * mob.style_params.x);
-    color = vec4f(mix(color.rgb, smog, smog_share), color.a);
+        smoothstep(0.0, 0.65, up));
+    smog += vec3f(0.30, 0.035, 0.16) * ahead * exp(-up * 5.0);
+    smog += vec3f(0.0, 0.05, 0.075) * exp(-up * 9.0);
+    return vec4f(smog, 1.0);
 }
-"""
-)
-
-# Lets the mirrored city below the road show through its puddles, more so at a flat angle.
-# style_params.y is how wet the road is.
-WET_ROAD_WGSL = """
-{
-    let place = point.xy;
-    let warped = place + 0.6 * vec2f(sin(place.y * 0.9 + 1.3), sin(place.x * 1.1));
-    let pools = sin(warped.x * 0.83 + 0.4) * sin(warped.y * 0.47 + 1.1)
-        + 0.5 * sin(warped.x * 1.9 - warped.y * 0.8)
-        + 0.25 * sin(warped.x * 3.7 + warped.y * 2.9);
-    let puddle = smoothstep(-0.15, 0.35, pools);
-
-    // Rings of rain drops, one per cell of a grid at a time of its own
-    let cell = floor(place * 1.6);
-    let chance = fract(sin(dot(cell, vec2f(12.9898, 78.233))) * 43758.5453);
-    let age = fract(frame.time * 0.9 + chance);
-    let middle = 0.3 + 0.4 * vec2f(fract(chance * 17.0), fract(chance * 91.0));
-    let away = distance(fract(place * 1.6), middle) - age * 0.28;
-    let ring = exp(-away * away * 1800.0) * (1.0 - age) * puddle;
-
-    let view = normalize(frame.camera_position - point);
-    let grazing = pow(1.0 - clamp(view.z, 0.0, 1.0), 3.0);
-    let mirror = mob.style_params.y * mix(0.12, 1.0, puddle) * mix(0.25, 0.95, grazing);
-    color = vec4f(color.rgb + vec3f(0.10, 0.16, 0.22) * ring, 1.0 - clamp(mirror, 0.0, 0.92));
-}
-"""
-
-# Paper around a lamp: brightest in the middle, with ribs
-LANTERN_WGSL = """
-{
-    let facing = abs(dot(normal, normalize(frame.camera_position - point)));
-    let rib = 0.72 + 0.28 * smoothstep(0.0, 0.5, abs(sin(point.z * 42.0)));
-    let glow = pow(facing, 1.6) * rib;
-    color = vec4f(color.rgb * (0.12 + glow) + vec3f(0.5, 0.22, 0.03) * pow(glow, 5.0), color.a);
-}
-"""
-
-# Drops right in front of the camera would be wide bars
-RAIN_WGSL = """
-color.a *= smoothstep(1.5, 9.0, distance(point, frame.camera_position));
 """
 
 # Colors of the neon tubes, nearly pure, since the tone curve pales bright mixed ones
@@ -118,35 +62,30 @@ class Boxes(Surface):
         self.set_points(points.reshape(-1, 3))
 
 
+def _lamp(boxes, color, strength):
+    lamp = Boxes(boxes)
+    lamp.set_pbr_material(_neon(color, strength))
+    return lamp
+
+
 def _neon(color, strength):
     return PBRMaterial(
         roughness=0.5, base_color=BLACK, emission=color, emission_strength=strength
     )
 
 
-def _mirrored(mob):
-    """What the wet road shows of a mobject."""
-    image = mob.copy()
-    image.stretch(-1, 2, about_point=ORIGIN)
-    # Shadows of the real one already fall where they should
-    image.set_pbr(cast_shadows=False)
-    return image
-
-
 class CyberpunkStreet(ThreeDScene):
-    """A neon street in the rain, lit almost only by its own signs through bounced light.
+    """A neon street in the rain, lit almost only by its own signs.
 
-    Nothing here is ray traced. The road is see-through where it is wet, and what it
-    reflects is a second, upside down city below it."""
+    `RT_CyberpunkStreet` is the same street with ray tracing, for comparison."""
 
     pbr_quality = "high"
+    ray_tracing = "off"
 
     def construct(self):
         self.random = np.random.default_rng(2077)
-        self.haze = ShaderStyle(HAZE_WGSL, params=(0.013, 0, 0, 0))
 
-        self.add(ProceduralSkybox(SKY_WGSL, light_strength=1.4))
-        self.camera.set_pbr_quality(self.pbr_quality, gi_intensity=2.2)
+        self.add(ProceduralSkybox(SKY_WGSL))
         self.camera.set_tone_mapping("agx_punchy")
         self.camera.set_exposure(1.5)
         self.camera.set_lighting(
@@ -157,38 +96,24 @@ class CyberpunkStreet(ThreeDScene):
         )
         self.add_bloom(threshold=0.8, intensity=1.0, radius=8)
 
-        still = [
-            *self.make_city(), *self.make_signs(), *self.make_walkers(),
-        ]
-        idol, ring = self.make_idol()
-        traffic = self.make_traffic()
-        moving = [idol, ring, *(car for car, _ in traffic)]
-        for mob in (*still, *moving):
-            self.haze.apply(mob)
-        # A mobject holds one fragment style, so these bring the haze in their own
-        still.extend(self.make_lanterns())
-
-        # Pairs of a moving object and its image, to be moved together
-        images = [_mirrored(mob) for mob in moving]
-        road = self.make_road()
-        # What shows through the road has to be drawn before it
-        self.add(PBRGroup(
-            *(_mirrored(mob) for mob in still),
-            *images,
-            road,
-            *still,
-            *moving,
-            ray_tracing="off",
+        helmet, halo = self.make_monument()
+        helmet.add_updater(lambda m, dt: m.rotate(8 * DEG * dt, axis=OUT))
+        halo.add_updater(lambda m, dt: m.rotate(-24 * DEG * dt, axis=OUT))
+        street = PBRGroup(
+            self.make_road(),
+            *self.make_city(),
+            *self.make_signs(),
+            *self.make_lanterns(),
+            *self.make_walkers(),
+            *self.make_traffic(),
+            helmet,
+            halo,
+            ray_tracing=self.ray_tracing,
             default_material=PBRMaterial(roughness=0.8, specular=0.4),
-        ))
-        self.add(self.make_rain())
-
-        idol_image, ring_image, *car_images = images
-        for mob, turn in ((idol, 1), (idol_image, 1), (ring, -3), (ring_image, -3)):
-            mob.add_updater(lambda m, dt, turn=turn: m.rotate(turn * 8 * DEG * dt, axis=OUT))
-        for (car, speed), image in zip(traffic, car_images):
-            for mob in (car, image):
-                mob.add_updater(lambda m, dt, speed=speed: self.drive(m, speed * dt))
+        )
+        # Only what is ray traced uses these
+        street.set_pbr(rt_shadows=True, rt_ao=True, rt_reflections=True)
+        self.add(street, self.make_rain())
 
         self.shot(0.0, eye=[2.3, -7.0, 0.75], target=[-0.6, 8.0, 3.0])
         self.shot(5.0, eye=[-1.6, 3.0, 1.5], target=[0.6, 22.0, 5.4])
@@ -217,14 +142,12 @@ class CyberpunkStreet(ThreeDScene):
             car.shift(97 * UP)
 
     def make_road(self):
+        """Wet asphalt. How much of the street it reflects is up to the renderer."""
         road = Square3D(side_length=1, resolution=(2, 2), color="#15161c")
         road.set_width(40, stretch=True)
         road.set_height(130, stretch=True)
         road.move_to([0, 45, 0])
-        # Anything below 1 makes it see-through, how much is up to the style
-        road.set_opacity(0.99)
-        road.set_pbr_material(PBRMaterial(roughness=0.3, specular=0.6))
-        ShaderStyle(WET_ROAD_WGSL + HAZE_WGSL, params=(0.013, 0.95, 0, 0)).apply(road)
+        road.set_pbr_material(PBRMaterial(roughness=0.12, specular=0.5))
         return road
 
     def make_city(self):
@@ -315,13 +238,12 @@ class CyberpunkStreet(ThreeDScene):
 
         parts = [Boxes(walls), Boxes(glass, color="#0b1118"), Boxes(metal)]
         parts[0].set_pbr_material(PBRMaterial(roughness=0.75, specular=0.4))
-        parts[1].set_pbr_material(PBRMaterial(roughness=0.15, specular=0.9))
+        parts[1].set_pbr_material(PBRMaterial(roughness=0.05, specular=0.5))
         parts[2].set_pbr_material(PBRMaterial(metallic=1.0, roughness=0.38))
-        lamps = [*lit.items(), *(((color, 0.55), boxes) for color, boxes in shops.items())]
-        for (color, strength), boxes in lamps:
-            windows = Boxes(boxes)
-            windows.set_pbr_material(_neon(color, strength))
-            parts.append(windows)
+        for (color, strength), boxes in lit.items():
+            parts.append(_lamp(boxes, color, strength))
+        for color, boxes in shops.items():
+            parts.append(_lamp(boxes, color, 0.55))
         return parts
 
     def add_windows(self, glass, lit, side, face, start, length, height, floor):
@@ -352,8 +274,7 @@ class CyberpunkStreet(ThreeDScene):
 
     def make_signs(self):
         """Blade signs across the pavement, and tubes along the buildings."""
-        tubes = {color: [] for color in (NEON_PINK, NEON_CYAN, NEON_VIOLET, NEON_AMBER, NEON_ACID)}
-        boards, texts = [], []
+        boards, tubes, texts = [], [], []
 
         def blade(side, y, bottom, text, color, size=1.5):
             """A sign with one letter above the other, facing down the street."""
@@ -371,12 +292,12 @@ class CyberpunkStreet(ThreeDScene):
             letters.apply_depth_test()
             texts.append(letters)
             boards.append((center, [size, 0.2, height], "#10111a"))
-            for dx in (-1, 1):
-                tubes[color].append((
-                    center + [dx * size / 2, -0.1, 0], [0.07, 0.07, height + 0.07]
-                ))
+            frame = [
+                (center + [dx * size / 2, -0.1, 0], [0.07, 0.07, height + 0.07])
+                for dx in (-1, 1)
+            ]
             for dz in (-1, 1):
-                tubes[color].append((
+                frame.append((
                     center + [0, -0.1, dz * height / 2], [size + 0.07, 0.07, 0.07]
                 ))
                 # The arms which hold it
@@ -384,6 +305,7 @@ class CyberpunkStreet(ThreeDScene):
                     center + [side * (size / 2 + 0.3), 0, dz * height * 0.35],
                     [0.8, 0.07, 0.07], "#606873",
                 ))
+            tubes.append(_lamp(frame, color, 5.0))
 
         blade(-1, 5.5, 3.4, "ラーメン", NEON_PINK)
         blade(1, 8.5, 4.2, "電脳街", NEON_CYAN, 1.8)
@@ -397,40 +319,33 @@ class CyberpunkStreet(ThreeDScene):
         blade(1, 48.0, 5.0, "夜市", NEON_CYAN, 2.2)
 
         # Shop fronts: a tube below each awning, and lines up a few of the walls
-        colors = list(tubes)
+        colors = (NEON_PINK, NEON_CYAN, NEON_VIOLET, NEON_AMBER, NEON_ACID)
         for side in (-1, 1):
             for index, y in enumerate(np.arange(-6, 60, 6.5)):
                 color = colors[(index * 2 + (side > 0)) % len(colors)]
-                tubes[color].append((
-                    [side * (FACADE - 0.62), y, 2.55], [0.07, 3.6, 0.07]
-                ))
+                tube = ([side * (FACADE - 0.62), y, 2.55], [0.07, 3.6, 0.07])
+                tubes.append(_lamp([tube], color, 5.0))
         for side, y, bottom, top, color in (
             (1, 2.0, 3.0, 13.0, NEON_VIOLET), (-1, 10.0, 3.0, 15.0, NEON_CYAN),
             (1, 21.0, 4.0, 18.0, NEON_PINK), (-1, 26.0, 4.0, 20.0, NEON_PINK),
             (1, 32.0, 4.0, 20.0, NEON_CYAN),
         ):
-            tubes[color].append((
+            tube = (
                 [side * (FACADE - 0.25), y, (bottom + top) / 2], [0.08, 0.08, top - bottom]
-            ))
+            )
+            tubes.append(_lamp([tube], color, 5.0))
         # The edges of the pavements
         for side, color in ((-1, NEON_CYAN), (1, NEON_PINK)):
-            tubes[color].append((
-                [side * (ROAD_HALF_WIDTH - 0.01), 40, 0.13], [0.05, 110, 0.04]
-            ))
+            edge = ([side * (ROAD_HALF_WIDTH - 0.01), 40, 0.13], [0.05, 110, 0.04])
+            tubes.append(_lamp([edge], color, 5.0))
 
-        frame = Boxes(boards)
-        frame.set_pbr_material(PBRMaterial(roughness=0.35))
-        parts = [frame]
-        for color, boxes in tubes.items():
-            tube = Boxes(boxes)
-            tube.set_pbr_material(_neon(color, 5.0))
-            parts.append(tube)
-        return [*parts, *texts]
+        structure = Boxes(boards)
+        structure.set_pbr_material(PBRMaterial(roughness=0.35))
+        return [structure, *tubes, *texts]
 
     def make_lanterns(self):
         """Paper lanterns on cables from one side of the street to the other."""
         parts = []
-        paper = ShaderStyle(LANTERN_WGSL + HAZE_WGSL, params=self.haze.get_params())
         for y, height, sag in ((-1.0, 6.2, 0.8), (5.5, 7.4, 1.1), (12.0, 9.6, 1.0)):
             def hang(point):
                 return point + sag * (1 - (point[0] / FACADE) ** 2) * IN
@@ -440,14 +355,12 @@ class CyberpunkStreet(ThreeDScene):
                 width=0.045, resolution=(7, 41), color="#15161a",
             )
             cable.apply_function(hang)
-            self.haze.apply(cable)
             parts.append(cable)
             for x in np.linspace(-3.6, 3.6, 5):
                 lantern = Sphere(radius=0.27, resolution=(24, 13))
                 lantern.stretch(1.25, 2)
                 lantern.move_to(hang(np.array([x, y + 0.6 + 0.1 * x, height - 0.36])))
                 lantern.set_pbr_material(_neon("#ff3a08", 2.6))
-                paper.apply(lantern)
                 parts.append(lantern)
         return parts
 
@@ -471,7 +384,7 @@ class CyberpunkStreet(ThreeDScene):
             parts.extend((coat, head, umbrella))
         return parts
 
-    def make_idol(self):
+    def make_monument(self):
         """The battered helmet as a monument above the end of the street, in a neon halo."""
         helmet = GLTFModel("tests/assets/DamagedHelmet.glb", height=6.4)
         # Turns toward the camera by the end of the scene
@@ -499,7 +412,8 @@ class CyberpunkStreet(ThreeDScene):
             if speed < 0:
                 car.rotate(PI, axis=OUT, about_point=ORIGIN)
             car.shift([x, y, z])
-            traffic.append((car, speed))
+            car.add_updater(lambda m, dt, speed=speed: self.drive(m, speed * dt))
+            traffic.append(car)
         return traffic
 
     def make_car(self, paint):
@@ -528,9 +442,7 @@ class CyberpunkStreet(ThreeDScene):
                 for dx in (-0.8, 0.8) for dy in (-1.2, 1.1)
             ]),
         ):
-            light = Boxes(boxes)
-            light.set_pbr_material(_neon(color, strength))
-            lights.append(light)
+            lights.append(_lamp(boxes, color, strength))
         return Group(body, cabin, *lights)
 
     def make_rain(self, count=2600, height=14.0):
@@ -545,10 +457,15 @@ class CyberpunkStreet(ThreeDScene):
             for place, length in zip(places, lengths)
         ]
         rain = Boxes(boxes, color="#9fc4e8", opacity=0.2, shading=(0, 0, 0))
-        ShaderStyle(RAIN_WGSL).apply(rain)
         rain.set_pbr(cast_shadows=False)
         start = rain.get_center().copy()
         rain.add_updater(
             lambda m: m.move_to(start + (self.time * 13.0 % height) * IN), call=False
         )
         return rain
+
+
+class RT_CyberpunkStreet(CyberpunkStreet):
+    """The street of `CyberpunkStreet` with ray-traced shadows, reflections and lamps."""
+
+    ray_tracing = "on"
