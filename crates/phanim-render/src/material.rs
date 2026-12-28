@@ -17,6 +17,7 @@ use crate::shader::{
     ShaderLayout, build_shader_source, build_shader_source_with_directives, frame_uniforms_read,
     noise_variant, validate_wgsl, voxel_variant,
 };
+use crate::voxel_keep::FrameReads;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DrawingKind {
@@ -113,8 +114,8 @@ pub struct Material {
     /// Built by `ensure_voxel_pipeline` when a frame first needs it, if it can be.
     pub voxel_pipeline: Option<RenderPipeline>,
     tried_voxels: bool,
-    /// Whether the light this surface sends out changes with the time alone.
-    pub voxels_read_time: bool,
+    /// What that reads of the frame.
+    pub voxel_reads: FrameReads,
 }
 
 /// The textures of the frame bind group, the shadow map with its nearest depths, the BRDF table,
@@ -313,7 +314,7 @@ impl Material {
             prepass_pipeline: None,
             voxel_pipeline: None,
             tried_voxels: false,
-            voxels_read_time: false,
+            voxel_reads: FrameReads::default(),
         })
     }
 
@@ -553,13 +554,17 @@ impl Material {
                 device, &layout, &module,
             ));
         }
-        self.voxels_read_time = source
-            .iter()
-            .flat_map(|source| frame_uniforms_read(source))
-            .any(|name| name == "time");
+        self.voxel_reads = (source.as_deref()).map_or(Ok(FrameReads::default()), FrameReads::of)?;
         self.voxel_pipeline = pipeline;
         self.tried_voxels = true;
         Ok(warning)
+    }
+
+    /// Whether a mobject with these uniforms is lit as a PBR surface.
+    pub fn is_pbr(&self, uniforms: &[u8]) -> bool {
+        (self.uniform_layout.field("pbr_params"))
+            .and_then(|field| uniforms.get(field.offset + 12..field.offset + 16))
+            .is_some_and(|bytes| f32::from_le_bytes(bytes.try_into().unwrap()) > 0.5)
     }
 
     /// Build the hit-shading material record for one RT instance.
@@ -687,7 +692,7 @@ mod tests {
     #[test]
     fn the_textures_of_a_frame_are_counted_and_leave_room() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../phanimlib/shaders");
-        let source = std::fs::read_to_string(dir.join("inserts/pbr.wgsl")).unwrap();
+        let source = crate::read_shader_file("inserts/pbr.wgsl", &dir).unwrap();
         let declared = source
             .lines()
             .filter(|line| line.starts_with("@group(0)") && line.contains(": texture_"))

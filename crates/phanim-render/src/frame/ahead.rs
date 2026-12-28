@@ -6,8 +6,10 @@ use wgpu::{DynamicOffset, RenderPipeline};
 
 use crate::frame::SurfaceDraw;
 use crate::material::{DrawingKind, Material};
-use crate::renderer::{BufferKey, FrameInput, Renderer, create_frame_bind_group};
+use crate::renderer::{BufferKey, FrameInput, Renderer, array_view, create_frame_bind_group};
 use crate::shadow_mips::ShadowMips;
+use crate::voxel_keep::Keep;
+use crate::voxels::TIME;
 
 /// What has to be drawn ahead of the scene in this frame.
 pub(super) struct Ahead {
@@ -15,9 +17,16 @@ pub(super) struct Ahead {
     /// levels. What casts the shadows is in `Renderer::shadow_batches`.
     pub shadows: Vec<(usize, bool)>,
     pub prepass: Vec<SurfaceDraw>,
-    /// The voxel cubes to fill again, and what with.
-    pub voxel_cubes: Vec<usize>,
-    pub voxels: Vec<SurfaceDraw>,
+    pub voxels: Vec<VoxelDraws>,
+}
+
+/// A voxel cube to fill again, and what is drawn into it.
+pub(super) struct VoxelDraws {
+    pub cube: usize,
+    pub keep: Keep,
+    /// The surfaces that are listed for later frames, and all others that are not restored.
+    pub listed: Vec<SurfaceDraw>,
+    pub others: Vec<SurfaceDraw>,
 }
 
 impl Renderer {
@@ -34,11 +43,10 @@ impl Renderer {
                 material.prepass_pipeline.as_ref()
             });
         }
-        let (voxel_cubes, voxels) = self.prepare_voxels(frame, order)?;
+        let voxels = self.prepare_voxels(frame, order)?;
         Ok(Ahead {
             shadows,
             prepass,
-            voxel_cubes,
             voxels,
         })
     }
@@ -81,7 +89,7 @@ impl Renderer {
         &mut self,
         frame: &FrameInput,
         order: &[usize],
-    ) -> Result<(Vec<usize>, Vec<SurfaceDraw>), String> {
+    ) -> Result<Vec<VoxelDraws>, String> {
         let Some(input) = frame.voxels.as_ref().filter(|_| self.voxels.is_active()) else {
             return Ok(Default::default());
         };
@@ -93,13 +101,29 @@ impl Renderer {
         );
         self.ensure_voxel_pipelines(frame)?;
         let (surfaces, reads_time) = self.voxel_signature(frame, order);
+        let hashes = self.voxel_draws(frame, order, input.cubes[0].frame_uniforms);
         let sky = self.environment.signature();
-        let cubes = self
-            .voxels
-            .cubes_to_fill(&self.queue, input, surfaces, sky, reads_time);
+        let cubes = self.voxels.cubes_to_fill(
+            &self.device,
+            &self.queue,
+            input,
+            surfaces,
+            sky,
+            reads_time,
+            &hashes,
+        );
         if cubes.is_empty() {
             return Ok(Default::default());
         }
+        let nearest = array_view(&self.shadow_nearest);
+        self.voxels.bind_light(
+            &self.device,
+            &self.shadow_samplers,
+            &self.shadow_view,
+            &nearest,
+            &self.lighting_buffer,
+            &self.environment.view,
+        );
         if self.voxels.frame_bind_groups.is_empty() {
             self.voxels.frame_bind_groups = (self.voxels.frame_buffers.iter())
                 .map(|frame_buffer| {
@@ -115,14 +139,33 @@ impl Renderer {
                         &self.environment,
                         &self.screen_gi,
                         &self.voxels,
-                        self.voxels.levels_to_fill_with(),
                     )
                 })
                 .collect();
         }
-        let draws =
-            self.build_surface_draws(frame, order, |material, _| material.voxel_pipeline.as_ref());
-        Ok((cubes, draws))
+        let draws = (cubes.into_iter())
+            .map(|(cube, keep)| {
+                let (kept, others): (Vec<usize>, Vec<usize>) = (order.iter())
+                    .partition(|&&index| self.voxels.is_kept(cube, keep, frame.draws[index].id));
+                let build = |part: &[usize]| {
+                    self.build_surface_draws(frame, part, |material, _| {
+                        material.voxel_pipeline.as_ref()
+                    })
+                };
+                let listed = if keep == Keep::List {
+                    build(&kept)
+                } else {
+                    Vec::new()
+                };
+                VoxelDraws {
+                    cube,
+                    keep,
+                    listed,
+                    others: build(&others),
+                }
+            })
+            .collect();
+        Ok(draws)
     }
 
     /// Get ready to draw the smaller levels of these layers, if they are soft.
@@ -227,9 +270,45 @@ impl Renderer {
             for texture in &input.textures {
                 (texture.key, texture.version).hash(&mut hasher);
             }
-            reads_time |= material.voxels_read_time;
+            reads_time |= material.voxel_reads.include(&TIME);
         }
         (hasher.finish(), reads_time)
+    }
+
+    /// The surfaces that are drawn into voxels, each with a hash of all that decides what it
+    /// leaves there. There is none for those that read more of a frame than its uniforms.
+    fn voxel_draws(
+        &self,
+        frame: &FrameInput,
+        order: &[usize],
+        frame_uniforms: &[u8],
+    ) -> Vec<(u64, Option<u64>)> {
+        use std::hash::{Hash, Hasher};
+        let mut draws = Vec::new();
+        for &index in order {
+            let input = &frame.draws[index];
+            let (Some(material), Some(state)) = (
+                self.materials.get(input.material_key),
+                self.draws.get(&input.id),
+            ) else {
+                continue;
+            };
+            if !input.depth_test || material.voxel_pipeline.is_none() {
+                continue;
+            }
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            input.data_version.hash(&mut hasher);
+            input.uniform_version.hash(&mut hasher);
+            input.material_key.hash(&mut hasher);
+            for texture in &input.textures {
+                (texture.key, texture.version).hash(&mut hasher);
+            }
+            let is_pbr = material.is_pbr(&state.uniforms);
+            let reads = &material.voxel_reads;
+            let is_all = reads.hash(frame_uniforms, is_pbr, &mut hasher);
+            draws.push((input.id, is_all.then(|| hasher.finish())));
+        }
+        draws
     }
 
     /// List what a pass ahead of the scene draws: every opaque, depth-tested,

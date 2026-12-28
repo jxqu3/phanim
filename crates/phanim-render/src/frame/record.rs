@@ -54,6 +54,7 @@ impl Renderer {
             timer.finish(&mut encoder);
         }
         self.queue.submit([encoder.finish()]);
+        self.voxels.submitted();
         if let Some(temporal) = &mut self.temporal {
             temporal.finish(&self.frame_uniforms);
         }
@@ -127,15 +128,23 @@ impl Renderer {
     }
 
     fn encode_voxels(&mut self, encoder: &mut CommandEncoder, ahead: &Ahead) {
-        if !ahead.voxel_cubes.is_empty() {
-            let voxels = &self.voxels;
-            voxels.encode_volume(encoder, &ahead.voxel_cubes, |pass, cube| {
-                pass.set_bind_group(0, &voxels.frame_bind_groups[cube], &[]);
-                // One instance for each axis
-                record_surface_draws(pass, &ahead.voxels, 3);
-            });
-            self.mark(encoder, "voxels");
+        if ahead.voxels.is_empty() {
+            return;
         }
+        let frames = self.voxels.frame_bind_groups.clone();
+        let cubes: Vec<_> = (ahead.voxels.iter())
+            .map(|draws| (draws.cube, draws.keep))
+            .collect();
+        let draw = |pass: &mut RenderPass<'_>, place: usize, listed: bool| {
+            let draws = &ahead.voxels[place];
+            pass.set_bind_group(0, &frames[draws.cube], &[]);
+            let part = if listed { &draws.listed } else { &draws.others };
+            // One instance for each axis
+            record_surface_draws(pass, part, 3);
+        };
+        self.voxels
+            .encode_volume(&self.device, encoder, &cubes, draw);
+        self.mark(encoder, "voxels");
     }
 
     fn encode_screen_gi(&mut self, encoder: &mut CommandEncoder, ahead: &Ahead) {

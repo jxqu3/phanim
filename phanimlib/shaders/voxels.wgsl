@@ -2,15 +2,23 @@
 What becomes of the sums in a voxel volume once all surfaces are drawn, see
 inserts/voxel_store.wgsl.
 
-average_sums turns them into the colors of both sides, with 1 as alpha where there is a surface,
-and empties them for the next time. The coarser levels are made six times, for light that travels
+Each voxel that holds a surface is in a list, see inserts/voxel_list.wgsl. average_sums turns its
+sums into a normal and what its sides reflect, for voxel_light.wgsl, and empties them for the next
+time. list_blocks makes another list, of the blocks of 2 by 2 by 2 voxels which hold one, for all
+that works on those. clear_level and clear_voxels empty the textures by the lists of the last time.
+
+The coarser levels are made six times, for light that travels
 along each axis both ways, so that a wall shows only the side that is met first. They lie next to
 each other along x in one texture: +x, -x, +y, -y, +z, -z. The cubes do so along z.
 
 What glows has three tiles next to them. There nothing blocks anything: coarser levels only add
 up areas, so that a lamp has the same power in all of them.
+
+list_kept and list_glow save the sums of surfaces that stay as they are, and restore_kept and
+restore_glow put them back in a later frame, see voxel_keep.rs. Sums are whole numbers, so this gives the same as drawing again.
 */
 #INSERT voxel_volume.wgsl
+#INSERT voxel_list.wgsl
 
 const GROUP: u32 = 4u;
 const DIRECTIONS: u32 = 6u;
@@ -27,40 +35,188 @@ const GLOW_TILES: u32 = 3u;
 @group(0) @binding(6) var written_level: texture_storage_3d<rgba16float, write>;
 @group(0) @binding(7) var finer_level: texture_3d<f32>;
 
-@compute @workgroup_size(GROUP, GROUP, GROUP)
-fn average_sums(@builtin(global_invocation_id) place: vec3u) {
-    let count = volume.count;
-    if (any(place >= vec3u(count))) {
+@group(0) @binding(8) var<storage, read_write> filled: array<u32>;
+@group(0) @binding(9) var<storage, read_write> filled_next: VoxelListSize;
+@group(0) @binding(10) var<storage, read> filled_size: array<u32, 4>;
+// An index and all sums, first for each voxel in the order of the list above, then from the end on
+// for each block
+@group(0) @binding(11) var<storage, read_write> kept: array<u32>;
+@group(0) @binding(12) var<storage, read_write> kept_glows: VoxelListSize;
+@group(0) @binding(13) var<storage, read> kept_before: array<u32>;
+// How many there are of what a pass puts back
+@group(0) @binding(14) var<storage, read> kept_size: array<u32, 4>;
+
+// The blocks with a surface, by their index
+@group(0) @binding(15) var<storage, read_write> filled_blocks: array<u32>;
+@group(0) @binding(16) var<storage, read_write> blocks_next: VoxelListSize;
+@group(0) @binding(17) var<storage, read> blocks_size: array<u32, 4>;
+
+// Reads the mean of eight texels from between them
+@group(0) @binding(18) var level_sampler: sampler;
+
+const KEPT_WORDS: u32 = 12u;
+
+/* Once all colors have their alpha. The first voxel of a block that holds a surface lists it. */
+@compute @workgroup_size(VOXEL_LIST_GROUP)
+fn list_blocks(@builtin(global_invocation_id) thread: vec3u) {
+    let place = voxel_list_place(thread);
+    if (place >= filled_size[3]) {
         return;
     }
-    let index = voxel_index(place, count);
-    let found = vec2u(sums[VOXEL_SIDES * index], sums[VOXEL_SIDES * index + 1u]);
-    var colors = array<vec3f, 2>();
-    var normal = vec3f(0.0);
-    let filled = found.x + found.y > 0u;
-    if (filled) {
-        let first = voxel_sums_at(index, count);
-        let added = vec2f(min(found, vec2u(VOXEL_MOST_FRAGMENTS)));
-        for (var i = 0u; i < 3u; i++) {
-            colors[0][i] = f32(sums[first + i]);
-            colors[1][i] = f32(sums[first + 3u + i]);
-            normal[i] = f32(bitcast<i32>(sums[first + 6u + i]));
+    let count = volume.count;
+    let voxel = voxel_place(voxel_unpacked_index(filled[VOXEL_LIST_WORDS * place]), count);
+    let corner = voxel % 2u;
+    let own = corner.x + 2u * corner.y + 4u * corner.z;
+    let block = voxel - corner + vec3u(0u, 0u, volume.cube * count);
+    for (var i = 0u; i < own; i++) {
+        if (textureLoad(colors, block + vec3u(i % 2u, (i / 2u) % 2u, i / 4u), 0).a > 0.0) {
+            return;
         }
-        for (var i = 0u; i < VOXEL_SUMS; i++) {
-            sums[first + i] = 0u;
-        }
-        sums[VOXEL_SIDES * index] = 0u;
-        sums[VOXEL_SIDES * index + 1u] = 0u;
-        let share = 1.0 / f32(VOXEL_STEPS);
-        normal *= share / (added.x + added.y);
-        colors[0] *= share / max(added.x, 1.0);
-        colors[1] *= share / max(added.y, 1.0);
     }
-    let alpha = select(0.0, 1.0, filled);
-    let target_place = place + vec3u(0u, 0u, volume.cube * count);
-    textureStore(written_colors, target_place, vec4f(colors[0], alpha));
-    textureStore(written_colors, target_place + vec3u(count, 0u, 0u), vec4f(colors[1], alpha));
-    textureStore(written_normals, target_place, vec4f(normal, 0.0));
+    let entry = atomicAdd(&blocks_next.entries, 1u);
+    let group = entry / VOXEL_LIST_GROUP;
+    atomicMax(&blocks_next.row, min(group + 1u, VOXEL_LIST_ROW));
+    atomicMax(&blocks_next.rows, group / VOXEL_LIST_ROW + 1u);
+    filled_blocks[entry] = voxel_index(voxel / 2u, count / 2u);
+}
+
+/* The block at a place of the list, or one past all of them. */
+fn listed_block(thread: vec3u) -> vec3u {
+    let entry = voxel_list_place(thread);
+    if (entry < blocks_size[3]) {
+        return voxel_place(filled_blocks[entry], volume.count / 2u);
+    }
+    return vec3u(volume.count);
+}
+
+@compute @workgroup_size(VOXEL_LIST_GROUP)
+fn clear_level(@builtin(global_invocation_id) thread: vec3u) {
+    let block = listed_block(thread);
+    if (block.x < volume.count) {
+        for (var i = 0u; i < VOXEL_TILES; i++) {
+            let tile = vec3u(i, 0u, volume.cube) * (volume.count / 2u);
+            textureStore(written_level, block + tile, vec4f(0.0));
+        }
+    }
+}
+
+@compute @workgroup_size(VOXEL_LIST_GROUP)
+fn clear_voxels(@builtin(global_invocation_id) thread: vec3u) {
+    let entry = voxel_list_place(thread);
+    if (entry >= filled_size[3]) {
+        return;
+    }
+    let count = volume.count;
+    let index = voxel_unpacked_index(filled[VOXEL_LIST_WORDS * entry]);
+    let texel = voxel_place(index, count) + vec3u(0u, 0u, volume.cube * count);
+    textureStore(written_colors, texel, vec4f(0.0));
+    textureStore(written_colors, texel + vec3u(count, 0u, 0u), vec4f(0.0));
+    textureStore(written_normals, texel, vec4f(0.0));
+}
+
+@compute @workgroup_size(VOXEL_LIST_GROUP)
+fn average_sums(@builtin(global_invocation_id) thread: vec3u) {
+    let entry = VOXEL_LIST_WORDS * voxel_list_place(thread);
+    if (entry >= VOXEL_LIST_WORDS * filled_size[3]) {
+        return;
+    }
+    let count = volume.count;
+    let index = filled[entry];
+    let first = voxel_sums_at(index, count);
+    let fragments = vec2u(sums[index] & 0xffffu, sums[index] >> 16u);
+    let added = vec2f(min(fragments, vec2u(VOXEL_MOST_FRAGMENTS)));
+    var reflects = array<vec3f, 2>();
+    var normal = vec3f(0.0);
+    for (var i = 0u; i < 3u; i++) {
+        reflects[0][i] = f32(sums[first + i]);
+        reflects[1][i] = f32(sums[first + 3u + i]);
+        normal[i] = f32(bitcast<i32>(sums[first + 6u + i]));
+    }
+    let share = 1.0 / f32(VOXEL_STEPS);
+    let mean = share / (added.x + added.y);
+    let away = f32(bitcast<i32>(sums[first + 9u])) * mean;
+    for (var i = 0u; i < VOXEL_SUMS; i++) {
+        sums[first + i] = 0u;
+    }
+    sums[index] = 0u;
+    filled[entry] = voxel_packed_place(index, away);
+    filled[entry + 1u] = voxel_packed_share(reflects[0] * share / max(added.x, 1.0));
+    filled[entry + 2u] = voxel_packed_share(reflects[1] * share / max(added.y, 1.0));
+    let texel = voxel_place(index, count) + vec3u(0u, 0u, volume.cube * count);
+    textureStore(written_normals, texel, vec4f(normal * mean, 0.0));
+}
+
+/* List the sums of all voxels that hold a surface. */
+@compute @workgroup_size(VOXEL_LIST_GROUP)
+fn list_kept(@builtin(global_invocation_id) thread: vec3u) {
+    let place = voxel_list_place(thread);
+    if (place >= min(filled_size[3], volume.kept_room)) {
+        return;
+    }
+    let entry = KEPT_WORDS * place;
+    let index = filled[VOXEL_LIST_WORDS * place];
+    kept[entry] = index;
+    kept[entry + 1u] = sums[index];
+    let first = voxel_sums_at(index, volume.count);
+    for (var i = 0u; i < VOXEL_SUMS; i++) {
+        kept[entry + 2u + i] = sums[first + i];
+    }
+}
+
+/* The same for the blocks that surfaces cross, whether they glow or could cover a lamp. If both
+do not fit, this may overwrite the others, and none is used. */
+@compute @workgroup_size(GROUP, GROUP, GROUP)
+fn list_glow(@builtin(global_invocation_id) place: vec3u) {
+    let count = volume.count;
+    if (any(place >= vec3u(count / 2u))) {
+        return;
+    }
+    let first = voxel_glow_at(place, count);
+    if (sums[first + 4u] == 0u) {
+        return;
+    }
+    let next = atomicAdd(&kept_glows.entries, 1u);
+    let group = next / VOXEL_LIST_GROUP;
+    atomicMax(&kept_glows.row, min(group + 1u, VOXEL_LIST_ROW));
+    atomicMax(&kept_glows.rows, group / VOXEL_LIST_ROW + 1u);
+    if (next < volume.kept_room) {
+        let entry = KEPT_WORDS * (volume.kept_room - 1u - next);
+        kept[entry] = voxel_index(place, count / 2u);
+        for (var i = 0u; i < VOXEL_GLOW_SUMS; i++) {
+            kept[entry + 1u + i] = sums[first + i];
+        }
+    }
+}
+
+/* Fill the empty sums and the empty list with what was listed. */
+@compute @workgroup_size(VOXEL_LIST_GROUP)
+fn restore_kept(@builtin(global_invocation_id) thread: vec3u) {
+    let place = voxel_list_place(thread);
+    if (place >= kept_size[3]) {
+        return;
+    }
+    let entry = KEPT_WORDS * place;
+    let index = kept_before[entry];
+    filled[VOXEL_LIST_WORDS * place] = index;
+    sums[index] = kept_before[entry + 1u];
+    let first = voxel_sums_at(index, volume.count);
+    for (var i = 0u; i < VOXEL_SUMS; i++) {
+        sums[first + i] = kept_before[entry + 2u + i];
+    }
+}
+
+@compute @workgroup_size(VOXEL_LIST_GROUP)
+fn restore_glow(@builtin(global_invocation_id) thread: vec3u) {
+    let place = voxel_list_place(thread);
+    if (place >= kept_size[3]) {
+        return;
+    }
+    let count = volume.count;
+    let entry = KEPT_WORDS * (volume.kept_room - 1u - place);
+    let first = voxel_glow_at(voxel_place(kept_before[entry], count / 2u), count);
+    for (var i = 0u; i < VOXEL_GLOW_SUMS; i++) {
+        sums[first + i] = kept_before[entry + 1u + i];
+    }
 }
 
 /* The corner of a block of 2 by 2 by 2 voxels that light meets first or last in a column. */
@@ -73,13 +229,13 @@ fn child(direction: u32, column: u32, is_last: bool) -> vec3u {
     return corner;
 }
 
-@compute @workgroup_size(GROUP, GROUP, GROUP)
-fn shrink_voxels(@builtin(global_invocation_id) place: vec3u) {
+@compute @workgroup_size(VOXEL_LIST_GROUP)
+fn shrink_voxels(@builtin(global_invocation_id) thread: vec3u) {
     let count = volume.count;
-    if (any(place >= vec3u(count / 2u))) {
+    let place = listed_block(thread);
+    if (place.x >= count) {
         return;
     }
-    write_glow(place, count);
     var sides: array<array<vec4f, 2>, 8>;
     var turned: array<vec3f, 8>;
     for (var i = 0u; i < 8u; i++) {
@@ -111,7 +267,13 @@ fn shrink_voxels(@builtin(global_invocation_id) place: vec3u) {
 }
 
 /* What glows in a block of voxels, which empties its sums. */
-fn write_glow(place: vec3u, count: u32) {
+@compute @workgroup_size(VOXEL_LIST_GROUP)
+fn average_glow(@builtin(global_invocation_id) thread: vec3u) {
+    let count = volume.count;
+    let place = listed_block(thread);
+    if (place.x >= count) {
+        return;
+    }
     let first = voxel_glow_at(place, count);
     var tiles = array<vec4f, GLOW_TILES>();
     if (sums[first + 4u] > 0u) {
@@ -133,32 +295,45 @@ fn write_glow(place: vec3u, count: u32) {
     }
 }
 
+/* All cubes at once, whose levels lie one after the other along z. */
 @compute @workgroup_size(GROUP, GROUP, GROUP)
 fn shrink_level(@builtin(global_invocation_id) place: vec3u) {
-    let finer = textureDimensions(finer_level).y;
-    if (any(place >= vec3u(finer / 2u))) {
+    let size = textureDimensions(finer_level).yyz;
+    if (any(place >= size / 2u)) {
         return;
     }
-    for (var direction = 0u; direction < DIRECTIONS; direction++) {
-        let tile = 2u * place + vec3u(direction, 0u, volume.cube) * finer;
-        var sum = vec4f(0.0);
-        for (var column = 0u; column < 4u; column++) {
-            let first = textureLoad(finer_level, tile + child(direction, column, false), 0);
-            let last = textureLoad(finer_level, tile + child(direction, column, true), 0);
-            sum += 0.25 * voxel_add(first, last);
+    let between = (2.0 * vec3f(place) + 1.0) / vec3f(textureDimensions(finer_level));
+    let step = vec3f(1.0 / f32(VOXEL_TILES), 0.0, 0.0);
+    for (var i = VOXEL_GLOW_TILE; i < VOXEL_TILES; i++) {
+        let mean = textureSampleLevel(finer_level, level_sampler, between + f32(i) * step, 0.0);
+        // The sum of all eight. The face of a voxel grows by four.
+        textureStore(written_level, place + vec3u(i * size.x / 2u, 0u, 0u), 2.0 * mean);
+    }
+    for (var direction = 0u; direction < DIRECTIONS; direction += 2u) {
+        // Most is empty. What blocks light does so both ways.
+        let mean = textureSampleLevel(
+            finer_level, level_sampler, between + f32(direction) * step, 0.0,
+        );
+        if (mean.a > 0.0) {
+            shrink_direction(place, direction, size.x);
+            shrink_direction(place, direction + 1u, size.x);
+        } else {
+            let tile = vec3u(direction * size.x / 2u, 0u, 0u);
+            textureStore(written_level, place + tile, vec4f(0.0));
+            textureStore(written_level, place + tile + vec3u(size.x / 2u, 0u, 0u), vec4f(0.0));
         }
-        textureStore(
-            written_level, place + vec3u(direction, 0u, volume.cube) * (finer / 2u), sum,
+    }
+}
+
+fn shrink_direction(place: vec3u, direction: u32, size: u32) {
+    let tile = vec3u(direction * size, 0u, 0u);
+    var sum = vec4f(0.0);
+    for (var column = 0u; column < 4u; column++) {
+        let first = 2u * place + tile + child(direction, column, false);
+        let last = 2u * place + tile + child(direction, column, true);
+        sum += 0.25 * voxel_add(
+            textureLoad(finer_level, first, 0), textureLoad(finer_level, last, 0),
         );
     }
-    for (var i = 0u; i < GLOW_TILES; i++) {
-        let tile = vec3u(VOXEL_GLOW_TILE + i, 0u, volume.cube);
-        var sum = vec4f(0.0);
-        for (var j = 0u; j < 8u; j++) {
-            let corner = vec3u(j % 2u, (j / 2u) % 2u, j / 4u);
-            sum += textureLoad(finer_level, 2u * place + tile * finer + corner, 0);
-        }
-        // The face of a voxel grows by four
-        textureStore(written_level, place + tile * (finer / 2u), 0.25 * sum);
-    }
+    textureStore(written_level, place + tile / 2u, sum);
 }

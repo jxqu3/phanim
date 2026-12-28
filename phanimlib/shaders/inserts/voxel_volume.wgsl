@@ -7,6 +7,9 @@ voxels, and lie one after the other along z in the same textures.
 
 Surfaces have two sides, and a wall without thickness keeps both of them within one voxel. So
 each voxel has two colors, for the side its normal points to and for the other one.
+
+They are drawn as materials, which know nothing of light (voxel_store.wgsl), then averaged and
+filtered (voxels.wgsl), and lit in between, once for each bounce (voxel_light.wgsl).
 */
 
 /* One cube, while it is filled. */
@@ -18,8 +21,8 @@ struct VoxelVolume {
     count: u32,
     // Which of the cubes it is
     cube: u32,
-    // 1 while surfaces are also lit by what the cubes hold already, for the second bounce
-    adds_bounce: u32,
+    // How many voxels and blocks the list of those that are kept has room for
+    kept_room: u32,
 }
 
 const VOXEL_MOST_CUBES: u32 = 3u;
@@ -47,14 +50,15 @@ struct VoxelGrid {
 }
 
 // While surfaces are drawn, each voxel has sums of fixed-point numbers, which do not depend on
-// the order the GPU draws in. First come the fragments of both sides for all voxels, then for
-// each the color of one side, of the other, and the normal.
+// the order the GPU draws in. First come the fragments of both sides for all voxels, with 16 bits
+// for each side. Then for each voxel what one side reflects, the same for the other, the normal,
+// and how far the surface lies from the center along it, in voxels.
 const VOXEL_SIDES: u32 = 2u;
-const VOXEL_SUMS: u32 = 9u;
-// Neither can a sum of colors overflow with these three, nor one of normals: fragments past the
-// most are left out, and brighter light is limited. voxels.rs tests it.
-const VOXEL_MOST_FRAGMENTS: u32 = 1024u;
-const VOXEL_BRIGHTEST: u32 = 1023u;
+const VOXEL_COUNTS: u32 = 1u;
+const VOXEL_SUMS: u32 = 10u;
+// No sum can overflow with these, see voxels.rs. Fragments past the most would be left out, and
+// which ones depends on the GPU. So this is far more than any scene has.
+const VOXEL_MOST_FRAGMENTS: u32 = 16384u;
 const VOXEL_STEPS: u32 = 4096u;
 
 // Light that surfaces send out by themselves is kept apart from what they reflect, since what
@@ -65,6 +69,9 @@ const VOXEL_STEPS: u32 = 4096u;
 // Areas are in units of the side of a block. They are weighed by the sum of the parts of the
 // normal, which is what the axes see of them together.
 const VOXEL_GLOW_SUMS: u32 = 11u;
+// Brighter light is limited, and so are surfaces which cross a block more often than this
+const VOXEL_BRIGHTEST: u32 = 1023u;
+const VOXEL_GLOW_MOST_AREA: u32 = 1024u;
 const VOXEL_GLOW_LIGHT_STEPS: u32 = 1024u;
 const VOXEL_GLOW_AREA_STEPS: u32 = 65536u;
 // The target that surfaces are drawn into, see voxels.rs, which tests them
@@ -78,16 +85,30 @@ const VOXEL_TILES: u32 = 9u;
 const VOXEL_GLOW_TILE: u32 = 6u;
 
 fn voxel_glow_at(block: vec3u, count: u32) -> u32 {
-    return count * count * count * (VOXEL_SIDES + VOXEL_SUMS)
+    return count * count * count * (VOXEL_COUNTS + VOXEL_SUMS)
         + VOXEL_GLOW_SUMS * voxel_index(block, count / 2u);
 }
 
+/* Voxels lie in bricks of 4 by 4 by 4, which keeps those of a surface close to each other in
+memory, however it is turned. */
 fn voxel_index(place: vec3u, count: u32) -> u32 {
-    return place.x + count * (place.y + count * place.z);
+    let brick = place / 4u;
+    let within = place % 4u;
+    let bricks = count / 4u;
+    return 64u * (brick.x + bricks * (brick.y + bricks * brick.z))
+        + within.x + 4u * (within.y + 4u * within.z);
 }
 
 fn voxel_sums_at(index: u32, count: u32) -> u32 {
-    return count * count * count * VOXEL_SIDES + VOXEL_SUMS * index;
+    return count * count * count * VOXEL_COUNTS + VOXEL_SUMS * index;
+}
+
+/* The place of a voxel or a block from its index. */
+fn voxel_place(index: u32, count: u32) -> vec3u {
+    let bricks = count / 4u;
+    let brick = index / 64u;
+    return 4u * vec3u(brick % bricks, (brick / bricks) % bricks, brick / (bricks * bricks))
+        + (vec3u(index) / vec3u(1u, 4u, 16u)) % 4u;
 }
 
 /* Of the two directions at right angles to a surface, the one that its voxel keeps. */

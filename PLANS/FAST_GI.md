@@ -2,12 +2,12 @@
 
 Keeps the voxels of `RASTER_UPGRADE.md`, but changes how they are filled and how lamps light a scene. Also makes the scene pass cheaper, so that `high` runs in real time.
 
-**Status:** phase I is implemented and waits at gate I for the user to decide, see "Results of phase I".
+**Status:** gate I was a go. Phase II is implemented and waits at gate II for the user to look at the pictures, see "Results of phase II".
 
 | Phase                                              | Size | Status      |
 | -------------------------------------------------- | ---- | ----------- |
-| I. Benchmarks and lamp prototype: go or no-go      | M    | at the gate |
-| II. Voxels that hold materials                     | L    | not started |
+| I. Benchmarks and lamp prototype: go or no-go      | M    | done        |
+| II. Voxels that hold materials                     | L    | at the gate |
 | III. Light directly from the strongest lamps       | L    | not started |
 | IV. The screen pass and ambient light              | M    | not started |
 | V. A cheaper scene pass                            | M    | not started |
@@ -180,7 +180,7 @@ Changed from the plan:
 - **Lamps glow on both sides**, so their far side has to be hidden: a cone remembers which side it has met, and wider voxels tell closed lamps from open ones.
 - **Two errors of the cones themselves** are corrected for emission: steps get longer along a cone, which added about 20%, and cones start above their surface, which added 10%. Bounced light has them too, where they are hidden by `VOXEL_WALL_BLOCKS`.
 
-`BouncedLightGolden` differs now, since its lamp is weaker. It is to be recorded with a go.
+The user accepted the gate as it is. With it, `BouncedLightGolden` was recorded again, since its lamp is weaker, and the test of the glowing box now allows 0.78.
 
 ## Phase II. Voxels that hold materials
 
@@ -250,6 +250,40 @@ Changed from the plan:
 - When a cube moves by a step, the frame takes at most 3 ms longer.
 - At most 450 MiB of voxels on `high` and 320 on `medium` (290 and 200 today). Albedo, lamp levels and larger sums add an estimated 130 MiB on `high`.
 - First frame and reload of `helmet` are not slower than today.
+
+### Results of phase II
+
+Pictures in `benchmarks/reference/raster/`: `fast_gi_2_street.png` (before, now; medium above high) and `fast_gi_2_rooms.png` (`cornell` and `lamps` on high: before, now, exact). "Before" is phase I. Times are medians at 1080p on the RTX 4060 Laptop at its full clock of about 2.5 GHz.
+
+| Gate                                                       | Before        | Now          | Passed |
+| ---------------------------------------------------------- | ------------- | ------------ | ------ |
+| Voxels in the street on `high`, at most 3.0 ms             | 36.7 to 42.8  | 2.6 to 2.9   | yes    |
+| The same on `medium`, at most 1.5 ms                       | 3.4 to 3.7    | 1.1 to 1.3   | yes    |
+| The nine small scenes on `medium`, at most 1.0 ms          | 1.4 to 2.2    | 0.4 to 0.6   | yes    |
+| `cornell` on `high`, at most 8.4                           | 8.39          | 8.24         | yes    |
+| Leak on `high`, `wall` / `turned_wall`                     | 2.8% / 6.2%   | 2.5% / 6.1%  | yes    |
+| Leak on `medium`                                           | 2.3% / 5.3%   | 2.2% / 5.2%  | yes    |
+| Frames with and without the kept part, byte for byte       |               | equal        | yes    |
+| A cube moves by a step, at most 3 ms longer                |               | 0.8 to 0.9   | yes, as a median. Single frames took up to 3.0 to 4.3 longer, but so did some without a step |
+| Memory on `high` / `medium`, at most 450 / 320 MiB         | 343 / 220     | 438 / 284    | yes    |
+| First frame of `helmet` on `medium` / `high`               | 552 / 559 ms  | 435 / 447 ms | yes    |
+| Reload of `helmet` on `medium` / `high`                    | 133 / 149 ms  | 141 / 151 ms | within the spread of single runs (133 to 158) |
+
+- **The street** takes 29 ms on `high` in all, instead of 63 to 70. Cones are now the largest part (12 to 13), then the scene (11 to 12), see phases IV and V. The pictures differ by an RMS of 0.15 of 255.
+- **`lamps`** on `high` went from 35.5 to 34.6, but `lamps_once` from 15.5 to 16.7. All other errors changed by at most 0.3.
+- **On the integrated GPU**, voxels in the street take 2.9 to 3.3 ms on `low`, instead of 5.8 to 6.2.
+- **Fragment limit:** the same pictures come out with a limit of 256 for each side of a voxel. The limit is 16384, so nothing is dropped.
+- **Second bounce on `medium`** (left open for this gate): on `high` it takes about 1 ms for three cubes, but on `medium` it would need about 45 MiB more. That is slightly over its 320 MiB, so it is not turned on.
+- **CPU** time is unchanged. It varied between 14 and 21 ms with what else ran on the machine, in the old and the new version alike.
+
+Changed from the plan:
+
+- **Sums are not packed.** Emission takes less than planned since phase I, so 11 words are enough: one for the fragments of both sides, 6 for what they reflect, 3 for the normal and one for how far the surface lies from the center. The last one was only planned if shadow edges moved. This is also why the limit of fragments could be raised until it no longer matters.
+- **Everything works on lists**, not only the lighting: fragments list the voxels that they are the first in, and a second list has the blocks of 2x2x2. Only 2 to 6% of the voxels are filled in the street, and scanning all of them took 1 ms for two cubes.
+- **The second bounce is traced for blocks** of 2x2x2 voxels, as listed under "Risks", with one cone for each side. Four cones for each voxel took 6 ms and had an error of 8.5 in `cornell`.
+- **An older error in the pattern of these cones** is fixed: a wall looked only into directions within one quarter of the angles, which ones depended on its place.
+- **The kept list grows to what is needed.** The GPU tells how long it has to be one frame later, and everything is drawn until then. A surface that stops moving joins the list after 30 frames.
+- **What a shader reads of the frame** is found from its parsed code. Lights only count for surfaces without PBR, so moving lights do not empty the list.
 
 ## Phase III. Light directly from the strongest lamps
 

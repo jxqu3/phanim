@@ -197,6 +197,14 @@ fn create_lighting_buffer(device: &wgpu::Device, size: u64) -> Buffer {
     })
 }
 
+/// All layers of a texture, also if it has only one.
+pub(crate) fn array_view(texture: &Texture) -> TextureView {
+    texture.create_view(&TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::D2Array),
+        ..Default::default()
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn create_frame_bind_group(
     device: &wgpu::Device,
@@ -210,7 +218,6 @@ pub(crate) fn create_frame_bind_group(
     environment: &Environment,
     screen_gi: &ScreenGi,
     voxels: &Voxels,
-    voxel_levels: &TextureView,
 ) -> BindGroup {
     device.create_bind_group(&BindGroupDescriptor {
         label: Some("phanim frame bind group"),
@@ -258,12 +265,7 @@ pub(crate) fn create_frame_bind_group(
             },
             BindGroupEntry {
                 binding: 9,
-                resource: BindingResource::TextureView(&shadow_nearest.create_view(
-                    &TextureViewDescriptor {
-                        dimension: Some(wgpu::TextureViewDimension::D2Array),
-                        ..Default::default()
-                    },
-                )),
+                resource: BindingResource::TextureView(&array_view(shadow_nearest)),
             },
             BindGroupEntry {
                 binding: 10,
@@ -279,7 +281,7 @@ pub(crate) fn create_frame_bind_group(
             },
             BindGroupEntry {
                 binding: 13,
-                resource: BindingResource::TextureView(voxel_levels),
+                resource: BindingResource::TextureView(voxels.levels()),
             },
             BindGroupEntry {
                 binding: 14,
@@ -574,7 +576,6 @@ impl Renderer {
             &environment,
             &screen_gi,
             &voxels,
-            voxels.levels(),
         );
         let mobject_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("phanim mobject layout"),
@@ -892,7 +893,6 @@ impl Renderer {
             &self.environment,
             &self.screen_gi,
             &self.voxels,
-            self.voxels.levels(),
         );
         self.voxels.forget_bind_groups();
         self.bundling.invalidate();
@@ -913,6 +913,17 @@ impl Renderer {
     /// Whether light can bounce in a voxel volume on this GPU.
     pub fn voxels_supported(&self) -> bool {
         self.voxels.store_layout.is_some()
+    }
+
+    /// Whether surfaces that stay as they are are only drawn into the voxels once. It makes no
+    /// difference to a frame, which tests make sure of.
+    pub fn keep_voxels(&mut self, keeps: bool) {
+        self.voxels.keeps_still = keeps;
+    }
+
+    /// How many voxel cubes the last frame filled without drawing all surfaces again.
+    pub fn restored_cubes(&self) -> usize {
+        self.voxels.restored
     }
 
     /// Bytes on the GPU of the voxel volume, 0 if the last frame had none.

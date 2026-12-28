@@ -40,7 +40,7 @@ self.camera.set_pbr_quality("medium", gi_bounds=(ORIGIN, 10.0))  # the center an
 - Mirrors and metals do not pass light on yet, and vectors, text and images take no part.
 - Every opaque 3D surface gives light, but only those with `set_pbr` receive it. See-through ones
   receive it and do not block it.
-- `medium` needs about 200 MiB of video memory for it, `high` 290 and `low` 25. A GPU that cannot
+- `medium` needs about 280 MiB of video memory for it, `high` 440 and `low` 35. A GPU that cannot
   write to memory while it draws has no bounced light, and warns.
 
 ### Ambient occlusion

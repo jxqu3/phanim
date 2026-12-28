@@ -795,6 +795,7 @@ class RustEngineRenderer:
             two_bounces=quality.bounces > 1,
             intensity=state.gi_intensity,
             sky_light=float(camera.gpu.lighting_uniforms["sky_light"]),
+            lighting_members=uniform_block_code(camera.gpu.lighting_uniforms.dtype),
         )
 
     def _warn_of_voxels(self, message: str) -> None:

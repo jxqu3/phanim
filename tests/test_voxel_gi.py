@@ -115,7 +115,8 @@ class VoxelLightTests(unittest.TestCase):
             with self.subTest(level=level):
                 camera = self.camera(level=level, height=1.0, bounds=((0, 0, 0), 4.3))
                 found = self.bounced(camera, *walls)
-                self.assertGreater(found[..., :3].min(), 0.8)
+                # Lowest where walls meet whose normals point to different sides
+                self.assertGreater(found[..., :3].min(), 0.78)
                 self.assertLess(found[..., :3].max(), 1.05)
 
     def test_a_small_lamp_lights_a_floor_without_a_pattern(self):
@@ -279,6 +280,52 @@ class VoxelLightTests(unittest.TestCase):
         alone = self.camera(self.LAMP)
         np.testing.assert_array_equal(self.bounced(alone, *self.scene(1.0)), last)
         np.testing.assert_array_equal(np.asarray(alone.get_image()), shown)
+
+    def test_what_stays_still_is_kept_without_a_difference(self):
+        """A frame is the same, byte for byte, whether still surfaces are drawn again or not."""
+        axes = 3.0 * np.eye(3)
+        # Too much for the first list, which then has to grow
+        walls = [
+            quad(side * axes[i], axes[i - 2], axes[i - 1], "#808080")
+            for i in range(3) for side in (-1, 1)
+        ]
+
+        def frames(level, keeps):
+            camera = self.camera(self.LAMP, level, bounds=None)
+            native = camera.renderer.native
+            native.keep_voxels(keeps)
+            self.addCleanup(native.keep_voxels, True)
+            glowing = pbr(
+                Sphere(radius=0.3, resolution=(24, 12)), emission=WHITE, emission_strength=5.0,
+            )
+            mobs = [*walls, *self.scene(), glowing.move_to([0, -1, 1])]
+            pictures, restored = [], []
+            for index in range(36):
+                if index < 12 or index >= 24:
+                    mobs[-1].shift([0.03, 0, 0])
+                if 14 <= index < 18:
+                    # So does something else that was still, in the same voxels as the floor
+                    mobs[-2].shift([0, 0, -0.1])
+                if index == 26:
+                    camera.frame.shift([2.0, 0, 0])
+                if index >= 18:
+                    lamp = Light([3, 0, 2 + 0.02 * index], intensity=2.0, shadow_angle=60)
+                    camera.set_lighting(key=lamp)
+                pictures.append(self.bounced(camera, *mobs))
+                restored.append(native.restored_cubes())
+            return pictures, restored
+
+        for level, cubes in (("low", 2), ("medium", 2), ("high", 3)):
+            with self.subTest(level):
+                pictures, restored = frames(level, True)
+                # While one thing moves, while only the light does, and after the cubes moved
+                for index in (11, 23, 35):
+                    self.assertEqual(restored[index], cubes, restored)
+                self.assertEqual(restored[15], 0)
+                drawn, restored = frames(level, False)
+                self.assertEqual(set(restored), {0})
+                for index, (first, second) in enumerate(zip(pictures, drawn)):
+                    np.testing.assert_array_equal(first, second, err_msg=f"frame {index}")
 
     def test_the_volume_is_filled_again_only_when_its_light_changes(self):
         camera, mobs = self.camera(self.LAMP), self.scene()

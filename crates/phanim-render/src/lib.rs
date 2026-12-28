@@ -22,6 +22,8 @@ pub mod targets;
 mod temporal;
 mod texture_mips;
 pub mod timing;
+mod voxel_keep;
+mod voxel_light;
 pub mod voxels;
 
 pub use acceleration::*;

@@ -364,12 +364,12 @@ pub fn noise_variant(source: &str) -> Option<String> {
     Some(variant)
 }
 
-/// The shader of a surface that stores its color in a voxel volume in place of returning it, on
-/// both of its sides. `store` is `inserts/voxel_store.wgsl`. `None` if the vertex shader does
+/// The shader of a surface that stores what it is made of in a voxel volume in place of returning
+/// its color, on both of its sides. `store` is `inserts/voxel_store.wgsl`. `None` if the vertex shader does
 /// not hand on a `point` and a normal, or `fs_main` does not return one color.
 ///
 /// Both entry points become plain functions that new ones call, so the material's own code
-/// decides the color, whatever it does.
+/// decides the color, whatever it does. Where it asks for light, it gets what it reflects.
 pub fn voxel_variant(source: &str, store: &str) -> Option<String> {
     const VERTEX: &str = "fn vs_main(";
     const LIGHTING: &str = "///// INSERT PBR RAY TRACING LIGHTING /////";
@@ -455,22 +455,21 @@ pub fn voxel_variant(source: &str, store: &str) -> Option<String> {
         own.join(", "),
         shade("true")?,
     );
-    Some(
-        variant
-            .replace(
-                LIGHTING,
-                "return pbr_voxel_lighting(albedo, point, normal_in);",
+    // What follows the lighting in its function would never run
+    let variant = match variant.split_once(LIGHTING) {
+        Some((before, after)) => {
+            let end = after.find("\n}")?;
+            format!(
+                "{before}return pbr_voxel_lighting(albedo);{}",
+                &after[end..]
             )
-            .replace(
-                "///// INSERT PBR NOISE /////",
-                "let sent = emission.rgb * max(emission.a, 0.0);\n    \
-                 voxel_glows = sent / max(color + sent, vec3f(1e-6));",
-            )
-            .replace(
-                "const PBR_SOFT_SHADOWS: bool = true;",
-                "const PBR_SOFT_SHADOWS: bool = false;",
-            ),
-    )
+        }
+        None => variant,
+    };
+    Some(variant.replace(
+        "///// INSERT PBR NOISE /////",
+        "voxel_split(color, emission.rgb * max(emission.a, 0.0));",
+    ))
 }
 
 /// The name of the first member of a struct whose declaration fits.
@@ -871,6 +870,14 @@ mod tests {
             ("upscale.wgsl", &empty_data, &plain_uniforms, &[], &[], &[]),
             ("voxels.wgsl", &empty_data, &plain_uniforms, &[], &[], &[]),
             (
+                "voxel_light.wgsl",
+                &empty_data,
+                &plain_uniforms,
+                &[],
+                &[],
+                &[],
+            ),
+            (
                 "voxel_cones.wgsl",
                 &empty_data,
                 &plain_uniforms,
@@ -910,12 +917,15 @@ mod tests {
                 "upscale.wgsl",
                 "ambient_occlusion.wgsl",
                 "voxels.wgsl",
+                "voxel_light.wgsl",
                 "voxel_cones.wgsl",
             ]
             .contains(file)
             {
                 // These are standalone texture shaders, not mobject shaders.
-                validate_wgsl(&read_shader_file(file, &dir).unwrap()).unwrap();
+                let source = read_shader_file(file, &dir).unwrap();
+                let (marker, members) = lighting_block();
+                validate_wgsl(&source.replace(&marker, &members)).unwrap();
                 continue;
             }
             let code = build_shader_source(file, &dir, data, uniforms, &names, &kinds, &reps)
@@ -932,7 +942,7 @@ mod tests {
             {
                 let variant = voxel_variant(&code, &store).unwrap();
                 assert!(variant.contains("return pbr_voxel_lighting("));
-                assert!(variant.contains("const PBR_SOFT_SHADOWS: bool = false;"));
+                assert!(variant.contains("    voxel_split("));
                 assert_eq!(
                     variant
                         .matches("        voxel_store(fs_main_color(")
@@ -1068,20 +1078,22 @@ mod tests {
     fn voxel_sums_do_not_overflow() {
         let source = read_shader_file("inserts/voxel_volume.wgsl", &shader_dir()).unwrap();
         let constant = |name| u64::from(int_constant(&source, name).unwrap());
-        let most = constant("VOXEL_MOST_FRAGMENTS") * constant("VOXEL_STEPS");
-        assert!(most * constant("VOXEL_BRIGHTEST") <= u64::from(u32::MAX));
-        // Normals are signed
-        assert!(most <= i32::MAX as u64);
+        // Normals and places are signed, and a place is up to half the diagonal of a voxel away
+        let fragments = constant("VOXEL_MOST_FRAGMENTS");
+        assert!(fragments * constant("VOXEL_STEPS") <= i32::MAX as u64);
+        assert!(2 * fragments < 1 << 16);
 
         // A block has 8 voxels with two sides. The weight of a fragment is at most three times
-        // the share of a pixel in the face of the block, and along one axis just that.
+        // the share of a pixel in the face of the block.
         let pixels = (2 * constant("VOXEL_PIXELS")).pow(2);
-        let fragments = 8 * constant("VOXEL_SIDES") * constant("VOXEL_MOST_FRAGMENTS");
+        let fragments = 8 * constant("VOXEL_SIDES") * fragments;
+        let steps = constant("VOXEL_GLOW_AREA_STEPS");
+        assert!(3 * fragments * steps / pixels <= u64::from(u32::MAX));
+        // Light and signed areas end with the most area, but for what the GPU draws at once
+        let most = 2 * constant("VOXEL_GLOW_MOST_AREA");
         let light = constant("VOXEL_GLOW_LIGHT_STEPS") * constant("VOXEL_BRIGHTEST");
-        let area = constant("VOXEL_GLOW_AREA_STEPS");
-        assert!(3 * fragments * light / pixels <= u64::from(u32::MAX));
-        assert!(3 * fragments * area / pixels <= u64::from(u32::MAX));
-        assert!(fragments * area / pixels <= i32::MAX as u64);
+        assert!(most * light <= u64::from(u32::MAX));
+        assert!(most * steps <= i32::MAX as u64);
         assert_eq!(
             constant("VOXEL_PIXELS"),
             u64::from(crate::voxels::PIXELS_PER_VOXEL)

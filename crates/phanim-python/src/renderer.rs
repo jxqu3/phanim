@@ -198,11 +198,14 @@ fn parse_draws(list: &Bound<'_, PyAny>) -> PyResult<Vec<ParsedDraw>> {
     Ok(draws)
 }
 
+/// The members of `VoxelCube`, in this order.
+type ParsedCube = ([f32; 3], f32, f32, f32, Vec<u8>);
+
 /// What `_voxel_input` in rust_backend.py returns.
 #[derive(FromPyObject)]
 #[pyo3(from_item_all)]
 struct ParsedVoxels {
-    cubes: Vec<([f32; 3], f32, f32, f32, Vec<u8>)>,
+    cubes: Vec<ParsedCube>,
     center: [f32; 3],
     edge: f32,
     count: u32,
@@ -210,6 +213,7 @@ struct ParsedVoxels {
     two_bounces: bool,
     intensity: f32,
     sky_light: f32,
+    lighting_members: String,
 }
 
 impl ParsedVoxels {
@@ -233,6 +237,7 @@ impl ParsedVoxels {
             two_bounces: self.two_bounces,
             intensity: self.intensity,
             sky_light: self.sky_light,
+            lighting_members: &self.lighting_members,
         }
     }
 }
@@ -615,6 +620,16 @@ impl RustRenderer {
     /// Whether light can bounce in a voxel volume on this GPU.
     fn voxels_supported(&self) -> bool {
         self.inner.voxels_supported()
+    }
+
+    /// Whether surfaces that stay as they are are only drawn into the voxels once. For tests.
+    fn keep_voxels(&mut self, keeps: bool) {
+        self.inner.keep_voxels(keeps);
+    }
+
+    /// How many voxel cubes the last frame filled without drawing all surfaces again.
+    fn restored_cubes(&self) -> usize {
+        self.inner.restored_cubes()
     }
 
     /// Bytes on the GPU of the voxel volume, 0 if the last frame had none.

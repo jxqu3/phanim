@@ -55,6 +55,14 @@ together" tripwire is in the repository root `AGENTS.md`.
 - What glows is kept apart from what is reflected (`voxel_sample_glow`): it adds up area, and must never go
   through `voxel_add`, which counts lamps more than once. Judge its brightness with `lamp` and `lamps_once` of
   `bench_raster_pbr.py`, not with `lamps` on levels with one bounce: too much light looks better there.
+- Surfaces are drawn into voxels as materials, without light. What they leave must not depend on the
+  order the GPU draws in or on which draws were kept (`voxel_keep.rs`), so only add whole numbers.
+  A material shader that reads textures or uniforms of the frame, other than the frame uniforms, is
+  drawn again in every frame (`FrameReads`).
+- Voxel passes work on lists of what is filled, about 5% of a cube. Give a pass its own list rather
+  than leaving most threads idle: one that worked on every fourth voxel took three times as long.
+- Cones of the second bounce repeat in a pattern over 4x4x4 blocks. Each flat layer of it has to look
+  in all directions (`cell_number`), or walls get light from only some.
 - Voxel cubes only move in steps of the widest sample (`CUBE_STEPS` and `VOXEL_WIDEST_PARTS`), and
   their sizes are powers of two, or light swims while the camera moves. With two bounces, every cube
   is filled again when one changes, since the second reads the first from all of them.
