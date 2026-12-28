@@ -10,7 +10,7 @@
 //! not depend on the camera, so each is kept until it moves or something in it changes. Even
 //! then, surfaces that stay as they are need not be drawn again, see `voxel_keep.rs`.
 //!
-//! For a second bounce, the voxels are lit again by what the first one has left in
+//! For each further bounce, the voxels are lit again by what the one before has left in
 //! `Volume::first_levels`. That depends on all cubes at once.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -82,8 +82,8 @@ pub struct VoxelInput<'a> {
     pub lamp_cones: u32,
     /// The height of the camera's frame.
     pub height: f32,
-    /// Whether light bounces twice.
-    pub two_bounces: bool,
+    /// How often light bounces, at least once.
+    pub bounces: u32,
     pub intensity: f32,
     /// What the light of the sky is multiplied by, 0 without one.
     pub sky_light: f32,
@@ -215,7 +215,7 @@ struct Volume {
     count: u32,
     /// One cube after the other uses them.
     sums: Buffer,
-    /// What reaches the blocks of a cube, for a second bounce.
+    /// What reaches the blocks of a cube, for further bounces.
     blocks: Option<Buffer>,
     /// The size of an empty list, to copy from.
     empty_list: Buffer,
@@ -301,6 +301,8 @@ pub(crate) struct Voxels {
     pub keeps_still: bool,
     /// How many cubes the last frame filled with the help of a list.
     pub restored: usize,
+    /// Of the last frame.
+    bounces: u32,
     /// How long the lists of some cubes are, once the frame that makes them is submitted.
     lengths: Vec<(usize, Buffer)>,
 }
@@ -339,6 +341,7 @@ impl Voxels {
             still: StillDraws::default(),
             keeps_still: true,
             restored: 0,
+            bounces: 1,
             lengths: Vec::new(),
         }
     }
@@ -416,6 +419,7 @@ impl Voxels {
             return Ok(self.resize(device, (1, 1)) || had_volume);
         };
         self.active = true;
+        self.bounces = input.bounces;
         if self.store_source.is_empty() {
             self.store_source = read_shader_file(STORE_SHADER, shader_dir)?;
         }
@@ -428,13 +432,13 @@ impl Voxels {
             )?);
         }
         let passes = self.passes.as_mut().unwrap();
-        if input.two_bounces {
+        if input.bounces > 1 {
             passes.light.ensure_bounce(device, caches)?;
         }
         let fits = self.volume.as_ref().is_some_and(|volume| {
             volume.count == input.count
                 && volume.fills.len() == input.cubes.len()
-                && volume.first_levels.is_some() == input.two_bounces
+                && volume.first_levels.is_some() == (input.bounces > 1)
         });
         if !fits {
             // The old one goes first, since both may not fit in the memory of a small GPU
@@ -542,8 +546,9 @@ impl Voxels {
                 let mut hasher = DefaultHasher::new();
                 surfaces.hash(&mut hasher);
                 input.volume_bytes(index, 0).hash(&mut hasher);
-                if input.two_bounces {
-                    // The cones of the second bounce cross all cubes
+                input.bounces.hash(&mut hasher);
+                if input.bounces > 1 {
+                    // The cones of further bounces cross all cubes
                     input.grid_bytes().hash(&mut hasher);
                     if input.sky_light > 0.0 {
                         sky.hash(&mut hasher);
@@ -558,7 +563,7 @@ impl Voxels {
         let mut changed: Vec<usize> = (0..signatures.len())
             .filter(|&index| self.signatures[index] != signatures[index])
             .collect();
-        if input.two_bounces && !changed.is_empty() {
+        if input.bounces > 1 && !changed.is_empty() {
             changed = (0..signatures.len()).collect();
         }
         self.signatures[..signatures.len()].copy_from_slice(&signatures);
@@ -721,18 +726,25 @@ impl Voxels {
             });
         }
         compute(encoder, &|pass| passes.shrink(pass, volume, first));
-        if volume.first_levels.is_none() {
-            return;
+        for bounce in 2..=self.bounces {
+            // The next one reads the first levels, and the screen the others
+            let levels = if bounce < self.bounces {
+                first
+            } else {
+                &volume.levels
+            };
+            compute(encoder, &|pass| {
+                for &(cube, _) in cubes {
+                    let lit = &volume.fills[cube].lit;
+                    (passes.light).encode_bounce(pass, &self.light_bind_groups[cube], lit);
+                }
+                for &(cube, _) in cubes {
+                    let blocks = &volume.fills[cube].blocks_size;
+                    passes.run_list(pass, &passes.shrink_voxels, &levels.first[cube], blocks);
+                }
+                passes.shrink(pass, volume, levels);
+            });
         }
-        compute(encoder, &|pass| {
-            for &(cube, _) in cubes {
-                let fill = &volume.fills[cube];
-                (passes.light).encode_bounce(pass, &self.light_bind_groups[cube], &fill.lit);
-                let level = &volume.levels.first[cube];
-                passes.run_list(pass, &passes.shrink_voxels, level, &fill.blocks_size);
-            }
-            passes.shrink(pass, volume, &volume.levels);
-        });
     }
 
     /// To be called once what `encode_volume` recorded was submitted.
@@ -1112,7 +1124,7 @@ impl Volume {
                 mapped_at_creation: false,
             })
         };
-        let blocks = input.two_bounces.then(|| {
+        let blocks = (input.bounces > 1).then(|| {
             device.create_buffer(&BufferDescriptor {
                 label: Some("phanim bounced blocks"),
                 size: passes.light.block_bytes * u64::from(count / 2).pow(3),
@@ -1212,7 +1224,7 @@ impl Volume {
                 count,
             )
         };
-        let first_levels = (input.two_bounces).then(|| levels(&passes.average_all_glow));
+        let first_levels = (input.bounces > 1).then(|| levels(&passes.average_all_glow));
         let levels = levels(&passes.average_glow);
         let size = PIXELS_PER_VOXEL * count;
         let target = device.create_texture(&TextureDescriptor {

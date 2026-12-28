@@ -798,7 +798,7 @@ class RustEngineRenderer:
             lamps=quality.lamps,
             lamp_cones=quality.lamp_cones,
             height=float(view.get_height()),
-            two_bounces=quality.bounces > 1,
+            bounces=quality.bounces,
             intensity=state.gi_intensity,
             sky_light=float(camera.gpu.lighting_uniforms["sky_light"]),
             lighting_members=uniform_block_code(camera.gpu.lighting_uniforms.dtype),

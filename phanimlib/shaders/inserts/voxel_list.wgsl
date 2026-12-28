@@ -4,7 +4,6 @@ the GPU, so nothing may depend on it.
 
 Each voxel with a surface has VOXEL_LIST_WORDS words. The first fragment in it writes its index.
 voxels.wgsl turns that into its place, followed by what its two sides reflect.
-voxel_light.wgsl puts light there instead while it adds the second bounce.
 */
 // Lists of voxels are worked through in groups of this many, in rows of so many groups, since a
 // GPU need not take more than 65535 along one axis

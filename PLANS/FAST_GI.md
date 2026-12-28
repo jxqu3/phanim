@@ -80,7 +80,7 @@ Defaults proposed here, to be confirmed with the plan:
 | ------------------------ | ---------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
 | Most direct lamps        | 8 on `medium`, 16 on `high`                                | Fits a uniform buffer. All others still light through the voxels                          |
 | What counts as a lamp    | PBR surfaces with `emission` and no emissive texture       | The same rule as for ray tracing (`material_emission`). The rest stays in the voxels      |
-| Second bounce            | Stays on `high` only                                       | `medium` has older GPUs to serve. Decide again at gate II if it turns out cheap enough    |
+| Further bounces          | Two on `medium` and three on `high`, changed by the user at gate III | It was planned for `high` only, since `medium` has older GPUs to serve                    |
 | Ambient light with `gi=False` | As today                                              | No cones are traced then                                                                  |
 
 Not chosen:
@@ -273,7 +273,7 @@ Pictures in `benchmarks/reference/raster/`: `fast_gi_2_street.png` (before, now;
 - **`lamps`** on `high` went from 35.5 to 34.6, but `lamps_once` from 15.5 to 16.7. All other errors changed by at most 0.3.
 - **On the integrated GPU**, voxels in the street take 2.9 to 3.3 ms on `low`, instead of 5.8 to 6.2.
 - **Fragment limit:** the same pictures come out with a limit of 256 for each side of a voxel. The limit is 16384, so nothing is dropped.
-- **Second bounce on `medium`** (left open for this gate): on `high` it takes about 1 ms for three cubes, but on `medium` it would need about 45 MiB more. That is slightly over its 320 MiB, so it is not turned on.
+- **Second bounce on `medium`** (left open for this gate): on `high` it takes about 1 ms for three cubes, but on `medium` it would need about 45 MiB more. That is slightly over its 320 MiB, so it is not turned on. The user turned it on at gate III.
 - **CPU** time is unchanged. It varied between 14 and 21 ms with what else ran on the machine, in the old and the new version alike.
 
 Changed from the plan:
@@ -358,14 +358,14 @@ Changed from the plan:
 
 Lamps first took 6.1 to 7.2 ms on `high`, since the passes on the screen had the full size there. The user held the gate for that, so IV.A was brought forward.
 
-Pictures in `benchmarks/reference/raster/`: `fast_gi_3_street.png` (before, now; `medium` above `high`) and `fast_gi_3_lamps.png` (`lamps_once` on `medium`, `lamps` on `high`: before, now, exact). "Before" is phase II. Times are at 1080p on the RTX 4060 Laptop, both versions measured in turns, three times each.
+Pictures in `benchmarks/reference/raster/`: `fast_gi_3_street.png` (before, now; `medium` above `high`) and `fast_gi_3_lamps.png` (`lamps` on `medium` above `high`: before, now, exact). "Before" is phase II. Times are at 1080p on the RTX 4060 Laptop, both versions measured in turns, three times each.
 
 | Gate                                                       | Before        | Now          | Passed |
 | ---------------------------------------------------------- | ------------- | ------------ | ------ |
 | Lamps in the street on `medium`, at most 0.8 ms            |               | 0.66 to 0.80 | yes    |
 | The same on `high`, at most 1.5 ms                         |               | 0.86 to 0.96 | yes    |
-| Error of `lamps` on `high`, below 20                       | 34.6          | 25.9         | no     |
-| The same on `medium`                                       | 49.9          | 41.0         | no, and not possible, see below |
+| Error of `lamps` on `high`, below 20                       | 34.6          | 20.7, 25.9 with two bounces | no, by 0.7 |
+| The same on `medium`                                       | 49.9          | 25.9, 41.0 with one bounce | no |
 | A small lamp lights a floor without a pattern, limit 0.03  | 0.06          | about 0.005  | yes    |
 | No popping in the street                                   |               | none found   | yes    |
 | Frames alone are the same, byte for byte                   |               | equal        | yes    |
@@ -380,8 +380,31 @@ The street, in ms. Three runs of the old version were slowed down by something e
 | `high`, before          | 2.6 to 3.0 |            | 11.6 to 13.6 | 10.8 to 11.8 | 29.0 to 30.3 |
 | `high`, now             | 2.9 to 3.3 | 0.9 to 1.0 | 2.2 to 2.3   | 12.9 to 13.6 | 20.4 to 21.4 |
 
-- **The limit for `lamps` does not fit `medium`.** Its reference has all bounces and `medium` has one: even an exact picture of the direct light has an error of 37.6. `lamps_once` compares with one bounce, and went from 17.9 to 10.1.
-- **On `high`**, most of what is left of the error is probably light from the third bounce on, which is missing. With no shadows at all, so with too much light to make up for it, the error is still 19.
+- **The second bounce is on for `medium`** since this gate. With one bounce the limit for `lamps` was out of reach: the reference has all of them, and even an exact picture of the direct light has an error of 37.6. The light of the lamps alone is close, as `lamps_once` went from 17.9 to 10.1 with one bounce. The tables above are from before, but for the error of `lamps`. What changes, from one bounce to two:
+
+| `medium`                          | One bounce   | Two bounces  |
+| --------------------------------- | ------------ | ------------ |
+| Error of `cornell`                | 12.2         | 7.9          |
+| Error of `helmet` / `shadows`     | 9.95 / 4.94  | 10.05 / 5.19 |
+| Leak, `wall` / `turned_wall`      | 2.2% / 5.2%  | 2.7% / 6.2%  |
+| Voxels in the street              | 1.4 to 1.6   | 2.1 to 2.3   |
+| All of the street                 | about 15.5   | about 16.2   |
+| Memory                            | 290 MiB      | 334 MiB      |
+
+- For `medium`, that replaces two limits of gate II: voxels may take 2.3 ms instead of 1.5, and 335 MiB instead of 320. It is not measured on a GTX 1060 or RX 580.
+- **The third bounce is on for `high`** since this gate, by the user's decision. It needs no more memory: voxels are lit again by the three lights together with what has reached them, so what they reflect stays in their list, and the same two passes follow once more. That also took the place of two passes of the second bounce, whose errors are the same as before. What changes on `high`, with a fourth bounce for comparison:
+
+| `high`                            | Two bounces   | Three bounces | Four bounces  |
+| --------------------------------- | ------------- | ------------- | ------------- |
+| Error of `lamps`                  | 25.9          | 20.7          | 18.8          |
+| Error of `cornell`                | 7.9           | 6.4           | 5.7           |
+| Error of `helmet` / `shadows`     | 10.03 / 5.24  | 10.04 / 5.37  | 10.04 / 5.40  |
+| Error of `wall` / `turned_wall`   | 21.1 / 22.4   | 21.7 / 24.0   | 22.3 / 25.1   |
+| Leak, `wall` / `turned_wall`      | 2.7% / 6.2%   | 3.1% / 7.0%   | 3.4% / 7.4%   |
+| Voxels in the street, ms          | 3.0 to 3.4    | 3.6 to 4.2    | 5.1 to 5.7    |
+| All of the street, ms             | 20.6 to 23.0  | 21.3 to 23.6  | 22.7 to 25.3  |
+
+- That replaces two more limits of gate II, now for `high`: voxels may take 4.2 ms instead of 3.0, and `turned_wall` may leak 7.0% instead of 6.2%.
 - **A glowing sphere above a floor** gives 99.7 to 99.9% of the exact light at every size, with a spread of at most 0.006. It was 99 to 122% with up to 0.26.
 - **Highlights** are why the scene pass takes 1 ms more on `medium` and 2 on `high`. The budget has to win this back in phase V.
 - **Voxels** take 0.2 to 0.4 ms more in the street, since they keep apart the light that lamps in the list already give. On `high` that is up to 3.3 ms, over the 3.0 of gate II.

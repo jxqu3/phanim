@@ -286,7 +286,7 @@ fn store_glow(place: vec3u, light: u32) {
     }
 }
 
-/* With all lamps, for the second bounce. */
+/* With all lamps, for further bounces. */
 @compute @workgroup_size(VOXEL_LIST_GROUP)
 fn average_all_glow(@builtin(global_invocation_id) thread: vec3u) {
     let place = listed_block(thread);

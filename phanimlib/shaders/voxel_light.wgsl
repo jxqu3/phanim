@@ -3,8 +3,8 @@ Lights the voxels that hold a surface, whatever number of surfaces and fragments
 
 light_voxels writes the light of the three lights to both sides of each. After the levels were made
 of that, trace_bounce looks for what reaches each block of 2 by 2 by 2 voxels from all others.
-add_bounce and store_bounce write the sum of both. Those are two passes since a pass cannot read a
-texture that it writes.
+light_bounced writes the sum of both. It works out the first part again, so that what voxels reflect
+stays in their list, and both passes can follow once more for each further bounce.
 
 It uses the bindings of pbr.wgsl for what both read.
 */
@@ -17,14 +17,14 @@ It uses the bindings of pbr.wgsl for what both read.
 #INSERT raster_shadows.wgsl
 
 @group(0) @binding(7) var sky_cube: texture_cube<f32>;
-// What the first bounce has left
+// What the bounce before has left
 @group(0) @binding(13) var voxel_levels: texture_3d<f32>;
 @group(0) @binding(14) var<uniform> voxel_grid: VoxelGrid;
 @group(0) @binding(15) var voxel_sampler: sampler;
 
 // See voxels.wgsl
 @group(1) @binding(0) var<uniform> volume: VoxelVolume;
-@group(1) @binding(1) var<storage, read_write> filled: array<u32>;
+@group(1) @binding(1) var<storage, read> filled: array<u32>;
 @group(1) @binding(2) var<storage, read> filled_size: array<u32, 4>;
 @group(1) @binding(3) var normals: texture_3d<f32>;
 @group(1) @binding(4) var colors: texture_3d<f32>;
@@ -33,13 +33,13 @@ It uses the bindings of pbr.wgsl for what both read.
 // surface have something, and one cube after the other uses them.
 @group(1) @binding(6) var<storage, read_write> blocks: array<u32>;
 
-@group(1) @binding(7) var<storage, read_write> filled_blocks: array<u32>;
+@group(1) @binding(7) var<storage, read> filled_blocks: array<u32>;
 @group(1) @binding(8) var<storage, read> blocks_size: array<u32, 4>;
 
 const BLOCK_WORDS: u32 = 3u;
 
 const PI: f32 = 3.14159265359;
-// Cones of each side of a block for the second bounce. Blocks next to each other have other ones,
+// Cones of each side of a block for each further bounce. Blocks next to each other have other ones,
 // which repeat every CELLS blocks. cell_number is made for 4.
 const BOUNCE_CONES: i32 = 1;
 const BOUNCE_CELLS: i32 = 4;
@@ -81,26 +81,28 @@ fn direct_light(point: vec3f, normal: vec3f, mean_normal: vec3f) -> vec3f {
         + visible.z * rim * frame.rim_intensity * written_to_linear(frame.rim_color.rgb)) / PI;
 }
 
-@compute @workgroup_size(VOXEL_LIST_GROUP)
-fn light_voxels(@builtin(global_invocation_id) thread: vec3u) {
-    let place = voxel_list_place(thread);
-    if (place >= filled_size[3]) {
-        return;
-    }
-    let entry = VOXEL_LIST_WORDS * place;
-    let voxel = filled_at(entry);
+/* Write what both sides of a voxel reflect of the three lights and of what else reaches them. */
+fn store_light(place: u32, voxel: Filled, reaches: array<vec3f, VOXEL_SIDES>) {
     for (var side = 0u; side < VOXEL_SIDES; side++) {
-        let reflects = voxel_unpacked_share(filled[entry + 1u + side]);
+        let reflects = voxel_unpacked_share(filled[VOXEL_LIST_WORDS * place + 1u + side]);
         var light = vec3f(0.0);
         if (any(reflects > vec3f(0.0))) {
             let ahead = select(-1.0, 1.0, side == 0u);
-            light = reflects * direct_light(
+            light = reflects * (reaches[side] + direct_light(
                 voxel.point, ahead * voxel.normal, ahead * voxel.mean_normal,
-            );
+            ));
         }
         textureStore(
             written_colors, voxel.texel + vec3u(side * volume.count, 0u, 0u), vec4f(light, 1.0),
         );
+    }
+}
+
+@compute @workgroup_size(VOXEL_LIST_GROUP)
+fn light_voxels(@builtin(global_invocation_id) thread: vec3u) {
+    let place = voxel_list_place(thread);
+    if (place < filled_size[3]) {
+        store_light(place, filled_at(VOXEL_LIST_WORDS * place), array<vec3f, VOXEL_SIDES>());
     }
 }
 
@@ -175,41 +177,19 @@ fn trace_bounce(@builtin(global_invocation_id) thread: vec3u) {
     blocks[entry + 2u] = pack4x8snorm(vec4f(normal, 0.0));
 }
 
+/* The light of the three lights again, and what has reached each block. */
 @compute @workgroup_size(VOXEL_LIST_GROUP)
-fn add_bounce(@builtin(global_invocation_id) thread: vec3u) {
+fn light_bounced(@builtin(global_invocation_id) thread: vec3u) {
     let place = voxel_list_place(thread);
     if (place >= filled_size[3]) {
         return;
     }
-    let entry = VOXEL_LIST_WORDS * place;
-    let count = volume.count;
-    let voxel = voxel_place(voxel_unpacked_index(filled[entry]), count);
-    let texel = voxel + vec3u(0u, 0u, volume.cube * count);
-    let block = BLOCK_WORDS * voxel_index(voxel / 2u, count / 2u);
-    let turned = dot(
-        textureLoad(normals, texel, 0).xyz, unpack4x8snorm(blocks[block + 2u]).xyz,
-    ) < 0.0;
-    for (var side = 0u; side < VOXEL_SIDES; side++) {
-        let reaches = voxel_unpacked_light(blocks[block + select(side, 1u - side, turned)]);
-        let light = textureLoad(colors, texel + vec3u(side * count, 0u, 0u), 0).rgb
-            + voxel_unpacked_share(filled[entry + 1u + side]) * reaches;
-        filled[entry + 1u + side] = voxel_packed_light(light);
-    }
-}
-
-@compute @workgroup_size(VOXEL_LIST_GROUP)
-fn store_bounce(@builtin(global_invocation_id) thread: vec3u) {
-    let place = voxel_list_place(thread);
-    if (place >= filled_size[3]) {
-        return;
-    }
-    let entry = VOXEL_LIST_WORDS * place;
-    let texel = voxel_place(voxel_unpacked_index(filled[entry]), volume.count)
-        + vec3u(0u, 0u, volume.cube * volume.count);
-    for (var side = 0u; side < VOXEL_SIDES; side++) {
-        let light = voxel_unpacked_light(filled[entry + 1u + side]);
-        textureStore(
-            written_colors, texel + vec3u(side * volume.count, 0u, 0u), vec4f(light, 1.0),
-        );
-    }
+    let voxel = filled_at(VOXEL_LIST_WORDS * place);
+    let block = vec3u(voxel.texel.xy, voxel.texel.z - volume.cube * volume.count) / 2u;
+    let entry = BLOCK_WORDS * voxel_index(block, volume.count / 2u);
+    let turned = dot(voxel.mean_normal, unpack4x8snorm(blocks[entry + 2u]).xyz) < 0.0;
+    store_light(place, voxel, array<vec3f, VOXEL_SIDES>(
+        voxel_unpacked_light(blocks[entry + select(0u, 1u, turned)]),
+        voxel_unpacked_light(blocks[entry + select(1u, 0u, turned)]),
+    ));
 }

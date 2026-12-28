@@ -59,10 +59,10 @@ class ChangingSettingsScene(ThreeDScene):
         self.wait(0.2)
 
 
-class TwoBouncesScene(golden_scenes.BouncedLightGolden):
-    """The second bounce reads the voxels of the first, which no golden scene has."""
+class OneBounceScene(golden_scenes.BouncedLightGolden):
+    """Light that bounces once and no listed lamps, which no golden scene has."""
 
-    pbr_quality = "high"
+    pbr_quality = "low"
 
 
 class MorphingSurfacesScene(ThreeDScene):
@@ -138,7 +138,7 @@ class GoldenRenderTests(unittest.TestCase):
             spec["name"]: moving(getattr(golden_scenes, spec["name"]))
             for spec in GOLDEN_SCENES if scene_available(spec)
         }
-        scenes["TwoBouncesScene"] = moving(TwoBouncesScene)
+        scenes["OneBounceScene"] = moving(OneBounceScene)
         scenes["ChangingSettingsScene"] = ChangingSettingsScene
         scenes["MorphingSurfacesScene"] = MorphingSurfacesScene
 

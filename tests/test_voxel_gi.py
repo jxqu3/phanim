@@ -19,7 +19,7 @@ from phanimlib import (
 )
 from phanimlib.mobject.types.surface import TexturedSurface
 from phanimlib.mobject.types.three_d_model import TriangleMeshSurface, neutral_texture_path
-from phanimlib.renderer.pbr_quality import CUBE_STEPS, place_voxels
+from phanimlib.renderer.pbr_quality import CUBE_STEPS, PBR_QUALITIES, place_voxels
 from phanimlib.renderer.shader_source import read_shader_file
 from phanimlib.renderer.texture import ImageFile
 
@@ -106,18 +106,26 @@ class VoxelLightTests(unittest.TestCase):
                     self.assertGreater(found[..., 3].mean(), 0.98)
 
     def test_inside_a_glowing_box_light_comes_from_everywhere(self):
-        axes = 2.0 * np.eye(3)
-        walls = [
-            quad(side * axes[i], axes[i - 2], axes[i - 1], emission=WHITE, emission_strength=1.0)
-            for i in range(3) for side in (-1, 1)
-        ]
-        for level in ("low", "medium"):
+        def found(level, color):
+            axes = 2.0 * np.eye(3)
+            walls = [
+                quad(
+                    side * axes[i], axes[i - 2], axes[i - 1], color,
+                    emission=WHITE, emission_strength=1.0,
+                )
+                for i in range(3) for side in (-1, 1)
+            ]
+            camera = self.camera(level=level, height=1.0, bounds=((0, 0, 0), 4.3))
+            return self.bounced(camera, *walls)[..., :3]
+
+        # White walls send all of it on, so each bounce adds as much as they emit
+        for level, bounces in (("low", 1), ("medium", 2), ("high", 3)):
             with self.subTest(level=level):
-                camera = self.camera(level=level, height=1.0, bounds=((0, 0, 0), 4.3))
-                found = self.bounced(camera, *walls)
+                black = found(level, BLACK)
                 # Lowest where walls meet whose normals point to different sides
-                self.assertGreater(found[..., :3].min(), 0.78)
-                self.assertLess(found[..., :3].max(), 1.05)
+                self.assertGreater(black.min(), 0.78)
+                self.assertLess(black.max(), 1.05)
+                self.assertAlmostEqual(found(level, WHITE).mean(), bounces, delta=0.12 * bounces)
 
     def test_a_small_lamp_lights_a_floor_without_a_pattern(self):
         """The light of a small lamp falls off evenly, whatever voxels and cones it is found with."""
@@ -311,18 +319,19 @@ class VoxelLightTests(unittest.TestCase):
                     self.assertLess(self.bounced(camera, floor, *box)[..., :3].mean(), 0.03)
             sky.image.close()
 
-    def test_light_bounces_twice_on_high(self):
-        """Behind a screen, only light that has bounced twice arrives."""
-        def light(level):
+    def test_light_that_bounced_twice_gets_behind_a_screen(self):
+        def light(**changes):
+            quality = PBR_QUALITIES["medium"]._replace(**changes)
             wall = quad([-1.5, 0, 1], [0, 2, 0], [0, 0, 1])
             floor = quad([0, 0, 0], [1.5, 0, 0], [0, 2, 0])
             shade = quad([0.5, 0, 0.6], [0.001, 0, 0], [0, 2, 0])
             roof = quad([1.0, 0, 0.6], [0.5, 0, 0], [0, 2, 0])
             lamp = Light([4, 0, 6], intensity=2.0, shadow_target=[0, 0, 0], shadow_angle=40)
-            camera = self.camera(lamp, level, center=(1.1, 0, 0), height=0.4)
-            return self.bounced(camera, wall, floor, shade, roof)[..., :3].mean()
+            camera = self.camera(lamp, center=(1.1, 0, 0), height=0.4)
+            with patch.dict(PBR_QUALITIES, medium=quality):
+                return self.bounced(camera, wall, floor, shade, roof)[..., :3].mean()
 
-        self.assertGreater(light("high"), 1.15 * light("medium"))
+        self.assertGreater(light(), 1.15 * light(bounces=1))
 
     def test_see_through_surfaces_find_bounced_light_themselves(self):
         def shown(opacity, **settings):

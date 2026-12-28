@@ -69,10 +69,10 @@ together" tripwire is in the repository root `AGENTS.md`.
   drawn again in every frame (`FrameReads`).
 - Voxel passes work on lists of what is filled, about 5% of a cube. Give a pass its own list rather
   than leaving most threads idle: one that worked on every fourth voxel took three times as long.
-- Cones of the second bounce repeat in a pattern over 4x4x4 blocks. Each flat layer of it has to look
+- Cones of further bounces repeat in a pattern over 4x4x4 blocks. Each flat layer of it has to look
   in all directions (`cell_number`), or walls get light from only some.
 - Voxel cubes only move in steps of the widest sample (`CUBE_STEPS` and `VOXEL_WIDEST_PARTS`), and
-  their sizes are powers of two, or light swims while the camera moves. With two bounces, every cube
+  their sizes are powers of two, or light swims while the camera moves. With more than one bounce, every cube
   is filled again when one changes, since the second reads the first from all of them.
 - Cone code in a surface shader slows down every surface that has it, even if it is not run. It is
   only compiled for draws outside the prepass (`PBR_TRACES_VOXELS`, `PipelineState::traces_voxels`).

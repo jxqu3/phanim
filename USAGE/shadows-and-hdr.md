@@ -17,8 +17,8 @@ self.camera.set_pbr_quality("medium")
 | --- | --- | --- | --- | --- |
 | `off` | only with `enable_shadows()` | none | none | The default |
 | `low` | 1024 pixels | one bounce, coarse | coarse | Integrated GPUs |
-| `medium` | 2048 pixels | one bounce | fine | Most scenes |
-| `high` | 2048 pixels, smoothest edges | two bounces, fills shadows in rooms | finest | Final renders |
+| `medium` | 2048 pixels | two bounces, fills shadows in rooms | fine | Most scenes |
+| `high` | 2048 pixels, smoothest edges | three bounces, reaches farther | finest | Final renders |
 
 ### Bounced light
 
@@ -33,7 +33,7 @@ self.camera.set_pbr_quality("medium", gi_bounds=(ORIGIN, 10.0))  # the center an
 - Light is found on a grid of small cubes around what the camera looks at. Without `gi_bounds`, the
   grid follows the camera. Give a room its bounds: the grid is finer then, and stays the same while
   the camera moves.
-- Walls should be thicker than nothing where it matters: about 2 to 6% of the light in one room
+- Walls should be thicker than nothing where it matters: about 2 to 7% of the light in one room
   leaks through a single `Square3D` into the next.
 - The strongest lamps near what the camera looks at, 8 on `medium` and 16 on `high`, light surfaces
   exactly and shine on glossy ones. This is automatic for surfaces with `emission` that are shaped
@@ -44,7 +44,7 @@ self.camera.set_pbr_quality("medium", gi_bounds=(ORIGIN, 10.0))  # the center an
 - Mirrors and metals do not pass light on yet, and vectors, text and images take no part.
 - Every opaque 3D surface gives light, but only those with `set_pbr` receive it. See-through ones
   receive it and do not block it.
-- `medium` needs about 280 MiB of video memory for it, `high` 440 and `low` 35. A GPU that cannot
+- `medium` needs about 330 MiB of video memory for it, `high` 440 and `low` 35. A GPU that cannot
   write to memory while it draws has no bounced light, and warns.
 
 ### Ambient occlusion
@@ -73,7 +73,7 @@ Every call sets all of the settings again.
 - Ray-traced surfaces have their own shadows and occlusion, see [ray-tracing.md](ray-tracing.md).
 
 At 1080p on an RTX 4060 Laptop GPU, bounced light and ambient occlusion take 1.3 to 2.5 ms per
-frame on `low`, 1.2 to 5 ms on `medium` and 2 to 7 ms on `high` while something moves, most with
+frame on `low`, 1.5 to 6 ms on `medium` and 2.5 to 8 ms on `high` while something moves, most with
 many lamps. A part of that is saved while nothing moves. On an integrated GPU, use `low`.
 
 ## Shadows

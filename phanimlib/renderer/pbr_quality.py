@@ -52,8 +52,8 @@ class VoxelGrid(NamedTuple):
 PBR_QUALITIES = {
     "off": PBRQuality(2048, 128, 0, 0, 0, 0, 0, 0, 0, 0),
     "low": PBRQuality(1024, 32, 1, 4, 64, 2, 1, 2, 0, 0),
-    "medium": PBRQuality(2048, 64, 2, 6, 128, 2, 1, 2, 8, 1),
-    "high": PBRQuality(2048, 128, 3, 6, 128, 3, 2, 2, 16, 1),
+    "medium": PBRQuality(2048, 64, 2, 6, 128, 2, 2, 2, 8, 1),
+    "high": PBRQuality(2048, 128, 3, 6, 128, 3, 3, 2, 16, 1),
 }
 
 # How large a light without a radius is with any quality but "off", as a share of its distance

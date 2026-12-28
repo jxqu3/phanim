@@ -48,8 +48,8 @@ pub struct LightSources<'a> {
 pub struct LitCube {
     /// Writes the colors.
     writes: BindGroup,
-    /// Reads them, for a second bounce.
-    reads: Option<BindGroup>,
+    /// For the passes that trace and that light, with more than one bounce.
+    bounce: Option<[BindGroup; 2]>,
     size: Buffer,
     blocks_size: Buffer,
 }
@@ -59,12 +59,13 @@ pub struct VoxelLight {
     lighting_members: String,
     frame_layout: BindGroupLayout,
     write_layout: BindGroupLayout,
-    read_layout: BindGroupLayout,
+    bounce_layouts: [BindGroupLayout; 2],
     light: ComputePipeline,
-    /// Bytes that a second bounce needs for each block of 2 by 2 by 2 voxels.
+    /// Bytes that further bounces need for each block of 2 by 2 by 2 voxels.
     pub block_bytes: u64,
-    /// The passes that trace, add and store the second bounce, built when it is first needed.
-    bounce: Option<[ComputePipeline; 3]>,
+    /// The passes that trace the light of the bounce before and that light voxels with it, built
+    /// when they are first needed.
+    bounce: Option<[ComputePipeline; 2]>,
 }
 
 impl VoxelLight {
@@ -124,7 +125,7 @@ impl VoxelLight {
         };
         let shared = [
             (0, uniforms()),
-            (1, storage(false)),
+            (1, storage(true)),
             (2, storage(true)),
             (3, texture(exact, D3)),
         ];
@@ -137,18 +138,22 @@ impl VoxelLight {
             "phanim voxel light output layout",
             &[&shared[..], &[(5, written)]].concat(),
         );
-        let read_layout = layout(
-            "phanim voxel light input layout",
+        let trace_layout = layout(
+            "phanim voxel bounce layout",
             &[
                 &shared[..],
                 &[
                     (4, texture(exact, D3)),
                     (6, storage(false)),
-                    (7, storage(false)),
+                    (7, storage(true)),
                     (8, storage(true)),
                 ],
             ]
             .concat(),
+        );
+        let bounced_layout = layout(
+            "phanim voxel bounced light layout",
+            &[&shared[..], &[(5, written), (6, storage(false))]].concat(),
         );
         let light = pipeline(
             device,
@@ -162,7 +167,7 @@ impl VoxelLight {
             lighting_members: lighting_members.to_string(),
             frame_layout,
             write_layout,
-            read_layout,
+            bounce_layouts: [trace_layout, bounced_layout],
             light,
             block_bytes: 4 * u64::from(block_words),
             bounce: None,
@@ -184,9 +189,8 @@ impl VoxelLight {
                 pipeline(device, caches, &self.source, layouts, name)
             };
             self.bounce = Some([
-                build(&self.read_layout, "trace_bounce")?,
-                build(&self.read_layout, "add_bounce")?,
-                build(&self.write_layout, "store_bounce")?,
+                build(&self.bounce_layouts[0], "trace_bounce")?,
+                build(&self.bounce_layouts[1], "light_bounced")?,
             ]);
         }
         Ok(())
@@ -209,7 +213,7 @@ impl VoxelLight {
         bind_all(device, &self.frame_layout, &resources)
     }
 
-    /// `blocks` is for a second bounce, see `block_bytes`.
+    /// `blocks` is for further bounces, see `block_bytes`.
     pub fn bind_cube(
         &self,
         device: &Device,
@@ -231,14 +235,16 @@ impl VoxelLight {
         let colors = BindingResource::TextureView(colors);
         LitCube {
             writes: bind(&self.write_layout, &[(5, colors.clone())]),
-            reads: blocks.map(|blocks| {
-                let others = [
-                    (4, colors),
+            bounce: blocks.map(|blocks| {
+                let traces = [
+                    (4, colors.clone()),
                     (6, blocks.as_entire_binding()),
                     (7, filled_blocks.as_entire_binding()),
                     (8, blocks_size.as_entire_binding()),
                 ];
-                bind(&self.read_layout, &others)
+                let lights = [(5, colors), (6, blocks.as_entire_binding())];
+                let [trace_layout, bounced_layout] = &self.bounce_layouts;
+                [bind(trace_layout, &traces), bind(bounced_layout, &lights)]
             }),
             size: size.clone(),
             blocks_size: blocks_size.clone(),
@@ -250,10 +256,9 @@ impl VoxelLight {
     }
 
     pub fn encode_bounce(&self, pass: &mut ComputePass<'_>, frame: &BindGroup, cube: &LitCube) {
-        if let (Some([trace, add, store]), Some(reads)) = (&self.bounce, &cube.reads) {
-            run(pass, trace, frame, reads, &cube.blocks_size);
-            run(pass, add, frame, reads, &cube.size);
-            run(pass, store, frame, &cube.writes, &cube.size);
+        if let (Some([trace, light]), Some([traces, lights])) = (&self.bounce, &cube.bounce) {
+            run(pass, trace, frame, traces, &cube.blocks_size);
+            run(pass, light, frame, lights, &cube.size);
         }
     }
 }
