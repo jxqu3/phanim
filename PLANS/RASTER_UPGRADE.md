@@ -5,7 +5,7 @@ Also fixing some of the bugs in BUGS.md
 
 A second, separate plan is at the end of this file: test suite cleanup (done).
 
-**Status:** Phases 0 to IV-C are done. The user passed gate IV-B: go for voxels. Phase IV-C waits at gate IV-C for the user to look at the pictures, see "Results of phase IV-C".
+**Status:** Phases 0 to IV-C are done. The user passed gate IV-B: go for voxels. Phase IV-C waits at gate IV-C for the user to look at the pictures, see "Results of phase IV-C". Its open points (budget, lamps, ambient light) are taken over by `FAST_GI.md`, which comes before phase V.
 
 | Phase                                                 | Size | Status            |
 | ----------------------------------------------------- | ---- | ----------------- |
