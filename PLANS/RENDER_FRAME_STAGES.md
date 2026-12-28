@@ -2,14 +2,22 @@
 
 Fixes S-26 in `BUGS.md`.
 
-**Status:** waiting for the user to confirm. Nothing is implemented.
+**Status:** done. All four gates have passed.
 
 | Phase | Size | Status |
 | --- | --- | --- |
-| I. Safety net and module | S | not started |
-| II. Stages that decide about the render bundle | L | not started |
-| III. Stages after the bundle | M | not started |
-| IV. Cleanup and final checks | S | not started |
+| I. Safety net and module | S | done |
+| II. Stages that decide about the render bundle | L | done |
+| III. Stages after the bundle | M | done |
+| IV. Cleanup and final checks | S | done |
+
+## Results
+
+- The code of phases I to III was moved in one go, not one stage at a time. The checks of their gates ran once, on the result.
+- **The dead `moved` check cannot be reached from Python.** A merged run only moves if an earlier one in the same buffer changes its record count, and that makes the bundle stale already. A cargo test in `frame/upload.rs` covers it.
+- **The table of changes found a new bug, B-151:** a filled shape that was fixed in frame kept its old bundle, and still wrote depth. It is fixed in `frame/sync.rs`, so this picture is different on purpose.
+- **The table was tested as well:** with each reported change left out in turn, the row for it fails. A changed order, changed run lengths and GI on or off have no row that fails alone, since another change is always reported with them.
+- **Speed:** old and new builds were measured in turn, six times each. GPU times are the same. Single CPU times vary by up to 10% between runs, so the slowest case (`text_1080p_msaa`) and `shapes_1080p_msaa` were measured again over 1,400 frames per run: 1.45 and 1.47 ms for text, 6.96 and 7.00 ms for shapes (new and old).
 
 ## Problem
 

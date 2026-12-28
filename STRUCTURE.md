@@ -32,7 +32,8 @@ preview startup.
   indexes the topic pages.
 - `AGENTS.md`, `BUGS.md`, `ROADMAP.md`, `PLANS/` (phased plans; style in
   `PLANS/README.md`) —
-  working notes: invariants, known bugs, planning/status.
+  working notes: invariants, known bugs, planning/status. `archive/OLD_BUGS.md`
+  holds the resolved bugs.
 - `example_scenes/` — categorized showcase scenes (`basics`, `math`, `text`,
   `animation`, `surfaces`, `camera`, `styles`, `physics`, `pbr`);
   `example_scenes/README.md` lists every scene. `example_scenes.py` re-exports
@@ -52,10 +53,11 @@ preview startup.
   - `phanim-expr` — expression IR evaluator (general and flat-bytecode
     vector-field paths).
   - `phanim-import` — Typst, LaTeX, SVG, and glTF/GLB import.
-  - `phanim-render` — wgpu engine: `device` (GPU choice, also for the window), `renderer`, `material`, `pipeline`,
+  - `phanim-render` — wgpu engine: `device` (GPU choice, also for the window), `renderer`, `frame/` (the stages of a frame, listed in
+    order by `render_frame` in `mod.rs`), `material`, `pipeline`,
     `shader`, `resources`, `texture_mips` (smaller levels of surface textures), `shared_buffer`, `surface`, `targets`,
-    `postprocess`, `readback`, `environment` (the sky as light), `screen_gi` (prepass and ambient occlusion), `voxels` (light that bounces, a prototype), `acceleration`, `emitters`, `temporal`, `rt_atrous`,
-    `timing`.
+    `postprocess`, `readback`, `environment` (the sky as light), `brdf_table`, `shadow_mips`, `screen_gi` (prepass and ambient occlusion), `voxels` (light that bounces, a prototype), `acceleration`, `emitters`, `temporal`, `rt_atrous`,
+    `timing`. `tests/tonemap.rs` checks the tone curves.
   - `phanim-window` — winit host/input/model/math, presenter + FSR `scaler`,
     and the egui `overlay/` HUD.
   - `phanim-python` — PyO3 bindings for `phanimlib._phanim`; `bridge.rs` holds
@@ -102,14 +104,14 @@ theme, glTF), `custom_config.yml`, `skybox.png`, `test.wav`, `downloads/`,
   `scene_embed.py`.
 - **`mobject/`** — scene objects:
   - Core: `mobject.py` (`Mobject`, `Group`, `PBRGroup`, `PBRMaterial`,
-    `RayTracingSettings`, transforms, updaters, copying),
+    `DispersionMaterial`, `ThinFilmMaterial`, `GratingMaterial`, `RayTracingSettings`, transforms, updaters, copying),
     `mobject_update_utils.py`, `style.py` (style modifiers, `Theme`,
     `NeonTheme`), `frame.py`, `interactive.py`.
   - Shapes/data: `geometry.py`, `three_dimensions.py` (`Sphere`, `Cube`,
     `Cylinder`, `SurfaceMesh`, `Planet`, `Star`), `coordinate_systems.py`,
     `number_line.py`, `numbers.py`, `matrix.py`, `probability.py`,
     `physics.py` (`Particle`, `ThreeDParticle`, `BohrAtom`, `ThreeDAtom`),
-    `vector_field.py` (`FieldLines`), `value_tracker.py`, `changing.py`,
+    `vector_field.py` (`VectorField`, `StreamLines`, `FieldLines`), `value_tracker.py`, `changing.py`,
     `wave_optics.py` (`SlitPattern`, `AiryPattern`, `WaveSources`),
     `fractals.py`, `functions.py`, `implicit_surface.py` (`ImplicitSurface`),
     `boolean_ops.py`, `shape_matchers.py`.
@@ -178,6 +180,7 @@ theme, glTF), `custom_config.yml`, `skybox.png`, `test.wav`, `downloads/`,
 | Add an animation | `phanimlib/animation/` | `scene/controllers.py` lifecycle; `scene/timeline.py` snapshots |
 | Change camera behavior | `phanimlib/camera/` | `scene/controllers.py`, `renderer/rust_backend.py`, `window.py` |
 | Add a post-processing effect | `phanimlib/renderer/postprocess.py` | `crates/phanim-render/src/postprocess.rs`, `camera/camera.py`, `scene/timeline.py` |
+| Change how draws merge or when they are recorded again | `crates/phanim-render/src/frame/` (`sync.rs`, `group.rs`, `bundle.rs`) | `Changes` in `frame/mod.rs`; `test_a_change_reaches_a_recorded_bundle` in `tests/test_renderer_rust.py` |
 | Change a shader | `phanimlib/shaders/*.wgsl` (or `inserts/`, `postprocess/`) | `renderer/shader_source.py`, `uniform_block.py`; `crates/phanim-render/src/{shader,pipeline}.rs` |
 | Change timeline playback/seeking | `phanimlib/scene/timeline.py` | `scene/scene.py`, `Camera.capture_state`, `renderer/display_list.py`, `utils/sounds.py`, `crates/phanim-window/src/overlay/` |
 | Change zones | `phanimlib/scene/zone.py` | `scene/controllers.py` (`ZoneManager`), timeline restore |
@@ -185,12 +188,12 @@ theme, glTF), `custom_config.yml`, `skybox.png`, `test.wav`, `downloads/`,
 | Change LaTeX/Typst | `utils/tex_file_writing.py`, `utils/typst_file_writing.py` | `crates/phanim-import/src/`, `mobject/svg/` |
 | Change PBR shading or materials | `shaders/inserts/pbr.wgsl`, `mobject/mobject.py` (`set_pbr`, `PBRMaterial`, `PBRGroup`) | `crates/phanim-render/AGENTS.md`; `renderer/uniform_block.py`; `tests/test_pbr.py` |
 | Change light from the sky | `shaders/environment.wgsl`, `crates/phanim-render/src/environment.rs` | `fs_environment` in `skybox.wgsl` and `procedural_skybox.wgsl`; `pbr_environment` in `shaders/inserts/pbr.wgsl`; `_find_sky` in `renderer/rust_backend.py`; `SkyLightTests` in `tests/test_renderer_rust.py` |
-| Change raster shadows | `shaders/inserts/shadow_pass.wgsl`, `renderer/lighting.py` | `pbr_shadow` in `shaders/inserts/pbr.wgsl`; `shaders/shadow_*.wgsl`; `crates/phanim-render/src/renderer.rs` and `shadow_mips.rs`; `_shadow_inputs` in `renderer/rust_backend.py`; `tests/test_shadows.py` |
+| Change raster shadows | `shaders/inserts/shadow_pass.wgsl`, `renderer/lighting.py` | `pbr_shadow` in `shaders/inserts/pbr.wgsl`; `shaders/shadow_*.wgsl`; `crates/phanim-render/src/frame/ahead.rs` and `shadow_mips.rs`; `_shadow_inputs` in `renderer/rust_backend.py`; `tests/test_shadows.py` |
 | Change ambient occlusion or the PBR quality levels | `shaders/ambient_occlusion.wgsl`, `renderer/pbr_quality.py` | `pbr_read_screen` in `shaders/inserts/pbr.wgsl`; `shaders/prepass_*.wgsl`; `crates/phanim-render/src/screen_gi.rs`; `_screen_gi_input` in `renderer/rust_backend.py`; `camera/render_state.py`; `tests/test_pbr_quality.py` |
 | Change light that bounces (no public API yet, `Camera._voxel_volume`) | `crates/phanim-render/src/voxels.rs`, `shaders/voxel_cones.wgsl` | `voxel_variant` in `crates/phanim-render/src/shader.rs`; `shaders/voxels.wgsl`; `shaders/inserts/voxel_*.wgsl`; `_voxel_input` in `renderer/rust_backend.py`; `tests/test_voxel_gi.py`; `benchmarks/bench_raster_pbr.py` |
 | Change glTF import | `mobject/types/three_d_model.py`, `crates/phanim-import/src/gltf.rs` | `shaders/gltf_surface.wgsl`, `tests/test_gltf.py` |
 | Change which surfaces emit light | `crates/phanim-render/src/emitters.rs` | `RtEmitter` in `shaders/inserts/pbr_rt.wgsl`; `crates/phanim-render/src/acceleration.rs` |
-| Change RT shadows/AO/refraction | `shaders/inserts/pbr_rt.wgsl`, `crates/phanim-render/src/acceleration.rs` | `crates/phanim-render/src/renderer.rs` TLAS eligibility; `tests/test_renderer_rust.py` (`RayTracingShadingTests`) |
+| Change RT shadows/AO/refraction | `shaders/inserts/pbr_rt.wgsl`, `crates/phanim-render/src/acceleration.rs` | TLAS eligibility in `crates/phanim-render/src/frame/ray_tracing.rs`; `tests/test_renderer_rust.py` (`RayTracingShadingTests`) |
 | Change reload behavior | `phanimlib/scene/reload.py`, `phanimlib/__main__.py`, `scene/scene.py` | `module_loader.py`, `window.py`, timeline state restore |
 | Change which plays a reload skips | `phanimlib/scene/fast_forward.py`, `scene/code_changes.py` | `_engine/carry.py`, `TimelineCarrier` in `crates/phanim-python/src/timeline.rs`; `tests/tools/check_fast_forward.py` |
 | Add a CLI/config option | `phanimlib/config.py` | `default_config.yml` and its consumer |
@@ -206,8 +209,9 @@ runs the whole suite on a machine with a GPU and lists what was skipped.
   `test_import_rust.py`, `test_engine_expr.py`,
   `test_engine_storage.py`, `test_public_api.py` (fixture
   `tests/fixtures/public_api.json`; regenerate only for deliberate API changes
-  with `tests/tools/record_public_api.py`).
-- **Mobjects/animation:** `test_animation.py`, `test_changing.py`,
+  with `tests/tools/record_public_api.py`, which shares
+  `tests/tools/public_api_snapshot.py` with the test).
+- **Mobjects/animation:** `test_mobject.py`, `test_animation.py`, `test_changing.py`,
   `test_coordinate_systems.py`, `test_field_lines.py`,
   `test_implicit_surface.py`, `test_matrix.py`, `test_pbr.py`,
   `test_physics.py`, `test_planet.py`, `test_star.py`,
@@ -221,7 +225,8 @@ runs the whole suite on a machine with a GPU and lists what was skipped.
   bit for bit (`tests/tools/check_recipes.py`),
   `test_moving_surfaces.py` (world points of moving surfaces against recorded ones),
   `test_camera_frame.py`, `test_camera_keyframes.py`, `test_camera_follow.py`,
-  `test_window_rust.py`, `test_sounds.py`.
+  `test_window_rust.py`, `test_sounds.py`, `test_output_files.py` (output names
+  and which scene the command line picks).
 - **GPU/rendering:** `test_renderer_rust.py`, `test_shadows.py`, `test_pbr_quality.py`, `test_voxel_gi.py`,
   `test_ssgi.py`, `test_temporal_history.py`, `test_golden_renders.py`
   (compares `tests/golden_scenes.py` renders with `tests/goldens/`; record with

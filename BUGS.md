@@ -25,7 +25,7 @@ When a bug is fixed, it must be removed from this file and added to `archive/OLD
 
 ## Suggested order
 
-1. S-26.
+None at the moment.
 
 ---
 
@@ -70,7 +70,7 @@ Sorted by severity, then by ID.
 **Notes:** reproduced.
 
 ### B-82: Storage buffer sizes are not checked against device limits
-**File(s):** `crates/phanim-render/src/shared_buffer.rs`, `crates/phanim-render/src/acceleration.rs`, `crates/phanim-render/src/renderer.rs`
+**File(s):** `crates/phanim-render/src/shared_buffer.rs`, `crates/phanim-render/src/acceleration.rs`, `crates/phanim-render/src/frame/upload.rs`
 **Problem:** too large a mesh ends in a wgpu validation panic, not a clear message.
 **Cause:** devices without ray queries are created with default limits (128 MB per storage binding), and nothing compares shared data windows or the RT hit-vertex buffer (80 bytes per vertex) with the real limit. The RT memory budget does not count the hit vertices.
 **Fix:** check `max_storage_buffer_binding_size` when claiming and return an error naming the mobject; count hit vertices in the RT budget.
@@ -247,7 +247,7 @@ Sorted by severity, then by ID. Timings marked "measured" were run headless on t
 **Notes:** found by reading the code, not run.
 
 ### P-32: Changed vertex data is copied up to four times on its way to the GPU
-**File(s):** `crates/phanim-python/src/renderer.rs`, `crates/phanim-render/src/renderer.rs`, `crates/phanim-render/src/shared_buffer.rs`
+**File(s):** `crates/phanim-python/src/renderer.rs`, `crates/phanim-render/src/frame/sync.rs`, `crates/phanim-render/src/frame/upload.rs`, `crates/phanim-render/src/shared_buffer.rs`
 **Problem:** changed data is copied more often than needed.
 **Cause:** it goes from the store to a new `Vec`, to `DrawState.data`, to `SharedBuffer.blocks`, then into wgpu's staging memory.
 **Fix:** move the parsed `Vec` into `DrawState` (S); later write from the store straight into the shared block (M).
@@ -283,7 +283,7 @@ Sorted by severity, then by ID. Timings marked "measured" were run headless on t
 **Notes:** found by reading the code, not run. Not measured.
 
 ### P-41: A playing video builds its bind group and render bundle in each frame
-**File(s):** `crates/phanim-render/src/renderer.rs` (`texture_signature`)
+**File(s):** `crates/phanim-render/src/frame/textures.rs` (`texture_signature`)
 **Problem:** every frame of a video costs more than the upload of its pixels.
 **Cause:** the version of the texture is part of the signature, although the texture stays the same object.
 **Fix:** leave the version out while the size does not change.
@@ -324,15 +324,6 @@ Sorted by severity, then by ID. Timings marked "measured" were run headless on t
 
 Sorted by severity, then by ID.
 
-### S-26: `render_frame` is one very long function
-**File(s):** `crates/phanim-render/src/renderer.rs` (`render_frame`)
-**Problem:** it handles targets, effects, draw state, grouping, uploads, bind groups, acceleration structures, bundling and every pass. Correctness depends on the order in which `stale`, `regroup`, `invalidated` and `any_invalidated` are set and read. The `is_fixed_in_frame` read appears three times, and in a multi-member run `moved = offset != leader.data_offset` is always false, because the member loop has already written the leader's offset.
-**Cause:** every stage of a frame was added to the same function.
-**Fix:** split it into stages (sync draws, group, upload, bind, select bundle, record) which return explicit change flags.
-**Size:** L
-**Severity:** 6/10
-**Notes:** it was 924 lines at the time of the audit. The fixed B-73 and B-74 both came from the flag ordering.
-
 ### D-04: SSGI v1 uses lit color as its albedo proxy and only sees the frame
 **File(s):** `crates/phanim-render/src/postprocess.rs`, `phanimlib/shaders/postprocess/ssgi_*.wgsl`
 **Problem:** very bright or dark materials can be over- or under-lit, and there are no off-screen light sources or reflections.
@@ -352,7 +343,7 @@ Sorted by severity, then by ID.
 **Notes:** also enables the rest of P-27.
 
 ### S-29: The frame uniform layout is kept by hand in four places
-**File(s):** `phanimlib/camera/camera.py` (`FRAME_DTYPE`), `phanimlib/shaders/inserts/frame_uniforms.wgsl`, the `FramePrefix` copies in the GI and denoise shaders, `crates/phanim-render/src/renderer.rs` (`camera_position`, `FRAME_UNIFORM_SIZE`)
+**File(s):** `phanimlib/camera/camera.py` (`FRAME_DTYPE`), `phanimlib/shaders/inserts/frame_uniforms.wgsl`, the `FramePrefix` copies in the GI and denoise shaders, `crates/phanim-render/src/frame/sync.rs` (`camera_position`), `crates/phanim-render/src/pipeline.rs` (`FRAME_UNIFORM_SIZE`)
 **Problem:** two swapped fields of equal size pass unnoticed.
 **Cause:** only the total size is checked. Rust reads the camera position from a hardcoded offset.
 **Fix:** generate the WGSL and the offsets from `FRAME_DTYPE`, as mobject uniforms already do.

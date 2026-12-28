@@ -665,3 +665,23 @@ The status should say whether the bug was explicitly fixed or instead went stale
 **Severity:** 4/10
 **Notes:** reproduced. `ShowCreation` had the same problem and now reveals triangles in their order.
 **Status:** fixed as proposed. `SurfaceMesh` leaves out the edges inside flat faces, so a `Cube` shows its 12 edges, and draws all of them as one path. Tested in `tests/test_mobject.py`.
+
+### S-26: `render_frame` is one very long function
+**File(s):** `crates/phanim-render/src/renderer.rs` (`render_frame`)
+**Problem:** it handles targets, effects, draw state, grouping, uploads, bind groups, acceleration structures, bundling and every pass. Correctness depends on the order in which `stale`, `regroup`, `invalidated` and `any_invalidated` are set and read. The `is_fixed_in_frame` read appears three times, and in a multi-member run `moved = offset != leader.data_offset` is always false, because the member loop has already written the leader's offset.
+**Cause:** every stage of a frame was added to the same function.
+**Fix:** split it into stages (sync draws, group, upload, bind, select bundle, record) which return explicit change flags.
+**Size:** L
+**Severity:** 6/10
+**Notes:** it was 924 lines at the time of the audit. The fixed B-73 and B-74 both came from the flag ordering.
+**Status:** fixed as proposed, see `PLANS/RENDER_FRAME_STAGES.md`. The stages are in `crates/phanim-render/src/frame/`, and each returns what it changed (`Changes`). An error in the middle of a frame makes the bundle stale. Tested in `tests/test_renderer_rust.py`, and in `crates/phanim-render/src/frame/upload.rs` for a merged run that moves, which cannot be reached from Python.
+
+### B-151: Fixing a filled shape in frame kept its old render bundle
+**File(s):** `crates/phanim-render/src/renderer.rs` (`render_frame`)
+**Problem:** a 2D shape that was fixed in frame after its bundle had been recorded still wrote depth, and hid depth-tested objects drawn after it.
+**Cause:** whether a draw writes depth depends on `is_fixed_in_frame`, but a changed uniform only regrouped the draws.
+**Fix:** record the commands again when it changes.
+**Size:** S
+**Severity:** 3/10
+**Notes:** found while fixing S-26.
+**Status:** fixed as proposed, in `crates/phanim-render/src/frame/sync.rs`. Tested in `tests/test_renderer_rust.py`.

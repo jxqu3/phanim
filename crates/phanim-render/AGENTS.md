@@ -17,8 +17,9 @@ together" tripwire is in the repository root `AGENTS.md`.
   both `_live_item` and `_recorded_item`. What the preview can switch off is decided in
   `RustEngineRenderer._submit`, never when recording. A buffer's version must never return
   with other content: recorded ones count from `_RECORDED_VERSIONS`, live ones by writes.
-- Merged draw runs regroup only on a stale bundle, a changed uniform version or
-  an invalidated draw; anything `can_follow` compares must trigger one.
+- What `can_follow` or `build_draw_batches` reads of a draw must be compared in
+  `frame/sync.rs`, or a recorded bundle keeps the old picture. Add a row to
+  `test_a_change_reaches_a_recorded_bundle` for it.
 - Strokes test depth (`LessEqual`) but write none, so they do not occlude later
   draws; `stroke.wgsl` moves non-flat corners onto the fill's plane.
 - Do not widen bloom by spacing taps apart (banding): `bloom_level_weights` picks smaller levels.

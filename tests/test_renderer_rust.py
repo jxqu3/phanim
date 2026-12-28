@@ -28,6 +28,7 @@ from phanimlib import (  # noqa: E402
     BLACK,
     BLUE,
     DOWN,
+    IN,
     LEFT,
     OUT,
     RIGHT,
@@ -61,6 +62,7 @@ from phanimlib import (  # noqa: E402
     Torus,
     TriangularPrism,
     ThreeDScene,
+    VGroup,
     VideoMobject,
     linear,
 )
@@ -76,6 +78,7 @@ from phanimlib.utils.directories import get_shader_dir  # noqa: E402
 from phanimlib.renderer.postprocess import (  # noqa: E402
     Bloom,
     RTDenoise,
+    SSAO,
     ShaderPostProcessingEffect,
 )
 
@@ -551,28 +554,111 @@ class RustRendererTests(unittest.TestCase):
         self.assertGreater(int(after[32, 32, 0]), 200)
         self.assertLess(int(after[32, 32, 2]), 80)
 
-    def test_depth_test_change_splits_a_merged_run(self):
-        wall = Square3D(side_length=2).shift(OUT).set_color(YELLOW)
-        lines = [
-            Line(
-                [-3, 0.1 * index, 0], [3, 0.1 * index, 0],
-                stroke_width=20, stroke_color=color,
-            ).set_flat_stroke(True)
-            for index, color in enumerate((RED, WHITE, BLUE))
-        ]
-        camera = Camera(resolution=(160, 90))
-        for _ in range(6):
-            camera.capture(wall, *lines)
-        before = np.asarray(camera.get_image(), dtype=np.int16)
-        lines[1].apply_depth_test()
-        camera.capture(wall, *lines)
-        changed = np.asarray(camera.get_image(), dtype=np.int16)
-        with parity.fresh_renderer():
-            fresh_camera = Camera(resolution=(160, 90))
-        fresh_camera.capture(wall, *lines)
-        fresh = np.asarray(fresh_camera.get_image(), dtype=np.int16)
-        self.assertGreater(int(np.abs(before - fresh).max()), 50)
-        np.testing.assert_array_equal(changed, fresh)
+    def test_a_change_reaches_a_recorded_bundle(self):
+        # Draws are merged and recorded once they settle. Whatever changes after that has to
+        # undo as much of it as it affects, or the old picture stays.
+        green = ShaderStyle(
+            "color = vec4f(0.0, 1.0, 0.0, color.a);", stage="fragment", target="fill"
+        )
+
+        def scene(folder):
+            ball = Sphere(radius=1, resolution=(24, 12)).shift(OUT).set_color(YELLOW)
+            ball.set_pbr_material(PBRMaterial(roughness=0.5))
+            floor = Square3D(side_length=8).set_color(WHITE)
+            floor.set_pbr_material(PBRMaterial(roughness=0.5)).shift(2 * DOWN)
+            # Three lines which are drawn as one, and fills which are not
+            lines = [
+                Line(
+                    [-3, 0.1 * index, 0], [3, 0.1 * index, 0],
+                    stroke_width=20, stroke_color=color,
+                ).set_flat_stroke(True)
+                for index, color in enumerate((RED, WHITE, BLUE))
+            ]
+            squares = VGroup(*(
+                Square(side_length=1.5, fill_color=RED, fill_opacity=0.5)
+                .set_stroke(WHITE, 12).shift([0.5 * index - 5, 2, 0])
+                for index in range(3)
+            ))
+            green.apply(squares[0])
+            picture = ImageMobject(str(folder / "0.png"), height=2).shift([4.5, 2, 0])
+            # Far behind a label, which hides it only while the label writes depth
+            label = Square(side_length=1.5, fill_color=BLUE, fill_opacity=1, stroke_width=0)
+            back = Square3D(side_length=30).set_color(TEAL).shift(3 * IN)
+            return SimpleNamespace(
+                ball=ball, floor=floor, lines=lines, squares=squares, picture=picture,
+                label=label.shift([-5, -2, 0]), back=back,
+            )
+
+        def set_picture(mobs, camera, folder):
+            mobs.picture.textures = {"Texture": ImageFile(str(folder / "1.png"))}
+
+        def add_ambient_occlusion(mobs, camera, folder):
+            camera.post_processing_effects = [SSAO(radius=2.0, intensity=1.0)]
+
+        def remove_effects(mobs, camera, folder):
+            camera.post_processing_effects = []
+
+        changes = {
+            "depth test": lambda mobs, *_: mobs.lines[1].apply_depth_test(),
+            "stroke order": lambda mobs, *_: mobs.squares[0].set_stroke(behind=True),
+            "fill group": lambda mobs, *_: mobs.squares.draw_fills_together(),
+            "fill off": lambda mobs, *_: mobs.squares[1].set_fill(opacity=0),
+            "fill on": lambda mobs, *_: mobs.squares[1].set_fill(opacity=0.5),
+            "uniform value": lambda mobs, *_: mobs.lines[1].set_flat_stroke(False),
+            "fixed in frame": lambda mobs, *_: mobs.label.fix_in_frame(),
+            # Fewer than the merged lines have, so that no buffer has to change
+            "record count": lambda mobs, *_: mobs.label.set_points_as_corners(
+                [[-6, -3, 0], [-4, -3, 0], [-4, -1, 0], [-6, -3, 0]]
+            ),
+            "surface opacity": lambda mobs, *_: mobs.ball.set_opacity(0.5),
+            "texture": set_picture,
+            "texture filter": lambda mobs, *_: mobs.picture.set_texture_filter("nearest"),
+            "z order": lambda mobs, *_: mobs.lines[0].set_z_index(1),
+            "occlusion on": add_ambient_occlusion,
+            "occlusion off": remove_effects,
+            "samples": lambda mobs, camera, _: setattr(camera, "samples", 4),
+            "material": lambda mobs, *_: green.apply(mobs.squares[1]),
+            "one draw less": lambda mobs, *_: mobs.lines.pop(0),
+        }
+
+        # What some of them need to have been otherwise before
+        prepare = {
+            "fill on": changes["fill off"],
+            "occlusion off": add_ambient_occlusion,
+        }
+
+        def capture(camera, mobs):
+            camera.capture(
+                mobs.floor, mobs.ball, *mobs.lines, *mobs.squares, mobs.picture,
+                mobs.label, mobs.back,
+            )
+            return np.asarray(camera.get_image(), dtype=np.int16)
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temporary:
+            folder = Path(temporary)
+            for index in range(2):
+                pixels = np.random.default_rng(index).integers(0, 256, (4, 4, 3), np.uint8)
+                Image.fromarray(pixels).save(folder / f"{index}.png")
+            for name, change in changes.items():
+                with self.subTest(name):
+                    mobs = scene(folder)
+                    camera = Camera(resolution=(160, 90), bundle_draws=True)
+                    camera.frame.reorient(20, 40)
+                    if name in prepare:
+                        prepare[name](mobs, camera, folder)
+                    for _ in range(5):
+                        before = capture(camera, mobs)
+                    change(mobs, camera, folder)
+                    changed = capture(camera, mobs)
+                    plain = Camera(
+                        resolution=(160, 90), bundle_draws=False, samples=camera.samples
+                    )
+                    plain.frame.reorient(20, 40)
+                    plain.post_processing_effects = camera.post_processing_effects
+                    expected = capture(plain, mobs)
+                    self.assertGreater(int(np.abs(before - expected).max()), 20)
+                    np.testing.assert_array_equal(changed, expected)
+                mobs.picture.image.close()
 
     def test_edited_image_is_uploaded_again(self):
         def center(camera):
@@ -677,42 +763,6 @@ class RustRendererTests(unittest.TestCase):
             VideoSource.clear()
             self.assertEqual(int(source.get_frame(7)[0, 0, 0]), 210)
             source.close()
-
-    def test_switching_to_an_existing_material_updates_a_cached_bundle(self):
-        # A mobject moving onto a material another mobject already registered
-        # used to keep drawing from a cached render bundle recorded with its
-        # old pipeline.
-        code = "color = vec4f(0.0, 1.0, 0.0, color.a);"
-
-        def pair():
-            left = Circle(radius=1.0, fill_color=BLUE, fill_opacity=1, stroke_width=0)
-            left.shift(np.array([-1.6, 0.0, 0.0]))
-            right = Circle(radius=1.0, fill_color=RED, fill_opacity=1, stroke_width=0)
-            right.shift(np.array([1.6, 0.0, 0.0]))
-            return left, right
-
-        camera = Camera(resolution=(48, 48))
-        left, right = pair()
-        # Settle a render bundle with the plain material, then with only the
-        # left circle styled.
-        for _ in range(3):
-            frame(camera, left, right)
-        style = ShaderStyle(code, stage="fragment", target="fill")
-        style.apply(left)
-        for _ in range(3):
-            frame(camera, left, right)
-        # The right circle now switches to the already registered material.
-        style.apply(right)
-        after = frame(camera, left, right)
-
-        fresh_left, fresh_right = pair()
-        fresh_style = ShaderStyle(code, stage="fragment", target="fill")
-        fresh_style.apply(fresh_left)
-        fresh_style.apply(fresh_right)
-        with parity.fresh_renderer():
-            fresh_camera = Camera(resolution=(48, 48))
-        fresh = frame(fresh_camera, fresh_left, fresh_right)
-        np.testing.assert_array_equal(after, fresh)
 
     def test_too_many_textures_are_refused_by_name(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temporary:

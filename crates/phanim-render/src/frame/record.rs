@@ -1,0 +1,335 @@
+//! Encodes every pass of a frame and submits them.
+
+use wgpu::{
+    Color, CommandEncoder, CommandEncoderDescriptor, DynamicOffset, LoadOp, Operations, RenderPass,
+    RenderPassColorAttachment, RenderPassDepthStencilAttachment, RenderPassDescriptor, StoreOp,
+};
+
+use crate::frame::ahead::Ahead;
+use crate::frame::bundle::record_batches;
+use crate::frame::{DrawBatch, SurfaceDraw};
+use crate::material::DrawingKind;
+use crate::pipeline::GI_MASK_BIT;
+use crate::postprocess::EffectDesc;
+use crate::renderer::{BufferKey, FrameInput, Renderer};
+use crate::temporal::{TemporalDraw, TemporalHistory};
+
+impl Renderer {
+    /// `batches` are the draws of the scene, if no bundle has them.
+    pub(super) fn record_frame(
+        &mut self,
+        frame: &FrameInput,
+        order: &[usize],
+        effects: &[EffectDesc],
+        ahead: &Ahead,
+        batches: Option<&[DrawBatch]>,
+        ray_tracing: bool,
+    ) -> Result<(), String> {
+        let mut encoder = self
+            .device
+            .create_command_encoder(&CommandEncoderDescriptor {
+                label: Some("phanim frame"),
+            });
+        if let Some(timer) = &mut self.timer {
+            timer.start(&mut encoder);
+        }
+        self.encode_acceleration(&mut encoder, ray_tracing)?;
+        self.encode_shadows(&mut encoder, ahead);
+        self.encode_sky(&mut encoder);
+        self.encode_voxels(&mut encoder, ahead);
+        self.encode_screen_gi(&mut encoder, ahead);
+        self.encode_scene(&mut encoder, frame.background, batches);
+        self.encode_temporal(&mut encoder, frame, order)?;
+        self.post.record(
+            &self.device,
+            &self.queue,
+            &mut encoder,
+            &self.targets,
+            effects,
+            frame.frame_uniforms,
+            self.temporal.as_mut(),
+        )?;
+        self.mark(&mut encoder, "post");
+        if let Some(timer) = &mut self.timer {
+            timer.finish(&mut encoder);
+        }
+        self.queue.submit([encoder.finish()]);
+        if let Some(temporal) = &mut self.temporal {
+            temporal.finish(&self.frame_uniforms);
+        }
+        Ok(())
+    }
+
+    /// Time what was encoded since the last mark, while timing is on.
+    fn mark(&mut self, encoder: &mut CommandEncoder, section: &'static str) {
+        if let Some(timer) = &mut self.timer {
+            timer.mark(encoder, section);
+        }
+    }
+
+    fn encode_acceleration(
+        &mut self,
+        encoder: &mut CommandEncoder,
+        ray_tracing: bool,
+    ) -> Result<(), String> {
+        self.rt_atlas.encode_copies(encoder, &self.resources);
+        if let Some(acceleration) = self.acceleration.as_mut() {
+            acceleration.encode(&self.device, encoder);
+        }
+        self.mark(encoder, "accel");
+        self.ray_tracing_bind_group = if ray_tracing {
+            Some(self.make_ray_tracing_bind_group()?)
+        } else {
+            None
+        };
+        Ok(())
+    }
+
+    fn encode_shadows(&mut self, encoder: &mut CommandEncoder, ahead: &Ahead) {
+        // The pass runs even when nothing casts, since its clear is what
+        // removes the shadows of casters that have left the scene.
+        for &(layer, soft) in &ahead.shadows {
+            let layer = &self.shadow_layers[layer];
+            let shadow_depth = RenderPassDepthStencilAttachment {
+                view: &layer.view,
+                depth_ops: Some(Operations {
+                    load: LoadOp::Clear(1.0),
+                    store: StoreOp::Store,
+                }),
+                stencil_ops: None,
+            };
+            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                label: Some("phanim shadows"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(shadow_depth),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_bind_group(0, &layer.bind_group, &[]);
+            record_surface_draws(&mut pass, &self.shadow_batches, 1);
+            drop(pass);
+            if let (true, Some(mips), Some(passes)) = (soft, &self.shadow_mips, &layer.level_passes)
+            {
+                mips.encode(encoder, passes);
+            }
+        }
+        self.mark(encoder, "shadow");
+    }
+
+    fn encode_sky(&mut self, encoder: &mut CommandEncoder) {
+        if self
+            .environment
+            .encode(encoder, &self.shadow_frame_bind_group)
+        {
+            self.mark(encoder, "sky");
+        }
+    }
+
+    fn encode_voxels(&mut self, encoder: &mut CommandEncoder, ahead: &Ahead) {
+        if let (Some(draws), Some(bind_group)) = (&ahead.voxels, &self.voxels.frame_bind_group) {
+            self.voxels.encode_volume(encoder, |pass| {
+                pass.set_bind_group(0, bind_group, &[]);
+                // One instance for each axis
+                record_surface_draws(pass, draws, 3);
+            });
+            self.mark(encoder, "voxels");
+        }
+    }
+
+    fn encode_screen_gi(&mut self, encoder: &mut CommandEncoder, ahead: &Ahead) {
+        if !self.screen_gi.is_active() {
+            return;
+        }
+        self.screen_gi.encode_prepass(encoder, |pass| {
+            pass.set_bind_group(0, &self.shadow_frame_bind_group, &[]);
+            record_surface_draws(pass, &ahead.prepass, 1);
+        });
+        self.mark(encoder, "prepass");
+        self.screen_gi.encode_visibility(encoder);
+        self.mark(encoder, "ao");
+        if self.voxels.is_active() {
+            self.voxels.encode_cones(encoder);
+            self.mark(encoder, "cones");
+        }
+    }
+
+    fn encode_scene(
+        &mut self,
+        encoder: &mut CommandEncoder,
+        background: [f32; 4],
+        batches: Option<&[DrawBatch]>,
+    ) {
+        let mut attachments = vec![Some(RenderPassColorAttachment {
+            view: self.targets.drawn_view(),
+            depth_slice: None,
+            resolve_target: self.targets.resolve_view.as_ref(),
+            ops: Operations {
+                load: LoadOp::Clear(Color {
+                    r: background[0] as f64,
+                    g: background[1] as f64,
+                    b: background[2] as f64,
+                    a: background[3] as f64,
+                }),
+                store: StoreOp::Store,
+            },
+        })];
+        if let Some(targets) = &self.targets.noise {
+            for target in [&targets.noise, &targets.unshadowed] {
+                let multisampled = target.multisample_view.as_ref();
+                attachments.push(Some(RenderPassColorAttachment {
+                    view: multisampled.unwrap_or(&target.view),
+                    depth_slice: None,
+                    resolve_target: multisampled.map(|_| &target.view),
+                    ops: Operations {
+                        load: LoadOp::Clear(Color::TRANSPARENT),
+                        store: if multisampled.is_some() {
+                            StoreOp::Discard
+                        } else {
+                            StoreOp::Store
+                        },
+                    },
+                }));
+            }
+        }
+        let depth = RenderPassDepthStencilAttachment {
+            view: &self.targets.depth_view,
+            depth_ops: Some(Operations {
+                load: LoadOp::Clear(1.0),
+                store: StoreOp::Store,
+            }),
+            stencil_ops: Some(Operations {
+                load: LoadOp::Clear(0),
+                store: StoreOp::Store,
+            }),
+        };
+        let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+            label: Some("phanim scene"),
+            color_attachments: &attachments,
+            depth_stencil_attachment: Some(depth),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_bind_group(0, &self.frame_bind_group, &[]);
+        pass.set_stencil_reference(GI_MASK_BIT);
+        if let Some(bundle) = &self.bundling.bundle {
+            pass.execute_bundles([bundle]);
+        } else if let Some(batches) = batches {
+            record_batches(&mut pass, batches, self.ray_tracing_bind_group.as_ref());
+        }
+        drop(pass);
+        self.mark(encoder, "scene");
+    }
+
+    fn encode_temporal(
+        &mut self,
+        encoder: &mut CommandEncoder,
+        frame: &FrameInput,
+        order: &[usize],
+    ) -> Result<(), String> {
+        let Some(mut temporal) = self.temporal.take() else {
+            return Ok(());
+        };
+        self.ensure_temporal_pipelines(frame, &temporal)?;
+        let draws = self.build_temporal_draws(frame, order);
+        temporal.encode(
+            &self.device,
+            &self.queue,
+            encoder,
+            &self.shadow_frame_bind_group,
+            &self.frame_uniforms,
+            &draws,
+        );
+        self.temporal = Some(temporal);
+        self.mark(encoder, "temporal");
+        Ok(())
+    }
+
+    fn ensure_temporal_pipelines(
+        &mut self,
+        frame: &FrameInput,
+        temporal: &TemporalHistory,
+    ) -> Result<(), String> {
+        for input in &frame.draws {
+            let material = self.materials.get_mut(input.material_key);
+            if let Some(material) = material.filter(|m| m.desc.kind == DrawingKind::Surface) {
+                material.ensure_temporal_pipeline(
+                    &self.device,
+                    &self.shader_dir,
+                    &mut self.caches,
+                    &self.shadow_frame_layout,
+                    &self.mobject_layout,
+                    &temporal.layout,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// List the temporal pass's draws: every depth-tested surface that is not
+    /// fixed in frame, transparent ones included, since those write depth too.
+    fn build_temporal_draws(&self, frame: &FrameInput, order: &[usize]) -> Vec<TemporalDraw<'_>> {
+        let mut draws = Vec::new();
+        for &index in order {
+            let input = &frame.draws[index];
+            if !input.depth_test {
+                continue;
+            }
+            let (Some(material), Some(state)) = (
+                self.materials.get(input.material_key),
+                self.draws.get(&input.id),
+            ) else {
+                continue;
+            };
+            let (Some(pipeline), Some(point_offset)) =
+                (material.temporal_pipeline.clone(), material.point_offset)
+            else {
+                continue;
+            };
+            let record_size = material.desc.record_size as usize;
+            if state.fixed_in_frame || record_size == 0 || state.data.len() < record_size {
+                continue;
+            }
+            let bind_group = |key| {
+                self.shared_buffers
+                    .get(&key)
+                    .and_then(|buffer| buffer.bind_group.clone())
+            };
+            let resource_bg = state
+                .own_bind_group
+                .clone()
+                .or_else(|| bind_group(BufferKey::Data(material.desc.record_size)));
+            let (Some(uniform_bg), Some(resource_bg)) = (
+                bind_group(BufferKey::Uniform(material.desc.uniform_size)),
+                resource_bg,
+            ) else {
+                continue;
+            };
+            let records = (state.data.len() / record_size) as u32;
+            draws.push(TemporalDraw {
+                pipeline,
+                uniform_bg,
+                uniform_offset: state.uniform_offset as DynamicOffset,
+                resource_bg,
+                data_offset: state.data_offset as DynamicOffset,
+                vertices: material.desc.vertex_count(records),
+                history: state.history,
+                previous_model: state.previous_model,
+                previous_data: &state.previous_data,
+                record_size,
+                point_offset,
+            });
+        }
+        draws
+    }
+}
+
+fn record_surface_draws(pass: &mut RenderPass<'_>, draws: &[SurfaceDraw], instances: u32) {
+    for draw in draws {
+        pass.set_pipeline(&draw.pipeline);
+        pass.set_bind_group(1, &draw.uniform_bg, &[draw.uniform_offset]);
+        pass.set_bind_group(2, &draw.resource_bg, &[draw.data_offset]);
+        pass.draw(0..draw.vertices, 0..instances);
+    }
+}

@@ -5,6 +5,7 @@ mod brdf_table;
 pub mod device;
 mod emitters;
 pub mod environment;
+mod frame;
 pub mod material;
 pub mod pipeline;
 pub mod postprocess;
