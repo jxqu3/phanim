@@ -11,6 +11,46 @@ what a fragment stores in place of returning it.
 @group(3) @binding(2) var<storage, read_write> voxel_filled: array<u32>;
 @group(3) @binding(3) var<storage, read_write> voxel_filled_size: VoxelListSize;
 
+/* The box around a lamp of the surface that is drawn, whose light the screen has a formula for. */
+struct VoxelLamp {
+    middle: vec3f,
+    // How much of its light that gives
+    share: f32,
+    // The directions of the box, with half of its sides
+    sides: array<vec4f, 3>,
+}
+
+struct VoxelLamps {
+    count: u32,
+    each: array<VoxelLamp, LAMP_MOST>,
+}
+
+@group(3) @binding(4) var<uniform> voxel_lamps: VoxelLamps;
+
+// How far from its triangle a fragment may lie, in voxels: half the diagonal of a pixel
+const VOXEL_LAMP_MARGIN: f32 = 0.36;
+
+/* How much of the light of a place must not come from the voxels. */
+fn voxel_listed_share(point: vec3f) -> f32 {
+    let margin = VOXEL_LAMP_MARGIN * voxel_volume.voxel;
+    var share = 0.0;
+    // Boxes next to each other may both hold it, so the one counts that it is deepest in
+    var nearest = margin;
+    for (var i = 0u; i < voxel_lamps.count; i++) {
+        let offset = point - voxel_lamps.each[i].middle;
+        var outside = -1e30;
+        for (var side = 0; side < 3; side++) {
+            let half = voxel_lamps.each[i].sides[side];
+            outside = max(outside, abs(dot(offset, half.xyz)) - half.w);
+        }
+        if (outside < nearest) {
+            nearest = outside;
+            share = voxel_lamps.each[i].share;
+        }
+    }
+    return share;
+}
+
 /* Look along one of the axes, and hand on which one as the depth, since nothing tests it. */
 fn voxel_position(point: vec3f, axis: u32) -> vec4f {
     let place = (point - voxel_volume.low) / (voxel_volume.voxel * f32(voxel_volume.count));
@@ -45,7 +85,8 @@ fn voxel_split(color: vec3f, emission: vec3f) {
 }
 
 /* Add what a fragment sends out by itself. Its triangle is the area of a pixel on it. */
-fn voxel_store_glow(light: vec3f, place: vec3u, normal: vec3f, triangle: vec3f, samples: u32) {
+fn voxel_store_glow(light: vec3f, point: vec3f, normal: vec3f, triangle: vec3f, samples: u32) {
+    let place = vec3u((point - voxel_volume.low) / voxel_volume.voxel);
     let faces = abs(triangle);
     let drawn = faces >= vec3f(0.999 * max(faces.x, max(faces.y, faces.z)));
     let views = dot(vec3f(1.0), select(vec3f(0.0), vec3f(1.0), drawn));
@@ -70,10 +111,15 @@ fn voxel_store_glow(light: vec3f, place: vec3u, normal: vec3f, triangle: vec3f, 
     }
     let bounded = light * min(1.0, f32(VOXEL_BRIGHTEST) / brightest);
     atomicAdd(&voxel_sums[first + 3u], rounded);
+    let left = 1.0 - voxel_listed_share(point);
     for (var i = 0u; i < 3u; i++) {
         atomicAdd(
             &voxel_sums[first + i],
             u32(round(bounded[i] * weight * f32(VOXEL_GLOW_LIGHT_STEPS))),
+        );
+        atomicAdd(
+            &voxel_sums[first + 11u + i],
+            u32(round(left * bounded[i] * weight * f32(VOXEL_GLOW_LIGHT_STEPS))),
         );
         let turned = i32(round(area[i] * steps));
         atomicAdd(&voxel_sums[first + 5u + i], bitcast<u32>(turned));
@@ -105,7 +151,7 @@ fn voxel_store(color: vec4f, point: vec3f, normal: vec3f, triangle: vec3f, sampl
     }
     if (samples > 0u) {
         let light = max(color.rgb * voxel_glows, vec3f(0.0));
-        voxel_store_glow(light, vec3u(place), normal, triangle, samples);
+        voxel_store_glow(light, point, normal, triangle, samples);
     }
     let reflected = clamp(color.rgb * (1.0 - voxel_glows), vec3f(0.0), vec3f(1.0));
     let steps = vec3u(round(reflected * f32(VOXEL_STEPS)));

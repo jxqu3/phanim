@@ -1,8 +1,9 @@
 //! Encodes every pass of a frame and submits them.
 
 use wgpu::{
-    Color, CommandEncoder, CommandEncoderDescriptor, DynamicOffset, LoadOp, Operations, RenderPass,
-    RenderPassColorAttachment, RenderPassDepthStencilAttachment, RenderPassDescriptor, StoreOp,
+    BindGroup, Color, CommandEncoder, CommandEncoderDescriptor, DynamicOffset, LoadOp, Operations,
+    RenderPass, RenderPassColorAttachment, RenderPassDepthStencilAttachment, RenderPassDescriptor,
+    StoreOp,
 };
 
 use crate::frame::ahead::Ahead;
@@ -135,12 +136,16 @@ impl Renderer {
         let cubes: Vec<_> = (ahead.voxels.iter())
             .map(|draws| (draws.cube, draws.keep))
             .collect();
-        let draw = |pass: &mut RenderPass<'_>, place: usize, listed: bool| {
+        let draw = |pass: &mut RenderPass<'_>, store: &BindGroup, place: usize, listed: bool| {
             let draws = &ahead.voxels[place];
             pass.set_bind_group(0, &frames[draws.cube], &[]);
             let part = if listed { &draws.listed } else { &draws.others };
-            // One instance for each axis
-            record_surface_draws(pass, part, 3);
+            // Those with the same lamps, which most have none of
+            for draws in part.chunk_by(|a, b| a.lamps == b.lamps) {
+                pass.set_bind_group(3, store, &[draws[0].lamps]);
+                // One instance for each axis
+                record_surface_draws(pass, draws, 3);
+            }
         };
         self.voxels
             .encode_volume(&self.device, encoder, &cubes, draw);
@@ -159,7 +164,11 @@ impl Renderer {
         self.screen_gi.encode_visibility(encoder);
         self.mark(encoder, "ao");
         if self.voxels.is_active() {
-            self.voxels.encode_cones(encoder);
+            if self.voxels.encode_lamps(encoder) {
+                self.mark(encoder, "lamps");
+            }
+            self.voxels
+                .encode_cones(encoder, self.screen_gi.visibility());
             self.mark(encoder, "cones");
         }
     }

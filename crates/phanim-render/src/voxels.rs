@@ -19,22 +19,25 @@ use std::path::Path;
 use wgpu::util::{BufferInitDescriptor, DeviceExt};
 use wgpu::{
     AddressMode, BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout,
-    BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingResource, BindingType, Buffer,
-    BufferBindingType, BufferDescriptor, BufferUsages, Color, CommandEncoder, ComputePass,
-    ComputePassDescriptor, ComputePipeline, ComputePipelineDescriptor, Device, ErrorFilter,
-    Extent3d, FilterMode, LoadOp, MipmapFilterMode, Operations, PipelineLayoutDescriptor, Queue,
-    RenderPass, RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline, Sampler,
-    SamplerBindingType, SamplerDescriptor, ShaderStages, StoreOp, Texture, TextureDescriptor,
-    TextureDimension, TextureFormat, TextureSampleType, TextureUsages, TextureView,
-    TextureViewDescriptor, TextureViewDimension,
+    BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingResource, BindingType, BlendComponent,
+    BlendFactor, BlendOperation, BlendState, Buffer, BufferBinding, BufferBindingType,
+    BufferDescriptor, BufferUsages, Color, ColorTargetState, ColorWrites, CommandEncoder,
+    ComputePass, ComputePassDescriptor, ComputePipeline, ComputePipelineDescriptor, Device,
+    ErrorFilter, Extent3d, FilterMode, FragmentState, LoadOp, MipmapFilterMode, MultisampleState,
+    Operations, PipelineLayout, PipelineLayoutDescriptor, PrimitiveState, Queue, RenderPass,
+    RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor,
+    Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages, StoreOp, Texture,
+    TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType, TextureUsages,
+    TextureView, TextureViewDescriptor, TextureViewDimension, VertexState,
 };
 
+use crate::lamps::{LampList, LampRange};
 use crate::material::ShaderCaches;
 use crate::pipeline::{
     FRAME_UNIFORM_SIZE, SCENE_FORMAT, VOXEL_TARGET_FORMAT, VOXEL_TARGET_SAMPLES,
-    build_postprocess_pipeline_entry,
+    buffer_size_nonzero, build_blended_postprocess_pipeline, build_postprocess_pipeline_entry,
 };
-use crate::screen_gi::ScreenGi;
+use crate::screen_gi::{ScreenGi, VISIBILITY_FORMAT};
 use crate::shader::{int_constant, read_shader_file, validate_wgsl};
 use crate::voxel_keep::{EMPTY_LIST, Keep, KeptCube, StillDraws, list_size_buffer};
 use crate::voxel_light::{LightSources, LitCube, VoxelLight};
@@ -47,6 +50,7 @@ const VOXEL_VOLUME_SIZE: u64 = 32;
 const VOXEL_GRID_SIZE: u64 = 128;
 /// `VOXEL_MOST_CUBES` there.
 pub const MOST_CUBES: usize = 3;
+const REACH_FORMAT: TextureFormat = TextureFormat::R16Float;
 /// Pixels of the target for each voxel, or thin triangles would miss some of them.
 pub(crate) const PIXELS_PER_VOXEL: u32 = 2;
 
@@ -72,6 +76,12 @@ pub struct VoxelInput<'a> {
     pub count: u32,
     /// How many cones each texel of the prepass traces.
     pub cones: u32,
+    /// How many lamps light surfaces directly at most, and how many of them each texel looks for
+    /// shadows of, see `lamps.rs`.
+    pub lamps: u32,
+    pub lamp_cones: u32,
+    /// The height of the camera's frame.
+    pub height: f32,
     /// Whether light bounces twice.
     pub two_bounces: bool,
     pub intensity: f32,
@@ -94,6 +104,26 @@ impl VoxelInput<'_> {
             bytes.extend_from_slice(&value.to_le_bytes());
         }
         bytes
+    }
+
+    /// Where lamps are looked for: as far as the widest cube reaches, and while it fades in,
+    /// less than that.
+    pub fn lamp_range(&self) -> LampRange {
+        let reach = match &self.cubes[..] {
+            [.., finer, widest] => {
+                finer.reach + widest.share.clamp(0.0, 1.0) * (widest.reach - finer.reach)
+            }
+            cubes => cubes.last().map_or(0.0, |cube| cube.reach),
+        };
+        LampRange {
+            most: self.lamps as usize,
+            cones: self.lamp_cones,
+            center: self.center,
+            height: self.height,
+            reach,
+            edge: self.edge,
+            intensity: self.intensity,
+        }
     }
 
     fn grid_bytes(&self) -> Vec<u8> {
@@ -148,7 +178,7 @@ struct Levels {
     /// What makes the first level, for each cube, and empties it.
     first: Vec<BindGroup>,
     clear: Vec<BindGroup>,
-    /// The same for what glows. Only the levels that are made first have it, and others copy it.
+    /// The same for what glows.
     glow: Vec<BindGroup>,
     /// What makes the others of all cubes, each from the one before.
     others: Vec<BindGroup>,
@@ -207,6 +237,7 @@ struct Passes {
     shrink_voxels: ComputePipeline,
     shrink_level: ComputePipeline,
     average_glow: ComputePipeline,
+    average_all_glow: ComputePipeline,
     list_blocks: ComputePipeline,
     level_sampler: Sampler,
     list_kept: ComputePipeline,
@@ -218,7 +249,11 @@ struct Passes {
     trace: RenderPipeline,
     /// In the order they are drawn.
     blurs: [RenderPipeline; 3],
+    /// The light of the listed lamps, and the blurs that take it along. Built when a frame first
+    /// has some.
+    lamps: Option<(RenderPipeline, [RenderPipeline; 3])>,
     cone_layout: BindGroupLayout,
+    cone_pipeline_layout: PipelineLayout,
     /// Voxels along each side of a compute group.
     group: u32,
     /// Bytes of the sums of one voxel, and of what glows in a block of 2 by 2 by 2.
@@ -227,9 +262,8 @@ struct Passes {
     /// Bytes of an entry in the list of filled voxels, and in that of kept sums.
     filled_bytes: u64,
     kept_bytes: u64,
-    /// How many tiles the blurred levels have next to each other, and which ones glow.
+    /// How many tiles the blurred levels have next to each other.
     tiles: u32,
-    glow_tile: u32,
     /// The widest sample of a cone is this share of a cube.
     widest_parts: u32,
 }
@@ -254,6 +288,10 @@ pub(crate) struct Voxels {
     /// One texel while there are no voxels, since the scene pass binds it anyway.
     bounced: TextureView,
     traced: TextureView,
+    pub lamps: LampList,
+    /// How much of the lamps' light arrives, for the passes between `fs_lamps` and the last blur,
+    /// or one texel on frames without lamps.
+    lamps_reach: [TextureView; 2],
     no_levels: TextureView,
     sampler: Sampler,
     active: bool,
@@ -268,7 +306,7 @@ pub(crate) struct Voxels {
 }
 
 impl Voxels {
-    pub fn new(device: &Device) -> Self {
+    pub fn new(device: &Device, queue: &Queue) -> Self {
         let buffer = |label, size| {
             device.create_buffer(&BufferDescriptor {
                 label: Some(label),
@@ -291,6 +329,8 @@ impl Voxels {
             cone_bind_groups: None,
             bounced: bounced_target(device, (1, 1)),
             traced: bounced_target(device, (1, 1)),
+            lamps: LampList::new(device, queue),
+            lamps_reach: reach_targets(device, (1, 1)),
             no_levels: volume_texture(device, "phanim no voxels", (1, 1, 1), 1, SCENE_FORMAT)
                 .create_view(&Default::default()),
             sampler: smooth_sampler(device),
@@ -401,27 +441,49 @@ impl Voxels {
             self.volume = None;
             self.cone_bind_groups = None;
             self.signatures = [None; MOST_CUBES];
-            self.volume = Some(Volume::new(device, passes, store_layout, input)?);
+            self.volume = Some(Volume::new(
+                device,
+                passes,
+                store_layout,
+                &self.lamps,
+                input,
+            )?);
         }
         queue.write_buffer(&self.grid_buffer, 0, &input.grid_bytes());
         let size = screen.normals().texture().size();
         Ok(self.resize(device, (size.width, size.height)) || !fits)
     }
 
-    /// Bind what the cones read, once all of it is there for this frame.
+    /// Bind what the cones read, once all of it is there for this frame, and the lamps are listed.
     pub fn bind_cones(
         &mut self,
         device: &Device,
+        shader_dir: &Path,
+        caches: &mut ShaderCaches,
         camera_buffer: &Buffer,
         screen: &ScreenGi,
         sky: &TextureView,
-    ) {
+    ) -> Result<(), String> {
+        if self.lamps.count() > 0 {
+            if let Some(passes) = &mut self.passes {
+                passes.ensure_lamps(device, shader_dir, caches)?;
+            }
+            let size = self.bounced.texture().size();
+            if self.lamps_reach[0].texture().size() != size {
+                self.lamps_reach = reach_targets(device, (size.width, size.height));
+                self.cone_bind_groups = None;
+            }
+        }
         if let (Some(volume), Some(passes), None) =
             (&self.volume, &self.passes, &self.cone_bind_groups)
         {
             // What the first pass binds as its input is not read there
-            let inputs = [screen.depths(), &self.traced, &self.bounced];
-            self.cone_bind_groups = Some(inputs.map(|traced| {
+            let inputs = [
+                (screen.depths(), screen.depths()),
+                (&self.traced, &self.lamps_reach[0]),
+                (&self.bounced, &self.lamps_reach[1]),
+            ];
+            self.cone_bind_groups = Some(inputs.map(|(traced, reach)| {
                 bind(
                     device,
                     &passes.cone_layout,
@@ -436,10 +498,13 @@ impl Voxels {
                         BindingResource::Sampler(&self.sampler),
                         BindingResource::TextureView(traced),
                         BindingResource::TextureView(sky),
+                        self.lamps.buffer().as_entire_binding(),
+                        BindingResource::TextureView(reach),
                     ],
                 )
             }));
         }
+        Ok(())
     }
 
     fn resize(&mut self, device: &Device, size: (u32, u32)) -> bool {
@@ -449,6 +514,8 @@ impl Voxels {
         }
         self.bounced = bounced_target(device, size);
         self.traced = bounced_target(device, size);
+        // Those for lamps are made when there are some
+        self.lamps_reach = reach_targets(device, (1, 1));
         self.cone_bind_groups = None;
         true
     }
@@ -584,7 +651,7 @@ impl Voxels {
         device: &Device,
         encoder: &mut CommandEncoder,
         cubes: &[(usize, Keep)],
-        draw: impl Fn(&mut RenderPass<'_>, usize, bool),
+        draw: impl Fn(&mut RenderPass<'_>, &BindGroup, usize, bool),
     ) {
         let (Some(passes), Some(volume)) = (&self.passes, &self.volume) else {
             return;
@@ -623,7 +690,7 @@ impl Voxels {
                 }
                 Keep::List => {
                     copy(encoder, &volume.empty_list, filled);
-                    volume.encode_draws(encoder, fill, |pass| draw(pass, place, true));
+                    volume.encode_draws(encoder, |pass| draw(pass, &fill.store, place, true));
                     copy(encoder, filled, &kept.size);
                     copy(encoder, &volume.empty_list, &kept.glows);
                     compute(encoder, &|pass| {
@@ -639,12 +706,17 @@ impl Voxels {
                         .push((cube, kept.encode_length(device, encoder)));
                 }
             }
-            volume.encode_draws(encoder, fill, |pass| draw(pass, place, false));
+            volume.encode_draws(encoder, |pass| draw(pass, &fill.store, place, false));
             compute(encoder, &|pass| {
                 passes.run_list(pass, &passes.average, &fill.average, filled);
                 (passes.light).encode_light(pass, &self.light_bind_groups[cube], &fill.lit);
                 passes.run_list(pass, &passes.list_blocks, &fill.list_blocks, filled);
-                passes.run_list(pass, &passes.average_glow, &first.glow[cube], blocks);
+                if let Some(first) = &volume.first_levels {
+                    let all = &passes.average_all_glow;
+                    passes.run_list(pass, all, &first.glow[cube], blocks);
+                }
+                let glow = &volume.levels.glow[cube];
+                passes.run_list(pass, &passes.average_glow, glow, blocks);
                 passes.run_list(pass, &passes.shrink_voxels, &first.first[cube], blocks);
             });
         }
@@ -652,7 +724,6 @@ impl Voxels {
         if volume.first_levels.is_none() {
             return;
         }
-        passes.copy_glow(encoder, &first.texture, &volume.levels.texture);
         compute(encoder, &|pass| {
             for &(cube, _) in cubes {
                 let fill = &volume.fills[cube];
@@ -673,38 +744,102 @@ impl Voxels {
         }
     }
 
-    /// Find the light that bounces to what the prepass has drawn.
-    pub fn encode_cones(&self, encoder: &mut CommandEncoder) {
+    /// Light what the prepass has drawn with the listed lamps. Returns whether there are any.
+    pub fn encode_lamps(&self, encoder: &mut CommandEncoder) -> bool {
+        let Some((lamps, _)) = self
+            .passes
+            .as_ref()
+            .and_then(|passes| passes.lamps.as_ref())
+        else {
+            return false;
+        };
+        let Some(bind_groups) = self.cone_bind_groups.as_ref().filter(|_| self.has_lamps()) else {
+            return false;
+        };
+        let clear = LoadOp::Clear(Color::TRANSPARENT);
+        let targets = [(&self.traced, clear), (&self.lamps_reach[0], clear)];
+        draw_screen(encoder, lamps, &bind_groups[0], &targets);
+        true
+    }
+
+    fn has_lamps(&self) -> bool {
+        self.lamps.count() > 0
+    }
+
+    /// Find the light that bounces to what the prepass has drawn, and add that of the lamps.
+    /// `visibility` takes up how much of the latter arrives.
+    pub fn encode_cones(&self, encoder: &mut CommandEncoder, visibility: &TextureView) {
         let (Some(passes), Some(bind_groups)) = (&self.passes, &self.cone_bind_groups) else {
             return;
         };
-        for (target, pipeline, bind_group) in [
-            (&self.traced, &passes.trace, &bind_groups[0]),
-            (&self.bounced, &passes.blurs[0], &bind_groups[1]),
-            (&self.traced, &passes.blurs[1], &bind_groups[2]),
-            (&self.bounced, &passes.blurs[2], &bind_groups[1]),
+        let clear = LoadOp::Clear(Color::TRANSPARENT);
+        let lamps = passes.lamps.as_ref().filter(|_| self.has_lamps());
+        let load = if lamps.is_some() { LoadOp::Load } else { clear };
+        draw_screen(
+            encoder,
+            &passes.trace,
+            &bind_groups[0],
+            &[(&self.traced, load)],
+        );
+        let blurs = lamps.map_or(&passes.blurs, |(_, blurs)| blurs);
+        for (target, reach, pipeline, bind_group) in [
+            (
+                &self.bounced,
+                (&self.lamps_reach[1], clear),
+                &blurs[0],
+                &bind_groups[1],
+            ),
+            (
+                &self.traced,
+                (&self.lamps_reach[0], clear),
+                &blurs[1],
+                &bind_groups[2],
+            ),
+            (
+                &self.bounced,
+                (visibility, LoadOp::Load),
+                &blurs[2],
+                &bind_groups[1],
+            ),
         ] {
-            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-                label: Some("phanim voxel cones"),
-                color_attachments: &[Some(RenderPassColorAttachment {
-                    view: target,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: Operations {
-                        load: LoadOp::Clear(Color::TRANSPARENT),
-                        store: StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, bind_group, &[]);
-            pass.draw(0..3, 0..1);
+            let targets = [(target, clear), reach];
+            let count = if lamps.is_some() { 2 } else { 1 };
+            draw_screen(encoder, pipeline, bind_group, &targets[..count]);
         }
     }
+}
+
+/// Draw all of these targets, which start as given.
+fn draw_screen(
+    encoder: &mut CommandEncoder,
+    pipeline: &RenderPipeline,
+    bind_group: &BindGroup,
+    targets: &[(&TextureView, LoadOp<Color>)],
+) {
+    let attachments: Vec<_> = (targets.iter())
+        .map(|&(view, load)| {
+            Some(RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: Operations {
+                    load,
+                    store: StoreOp::Store,
+                },
+            })
+        })
+        .collect();
+    let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+        label: Some("phanim voxel cones"),
+        color_attachments: &attachments,
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    pass.set_pipeline(pipeline);
+    pass.set_bind_group(0, bind_group, &[]);
+    pass.draw(0..3, 0..1);
 }
 
 /// The bytes of `FrameUniforms.time`.
@@ -724,8 +859,21 @@ fn smooth_sampler(device: &Device) -> Sampler {
 }
 
 fn bounced_target(device: &Device, size: (u32, u32)) -> TextureView {
+    screen_target(device, "phanim bounced light", size, SCENE_FORMAT)
+}
+
+fn reach_targets(device: &Device, size: (u32, u32)) -> [TextureView; 2] {
+    [(); 2].map(|()| screen_target(device, "phanim reach of lamps", size, REACH_FORMAT))
+}
+
+fn screen_target(
+    device: &Device,
+    label: &str,
+    size: (u32, u32),
+    format: TextureFormat,
+) -> TextureView {
     let texture = device.create_texture(&TextureDescriptor {
-        label: Some("phanim bounced light"),
+        label: Some(label),
         size: Extent3d {
             width: size.0,
             height: size.1,
@@ -734,7 +882,7 @@ fn bounced_target(device: &Device, size: (u32, u32)) -> TextureView {
         mip_level_count: 1,
         sample_count: 1,
         dimension: TextureDimension::D2,
-        format: SCENE_FORMAT,
+        format,
         usage: TextureUsages::RENDER_ATTACHMENT
             | TextureUsages::TEXTURE_BINDING
             | TextureUsages::COPY_SRC,
@@ -830,6 +978,16 @@ fn store_layout(device: &Device) -> Option<BindGroupLayout> {
             entry(1, ShaderStages::FRAGMENT, sums),
             entry(2, ShaderStages::FRAGMENT, sums),
             entry(3, ShaderStages::FRAGMENT, sums),
+            // One slice of `LampList::slices` for each surface
+            entry(
+                4,
+                ShaderStages::FRAGMENT,
+                BindingType::Buffer {
+                    ty: BufferBindingType::Uniform,
+                    has_dynamic_offset: true,
+                    min_binding_size: None,
+                },
+            ),
         ],
     });
     pollster::block_on(scope.pop()).is_none().then_some(layout)
@@ -840,7 +998,7 @@ impl Levels {
         device: &Device,
         passes: &Passes,
         fills: &[Fill],
-        sums: Option<&Buffer>,
+        (average_glow, sums): (&ComputePipeline, &Buffer),
         colors: &TextureView,
         normals: &TextureView,
         count: u32,
@@ -886,9 +1044,7 @@ impl Levels {
             &[(4, view(colors)), (5, view(normals))],
         );
         let clear = bind_first(&passes.clear_level, &[]);
-        let glow = sums.map_or(Vec::new(), |sums| {
-            bind_first(&passes.average_glow, &[(1, sums.as_entire_binding())])
-        });
+        let glow = bind_first(average_glow, &[(1, sums.as_entire_binding())]);
         let layout = passes.shrink_level.get_bind_group_layout(0);
         let sampler = BindingResource::Sampler(&passes.level_sampler);
         let others = (level_views.windows(2))
@@ -920,6 +1076,7 @@ impl Volume {
         device: &Device,
         passes: &Passes,
         store_layout: &BindGroupLayout,
+        lamps: &LampList,
         input: &VoxelInput,
     ) -> Result<Self, String> {
         let (count, cubes) = (input.count, input.cubes.len() as u32);
@@ -1001,8 +1158,17 @@ impl Volume {
                     store: bind(
                         device,
                         store_layout,
-                        &[&volume_buffer, &sums, &filled, &filled_size]
-                            .map(Buffer::as_entire_binding),
+                        &[
+                            volume_buffer.as_entire_binding(),
+                            sums.as_entire_binding(),
+                            filled.as_entire_binding(),
+                            filled_size.as_entire_binding(),
+                            BindingResource::Buffer(BufferBinding {
+                                buffer: lamps.slices(),
+                                offset: 0,
+                                size: buffer_size_nonzero(lamps.slice_size()),
+                            }),
+                        ],
                     ),
                     clear: filter(&passes.clear, &[(2, view(&colors)), (3, view(&normals))]),
                     average: filter(
@@ -1035,9 +1201,19 @@ impl Volume {
                 }
             })
             .collect();
-        let levels = |sums| Levels::new(device, passes, &fills, sums, &colors, &normals, count);
-        let first_levels = input.two_bounces.then(|| levels(Some(&sums)));
-        let levels = levels((!input.two_bounces).then_some(&sums));
+        let levels = |glow| {
+            Levels::new(
+                device,
+                passes,
+                &fills,
+                (glow, &sums),
+                &colors,
+                &normals,
+                count,
+            )
+        };
+        let first_levels = (input.two_bounces).then(|| levels(&passes.average_all_glow));
+        let levels = levels(&passes.average_glow);
         let size = PIXELS_PER_VOXEL * count;
         let target = device.create_texture(&TextureDescriptor {
             label: Some("phanim voxel target"),
@@ -1069,12 +1245,7 @@ impl Volume {
     }
 
     /// Draw into the sums of a cube, along all three axes.
-    fn encode_draws(
-        &self,
-        encoder: &mut CommandEncoder,
-        fill: &Fill,
-        draw: impl Fn(&mut RenderPass<'_>),
-    ) {
+    fn encode_draws(&self, encoder: &mut CommandEncoder, draw: impl Fn(&mut RenderPass<'_>)) {
         let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
             label: Some("phanim voxels"),
             color_attachments: &[Some(RenderPassColorAttachment {
@@ -1091,7 +1262,6 @@ impl Volume {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        pass.set_bind_group(3, &fill.store, &[]);
         draw(&mut pass);
     }
 
@@ -1131,7 +1301,71 @@ impl Voxels {
     }
 }
 
+const ADDED: BlendComponent = BlendComponent {
+    src_factor: BlendFactor::One,
+    dst_factor: BlendFactor::One,
+    operation: BlendOperation::Add,
+};
+
 impl Passes {
+    /// Build what frames with lamps need, unless that is done.
+    fn ensure_lamps(
+        &mut self,
+        device: &Device,
+        shader_dir: &Path,
+        caches: &mut ShaderCaches,
+    ) -> Result<(), String> {
+        if self.lamps.is_some() {
+            return Ok(());
+        }
+        let source = read_shader_file(CONE_SHADER, shader_dir)?;
+        let module = caches.module(device, &source)?;
+        let build = |entry_point, reach_format, reach_mask| {
+            let target = |format, write_mask| {
+                Some(ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask,
+                })
+            };
+            device.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some("phanim lamp pipeline"),
+                layout: Some(&self.cone_pipeline_layout),
+                vertex: VertexState {
+                    module: &module,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: MultisampleState::default(),
+                fragment: Some(FragmentState {
+                    module: &module,
+                    entry_point: Some(entry_point),
+                    compilation_options: Default::default(),
+                    targets: &[
+                        target(SCENE_FORMAT, ColorWrites::ALL),
+                        target(reach_format, reach_mask),
+                    ],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let between = |entry_point| build(entry_point, REACH_FORMAT, ColorWrites::ALL);
+        self.lamps = Some((
+            between("fs_lamps"),
+            [
+                between("fs_blur_lamps_2"),
+                between("fs_blur_lamps_4"),
+                // Next to the ambient occlusion, which has the first channel
+                build("fs_blur_lamps_8", VISIBILITY_FORMAT, ColorWrites::GREEN),
+            ],
+        ));
+        Ok(())
+    }
+
     /// Work on a cube with this many voxels along each side.
     fn run(
         &self,
@@ -1169,19 +1403,6 @@ impl Passes {
             pass.set_bind_group(0, bind_group, &[]);
             pass.dispatch_workgroups(groups, groups, along_cubes);
         }
-    }
-
-    /// What glows is the same after every bounce.
-    fn copy_glow(&self, encoder: &mut CommandEncoder, from: &Texture, to: &Texture) {
-        let mut size = from.size();
-        let start = self.glow_tile * (size.width / self.tiles);
-        size.width -= start;
-        let place = |texture| {
-            let mut place = Texture::as_image_copy(texture);
-            place.origin.x = start;
-            place
-        };
-        encoder.copy_texture_to_texture(place(from), place(to), size);
     }
 
     /// Bind the list of kept sums of a cube, to fill it and to put them back.
@@ -1227,7 +1448,7 @@ impl Passes {
         let group = constant("GROUP")?;
         let words = constant("VOXEL_COUNTS")? + constant("VOXEL_SUMS")?;
         let block_words = constant("VOXEL_GLOW_SUMS")?;
-        let (tiles, glow_tile) = (constant("VOXEL_TILES")?, constant("VOXEL_GLOW_TILE")?);
+        let tiles = constant("VOXEL_TILES")?;
         let widest_parts = int_constant(&cone_source, "VOXEL_WIDEST_PARTS")
             .ok_or_else(|| format!("{CONE_SHADER} no longer inserts VOXEL_WIDEST_PARTS"))?;
         let (filled_words, kept_words) = (constant("VOXEL_LIST_WORDS")?, constant("KEPT_WORDS")?);
@@ -1268,9 +1489,11 @@ impl Passes {
                 entry(7, BindingType::Sampler(SamplerBindingType::Filtering)),
                 entry(8, texture(false, TextureViewDimension::D2)),
                 entry(9, texture(true, TextureViewDimension::Cube)),
+                entry(10, uniforms()),
+                entry(11, texture(false, TextureViewDimension::D2)),
             ],
         });
-        let pipeline_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+        let cone_pipeline_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
             label: Some("phanim voxel cone pipeline layout"),
             bind_group_layouts: &[Some(&cone_layout)],
             immediate_size: 0,
@@ -1279,7 +1502,7 @@ impl Passes {
         let cones = |entry_point| {
             build_postprocess_pipeline_entry(
                 device,
-                &pipeline_layout,
+                &cone_pipeline_layout,
                 &cone_module,
                 entry_point,
                 SCENE_FORMAT,
@@ -1293,6 +1516,7 @@ impl Passes {
             shrink_voxels: compute("shrink_voxels"),
             shrink_level: compute("shrink_level"),
             average_glow: compute("average_glow"),
+            average_all_glow: compute("average_all_glow"),
             list_blocks: compute("list_blocks"),
             level_sampler: smooth_sampler(device),
             list_kept: compute("list_kept"),
@@ -1301,16 +1525,30 @@ impl Passes {
             restore_glow: compute("restore_glow"),
             clear_level: compute("clear_level"),
             light: VoxelLight::new(device, shader_dir, caches, lighting_members)?,
-            trace: cones("fs_trace"),
+            // It adds to the light of the lamps
+            trace: build_blended_postprocess_pipeline(
+                device,
+                &cone_pipeline_layout,
+                &cone_module,
+                "fs_trace",
+                SCENE_FORMAT,
+                1,
+                None,
+                Some(BlendState {
+                    color: ADDED,
+                    alpha: ADDED,
+                }),
+            ),
             blurs: ["fs_blur_2", "fs_blur_4", "fs_blur_8"].map(cones),
+            lamps: None,
             cone_layout,
+            cone_pipeline_layout,
             group,
             voxel_bytes: 4 * u64::from(words),
             block_bytes: 4 * u64::from(block_words),
             filled_bytes: 4 * u64::from(filled_words),
             kept_bytes: 4 * u64::from(kept_words),
             tiles,
-            glow_tile,
             widest_parts,
             filter_source,
             cone_source,

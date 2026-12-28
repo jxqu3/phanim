@@ -185,7 +185,8 @@ class RustEngineRenderer:
         ``"noise"`` and ``"unshadowed"``, which need no history, are what the
         à-trous denoiser was given: the variance of ray-traced colors (one channel),
         and those colors with nothing in the way of the lights. ``"visibility"`` is what
-        ambient occlusion lets through (one channel), and ``"bounced"`` the light of
+        ambient occlusion lets through, and how much light of the listed lamps arrives (two
+        channels), and ``"bounced"`` the light of
         other surfaces, with how much of the sky is seen. None if the frame kept
         no such buffer. See ``Camera.temporal_history``,
         and ``temporal_surface.wgsl`` and ``rt_accumulate.wgsl`` for the channels.
@@ -194,7 +195,9 @@ class RustEngineRenderer:
         if buffer is None:
             return None
         width, height, data = buffer
-        if name in ("noise", "visibility"):
+        if name == "visibility":
+            return np.frombuffer(data, dtype=np.float16).reshape(height, width, 2).astype(np.float32)
+        if name == "noise":
             pixels = np.frombuffer(data, dtype=np.float16).reshape(height, -1)
             return pixels[:, :width].astype(np.float32)
         if len(data) == 4 * width * height:
@@ -731,7 +734,7 @@ class RustEngineRenderer:
 
     # -- light on the screen -------------------------------------------------
 
-    def _screen_gi_input(self, reads_it: bool) -> tuple[bool, float, int, int] | None:
+    def _screen_gi_input(self, reads_it: bool) -> tuple[float, int, int] | None:
         """
         Set the uniforms of ambient occlusion, and describe it for the engine, if this frame
         has any surface that reads it.
@@ -749,7 +752,7 @@ class RustEngineRenderer:
         radius = state.ao_radius
         if radius is None:
             radius = automatic_ao_radius(quality, FRAME_HEIGHT * scale, state.gi_bounds, gi=gi)
-        return (quality.full_size, float(radius / scale), quality.ao_slices, quality.ao_steps)
+        return (float(radius / scale), quality.ao_slices, quality.ao_steps)
 
     def _voxel_input(self, reads_it: bool) -> dict[str, Any] | None:
         """
@@ -792,6 +795,9 @@ class RustEngineRenderer:
             edge=grid.edge,
             count=quality.voxels,
             cones=quality.cones,
+            lamps=quality.lamps,
+            lamp_cones=quality.lamp_cones,
+            height=float(view.get_height()),
             two_bounces=quality.bounces > 1,
             intensity=state.gi_intensity,
             sky_light=float(camera.gpu.lighting_uniforms["sky_light"]),

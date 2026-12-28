@@ -925,7 +925,8 @@ mod tests {
                 // These are standalone texture shaders, not mobject shaders.
                 let source = read_shader_file(file, &dir).unwrap();
                 let (marker, members) = lighting_block();
-                validate_wgsl(&source.replace(&marker, &members)).unwrap();
+                validate_wgsl(&source.replace(&marker, &members))
+                    .unwrap_or_else(|e| panic!("{file}: {e}"));
                 continue;
             }
             let code = build_shader_source(file, &dir, data, uniforms, &names, &kinds, &reps)

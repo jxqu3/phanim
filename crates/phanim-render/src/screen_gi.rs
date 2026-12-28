@@ -24,16 +24,14 @@ use crate::pipeline::{
 use crate::shader::{read_shader_file, validate_wgsl};
 
 const SHADER: &str = "ambient_occlusion.wgsl";
-/// Eight bits would show steps in dark places.
-const VISIBILITY_FORMAT: TextureFormat = TextureFormat::R16Float;
+/// Eight bits would show steps in dark places. The second channel is for `voxel_cones.wgsl`.
+pub(crate) const VISIBILITY_FORMAT: TextureFormat = TextureFormat::Rg16Float;
 /// The four floats of `OcclusionSettings`.
 const SETTINGS_SIZE: u64 = 16;
 
 /// What a frame wants to know about the light around its surfaces.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ScreenGiInput {
-    /// Whether to work at the full size of the frame instead of half of it.
-    pub full_size: bool,
     /// How far away things still block light, in the units of the view matrix.
     pub radius: f32,
     /// How many lines through each texel are searched, and in how many steps to each side.
@@ -173,12 +171,8 @@ impl ScreenGi {
             settings.extend_from_slice(&value.to_le_bytes());
         }
         queue.write_buffer(&self.settings, 0, &settings);
-        let size = if input.full_size {
-            (width, height)
-        } else {
-            (width.div_ceil(2), height.div_ceil(2))
-        };
-        let resized = self.resize(device, size);
+        // Twice as fine looks the same, and takes four times as long
+        let resized = self.resize(device, (width.div_ceil(2), height.div_ceil(2)));
         if let (Some(passes), None) = (&self.passes, &self.bind_groups) {
             let targets = &self.targets;
             // What the first pass binds as its input is not read there

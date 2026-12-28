@@ -101,6 +101,8 @@ pub struct PipelineState {
     /// Whether a PBR surface looks for light that bounces itself, since the prepass left it
     /// out, see `pbr_trace_bounced` in pbr.wgsl. Others are slower if they only could.
     pub traces_voxels: bool,
+    /// Whether a PBR surface shows highlights of the lamps in `lamps.rs`.
+    pub shows_lamps: bool,
 }
 
 const KEEP: [StencilOp; 3] = [StencilOp::Keep, StencilOp::Keep, StencilOp::Keep];
@@ -119,6 +121,7 @@ impl Default for PipelineState {
             stencil_write_mask: 0xFF,
             stencil_reference: 0,
             traces_voxels: false,
+            shows_lamps: false,
         }
     }
 }
@@ -136,6 +139,7 @@ impl PipelineState {
         stencil_write_mask: 0xFF,
         stencil_reference: 0,
         traces_voxels: false,
+        shows_lamps: false,
     };
 
     pub const WINDING_COUNT: Self = Self {
@@ -159,6 +163,7 @@ impl PipelineState {
         stencil_write_mask: 0x7F,
         stencil_reference: GI_MASK_BIT,
         traces_voxels: false,
+        shows_lamps: false,
     };
 
     pub const FILL_BORDER: Self = Self {
@@ -173,6 +178,7 @@ impl PipelineState {
         stencil_write_mask: GI_MASK_BIT,
         stencil_reference: GI_MASK_BIT,
         traces_voxels: false,
+        shows_lamps: false,
     };
 
     pub const WINDING_COVER: Self = Self {
@@ -190,6 +196,7 @@ impl PipelineState {
         stencil_write_mask: 0x7F,
         stencil_reference: GI_MASK_BIT,
         traces_voxels: false,
+        shows_lamps: false,
     };
 
     /// Stencil-only pass that clears the GI mask bit on visible vector fills.
@@ -207,6 +214,7 @@ impl PipelineState {
         stencil_write_mask: GI_MASK_BIT,
         stencil_reference: GI_MASK_BIT,
         traces_voxels: false,
+        shows_lamps: false,
     };
 
     /// A stroke sits on top of its own fill and border, and its quads overlap each other at
@@ -226,6 +234,7 @@ impl PipelineState {
         stencil_write_mask: GI_MASK_BIT,
         stencil_reference: GI_MASK_BIT,
         traces_voxels: false,
+        shows_lamps: false,
     };
 
     /// Non-PBR draws clear the GI mask bit so an overlay is not tinted by GI.
@@ -243,6 +252,7 @@ impl PipelineState {
         stencil_write_mask: GI_MASK_BIT,
         stencil_reference: GI_MASK_BIT,
         traces_voxels: false,
+        shows_lamps: false,
     };
 
     /// PBR surfaces set the GI mask bit without changing the vector winding bits.
@@ -258,6 +268,7 @@ impl PipelineState {
         stencil_write_mask: GI_MASK_BIT,
         stencil_reference: GI_MASK_BIT,
         traces_voxels: false,
+        shows_lamps: false,
     };
 
     /// Full-screen GI composite: draw only where the PBR mask bit is set.
@@ -273,6 +284,7 @@ impl PipelineState {
         stencil_write_mask: 0,
         stencil_reference: GI_MASK_BIT,
         traces_voxels: false,
+        shows_lamps: false,
     };
 
     pub fn resolved(self, depth_test: bool) -> Self {
@@ -288,6 +300,11 @@ impl PipelineState {
 
     pub fn tracing_voxels(mut self, traces: bool) -> Self {
         self.traces_voxels = traces;
+        self
+    }
+
+    pub fn showing_lamps(mut self, shows: bool) -> Self {
+        self.shows_lamps = shows;
         self
     }
 
@@ -410,7 +427,13 @@ pub fn build_pipeline(
             })
         }));
     }
-    let constants = [("PBR_TRACES_VOXELS", 1.0)];
+    let constants: Vec<(&str, f64)> = [
+        ("PBR_TRACES_VOXELS", state.traces_voxels),
+        ("PBR_HAS_LAMPS", state.shows_lamps),
+    ]
+    .into_iter()
+    .filter_map(|(name, is_on)| is_on.then_some((name, 1.0)))
+    .collect();
     device.create_render_pipeline(&RenderPipelineDescriptor {
         label: Some("phanim pipeline"),
         layout: Some(layout),
@@ -434,7 +457,7 @@ pub fn build_pipeline(
             module,
             entry_point: Some("fs_main"),
             compilation_options: PipelineCompilationOptions {
-                constants: if state.traces_voxels { &constants } else { &[] },
+                constants: &constants,
                 ..Default::default()
             },
             targets: &targets,

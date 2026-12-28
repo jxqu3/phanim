@@ -40,6 +40,11 @@ const VOXEL_MOST_COVERED: f32 = 1.3;
 // The most by which a lamp counts more on a surface than where its cones start. Low ones would
 // otherwise leave spots.
 const VOXEL_MOST_FROM_SURFACE: f32 = 2.0;
+// How far before a lamp the cone to it ends, in voxels. Closer ones would meet what it hangs on.
+const VOXEL_LAMP_CLEAR: f32 = 1.0;
+// What such a cone may meet without a shadow. It passes close to walls next to it, which would leave
+// dark lines in corners. Walls in its way add up to more than 1.
+const VOXEL_LAMP_GRAZES: f32 = 0.3;
 // A cone which is as good as blocked ends
 const VOXEL_OPAQUE: f32 = 0.98;
 // Which level of the sky a cone sees. Sharper ones would leave a pattern under a small sun.
@@ -59,6 +64,18 @@ blocked completely stays so, since a wall may stand on that surface. */
 fn voxel_without_own(found: vec4f, own: f32) -> vec4f {
     let left = clamp((found.a - own) / max(1.0 - own, 0.05), 0.0, 1.0);
     return found * left / max(found.a, 1e-4);
+}
+
+/* Whether no surface is within reach of a sample, which most of them find. One read of the area of
+all surfaces spares the others. */
+fn voxel_is_empty(cube: u32, place: vec3f, level: f32) -> bool {
+    let half_texel = 0.5 * exp2(level) / f32(voxel_grid.count / 2u);
+    let inside = clamp(place, vec3f(half_texel), vec3f(1.0 - half_texel));
+    let at = vec3f(
+        (f32(VOXEL_GLOW_TILE + 1u) + inside.x) / f32(VOXEL_TILES), inside.y,
+        (f32(cube) + inside.z) / f32(voxel_grid.cube_count),
+    );
+    return textureSampleLevel(voxel_levels, voxel_sampler, at, level).a <= 0.0;
 }
 
 /* A blurred level of a cube around a place from 0 to 1 in it, as seen along a direction, where 0
@@ -111,7 +128,8 @@ fn voxel_sample_glow(
     );
     var glow: VoxelGlow;
     let light = textureSampleLevel(voxel_levels, voxel_sampler, at, level);
-    if (light.a <= 0.0) {
+    // Lamps whose light is all in lamps.wgsl only block here, like other surfaces
+    if (light.a <= 0.0 || all(light.rgb <= vec3f(0.0))) {
         return glow;
     }
     var turned = textureSampleLevel(
@@ -229,6 +247,11 @@ fn voxel_trace(
         // Whole levels only, which cost half as much as blended ones. Cones change it in
         // different places, so that their average is blended.
         let level = clamp(floor(log2(footprint * along / voxel) + shift), 0.0, last_level);
+        if (voxel_is_empty(cube, place, max(level - 1.0, 0.0))) {
+            last_step = VOXEL_STRIDE * voxel * exp2(level);
+            along += last_step;
+            continue;
+        }
         var found: vec4f;
         if (level < 1.0) {
             found = voxel_finest(cube, place, direction, away, normal);
@@ -263,6 +286,57 @@ fn voxel_trace(
         along += last_step;
     }
     return met + vec4f(glowing, 0.0);
+}
+
+/* How much of the light of a lamp reaches a surface, by tracing a cone to one of its places.
+
+way leads there from the point, and radius is how far before it the lamp itself begins. The cone
+gets narrower again on its last part, so that it leaves out what the lamp is fixed to, but not a
+wall in front of it. That is measured along facing, the normal of a flat lamp, if it is not zero.
+footprint, shift and spread are as for voxel_trace. */
+fn voxel_reaches(
+    point: vec3f, normal: vec3f, way: vec3f, radius: f32, facing: vec3f, footprint: f32,
+    shift: f32, spread: f32,
+) -> f32 {
+    var cube = voxel_cube_at(point, 0u, spread);
+    if (cube >= voxel_grid.cube_count) {
+        return 1.0;
+    }
+    let last_level = log2(f32(voxel_grid.count / VOXEL_WIDEST_PARTS));
+    let first_voxel = voxel_grid.cubes[cube].w;
+    let start = VOXEL_START_ABOVE * first_voxel * normal;
+    let distance = length(way - start);
+    let direction = (way - start) / max(distance, 1e-6);
+    let end = distance - radius;
+    let slope = select(1.0, abs(dot(direction, facing)), any(facing != vec3f(0.0)));
+    var along = (VOXEL_START_ALONG + (shift - 0.5) * VOXEL_STRIDE) * first_voxel;
+    var blocked = 0.0;
+    while (blocked < VOXEL_OPAQUE) {
+        let at = point + start + along * direction;
+        cube = voxel_cube_at(at, cube, spread);
+        if (cube >= voxel_grid.cube_count) {
+            break;
+        }
+        let voxel = voxel_grid.cubes[cube].w;
+        let left = slope * (end - along);
+        if (left < VOXEL_LAMP_CLEAR * voxel) {
+            break;
+        }
+        let place = (at - voxel_grid.cubes[cube].xyz) / (voxel * f32(voxel_grid.count));
+        let away = dot(at - point, normal) / voxel;
+        let width = min(footprint * along, 0.5 * left) / voxel;
+        let level = clamp(floor(log2(width) + shift), 0.0, last_level);
+        var found = 0.0;
+        if (voxel_is_empty(cube, place, max(level - 1.0, 0.0))) {
+        } else if (level < 1.0) {
+            found = voxel_finest(cube, place, direction, away, normal).a;
+        } else {
+            found = voxel_sample_level(cube, place, direction, level - 1.0, away, normal).a;
+        }
+        blocked += found * VOXEL_STRIDE * (1.0 + VOXEL_WALL_BLOCKS * found);
+        along += VOXEL_STRIDE * voxel * exp2(level);
+    }
+    return 1.0 - clamp((blocked - VOXEL_LAMP_GRAZES) / (1.0 - VOXEL_LAMP_GRAZES), 0.0, 1.0);
 }
 
 /* What a cone sees of the sky where nothing blocks it. */

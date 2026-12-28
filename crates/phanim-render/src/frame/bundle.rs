@@ -100,6 +100,7 @@ impl Renderer {
         let runs = self.runs.clone();
         let ordered = self.ordered_ids.clone();
         let samples = self.samples;
+        let has_lamps = self.voxels.lamps.count() > 0;
         let mut batches = Vec::with_capacity(runs.len());
         for run in runs {
             let leader_id = ordered[run[0]];
@@ -204,6 +205,7 @@ impl Renderer {
                         PipelineState::PBR_MASK
                             .resolved(depth_test)
                             .tracing_voxels(traces_voxels)
+                            .showing_lamps(has_lamps)
                     } else {
                         PipelineState::CLEAR_GI_MASK.resolved(depth_test)
                     };

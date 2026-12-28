@@ -136,6 +136,8 @@ const SHADOW_CUTOUT_MODULE: &str = "shadow_cutout";
 const PREPASS_MODULE: &str = "prepass";
 /// What bounces light in place of a shader that cannot, see `Material::ensure_voxel_pipeline`.
 const VOXEL_FALLBACK: &str = "voxel_surface.wgsl";
+/// The shader whose surfaces can be lamps, see `Material::glows_evenly`.
+const LAMP_SHADER: &str = "surface.wgsl";
 /// Most frames never draw these, so they are not compiled with the others.
 const LATE_MODULES: [&str; 4] = [
     TEMPORAL_MODULE,
@@ -567,6 +569,22 @@ impl Material {
             .is_some_and(|bytes| f32::from_le_bytes(bytes.try_into().unwrap()) > 0.5)
     }
 
+    /// Whether a mobject with these uniforms sends out just what its emission says, everywhere.
+    pub fn glows_evenly(&self, uniforms: &[u8]) -> bool {
+        // Python always fills in the lighting uniforms
+        let is_plain = self.desc.modules.iter().any(|module| {
+            module.name == "main"
+                && module.filename == LAMP_SHADER
+                && module.replacements.len() <= 1
+        });
+        let is_cut = (0..4).any(|index| {
+            (self.uniform_layout.field(&format!("clip_plane{index}")))
+                .and_then(|field| uniforms.get(field.offset..field.offset + 16))
+                .is_some_and(|bytes| bytes.iter().any(|&byte| byte != 0))
+        });
+        is_plain && !is_cut && self.is_pbr(uniforms)
+    }
+
     /// Build the hit-shading material record for one RT instance.
     pub fn rt_material(&self, uniforms: &[u8]) -> RtInstanceMaterial {
         let field_offset = |name: &str| self.uniform_layout.field(name).map(|field| field.offset);
@@ -933,7 +951,8 @@ impl ShaderCaches {
         let source = material.module_source(module_name)?;
         // A shader of the user's need not have what only PBR surfaces do
         let traces = state.traces_voxels && source.contains("override PBR_TRACES_VOXELS");
-        let state = state.tracing_voxels(traces);
+        let shows = state.shows_lamps && source.contains("override PBR_HAS_LAMPS");
+        let state = state.tracing_voxels(traces).showing_lamps(shows);
         let key = PipelineKey {
             program: material.program_ids[module_name],
             state,

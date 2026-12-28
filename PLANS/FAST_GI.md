@@ -2,14 +2,14 @@
 
 Keeps the voxels of `RASTER_UPGRADE.md`, but changes how they are filled and how lamps light a scene. Also makes the scene pass cheaper, so that `high` runs in real time.
 
-**Status:** gate I was a go. Phase II is implemented and waits at gate II for the user to look at the pictures, see "Results of phase II".
+**Status:** gates I and II were a go. Phase III is implemented and waits at gate III for the user to look at the pictures. IV.A is done too, as lamps were too slow on `high` without it. The error of `lamps` misses its limit, see "Results of phase III".
 
 | Phase                                              | Size | Status      |
 | -------------------------------------------------- | ---- | ----------- |
 | I. Benchmarks and lamp prototype: go or no-go      | M    | done        |
-| II. Voxels that hold materials                     | L    | at the gate |
-| III. Light directly from the strongest lamps       | L    | not started |
-| IV. The screen pass and ambient light              | M    | not started |
+| II. Voxels that hold materials                     | L    | done        |
+| III. Light directly from the strongest lamps       | L    | at the gate |
+| IV. The screen pass and ambient light              | M    | A done, B not started |
 | V. A cheaper scene pass                            | M    | not started |
 | VI. Documentation and final checks                 | S    | not started |
 
@@ -354,6 +354,56 @@ Changed from the plan:
 - No popping while the camera moves through the street, and frames alone are the same byte for byte.
 - A scene without lamps is not slower than after phase II.
 
+### Results of phase III
+
+Lamps first took 6.1 to 7.2 ms on `high`, since the passes on the screen had the full size there. The user held the gate for that, so IV.A was brought forward.
+
+Pictures in `benchmarks/reference/raster/`: `fast_gi_3_street.png` (before, now; `medium` above `high`) and `fast_gi_3_lamps.png` (`lamps_once` on `medium`, `lamps` on `high`: before, now, exact). "Before" is phase II. Times are at 1080p on the RTX 4060 Laptop, both versions measured in turns, three times each.
+
+| Gate                                                       | Before        | Now          | Passed |
+| ---------------------------------------------------------- | ------------- | ------------ | ------ |
+| Lamps in the street on `medium`, at most 0.8 ms            |               | 0.66 to 0.80 | yes    |
+| The same on `high`, at most 1.5 ms                         |               | 0.86 to 0.96 | yes    |
+| Error of `lamps` on `high`, below 20                       | 34.6          | 25.9         | no     |
+| The same on `medium`                                       | 49.9          | 41.0         | no, and not possible, see below |
+| A small lamp lights a floor without a pattern, limit 0.03  | 0.06          | about 0.005  | yes    |
+| No popping in the street                                   |               | none found   | yes    |
+| Frames alone are the same, byte for byte                   |               | equal        | yes    |
+| Scenes without lamps, all sections on `medium` / `high`    | 2.2 to 4.6 / 6.0 to 13.6 | 1.9 to 3.8 / 2.6 to 4.9 | yes, faster by 16 to 21% / 56 to 67% |
+
+The street, in ms. Three runs of the old version were slowed down by something else and are left out:
+
+| Setting                 | Voxels     | Lamps      | Cones        | Scene        | All          |
+| ----------------------- | ---------- | ---------- | ------------ | ------------ | ------------ |
+| `medium`, before        | 1.2 to 1.3 |            | 2.7 to 3.2   | 8.9 to 9.2   | 14.4 to 15.0 |
+| `medium`, now           | 1.4 to 1.5 | 0.7 to 0.8 | 1.7 to 2.1   | 9.8 to 10.3  | 15.2 to 15.9 |
+| `high`, before          | 2.6 to 3.0 |            | 11.6 to 13.6 | 10.8 to 11.8 | 29.0 to 30.3 |
+| `high`, now             | 2.9 to 3.3 | 0.9 to 1.0 | 2.2 to 2.3   | 12.9 to 13.6 | 20.4 to 21.4 |
+
+- **The limit for `lamps` does not fit `medium`.** Its reference has all bounces and `medium` has one: even an exact picture of the direct light has an error of 37.6. `lamps_once` compares with one bounce, and went from 17.9 to 10.1.
+- **On `high`**, most of what is left of the error is probably light from the third bounce on, which is missing. With no shadows at all, so with too much light to make up for it, the error is still 19.
+- **A glowing sphere above a floor** gives 99.7 to 99.9% of the exact light at every size, with a spread of at most 0.006. It was 99 to 122% with up to 0.26.
+- **Highlights** are why the scene pass takes 1 ms more on `medium` and 2 on `high`. The budget has to win this back in phase V.
+- **Voxels** take 0.2 to 0.4 ms more in the street, since they keep apart the light that lamps in the list already give. On `high` that is up to 3.3 ms, over the 3.0 of gate II.
+- **Popping:** over 5 s of the street, the largest jumps of blocks of the picture are at the same place and frame with and without the list, where things move, and smaller with it.
+- **Leaks** through `wall` / `turned_wall` stay at 2.2% / 5.2% on `medium`. On `high` half the size makes them 2.7% / 6.2% (2.5% / 6.1% before). A lamp in the middle of a room leaks at most 0.1%. One that nearly touches a wall that is turned to the voxels leaks 13% (11% before).
+- **Memory** is 445 / 290 MiB on `high` / `medium` (limits 450 / 320). **CPU** time is up by at most about 1 ms, within the spread of the runs on most settings. The first frame takes about 20 ms longer, measured before IV.A. `low` on the integrated GPU did not change by more than 0.7 ms of 55.
+
+Known limits:
+
+- What is closer to a lamp than about one wide voxel only partly blocks it, since cones have to stop before the lamp's own voxels.
+- Asphalt shows the listed lamps alone, so some signs have a highlight and their neighbors do not, until reflections come with `RASTER_UPGRADE.md`.
+
+Changed from the plan:
+
+- **`emitters.rs` stays where it is.** Ray tracing needs triangles and lamps need shapes, so they only share a few small functions. `lamps.rs` fits the shapes.
+- **How well a shape fits fades too**, so a mesh that changes its form does not pop. What fits none of the shapes lights through the voxels.
+- **Shares of pieces are found by their box**, for each fragment that goes into the voxels, instead of a table by triangle. Voxels keep three more sums, for what the list leaves to them. Bounces read all of the light.
+- **Lamps are only listed within the voxels**, as nothing would block their light outside. They fade out before the edge.
+- **Fewer cones:** 1 for lamps instead of 2 on `medium` and 4 on `high`. In the street, one differs from 16 by an RMS of 0.5 of 255 on `medium` and 0.6 to 0.8 on `high`. Two on `high` differ by 0.4 to 0.5, but take 1.4 to 1.5 ms. Two cones for bounced light instead of three changed no error by more than 0.1.
+- **Only what is blocked goes through the pattern.** The light of all lamps without shadows is exact, and cones only tell which part of it arrives.
+- **While the list is full**, the lamps that compete for it count as moving, so the kept list does not hold them.
+
 ## Phase IV. The screen pass and ambient light
 
 **What:** cones at half size on `high`, and ambient light which nearby things block.
@@ -378,6 +428,8 @@ Changed from the plan:
 4. Compare with everything at half size, which also saves 1.1 ms of AO. Keep the full AO only if the pictures show the difference.
 
 **Why this way:** reading two sizes in the scene pass would add to the 2.5 ms that it already spends on this.
+
+**Result:** step 4 decided it. Everything has half the size now, also AO, and `full_size` is gone. Enlarged three times where they differ most, both sizes look alike. Errors at full and half size: `cornell` 8.26 / 7.87, `helmet` 9.83 / 10.03, `shadows` 5.26 / 5.25, `wall` 20.4 / 21.1, `turned_wall` 21.9 / 22.4. AO takes 0.4 ms instead of 1.5. Cones and blurs take 2.2 to 2.3 ms in the street, still over the 2.0 of gate IV, and `helmet` is over its 8.5.
 
 ### B. Ambient light
 

@@ -61,9 +61,9 @@ class QualityRenderTests(unittest.TestCase):
     def setUpClass(cls):
         cls.enterClassContext(parity.shared_renderer())
 
-    def camera(self, level="medium", key=0.0, radius=None, **settings):
+    def camera(self, level="medium", key=0.0, radius=None, size=SIZE, **settings):
         dark = Light([0, 0, 5], intensity=0.0)
-        camera = Camera(resolution=(self.SIZE, self.SIZE), samples=1)
+        camera = Camera(resolution=(size, size), samples=1)
         camera.set_lighting(
             ambient_intensity=0.5, ambient_color=WHITE, fill=dark, rim=dark,
             key=Light([-6, 0, 6], intensity=key, radius=radius),
@@ -90,7 +90,7 @@ class QualityRenderTests(unittest.TestCase):
     @staticmethod
     def visibility(camera, *mobs):
         camera.capture(*mobs)
-        return camera.renderer.temporal_buffer("visibility")
+        return camera.renderer.temporal_buffer("visibility")[..., 0]
 
     def test_an_open_floor_is_not_darkened(self):
         for level in LEVELS:
@@ -99,9 +99,7 @@ class QualityRenderTests(unittest.TestCase):
                     camera = self.camera(level)
                     camera.frame.reorient(30, angle)
                     visible = self.visibility(camera, self.floor())
-                    self.assertEqual(
-                        visible.shape, (self.SIZE,) * 2 if level == "high" else (self.SIZE // 2,) * 2
-                    )
+                    self.assertEqual(visible.shape, (self.SIZE // 2,) * 2)
                     np.testing.assert_allclose(visible, 1.0, atol=2e-3)
 
     def test_places_near_a_wall_are_darkened(self):
@@ -133,7 +131,7 @@ class QualityRenderTests(unittest.TestCase):
 
     def test_a_radius_is_in_scene_units(self):
         def reach(scale, radius):
-            camera = self.camera("high", ao_radius=radius)
+            camera = self.camera("high", ao_radius=radius, size=2 * self.SIZE)
             camera.frame.set_shape(8 * scale, 8 * scale)
             mobs = [mob.scale(scale, about_point=np.zeros(3)) for mob in (self.floor(), self.wall())]
             camera.frame.reorient(90, 20)

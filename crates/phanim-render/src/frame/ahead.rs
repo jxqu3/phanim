@@ -4,12 +4,14 @@ use std::collections::HashMap;
 
 use wgpu::{DynamicOffset, RenderPipeline};
 
-use crate::frame::SurfaceDraw;
+use crate::acceleration::RtInstanceMaterial;
+use crate::frame::{Changes, SurfaceDraw};
+use crate::lamps::LampSource;
 use crate::material::{DrawingKind, Material};
 use crate::renderer::{BufferKey, FrameInput, Renderer, array_view, create_frame_bind_group};
 use crate::shadow_mips::ShadowMips;
 use crate::voxel_keep::Keep;
-use crate::voxels::TIME;
+use crate::voxels::{TIME, VoxelInput};
 
 /// What has to be drawn ahead of the scene in this frame.
 pub(super) struct Ahead {
@@ -84,6 +86,37 @@ impl Renderer {
         Ok(redrawn)
     }
 
+    /// List the lamps that light surfaces directly. Only opaque surfaces of the plain shader
+    /// count, since what others do to their emission is not known here.
+    pub(super) fn find_lamps(&mut self, frame: &FrameInput, order: &[usize]) -> Changes {
+        let had_lamps = self.voxels.lamps.count() > 0;
+        let voxels = frame.voxels.as_ref().filter(|_| self.voxels.is_active());
+        let range = voxels.map(VoxelInput::lamp_range);
+        let sources = order.iter().filter_map(|&index| {
+            let input = &frame.draws[index];
+            let material = self.materials.get(input.material_key)?;
+            let state = self.draws.get(&input.id)?;
+            let is_lit = input.depth_test
+                && state.surface_order.opaque()
+                && !state.fixed_in_frame
+                && material.glows_evenly(&state.uniforms);
+            is_lit.then(|| LampSource {
+                draw_id: input.id,
+                data: &state.data,
+                data_version: state.data_version,
+                record_size: material.desc.record_size as usize,
+                point_offset: material.point_offset.unwrap_or(usize::MAX),
+                resolution: material.resolution(&state.uniforms),
+                material: RtInstanceMaterial {
+                    model: material.model(&state.uniforms),
+                    ..material.rt_material(&state.uniforms)
+                },
+            })
+        });
+        self.voxels.lamps.update(&self.queue, range, sources);
+        Changes::commands(had_lamps != (self.voxels.lamps.count() > 0))
+    }
+
     /// The cubes are kept like a shadow map. Their light changes with the shadows too.
     fn prepare_voxels(
         &mut self,
@@ -95,10 +128,12 @@ impl Renderer {
         };
         self.voxels.bind_cones(
             &self.device,
+            &self.shader_dir,
+            &mut self.caches,
             &self.frame_buffer,
             &self.screen_gi,
             &self.environment.view,
-        );
+        )?;
         self.ensure_voxel_pipelines(frame)?;
         let (surfaces, reads_time) = self.voxel_signature(frame, order);
         let hashes = self.voxel_draws(frame, order, input.cubes[0].frame_uniforms);
@@ -255,6 +290,7 @@ impl Renderer {
         for light in &frame.shadow_lights {
             (light.layer, light.key).hash(&mut hasher);
         }
+        self.voxels.lamps.hash_all(&mut hasher);
         for &index in order {
             let input = &frame.draws[index];
             let Some(material) = self.materials.get(input.material_key) else {
@@ -305,7 +341,8 @@ impl Renderer {
             }
             let is_pbr = material.is_pbr(&state.uniforms);
             let reads = &material.voxel_reads;
-            let is_all = reads.hash(frame_uniforms, is_pbr, &mut hasher);
+            let is_all = reads.hash(frame_uniforms, is_pbr, &mut hasher)
+                & self.voxels.lamps.hash_of(input.id, &mut hasher);
             draws.push((input.id, is_all.then(|| hasher.finish())));
         }
         draws
@@ -376,6 +413,7 @@ impl Renderer {
                 resource_bg,
                 data_offset: state.data_offset as DynamicOffset,
                 vertices: material.desc.vertex_count(records as u32),
+                lamps: self.voxels.lamps.slice_of(input.id),
             });
         }
         draws

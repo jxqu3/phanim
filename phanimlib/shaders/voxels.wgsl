@@ -54,7 +54,7 @@ const GLOW_TILES: u32 = 3u;
 // Reads the mean of eight texels from between them
 @group(0) @binding(18) var level_sampler: sampler;
 
-const KEPT_WORDS: u32 = 12u;
+const KEPT_WORDS: u32 = 15u;
 
 /* Once all colors have their alpha. The first voxel of a block that holds a surface lists it. */
 @compute @workgroup_size(VOXEL_LIST_GROUP)
@@ -266,32 +266,47 @@ fn shrink_voxels(@builtin(global_invocation_id) thread: vec3u) {
     }
 }
 
-/* What glows in a block of voxels, which empties its sums. */
-@compute @workgroup_size(VOXEL_LIST_GROUP)
-fn average_glow(@builtin(global_invocation_id) thread: vec3u) {
-    let count = volume.count;
-    let place = listed_block(thread);
-    if (place.x >= count) {
-        return;
-    }
-    let first = voxel_glow_at(place, count);
+/* What glows in a block of voxels, by the sums from this one on that have its light. */
+fn store_glow(place: vec3u, light: u32) {
+    let first = voxel_glow_at(place, volume.count);
     var tiles = array<vec4f, GLOW_TILES>();
     if (sums[first + 4u] > 0u) {
         let share = 1.0 / f32(VOXEL_GLOW_AREA_STEPS);
         for (var i = 0u; i < 3u; i++) {
-            tiles[0][i] = f32(sums[first + i]) / f32(VOXEL_GLOW_LIGHT_STEPS);
+            tiles[0][i] = f32(sums[first + light + i]) / f32(VOXEL_GLOW_LIGHT_STEPS);
             tiles[1][i] = f32(bitcast<i32>(sums[first + 5u + i])) * share;
             tiles[2][i] = f32(sums[first + 8u + i]) * share;
         }
         tiles[0].a = f32(sums[first + 3u]) * share;
         tiles[1].a = f32(sums[first + 4u]) * share;
-        for (var i = 0u; i < VOXEL_GLOW_SUMS; i++) {
-            sums[first + i] = 0u;
-        }
     }
     for (var i = 0u; i < GLOW_TILES; i++) {
-        let tile = vec3u(VOXEL_GLOW_TILE + i, 0u, volume.cube) * (count / 2u);
+        let tile = vec3u(VOXEL_GLOW_TILE + i, 0u, volume.cube) * (volume.count / 2u);
         textureStore(written_level, place + tile, tiles[i]);
+    }
+}
+
+/* With all lamps, for the second bounce. */
+@compute @workgroup_size(VOXEL_LIST_GROUP)
+fn average_all_glow(@builtin(global_invocation_id) thread: vec3u) {
+    let place = listed_block(thread);
+    if (place.x < volume.count) {
+        store_glow(place, 0u);
+    }
+}
+
+/* Without the light that lamps.wgsl gives, for the screen. This empties the sums, so it comes
+last. */
+@compute @workgroup_size(VOXEL_LIST_GROUP)
+fn average_glow(@builtin(global_invocation_id) thread: vec3u) {
+    let place = listed_block(thread);
+    if (place.x >= volume.count) {
+        return;
+    }
+    store_glow(place, 11u);
+    let first = voxel_glow_at(place, volume.count);
+    for (var i = 0u; i < VOXEL_GLOW_SUMS; i++) {
+        sums[first + i] = 0u;
     }
 }
 

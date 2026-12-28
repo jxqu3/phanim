@@ -63,6 +63,7 @@ GOLDEN_SCENES = (
     {"name": "ShadowGolden", "requires": ()},
     {"name": "PBRQualityGolden", "requires": ()},
     {"name": "BouncedLightGolden", "requires": ()},
+    {"name": "ManyLampsGolden", "requires": ()},
     {"name": "WaveOpticsGolden", "requires": ()},
     {
         "name": "RayTracingGolden",
@@ -368,6 +369,32 @@ class BouncedLightGolden(ThreeDScene):
         lamp.set_pbr(emission="#60a0ff", emission_strength=8.0, **matte)
         self.add(floor, wall, ball.move_to([-1.2, 0.4, 0.9]), lamp, glass)
         self.frame.reorient(20, 65)
+
+
+class ManyLampsGolden(ThreeDScene):
+    """More lamps than the list has room for, of all its shapes, above a glossy floor."""
+
+    pbr_quality = "medium"
+
+    def construct(self):
+        dark = Light([0, 0, 5], intensity=0.0)
+        self.camera.set_lighting(ambient_intensity=0.0, key=dark, fill=dark, rim=dark)
+        floor = Square3D(side_length=10, resolution=(4, 4), color="#808080")
+        floor.set_pbr(metallic=0.0, roughness=0.35)
+        ball = Sphere(radius=0.7, resolution=(48, 24), color="#f0f0f0").move_to([0, -0.6, 0.7])
+        ball.set_pbr(metallic=0.0, roughness=0.6)
+        self.add(floor, ball)
+        for index, color in enumerate([RED, YELLOW, GREEN, BLUE_A] * 2):
+            bulb = Sphere(radius=0.1, resolution=(24, 12), color=BLACK)
+            bulb.move_to([index - 3.5, 1.2, 0.5])
+            self.add(bulb.set_pbr(emission=color, emission_strength=12.0))
+        tube = Cylinder(height=3.0, radius=0.06, resolution=(24, 4), color=BLACK)
+        tube.rotate(np.pi / 2, axis=RIGHT).move_to([-2.6, -0.5, 0.8])
+        sign = Square3D(side_length=1.2, resolution=(2, 2), color=BLACK)
+        sign.rotate(-np.pi / 2, axis=UP).move_to([2.8, -0.5, 0.9])
+        self.add(tube.set_pbr(emission="#ff40a0", emission_strength=10.0))
+        self.add(sign.set_pbr(emission="#40c0ff", emission_strength=5.0))
+        self.frame.reorient(10, 65)
 
 
 class WaveOpticsGolden(Scene):

@@ -82,11 +82,11 @@ fn open_arc(horizon: f32, normal_angle: f32) -> f32 {
 }
 
 @fragment
-fn fs_visibility(@builtin(position) position: vec4f) -> @location(0) f32 {
+fn fs_visibility(@builtin(position) position: vec4f) -> @location(0) vec4f {
     let pixel = vec2i(position.xy);
     let w = textureLoad(depths, pixel, 0).r;
     if (w <= 0.0) {
-        return 1.0;
+        return vec4f(1.0);
     }
     let rows = f32(textureDimensions(depths).y);
     let place = place_at(pixel, w);
@@ -95,7 +95,7 @@ fn fs_visibility(@builtin(position) position: vec4f) -> @location(0) f32 {
     let texel_size = screen_texel_size(w, rows);
     let reach = min(settings.radius / texel_size, FARTHEST * rows);
     if (reach < 1.0) {
-        return 1.0;
+        return vec4f(1.0);
     }
     let radius = reach * texel_size;
 
@@ -138,15 +138,15 @@ fn fs_visibility(@builtin(position) position: vec4f) -> @location(0) f32 {
     }
     // Slices of a tilted surface are open by different amounts, and only their average is 1.
     // Taking off what is hidden keeps this out of the noise. One slice may hide more than 1.
-    return 1.0 - hidden / settings.slices;
+    return vec4f(1.0 - hidden / settings.slices);
 }
 
 @fragment
-fn fs_blur(@builtin(position) position: vec4f) -> @location(0) f32 {
+fn fs_blur(@builtin(position) position: vec4f) -> @location(0) vec4f {
     let pixel = vec2i(position.xy);
     let w = textureLoad(depths, pixel, 0).r;
     if (w <= 0.0) {
-        return 1.0;
+        return vec4f(1.0);
     }
     let size = vec2i(textureDimensions(depths));
     let place = place_at(pixel, w);
@@ -173,5 +173,6 @@ fn fs_blur(@builtin(position) position: vec4f) -> @location(0) f32 {
             weights += weight;
         }
     }
-    return clamp(sum / max(weights, 1e-6), 0.0, 1.0);
+    // voxel_cones.wgsl puts how much light of lamps gets there into the second channel
+    return vec4f(clamp(sum / max(weights, 1e-6), 0.0, 1.0), 1.0, 1.0, 1.0);
 }

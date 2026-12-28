@@ -197,6 +197,8 @@ pub(crate) struct SurfaceDraw {
     resource_bg: BindGroup,
     data_offset: DynamicOffset,
     vertices: u32,
+    /// Where voxels find which of its lamps are listed, see `LampList::slice_of`.
+    lamps: DynamicOffset,
 }
 
 impl Renderer {
@@ -230,6 +232,7 @@ impl Renderer {
         changes |= self.group_runs(frame, &order, changes)?;
         changes |= self.upload_records(frame, &order)?;
         changes |= self.bind_textures(frame, &order)?;
+        changes |= self.find_lamps(frame, &order);
         let batches = self.choose_bundle(changes, plan.reads_depth())?;
         let ahead = self.prepare_ahead(frame, &order)?;
         self.update_acceleration(frame, &order, ray_tracing);

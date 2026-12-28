@@ -134,18 +134,27 @@ class VoxelLightTests(unittest.TestCase):
         terms = terms.reshape(-1, terms.shape[-1])
         even = terms @ np.linalg.lstsq(terms, light.ravel(), rcond=None)[0]
         self.assertGreater(light.mean(), 0.01)
-        self.assertLess((light.ravel() - even).std() / light.mean(), 0.06)
+        self.assertLess((light.ravel() - even).std() / light.mean(), 0.03)
 
-    def rooms(self, turn):
-        """Two rooms with a wall without thickness between them, a lamp in the first, and a
-        camera that sees the floor of one of them."""
+    @staticmethod
+    def room_axes(turn):
         cosine, sine = np.cos(turn), np.sin(turn)
-        x, y, z = 1.5 * np.array([[cosine, sine, 0], [-sine, cosine, 0], [0, 0, 1]])
+        return 1.5 * np.array([[cosine, sine, 0], [-sine, cosine, 0], [0, 0, 1]])
+
+    def room_walls(self, turn):
+        x, y, z = self.room_axes(turn)
         walls = [quad([0, 0, 0], y, z)]
         for room in (-x, x):
             walls += [quad(2 * room, y, z)]
             walls += [quad(room + side * z, x, y) for side in (-1, 1)]
             walls += [quad(room + side * y, x, z) for side in (-1, 1)]
+        return walls
+
+    def rooms(self, turn):
+        """Two rooms with a wall without thickness between them, a lamp in the first, and a
+        camera that sees the floor of one of them."""
+        x, _, z = self.room_axes(turn)
+        walls = self.room_walls(turn)
         # Its shadow map has to hold the other room, since places outside of it are lit
         lamp = Light(-x + 0.6 * z, intensity=2.0, shadow_target=-z, shadow_angle=80)
 
@@ -199,6 +208,74 @@ class VoxelLightTests(unittest.TestCase):
                 found = np.array([light(*place) for place in path])
                 self.assertGreater(found.min(), 0.005)
                 self.assertLess(np.abs(np.diff(found)).max() / found.mean(), 0.02)
+
+    def test_lamps_enter_and_leave_the_list_without_a_trace(self):
+        """With more lamps than are listed, none pops while the camera passes them, and no frame
+        depends on the ones before or on what was kept."""
+        def mobs():
+            lamps = [
+                pbr(
+                    Sphere(radius=0.08, resolution=(16, 8), color=BLACK),
+                    emission=WHITE, emission_strength=20.0,
+                ).move_to([x, y, 0.6])
+                for x in np.arange(-6, 6.1, 0.8) for y in (-0.7, 0.8)
+            ]
+            return [quad([0, 0, 0], [8, 0, 0], [0, 4, 0]), *lamps]
+
+        places = np.linspace(-0.6, 0.6, 49)
+        for level in ("medium", "high"):
+            with self.subTest(level):
+                scene = mobs()
+                camera = self.camera(level=level, bounds=((0, 0, 0), 17.0))
+                views, frames = [], []
+                for x in places:
+                    camera.frame.move_to([x, 0, 0])
+                    views.append(camera.frame.copy())
+                    frames.append(self.bounced(camera, *scene))
+                # The floor in view repeats, so what is found stays nearly the same
+                light = np.array([found[..., 0].mean() for found in frames])
+                self.assertLess(np.abs(np.diff(light)).max() / light.mean(), 0.01)
+                alone = self.camera(level=level, bounds=((0, 0, 0), 17.0))
+                alone.renderer.native.keep_voxels(False)
+                self.addCleanup(alone.renderer.native.keep_voxels, True)
+                for index in (len(places) - 1, 7):
+                    # Moving there from elsewhere would round differently
+                    alone.frame = views[index]
+                    np.testing.assert_array_equal(self.bounced(alone, *scene), frames[index])
+
+    def test_a_lamp_does_not_shine_through_a_thin_wall(self):
+        for turn, most in ((0.0, 0.03), (np.pi / 6, 0.05)):
+            for level in ("medium", "high"):
+                with self.subTest(turn=turn, level=level):
+                    _, lit, dark = self.rooms(turn)
+                    lamp = pbr(
+                        Sphere(radius=0.15, resolution=(24, 12), color=BLACK),
+                        emission=WHITE, emission_strength=20.0,
+                    ).move_to(lit)
+
+                    def light(room):
+                        camera = self.camera(level=level, center=room - [0, 0, 1.5], height=0.8)
+                        return self.bounced(camera, *self.room_walls(turn), lamp)[..., :3].mean()
+
+                    bright = light(lit)
+                    self.assertGreater(bright, 0.05)
+                    self.assertLess(light(dark), most * bright)
+
+    def test_lamps_shine_on_glossy_surfaces_unless_something_is_between(self):
+        def shown(strength, *between):
+            floor = quad([0, 0, 0], [4, 0, 0], [0, 4, 0], BLACK, roughness=0.3, specular=0.5)
+            lamp = quad(
+                [0, 0, 7], [0.4, 0, 0], [0, -0.4, 0], emission=WHITE, emission_strength=strength,
+            )
+            camera = self.camera(bounds=((0, 0, 3.5), 8.5))
+            camera.capture(floor, lamp, *between)
+            return np.asarray(camera.get_image(), dtype=float)[76:84, 76:84, 0].mean()
+
+        dark = shown(0.0)
+        # Behind the camera
+        screen = quad([0, 0, 5.2], [1.5, 0, 0], [0, 1.5, 0], BLACK)
+        self.assertGreater(shown(9.0) - dark, 20)
+        self.assertLess(shown(9.0, screen) - dark, 0.1 * (shown(9.0) - dark))
 
     def test_a_frame_with_a_moving_camera_is_the_same_alone(self):
         for level in ("medium", "high"):

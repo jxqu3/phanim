@@ -55,6 +55,14 @@ together" tripwire is in the repository root `AGENTS.md`.
 - What glows is kept apart from what is reflected (`voxel_sample_glow`): it adds up area, and must never go
   through `voxel_add`, which counts lamps more than once. Judge its brightness with `lamp` and `lamps_once` of
   `bench_raster_pbr.py`, not with `lamps` on levels with one bounce: too much light looks better there.
+- A listed lamp (`lamps.rs`) gives its `share` by formula, and the voxels must give exactly the rest to the
+  screen's cones, but all of it to `first_levels`, or its light does not bounce. Whatever shows a lamp
+  twice, such as reflections, has to leave out `pbr_lamp_highlights`.
+- Measure lamp shapes from the mesh and the present matrix alone. Placing the shapes of an earlier frame
+  again rounds differently, and then a frame is not the same alone.
+- Shadow cones of lamps are picked by a repeating pattern. Only add how the blocked light differs from the
+  unblocked one, which is exact, or the pattern shows on open floors. Reading voxels along one axis or
+  in wider steps is cheaper, but leaks 26 to 70% through walls.
 - Surfaces are drawn into voxels as materials, without light. What they leave must not depend on the
   order the GPU draws in or on which draws were kept (`voxel_keep.rs`), so only add whole numbers.
   A material shader that reads textures or uniforms of the frame, other than the frame uniforms, is

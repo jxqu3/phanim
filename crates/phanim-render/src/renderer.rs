@@ -291,6 +291,10 @@ pub(crate) fn create_frame_bind_group(
                 binding: 15,
                 resource: BindingResource::Sampler(voxels.sampler()),
             },
+            BindGroupEntry {
+                binding: 16,
+                resource: voxels.lamps.buffer().as_entire_binding(),
+            },
         ],
     })
 }
@@ -508,6 +512,7 @@ impl Renderer {
                     ty: BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                lighting_block(16),
             ],
         });
         let frame_buffer = create_frame_buffer(&device);
@@ -561,7 +566,7 @@ impl Renderer {
         let brdf_table = BrdfTable::new(&device, &queue, &shader_dir)?;
         let environment = Environment::new(&device, &shader_dir)?;
         let screen_gi = ScreenGi::new(&device);
-        let voxels = Voxels::new(&device);
+        let voxels = Voxels::new(&device, &queue);
         // Takes its real size with the first frame
         let lighting_buffer = create_lighting_buffer(&device, 16);
         let frame_bind_group = create_frame_bind_group(
@@ -765,8 +770,8 @@ impl Renderer {
 
     /// Wait for the last frame and return `(section, milliseconds)` pairs:
     /// `accel`, `shadow`, `sky` (on frames that draw it again), `voxels` (on frames that
-    /// fill them again), `prepass` and `ao` (on frames with ambient occlusion), `cones` (on
-    /// frames with voxels), `scene`, `temporal`
+    /// fill them again), `prepass` and `ao` (on frames with ambient occlusion), `lamps` (on frames that light with some
+    /// directly), `cones` (on frames with voxels), `scene`, `temporal`
     /// (on frames with a history) and `post` (which holds the RT denoise).
     /// Empty while timing is off.
     pub fn gpu_timings(&self) -> Result<Vec<(&'static str, f64)>, String> {

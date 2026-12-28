@@ -305,7 +305,7 @@ impl EmitterMesh {
 /// The light a material gives off, or `None` when it lights nothing. A surface
 /// with an emissive texture is left out: its factor alone would make the whole
 /// mesh a lamp.
-fn material_emission(material: &RtInstanceMaterial) -> Option<[f32; 3]> {
+pub(crate) fn material_emission(material: &RtInstanceMaterial) -> Option<[f32; 3]> {
     let texture = &material.textures[EMISSIVE_SLOT].flags;
     if material.flags[0] <= 0.5 || material.optics[3] > 0.5 || texture[0] > 0.5 || texture[3] < -0.5
     {
@@ -320,7 +320,7 @@ fn material_emission(material: &RtInstanceMaterial) -> Option<[f32; 3]> {
         .then_some(emission)
 }
 
-fn luminance(color: [f32; 3]) -> f32 {
+pub(crate) fn luminance(color: [f32; 3]) -> f32 {
     0.2126 * color[0] + 0.7152 * color[1] + 0.0722 * color[2]
 }
 

@@ -15,8 +15,6 @@ class PBRQuality(NamedTuple):
     shadow_resolution: int
     # The most taps per pixel for the shadow of a light with a radius
     shadow_taps: int
-    # Whether what is worked out on the screen has the size of the frame, or half of it
-    full_size: bool
     # The lines ambient occlusion searches through each texel, and the steps to each side
     ao_slices: int
     ao_steps: int
@@ -27,6 +25,10 @@ class PBRQuality(NamedTuple):
     bounces: int
     # How many cones look for that light from each texel of the screen
     cones: int
+    # How many of the strongest lamps light surfaces directly, up to LAMP_MOST in lamps.wgsl,
+    # and to how many of them each texel traces a cone for their shadows
+    lamps: int
+    lamp_cones: int
 
 
 class VoxelCube(NamedTuple):
@@ -48,10 +50,10 @@ class VoxelGrid(NamedTuple):
 
 # "off" only has shadows if they are turned on by themselves
 PBR_QUALITIES = {
-    "off": PBRQuality(2048, 128, False, 0, 0, 0, 0, 0, 0),
-    "low": PBRQuality(1024, 32, False, 1, 4, 64, 2, 1, 2),
-    "medium": PBRQuality(2048, 64, False, 2, 6, 128, 2, 1, 3),
-    "high": PBRQuality(2048, 128, True, 3, 6, 128, 3, 2, 3),
+    "off": PBRQuality(2048, 128, 0, 0, 0, 0, 0, 0, 0, 0),
+    "low": PBRQuality(1024, 32, 1, 4, 64, 2, 1, 2, 0, 0),
+    "medium": PBRQuality(2048, 64, 2, 6, 128, 2, 1, 2, 8, 1),
+    "high": PBRQuality(2048, 128, 3, 6, 128, 3, 2, 2, 16, 1),
 }
 
 # How large a light without a radius is with any quality but "off", as a share of its distance

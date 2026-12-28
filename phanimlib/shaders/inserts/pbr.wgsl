@@ -15,6 +15,7 @@ the lights are written and converted here.
 #INSERT sky_filter.wgsl
 #INSERT screen_surface.wgsl
 #INSERT voxel_trace.wgsl
+#INSERT lamps.wgsl
 #INSERT raster_shadows.wgsl
 
 const PBR_PI: f32 = 3.14159265359;
@@ -30,7 +31,7 @@ const PBR_MOST_WIDENING: f32 = 0.18;
 // The sky as light, see environment.wgsl. They hold nothing while lighting.sky_light is 0.
 @group(0) @binding(6) var<uniform> sky_diffuse: array<vec4f, 9>;
 @group(0) @binding(7) var sky_cube: texture_cube<f32>;
-// What ambient_occlusion.wgsl has found, and the normals and depths it belongs to, see
+// What ambient_occlusion.wgsl has found, how much light of the lamps gets there, and the normals and depths it belongs to, see
 // prepass.wgsl. They hold nothing while lighting.ao_strength is 0.
 @group(0) @binding(10) var screen_visibility: texture_2d<f32>;
 @group(0) @binding(11) var screen_normals: texture_2d<f32>;
@@ -41,6 +42,7 @@ const PBR_MOST_WIDENING: f32 = 0.18;
 @group(0) @binding(13) var voxel_levels: texture_3d<f32>;
 @group(0) @binding(14) var<uniform> voxel_grid: VoxelGrid;
 @group(0) @binding(15) var voxel_sampler: sampler;
+@group(0) @binding(16) var<uniform> lamps: Lamps;
 
 // How much reflections vary within this pixel, in the units of alpha squared
 var<private> pbr_reflection_spread: f32 = 0.0;
@@ -50,12 +52,18 @@ var<private> pbr_open: f32 = 1.0;
 var<private> pbr_has_bounced: bool = false;
 var<private> pbr_bounced_light: vec3f = vec3f(0.0);
 
+// How much of the light of the lamps gets here, for their highlights, 0 where they give none
+var<private> pbr_lamps_reach: f32 = 0.0;
+// Only pipelines for frames with lamps turn this on
+override PBR_HAS_LAMPS: bool = false;
+
 // The cones of a surface that is not in the prepass. No blur would hide a pattern there, so
 // they are the same everywhere, and wide enough to fill the hemisphere.
 // Only their pipelines turn that on, since the code slows down every surface that has it.
 override PBR_TRACES_VOXELS: bool = false;
 const PBR_WIDE_CONES: i32 = 6;
 const PBR_WIDE_FOOTPRINT: f32 = 1.0;
+const PBR_LAMP_FOOTPRINT: f32 = 0.5;
 
 ///// INSERT PBR RAY TRACING /////
 
@@ -378,6 +386,33 @@ fn pbr_ambient(
         * pbr_horizon(reflection) * pbr_open;
 }
 
+/* What a surface reflects of the lamps, apart from the diffuse part, which comes from the screen.
+The place of a lamp that a mirror would show stands for all of it, in a highlight that is as much
+weaker as the lamp makes it wider (Karis, 2013). */
+fn pbr_lamp_highlights(roughness: f32, f0: vec3f, point: vec3f, normal: vec3f, view_dir: vec3f) -> vec3f {
+    let n_dot_v = max(dot(normal, view_dir), 1e-3);
+    let ray = reflect(-view_dir, normal);
+    let alpha = roughness * roughness;
+    let alpha2 = alpha * alpha;
+    var light = vec3f(0.0);
+    for (var i = 0u; i < lamps.count; i++) {
+        let found = lamp_highlight(lamps.each[i], point, ray);
+        let light_dir = pbr_safe_normal(found.to, normal);
+        let n_dot_l = dot(normal, light_dir);
+        if (n_dot_l <= 0.0) {
+            continue;
+        }
+        let half_dir = pbr_safe_normal(light_dir + view_dir, normal);
+        let sine = cross(normal, half_dir);
+        let wide = vec2f(alpha2) + found.widening * found.widening;
+        let lobe = ggx_distribution(max(dot(normal, half_dir), 0.0), dot(sine, sine), alpha)
+            * ggx_visibility(n_dot_v, n_dot_l, alpha) * alpha2 * inverseSqrt(wide.x * wide.y);
+        light += lamps.each[i].light * (found.size * n_dot_l * lobe)
+            * pbr_fresnel_schlick(max(dot(view_dir, half_dir), 0.0), f0);
+    }
+    return light * pbr_compensation(f0, pbr_table(n_dot_v, roughness));
+}
+
 /* Surfaces have no use for the voxels themselves, which would take two more textures. */
 fn voxel_finest(
     cube: u32, place: vec3f, direction: vec3f, away: f32, start_normal: vec3f,
@@ -397,7 +432,28 @@ fn pbr_trace_bounced(point: vec3f, normal: vec3f) -> vec3f {
         light += met.rgb * voxel_grid.intensity
             + (1.0 - min(met.a, 1.0)) * voxel_sky(direction);
     }
-    return light / f32(PBR_WIDE_CONES);
+    light /= f32(PBR_WIDE_CONES);
+    if (PBR_HAS_LAMPS) {
+        var given = 0.0;
+        var reached = 0.0;
+        for (var i = 0u; i < lamps.count; i++) {
+            let lamp = lamps.each[i];
+            let lit = lamp_share(lamp, point, normal) * lamp.light;
+            if (all(lit <= vec3f(0.0))) {
+                continue;
+            }
+            let reaches = voxel_reaches(
+                point, normal, lamp_place(lamp, point, normal, vec2f(0.5)), lamp.radius,
+                lamp_facing(lamp),
+                PBR_LAMP_FOOTPRINT, 0.5, 0.5,
+            );
+            light += reaches * lit;
+            given += dot(lit, LAMP_LUMINANCE);
+            reached += reaches * dot(lit, LAMP_LUMINANCE);
+        }
+        pbr_lamps_reach = select(1.0, reached / max(given, 1e-20), given > 0.0);
+    }
+    return light;
 }
 
 /* Read what was found on the screen about the light that reaches a point from all around: how
@@ -426,7 +482,7 @@ fn pbr_read_screen(point: vec3f, normal_in: vec3f) {
     // The four nearest texels, and the ones around them if none of these fits, as in a corner
     // between two other surfaces
     for (var ring = 0; ring < 2; ring++) {
-        var sum = 0.0;
+        var sum = vec2f(0.0);
         var bounced = vec3f(0.0);
         var weights = 0.0;
         for (var y = -ring; y <= 1 + ring; y++) {
@@ -444,7 +500,7 @@ fn pbr_read_screen(point: vec3f, normal_in: vec3f) {
                 let facing = max(dot(found.xyz, normal), 0.0);
                 let weight = near.x * near.y * (0.05 + facing * facing * facing * facing)
                     * screen_same_surface(place, view_normal, other, texel_size);
-                sum += weight * textureLoad(screen_visibility, texel, 0).r;
+                sum += weight * textureLoad(screen_visibility, texel, 0).rg;
                 if (pbr_has_bounced) {
                     bounced += weight * textureLoad(screen_bounced, texel, 0).rgb;
                 }
@@ -452,7 +508,8 @@ fn pbr_read_screen(point: vec3f, normal_in: vec3f) {
             }
         }
         if (weights > 1e-3) {
-            pbr_open = mix(1.0, sum / weights, lighting.ao_strength);
+            pbr_open = mix(1.0, sum.r / weights, lighting.ao_strength);
+            pbr_lamps_reach = sum.g / weights;
             pbr_bounced_light = bounced / weights;
             return;
         }
@@ -487,11 +544,16 @@ fn pbr_lighting_ex(
 
     let visibility = pbr_shadows(point, normal);
     pbr_read_screen(point, normal);
-    let color = pbr_light_sum(
-        albedo, metallic, pbr_highlight_roughness(normal, roughness), f0, point, normal, view_dir,
+    let highlight_roughness = pbr_highlight_roughness(normal, roughness);
+    var color = pbr_light_sum(
+        albedo, metallic, highlight_roughness, f0, point, normal, view_dir,
         vec3f(visibility.x), vec3f(visibility.y), vec3f(visibility.z), vec3f(1.0), 0.0, false,
     ) + pbr_ambient(albedo, metallic, roughness, f0, normal, view_dir)
         * ambient_scale;
+    if (PBR_HAS_LAMPS && pbr_lamps_reach > 0.0) {
+        color += pbr_lamps_reach
+            * pbr_lamp_highlights(highlight_roughness, f0, point, normal, view_dir);
+    }
     return color;
 }
 

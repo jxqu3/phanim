@@ -14,6 +14,7 @@ ambient_occlusion.wgsl. No noise is left, and no frame depends on another.
 #INSERT screen_surface.wgsl
 #INSERT sky_filter.wgsl
 #INSERT voxel_trace.wgsl
+#INSERT lamps.wgsl
 
 @group(0) @binding(1) var<uniform> voxel_grid: VoxelGrid;
 // See inserts/prepass.wgsl
@@ -28,9 +29,16 @@ ambient_occlusion.wgsl. No noise is left, and no frame depends on another.
 @group(0) @binding(8) var traced: texture_2d<f32>;
 // See environment.wgsl
 @group(0) @binding(9) var sky_cube: texture_cube<f32>;
+@group(0) @binding(10) var<uniform> lamps: Lamps;
+// How much of the lamps' light gets there, for the blurs
+@group(0) @binding(11) var lamps_reach: texture_2d<f32>;
 
 // A power of two. The blurs are made for 8.
 const PATTERN: i32 = 8;
+// How wide cones to lamps are, as a share of the lamp, and at least. They end at other places of
+// it for each texel, which together cover it.
+const LAMP_FOOTPRINT: f32 = 0.5;
+const LAMP_LEAST_FOOTPRINT: f32 = 0.3;
 // How far a surface may bend away from its plane and still be blurred, for each texel
 const CURVED: f32 = 0.25;
 
@@ -69,25 +77,41 @@ fn voxel_finest(
     );
 }
 
-@fragment
-fn fs_trace(@builtin(position) position: vec4f) -> @location(0) vec4f {
-    let pixel = vec2i(position.xy);
-    let w = textureLoad(depths, pixel, 0).r;
-    if (w <= 0.0) {
-        return vec4f(0.0, 0.0, 0.0, 1.0);
+/* A place that the prepass has drawn, or w = 0. */
+struct Seen {
+    point: vec3f,
+    w: f32,
+    normal: vec3f,
+    // The place of its texel in the pattern
+    number: i32,
+}
+
+fn seen_at(pixel: vec2i) -> Seen {
+    var seen: Seen;
+    seen.w = textureLoad(depths, pixel, 0).r;
+    if (seen.w <= 0.0) {
+        return seen;
     }
-    let normal = normalize(textureLoad(normals, pixel, 0).xyz);
-    let seen = screen_place((vec2f(pixel) + 0.5) / vec2f(textureDimensions(depths)), w);
+    seen.normal = normalize(textureLoad(normals, pixel, 0).xyz);
+    let place = screen_place((vec2f(pixel) + 0.5) / vec2f(textureDimensions(depths)), seen.w);
     // frame.view turns and scales evenly, so its transpose undoes it but for the scale
     let turn = mat3x3f(frame.view[0].xyz, frame.view[1].xyz, frame.view[2].xyz);
-    let point = frame.camera_position + (seen * turn) / dot(turn[0], turn[0]);
+    seen.point = frame.camera_position + (place * turn) / dot(turn[0], turn[0]);
 
     let cell = pixel % PATTERN;
     // The order of Bayer, in which texels next to each other are far apart
-    var place_in_pattern = 0;
     for (var bit = 1; bit < PATTERN; bit *= 2) {
         let odd = vec2i((cell.x ^ cell.y) & bit, cell.y & bit) / bit;
-        place_in_pattern = 4 * place_in_pattern + 2 * odd.x + odd.y;
+        seen.number = 4 * seen.number + 2 * odd.x + odd.y;
+    }
+    return seen;
+}
+
+@fragment
+fn fs_trace(@builtin(position) position: vec4f) -> @location(0) vec4f {
+    let seen = seen_at(vec2i(position.xy));
+    if (seen.w <= 0.0) {
+        return vec4f(0.0, 0.0, 0.0, 1.0);
     }
     // All cones of a pattern together spread evenly over the hemisphere
     let cones = i32(voxel_grid.cones);
@@ -95,10 +119,10 @@ fn fs_trace(@builtin(position) position: vec4f) -> @location(0) vec4f {
     var light = vec3f(0.0);
     var open = 0.0;
     for (var i = 0; i < cones; i++) {
-        let index = f32(i * PATTERN * PATTERN + place_in_pattern);
-        let direction = voxel_direction(normal, index, all_cones);
+        let index = f32(i * PATTERN * PATTERN + seen.number);
+        let direction = voxel_direction(seen.normal, index, all_cones);
         let met = voxel_trace(
-            point, normal, direction, VOXEL_FOOTPRINT,
+            seen.point, seen.normal, direction, VOXEL_FOOTPRINT,
             fract((index + 0.5) * VOXEL_PLASTIC_RATIO), fract((index + 0.5) * VOXEL_PLASTIC_SQUARE),
         );
         let left = 1.0 - min(met.a, 1.0);
@@ -108,13 +132,82 @@ fn fs_trace(@builtin(position) position: vec4f) -> @location(0) vec4f {
     return vec4f(light, open) / f32(cones);
 }
 
+struct Lit {
+    @location(0) light: vec4f,
+    // How much of the lamps' light gets there
+    @location(1) reach: f32,
+}
+
+/* The light of the listed lamps, which fs_trace adds to. What nothing blocks is exact. A texel
+looks for shadows only on the way to a few lamps, chosen by how much light they give there, so the
+time does not grow with their number. Which ones, and which places of them, repeats with the
+pattern. */
+@fragment
+fn fs_lamps(@builtin(position) position: vec4f) -> Lit {
+    let seen = seen_at(vec2i(position.xy));
+    if (seen.w <= 0.0) {
+        return Lit(vec4f(0.0), 1.0);
+    }
+    var lights: array<vec4f, LAMP_MOST>;
+    var all_light = vec4f(0.0);
+    for (var i = 0u; i < lamps.count; i++) {
+        let light = lamp_share(lamps.each[i], seen.point, seen.normal) * lamps.each[i].light;
+        lights[i] = vec4f(light, dot(light, LAMP_LUMINANCE));
+        all_light += lights[i];
+    }
+    if (all_light.a <= 0.0) {
+        return Lit(vec4f(0.0), 1.0);
+    }
+
+    let cones = min(lamps.cones, lamps.count);
+    let traces_all = cones == lamps.count;
+    var traced = vec4f(0.0);
+    var reached = vec4f(0.0);
+    var lamp = 0u;
+    var below = 0.0;
+    for (var i = 0u; i < cones; i++) {
+        let index = f32(i * u32(PATTERN * PATTERN)) + f32(seen.number) + 0.5;
+        var light = lights[i];
+        if (traces_all) {
+            lamp = i;
+        } else {
+            // Equal steps along the sum of all, so one walk serves all cones
+            let step = all_light.a / f32(cones);
+            let place = (f32(i) + (f32(seen.number) + 0.5) / f32(PATTERN * PATTERN)) * step;
+            while (lamp + 1u < lamps.count && place >= below + lights[lamp].a) {
+                below += lights[lamp].a;
+                lamp++;
+            }
+            light = lights[lamp] * step / max(lights[lamp].a, 1e-20);
+        }
+        if (light.a <= 0.0) {
+            continue;
+        }
+        let square = fract(index * vec2f(VOXEL_PLASTIC_RATIO, VOXEL_PLASTIC_SQUARE));
+        let way = lamp_place(lamps.each[lamp], seen.point, seen.normal, square);
+        let width = LAMP_FOOTPRINT * lamp_width(lamps.each[lamp]) / max(length(way), 1e-6);
+        let reaches = voxel_reaches(
+            seen.point, seen.normal, way, lamps.each[lamp].radius,
+            lamp_facing(lamps.each[lamp]),
+            clamp(width, LAMP_LEAST_FOOTPRINT, VOXEL_FOOTPRINT),
+            fract(index * VOXEL_GOLDEN_RATIO), square.x,
+        );
+        traced += light;
+        reached += reaches * light;
+    }
+    let reach = select(1.0, reached.a / max(traced.a, 1e-20), traced.a > 0.0);
+    // The others are as visible as those on average, so light that nothing blocks has no pattern
+    let light = reached.rgb + reach * (all_light.rgb - traced.rgb);
+    return Lit(vec4f(light, 0.0), reach);
+}
+
 /* Average what is drawn on the same surface around a pixel, with weights of 1, 2 and 1 along both
 axes. That removes whatever repeats every two steps. */
-fn blur(position: vec4f, step: i32) -> vec4f {
+fn blur(position: vec4f, step: i32, with_lamps: bool) -> Lit {
     let pixel = vec2i(position.xy);
     let w = textureLoad(depths, pixel, 0).r;
     if (w <= 0.0) {
-        return vec4f(0.0, 0.0, 0.0, 1.0);
+        return Lit(vec4f(0.0, 0.0, 0.0, 1.0), 1.0);
     }
     let size = vec2i(textureDimensions(depths));
     let place = screen_place((vec2f(pixel) + 0.5) / vec2f(size), w);
@@ -122,6 +215,7 @@ fn blur(position: vec4f, step: i32) -> vec4f {
     let view_normal = normalize((frame.view * vec4f(normal, 0.0)).xyz);
     let texel_size = screen_texel_size(w, f32(size.y));
     var sum = vec4f(0.0);
+    var arrived = 0.0;
     var weights = 0.0;
     for (var y = -1; y <= 1; y++) {
         for (var x = -1; x <= 1; x++) {
@@ -142,10 +236,13 @@ fn blur(position: vec4f, step: i32) -> vec4f {
             let weight = ends.x * ends.y * pow(facing, 8.0)
                 * screen_same_surface(place, view_normal, other_place, reach);
             sum += weight * textureLoad(traced, other, 0);
+            if (with_lamps) {
+                arrived += weight * textureLoad(lamps_reach, other, 0).r;
+            }
             weights += weight;
         }
     }
-    return sum / max(weights, 1e-6);
+    return Lit(sum / max(weights, 1e-6), arrived / max(weights, 1e-6));
 }
 
 /* The three blurs follow each other, for what repeats every 2, 4 and PATTERN texels. Voxels change
@@ -153,15 +250,38 @@ what the cones find almost as often as the pattern repeats, and these weights al
 what is only close to it, where an even average would leave a grid. */
 @fragment
 fn fs_blur_2(@builtin(position) position: vec4f) -> @location(0) vec4f {
-    return blur(position, 1);
+    return blur(position, 1, false).light;
 }
 
 @fragment
 fn fs_blur_4(@builtin(position) position: vec4f) -> @location(0) vec4f {
-    return blur(position, 2);
+    return blur(position, 2, false).light;
 }
 
 @fragment
 fn fs_blur_8(@builtin(position) position: vec4f) -> @location(0) vec4f {
-    return blur(position, 4);
+    return blur(position, 4, false).light;
+}
+
+/* The same for frames with lamps. The last one leaves lamps_reach next to the ambient
+occlusion. */
+@fragment
+fn fs_blur_lamps_2(@builtin(position) position: vec4f) -> Lit {
+    return blur(position, 1, true);
+}
+
+@fragment
+fn fs_blur_lamps_4(@builtin(position) position: vec4f) -> Lit {
+    return blur(position, 2, true);
+}
+
+struct LitLast {
+    @location(0) light: vec4f,
+    @location(1) reach: vec4f,
+}
+
+@fragment
+fn fs_blur_lamps_8(@builtin(position) position: vec4f) -> LitLast {
+    let lit = blur(position, 4, true);
+    return LitLast(lit.light, vec4f(0.0, lit.reach, 0.0, 0.0));
 }

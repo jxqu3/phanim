@@ -6,6 +6,7 @@ pub mod device;
 mod emitters;
 pub mod environment;
 mod frame;
+mod lamps;
 pub mod material;
 pub mod pipeline;
 pub mod postprocess;

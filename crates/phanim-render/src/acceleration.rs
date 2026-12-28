@@ -565,7 +565,7 @@ fn read_vertex_uv(data: &[u8], layout: &SurfaceRecordLayout, index: usize) -> [f
     uv
 }
 
-fn read_point(
+pub(crate) fn read_point(
     data: &[u8],
     record_size: usize,
     point_offset: usize,
@@ -773,7 +773,7 @@ fn grid_normals(
 
 /// Steps per unit for `welded_position`: 20000 across the longest side of the mesh,
 /// whose own coordinates may be far smaller or larger than the world's.
-fn welding_scale(vertices: &[[f32; 3]]) -> f32 {
+pub(crate) fn welding_scale(vertices: &[[f32; 3]]) -> f32 {
     let extent = (0..3)
         .map(|axis| {
             let values = || vertices.iter().map(|vertex| vertex[axis]);
@@ -787,7 +787,7 @@ fn welding_scale(vertices: &[[f32; 3]]) -> f32 {
 /// has at seams and shared corners. The quantization is fine enough that
 /// trigonometric seam points coincide and coarse enough not to merge distinct
 /// surface points.
-fn welded_position(vertices: &[[f32; 3]], index: u32, scale: f32) -> Option<[i64; 3]> {
+pub(crate) fn welded_position(vertices: &[[f32; 3]], index: u32, scale: f32) -> Option<[i64; 3]> {
     let point = *vertices.get(index as usize)?;
     if !point.iter().all(|value| value.is_finite()) {
         return None;

@@ -210,6 +210,9 @@ struct ParsedVoxels {
     edge: f32,
     count: u32,
     cones: u32,
+    lamps: u32,
+    lamp_cones: u32,
+    height: f32,
     two_bounces: bool,
     intensity: f32,
     sky_light: f32,
@@ -234,6 +237,9 @@ impl ParsedVoxels {
             edge: self.edge,
             count: self.count,
             cones: self.cones,
+            lamps: self.lamps,
+            lamp_cones: self.lamp_cones,
+            height: self.height,
             two_bounces: self.two_bounces,
             intensity: self.intensity,
             sky_light: self.sky_light,
@@ -535,7 +541,7 @@ impl RustRenderer {
         together: bool,
         shadow_lights: Vec<(usize, Vec<u8>, u64, bool)>,
         shadow_resolution: u32,
-        screen_gi: Option<(bool, f32, u32, u32)>,
+        screen_gi: Option<(f32, u32, u32)>,
         voxels: Option<ParsedVoxels>,
         tone_mapping: u32,
         exposure: f32,
@@ -598,8 +604,7 @@ impl RustRenderer {
                 })
                 .collect(),
             shadow_resolution,
-            screen_gi: screen_gi.map(|(full_size, radius, slices, steps)| ScreenGiInput {
-                full_size,
+            screen_gi: screen_gi.map(|(radius, slices, steps)| ScreenGiInput {
                 radius,
                 slices,
                 steps,

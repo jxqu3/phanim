@@ -65,10 +65,11 @@ const VOXEL_STEPS: u32 = 4096u;
 // shines into a cone and what blocks it follow different rules: walls must not let light
 // through, but a lamp must count only once. Blocks of 2 by 2 by 2 voxels have sums of their own
 // for it, after all others: the light, weighed by the area it comes from, that area, the area
-// of all surfaces, and what is seen of the area along each axis, with its sign and without.
+// of all surfaces, what is seen of the area along each axis, with its sign and without, and what
+// is left of the light without that of lamps.wgsl.
 // Areas are in units of the side of a block. They are weighed by the sum of the parts of the
 // normal, which is what the axes see of them together.
-const VOXEL_GLOW_SUMS: u32 = 11u;
+const VOXEL_GLOW_SUMS: u32 = 14u;
 // Brighter light is limited, and so are surfaces which cross a block more often than this
 const VOXEL_BRIGHTEST: u32 = 1023u;
 const VOXEL_GLOW_MOST_AREA: u32 = 1024u;
