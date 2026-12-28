@@ -1,0 +1,163 @@
+/*
+Traces cones through the voxel cubes. Whoever inserts this declares voxel_grid, voxel_levels,
+voxel_sampler and sky_cube, and voxel_finest for the voxels themselves.
+*/
+#INSERT voxel_volume.wgsl
+
+const VOXEL_TAU: f32 = 6.28318530718;
+const VOXEL_GOLDEN_RATIO: f32 = 0.61803398875;
+// These two spread the first samples of the cones and the cubes they use, independently of
+// their angles and of each other
+const VOXEL_PLASTIC_RATIO: f32 = 0.7548776662;
+const VOXEL_PLASTIC_SQUARE: f32 = 0.5698402910;
+// The cones around a normal are those around POLE, turned. Neighboring normals then have nearly
+// the same ones, or a curved surface would show a seam. Only around the opposite of POLE does this
+// fail, so it is a direction that few surfaces face. TANGENT is at a right angle to it.
+const VOXEL_POLE: vec3f = vec3f(0.48, -0.64, 0.6);
+const VOXEL_TANGENT: vec3f = vec3f(0.8, 0.6, 0.0);
+// How wide a sample is, as a share of the distance along its cone. Wider ones are smoother
+// around small lamps, but reach through walls, see PLANS/RASTER_UPGRADE.md, phase IV-B.
+const VOXEL_FOOTPRINT: f32 = 0.35;
+// The widest sample, as a share of the volume. One which holds both the floor and the ceiling of
+// a room shows only the back of the one that is met first. pbr_quality.py moves cubes in steps
+// of this size, so that no sample changes with them.
+const VOXEL_WIDEST_PARTS: u32 = 8u;
+// How far off the surface cones start, in voxels, or they would meet it
+const VOXEL_START_ABOVE: f32 = 1.0;
+// Where the first sample lies along the cone, in voxels
+const VOXEL_START_ALONG: f32 = 1.0;
+// The space between samples, in texels. With more than 1 they skip parts of what they pass, which
+// shows as stripes.
+const VOXEL_STRIDE: f32 = 1.0;
+// A wall that fills much of a sample counts for up to this much more, since it must not let light
+// through. Small lamps fill little, and would be too bright.
+const VOXEL_WALL_BLOCKS: f32 = 1.5;
+// A cone which is as good as blocked ends
+const VOXEL_OPAQUE: f32 = 0.98;
+// Which level of the sky a cone sees. Sharper ones would leave a pattern under a small sun.
+const VOXEL_SKY_ROUGHNESS: f32 = 0.5;
+
+/* How much a sample finds of the surface that its cone started from, which it may still
+touch. The distance to it is in texels, and so is how far a blended texel reaches, which is
+farther if the surface leans. */
+fn voxel_own_blocks(distance: f32, normal: vec3f) -> f32 {
+    let size = abs(normal);
+    let most = max(size.x, max(size.y, size.z));
+    return clamp(1.0 + (0.5 * (size.x + size.y + size.z) - distance) / most, 0.0, 1.0);
+}
+
+/* What is left of a sample without a surface that blocks some of it by itself. A sample that is
+blocked completely stays so, since a wall may stand on that surface. */
+fn voxel_without_own(found: vec4f, own: f32) -> vec4f {
+    let left = clamp((found.a - own) / max(1.0 - own, 0.05), 0.0, 1.0);
+    return found * left / max(found.a, 1e-4);
+}
+
+/* A blurred level of a cube around a place from 0 to 1 in it, as seen along a direction, where 0
+is the first of them. away is how far the place is above the surface that the cone started from,
+in voxels. */
+fn voxel_sample_level(
+    cube: u32, place: vec3f, direction: vec3f, level: f32, away: f32, start_normal: vec3f,
+) -> vec4f {
+    let half_texel = 0.5 * exp2(level) / f32(voxel_grid.count / 2u);
+    let inside = clamp(place, vec3f(half_texel), vec3f(1.0 - half_texel));
+    let depth = (f32(cube) + inside.z) / f32(voxel_grid.cube_count);
+    let tile = select(vec3f(0.0, 2.0, 4.0), vec3f(1.0, 3.0, 5.0), direction < vec3f(0.0));
+    let shares = abs(direction);
+    let own = voxel_own_blocks(away / exp2(level + 1.0), start_normal);
+    // Of one that leans, some axes show the front, though the cone leaves it
+    let size = abs(start_normal);
+    let shown = size / max(size.x, max(size.y, size.z));
+    var sum = vec4f(0.0);
+    for (var axis = 0; axis < 3; axis++) {
+        let at = vec3f((tile[axis] + inside.x) / 6.0, inside.y, depth);
+        let found = textureSampleLevel(voxel_levels, voxel_sampler, at, level);
+        sum += shares[axis] * voxel_without_own(found, own * shown[axis]);
+    }
+    return sum;
+}
+
+/* The finest cube from first on that a cone with this spread uses at a point, or cube_count. */
+fn voxel_cube_at(point: vec3f, first: u32, spread: f32) -> u32 {
+    let offset = abs(point - voxel_grid.center);
+    let farthest = max(offset.x, max(offset.y, offset.z));
+    var cube = first;
+    while (cube < voxel_grid.cube_count) {
+        if (spread < voxel_grid.shares[cube]
+            && farthest <= voxel_grid.reach[cube] * (1.0 - voxel_grid.edge * spread)) {
+            break;
+        }
+        cube++;
+    }
+    return cube;
+}
+
+/* The light that a cone meets on its way from a point of a surface, and in alpha how much of it
+is blocked.
+
+shift, from 0 to 1, moves the samples along the cone. If it differs between cones, neither the
+space between samples nor the change from one level to the next shows as a band. Likewise spread
+decides which cubes the cone uses, so that the average over many cones changes gradually from
+one to the next. */
+fn voxel_trace(
+    point: vec3f, normal: vec3f, direction: vec3f, footprint: f32, shift: f32, spread: f32,
+) -> vec4f {
+    var met = vec4f(0.0);
+    var cube = voxel_cube_at(point, 0u, spread);
+    if (cube >= voxel_grid.cube_count) {
+        return met;
+    }
+    let last_level = log2(f32(voxel_grid.count / VOXEL_WIDEST_PARTS));
+    let first_voxel = voxel_grid.cubes[cube].w;
+    let start = point + VOXEL_START_ABOVE * first_voxel * normal;
+    var along = (VOXEL_START_ALONG + (shift - 0.5) * VOXEL_STRIDE) * first_voxel;
+    while (met.a < VOXEL_OPAQUE) {
+        let at = start + along * direction;
+        cube = voxel_cube_at(at, cube, spread);
+        if (cube >= voxel_grid.cube_count) {
+            break;
+        }
+        let voxel = voxel_grid.cubes[cube].w;
+        let place = (at - voxel_grid.cubes[cube].xyz) / (voxel * f32(voxel_grid.count));
+        let away = dot(at - point, normal) / voxel;
+        // Whole levels only, which cost half as much as blended ones. Cones change it in
+        // different places, so that their average is blended.
+        let level = clamp(floor(log2(footprint * along / voxel) + shift), 0.0, last_level);
+        var found: vec4f;
+        if (level < 1.0) {
+            found = voxel_finest(cube, place, direction, away, normal);
+        } else {
+            found = voxel_sample_level(cube, place, direction, level - 1.0, away, normal);
+        }
+        // What is found is met along the width of a texel
+        met = voxel_add(met, found * VOXEL_STRIDE * (1.0 + VOXEL_WALL_BLOCKS * found.a));
+        along += VOXEL_STRIDE * voxel * exp2(level);
+    }
+    return met;
+}
+
+/* What a cone sees of the sky where nothing blocks it. */
+fn voxel_sky(direction: vec3f) -> vec3f {
+    if (voxel_grid.sky_light <= 0.0) {
+        return vec3f(0.0);
+    }
+    let level = sky_level(VOXEL_SKY_ROUGHNESS, textureNumLevels(sky_cube));
+    return textureSampleLevel(sky_cube, voxel_sampler, direction, level).rgb
+        * voxel_grid.sky_light;
+}
+
+/* Turn a direction as POLE has to be turned to become the normal. */
+fn voxel_turned_to(normal: vec3f, direction: vec3f) -> vec3f {
+    return direction - dot(direction, normal) / max(1.0 + dot(VOXEL_POLE, normal), 1e-4)
+        * (VOXEL_POLE + normal);
+}
+
+/* One of count directions which spread evenly over the hemisphere, by the cosine to the normal,
+so that each counts the same: a spiral of Fibonacci. */
+fn voxel_direction(normal: vec3f, index: f32, count: f32) -> vec3f {
+    let tangent = voxel_turned_to(normal, VOXEL_TANGENT);
+    let away = (index + 0.5) / count;
+    let angle = VOXEL_TAU * fract(index * VOXEL_GOLDEN_RATIO);
+    return sqrt(1.0 - away) * normal
+        + sqrt(away) * (cos(angle) * tangent + sin(angle) * cross(normal, tangent));
+}

@@ -50,7 +50,7 @@ def _pbr_sphere(radius, resolution, position, color, **material):
 
 class PBRGallery(ThreeDScene):
     """Showcase of physically based rendering (PBR) materials in a small
-    gallery without ray tracing. This is meant to showcase SSGI and SSAO."""
+    gallery without ray tracing. This is meant to showcase set_pbr_quality mainly."""
 
     def construct(self):
         self.camera.set_pbr_quality("medium")
@@ -66,22 +66,22 @@ class PBRGallery(ThreeDScene):
         # Look into the room from the front-right, above the floor.
         self.frame.set_height(8.5)
         self.camera_face(
-            ORIGIN,
-            direction=np.array([5.0, -12.0, 5.0]),
+            LEFT*5+UP*6,
+            direction=np.array([1, -10.0, 5.0]),
             animate=False,
         )
 
-        helmet = GLTFModel("tests/assets/DamagedHelmet.glb").shift(UP * 5)
-        animated_sphere = Sphere(radius=0.7, resolution=(48, 24)).shift(DOWN * 4)
+        helmet = GLTFModel("tests/assets/DamagedHelmet.glb").shift(UP * 8+LEFT*6)
+        animated_sphere = Sphere(radius=0.7, resolution=(48, 24)).shift(LEFT*3+UP * 4)
         animated_sphere.set_pbr_material(
             PBRMaterial(metallic=1, roughness=0, specular=1.0, base_color=WHITE)
         )
 
         gallery = PBRGroup(
             self._make_floor(),
-            self._make_ceiling(),
             self._make_back_wall(),
             self._make_side_wall(),
+            self._make_side_wall(color=RED,offset=0),
             *self._make_material_spheres(),
             self._make_prism(),
             helmet,
@@ -110,26 +110,20 @@ class PBRGallery(ThreeDScene):
         self.wait(6)
 
     def _make_floor(self) -> Square3D:
-        floor = Square3D(side_length=24, resolution=(8, 8), color=RED)
+        floor = Square3D(side_length=24, resolution=(8, 8), color=WHITE)
         floor.set_shading(0.15, 0.05, 0.20)
         return floor.move_to([0, 0, -2.001])
 
-    def _make_ceiling(self) -> Square3D:
-        ceiling = Square3D(side_length=24, resolution=(8, 8), color=BLUE)
-        ceiling.rotate(PI, axis=RIGHT)
-        ceiling.set_shading(0.10, 0.03, 0.15)
-        return ceiling.move_to([0, 0, 10])
-
     def _make_back_wall(self) -> Square3D:
-        wall = Square3D(side_length=1, resolution=(8, 8), color="#b9b1a5")
+        wall = Square3D(side_length=1, resolution=(8, 8), color=WHITE)
         wall.set_width(24, stretch=True)
         wall.set_height(12, stretch=True)
         wall.rotate(PI / 2, axis=RIGHT)
         wall.set_shading(0.20, 0.08, 0.30)
         return wall.move_to([0, 10, 4])
 
-    def _make_side_wall(self) -> Square3D:
-        wall = Square3D(side_length=1, resolution=(8, 8), color=GREEN)
+    def _make_side_wall(self, offset=-10, color=GREEN) -> Square3D:
+        wall = Square3D(side_length=1, resolution=(8, 8), color=color)
         # After the 90 degree turn about UP, local x is world z (height) and
         # local y is world y (depth), so the rectangle is built the other way
         # round from the back wall.
@@ -137,7 +131,7 @@ class PBRGallery(ThreeDScene):
         wall.set_height(20, stretch=True)
         wall.rotate(PI / 2, axis=UP)
         wall.set_shading(0.20, 0.08, 0.30)
-        return wall.move_to([-9, 0, 4])
+        return wall.move_to([offset, 0, 4])
 
     def _make_prism(self) -> TriangularPrism:
         """A dispersive glass prism, standing on the floor behind the spheres."""
@@ -147,7 +141,7 @@ class PBRGallery(ThreeDScene):
             depth=1.5,
             color="#e8f4ff",
         )
-        prism.move_to([0.4, 2.4, -0.9])
+        prism.move_to([-9, 8.4, -0.9])
         prism.set_pbr_material(
             PBRMaterial(
                 metallic=0.0,
@@ -162,11 +156,11 @@ class PBRGallery(ThreeDScene):
 
     def _make_material_spheres(self) -> list[Sphere]:
         spheres = []
-        spacing = 1.8
-        start = -0.5 * spacing * (len(GALLERY_MATERIALS) - 1)
+        spacing = 1.5
+        start = -1.2 * spacing * (len(GALLERY_MATERIALS) - 1)
         for index, material in enumerate(GALLERY_MATERIALS):
             sphere = Sphere(radius=0.7, resolution=(48, 24)).move_to(
-                [start + index * spacing, 0, -1.3]
+                [start + index * spacing, 6, -1.3]
             )
             self._apply_gallery_material(sphere, material)
             spheres.append(sphere)

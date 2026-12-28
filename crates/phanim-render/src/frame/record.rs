@@ -127,11 +127,12 @@ impl Renderer {
     }
 
     fn encode_voxels(&mut self, encoder: &mut CommandEncoder, ahead: &Ahead) {
-        if let (Some(draws), Some(bind_group)) = (&ahead.voxels, &self.voxels.frame_bind_group) {
-            self.voxels.encode_volume(encoder, |pass| {
-                pass.set_bind_group(0, bind_group, &[]);
+        if !ahead.voxel_cubes.is_empty() {
+            let voxels = &self.voxels;
+            voxels.encode_volume(encoder, &ahead.voxel_cubes, |pass, cube| {
+                pass.set_bind_group(0, &voxels.frame_bind_groups[cube], &[]);
                 // One instance for each axis
-                record_surface_draws(pass, draws, 3);
+                record_surface_draws(pass, &ahead.voxels, 3);
             });
             self.mark(encoder, "voxels");
         }

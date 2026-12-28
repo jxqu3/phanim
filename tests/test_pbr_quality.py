@@ -69,7 +69,8 @@ class QualityRenderTests(unittest.TestCase):
             key=Light([-6, 0, 6], intensity=key, radius=radius),
         )
         camera.frame.set_shape(8, 8)
-        return camera.set_pbr_quality(level, **settings)
+        # Light that bounces would brighten what is measured
+        return camera.set_pbr_quality(level, **{"gi": False, **settings})
 
     @staticmethod
     def floor():
@@ -110,7 +111,7 @@ class QualityRenderTests(unittest.TestCase):
                 camera.frame.reorient(90, 20)
                 mobs = self.floor(), self.wall()
                 shown = self.picture(camera, *mobs)
-                weaker = self.picture(camera.set_pbr_quality(level, ao=0.5), *mobs)
+                weaker = self.picture(camera.set_pbr_quality(level, ao=0.5, gi=False), *mobs)
                 lit.frame.reorient(90, 20)
                 open_ = self.picture(lit, *mobs)
                 self.assertIsNone(lit.renderer.temporal_buffer("visibility"))

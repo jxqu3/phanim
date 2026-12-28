@@ -28,7 +28,6 @@ import bench_raster_pbr  # noqa: E402
 import bench_ray_tracing  # noqa: E402
 import bench_renderer  # noqa: E402
 import bench_rt_heavy  # noqa: E402
-import bench_ssgi  # noqa: E402
 import bench_timeline  # noqa: E402
 
 BENCHMARKS_MAP = {
@@ -36,7 +35,6 @@ BENCHMARKS_MAP = {
     "implicit_surface": bench_implicit_surface,
     "timeline": bench_timeline,
     "renderer": bench_renderer,
-    "ssgi": bench_ssgi,
     "moving": bench_moving,
     "pbr": bench_pbr,
     "raster_pbr": bench_raster_pbr,

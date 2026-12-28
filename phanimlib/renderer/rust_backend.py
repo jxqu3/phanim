@@ -24,7 +24,12 @@ from phanimlib.mobject.mobject import PBRGroup, _is_3d_surface, _pbr_ray_tracing
 from phanimlib.renderer.display_list import DrawItem, RecordedItems
 from phanimlib.renderer.drawing import SurfaceDrawing, VDrawing
 from phanimlib.renderer.lighting import _shadow_view
-from phanimlib.renderer.pbr_quality import AUTOMATIC_AO_RADIUS, AUTOMATIC_RADIUS, PBR_QUALITIES
+from phanimlib.renderer.pbr_quality import (
+    AUTOMATIC_RADIUS,
+    PBR_QUALITIES,
+    automatic_ao_radius,
+    place_voxels,
+)
 from phanimlib.renderer.shader_source import MAX_LIGHT
 from phanimlib.renderer.shader_source import read_shader_file
 from phanimlib.renderer.shader_source import tone_mapping_index
@@ -510,8 +515,6 @@ class RustEngineRenderer:
         from phanimlib.renderer.postprocess import (
             Bloom,
             RTDenoise,
-            SSAO,
-            SSGI,
             ShaderPostProcessingEffect,
         )
 
@@ -519,16 +522,6 @@ class RustEngineRenderer:
         if denoise_only:
             # The denoiser is part of ray tracing, which has its own toggle.
             ordered = [effect for effect in ordered if isinstance(effect, RTDenoise)]
-        # Screen-space GI always composites before bloom so bounced light can bloom.
-        for effect in [e for e in ordered if isinstance(e, (SSGI, SSAO))]:
-            index = ordered.index(effect)
-            first_bloom = next(
-                (i for i, item in enumerate(ordered[:index]) if isinstance(item, Bloom)),
-                None,
-            )
-            if first_bloom is not None:
-                ordered.pop(index)
-                ordered.insert(first_bloom, effect)
         effects: list[tuple] = []
         for effect in ordered:
             if isinstance(effect, RTDenoise):
@@ -538,16 +531,6 @@ class RustEngineRenderer:
                     int(effect.levels),
                     float(effect.noise_sigma),
                     bool(effect.firefly_clamp),
-                ))
-            elif isinstance(effect, (SSGI, SSAO)):
-                effects.append((
-                    "ssgi" if isinstance(effect, SSGI) else "ssao",
-                    float(effect.radius),
-                    float(effect.intensity),
-                    float(getattr(effect, "ao_intensity", 0.0)),
-                    int(effect.sample_count),
-                    bool(effect.half_resolution),
-                    int(effect.denoise_steps),
                 ))
             elif isinstance(effect, Bloom):
                 effects.append((
@@ -758,48 +741,60 @@ class RustEngineRenderer:
         quality = PBR_QUALITIES[camera._shown_pbr_quality()]
         strength = state.ao if reads_it and quality.ao_slices > 0 else 0.0
         camera.gpu.lighting_uniforms["ao_strength"] = strength
-        if strength <= 0 and camera.gpu.lighting_uniforms["gi_strength"] <= 0:
+        gi = bool(camera.gpu.lighting_uniforms["has_gi"] > 0)
+        if strength <= 0 and not gi:
             return None
         # In the units of the view matrix, where every frame has the same height
-        radius = AUTOMATIC_AO_RADIUS * FRAME_HEIGHT
-        if state.ao_radius is not None:
-            radius = state.ao_radius / float(camera.gpu.frame_uniforms["frame_scale"])
-        return (quality.full_size, float(radius), quality.ao_slices, quality.ao_steps)
+        scale = float(camera.gpu.frame_uniforms["frame_scale"])
+        radius = state.ao_radius
+        if radius is None:
+            radius = automatic_ao_radius(quality, FRAME_HEIGHT * scale, state.gi_bounds, gi=gi)
+        return (quality.full_size, float(radius / scale), quality.ao_slices, quality.ao_steps)
 
-    def _voxel_input(
-        self, reads_it: bool
-    ) -> tuple[tuple[float, float, float], float, int, bool, bytes] | None:
+    def _voxel_input(self, reads_it: bool) -> dict[str, Any] | None:
         """
-        Set the uniforms of light that bounces between voxels, and describe their volume for
-        the engine: its lowest corner, size and voxels along each side, whether walls have
-        two sides, and the frame uniforms to fill it with. To be called after the shadows
-        have theirs.
+        Set the uniforms of light that bounces between voxels, and describe their cubes for
+        the engine, see ``VoxelInput`` in voxels.rs. To be called after the sky and the
+        shadows have their uniforms.
         """
         camera = self.camera
-        volume = camera._voxel_volume
+        state = camera.render_state
         quality = PBR_QUALITIES[camera._shown_pbr_quality()]
-        wanted = volume is not None and reads_it and quality.voxels > 0
+        wanted = state.gi and reads_it and quality.voxels > 0
         if wanted and not self.native.voxels_supported():
             self._warn_of_voxels("this GPU cannot fill voxels, so light does not bounce")
             wanted = False
-        camera.gpu.lighting_uniforms["gi_strength"] = 1.0 if wanted else 0.0
+        camera.gpu.lighting_uniforms["has_gi"] = 1.0 if wanted else 0.0
         if not wanted:
             return None
-        center = np.array(volume.center, dtype=float)
-        low = center - volume.size / 2
-        # The light in the volume must not change when the camera moves, so it is seen from
-        # a place of its own, and with settings that do not matter there
+        view = camera.get_preview_frame()
+        grid = place_voxels(
+            view.get_center(), view.get_height(), quality.voxel_cubes, state.gi_bounds
+        )
+        widest = grid.cubes[-1]
+        # The light in a cube must not change when the camera moves, so it is seen from far
+        # above, and with settings that do not matter there
         frame = camera.gpu.frame_uniforms.array.copy()
         frame["view"] = np.eye(4).flatten()
-        frame["camera_position"] = center + [0.0, 0.0, 2 * volume.size]
-        frame["frame_rescale_factors"] = 1.0
-        frame["frame_scale"] = 1.0
-        frame["pixel_size"] = volume.size / quality.voxels
-        frame["exposure"] = 1.0
+        frame["camera_position"] = (
+            np.array(widest.low) + widest.size / 2 + [0.0, 0.0, 1e4 * widest.size]
+        )
+        for name in ("frame_rescale_factors", "frame_scale", "fovy", "exposure"):
+            frame[name] = 1.0
         frame["sample_frame"] = 0
-        return (
-            tuple(low.tolist()), float(volume.size), volume.voxels or quality.voxels,
-            volume.two_sided, frame.tobytes(),
+        cubes = []
+        for cube in grid.cubes:
+            frame["pixel_size"] = cube.size / quality.voxels
+            cubes.append((*cube, frame.tobytes()))
+        return dict(
+            cubes=cubes,
+            center=grid.center,
+            edge=grid.edge,
+            count=quality.voxels,
+            cones=quality.cones,
+            two_bounces=quality.bounces > 1,
+            intensity=state.gi_intensity,
+            sky_light=float(camera.gpu.lighting_uniforms["sky_light"]),
         )
 
     def _warn_of_voxels(self, message: str) -> None:

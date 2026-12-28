@@ -33,14 +33,14 @@ None at the moment.
 
 Sorted by severity, then by ID.
 
-### B-90: An integrated AMD GPU loses its device with SSGI and ray tracing
-**File(s):** unknown; seen through `phanimlib/renderer/postprocess.py` (`SSGI`) and ray-traced scenes
+### B-90: An integrated AMD GPU loses its device with ray tracing
+**File(s):** unknown; seen through ray-traced scenes
 **Problem:** Vulkan reports the device as lost, and every later call fails with "buffer map failed".
 **Cause:** unknown. Neither Windows nor wgpu gives a reason.
-**Fix:** try a newer driver and the DX12 backend first. SSGI goes away with the plan in `PLANS/RASTER_UPGRADE.md`.
+**Fix:** try a newer driver and the DX12 backend first.
 **Size:** ?
 **Severity:** 5/10
-**Notes:** on "AMD Radeon(TM) Graphics" (driver 24.10.38), `PHANIM_GPU_ADAPTER=amd`: `bench_raster_pbr.py` with SSGI and SSAO fails in most runs, and the ray tracing tests fail after a while. Frames without either were never affected. Not seen on the RTX 4060.
+**Notes:** on "AMD Radeon(TM) Graphics" (driver 24.10.38), `PHANIM_GPU_ADAPTER=amd`: `bench_raster_pbr.py` failed in most runs with the removed SSGI and SSAO, and the ray tracing tests fail after a while. Frames without either were never affected, also not with voxel GI on every quality level. Not seen on the RTX 4060.
 
 ### B-119: Closure numbers of a lowered field are frozen
 **File(s):** `phanimlib/_engine/expr.py` (`_Lowerer`)
@@ -213,11 +213,29 @@ Sorted by severity, then by ID.
 **Severity:** 2/10
 **Notes:** the flattening was reproduced (a helix was off by 3.2 units) and is fixed.
 
+### B-152: `TimelineFrameTests` can fail on a busy machine
+**File(s):** `tests/test_timeline_frames.py` (`check`), `phanimlib/scene/timeline.py` (`keep_memory_budget`)
+**Problem:** `test_depth_test` failed once in a run of the whole suite, with 0 packed frames instead of at least 3. It passed in the next run and in 9 runs by itself.
+**Cause:** most likely that `keep_memory_budget` puts off the next check by 20 times what the last one took. If that one was slow, the call of `check` returns at once, and nothing is packed. `packed_frames` turns off `_BUDGET_CHECK_SECONDS`, but not this.
+**Fix:** let `packed_frames` turn that pause off too, by making the 20 a constant it can patch.
+**Size:** S
+**Severity:** 1/10
+**Notes:** found while improving the voxel light of `PLANS/RASTER_UPGRADE.md`. The cause comes from reading the code. Users are not affected.
+
 ---
 
 ## 2. Performance bottlenecks
 
 Sorted by severity, then by ID. Timings marked "measured" were run headless on the development GPU; they are medians at 640x360 and show relative cost, not a target.
+
+### P-47: Each new `Text` string takes about 20 seconds
+**File(s):** `phanimlib/mobject/svg/text_mobject.py` (`markup_to_svg`)
+**Problem:** a scene with a few uncached `Text` objects seems to hang before it starts. Cached strings are instant.
+**Cause:** the time is spent inside `manimpango.MarkupUtils.text2svg`, also for the second and third string of one process. Probably Pango scans all installed fonts again on each call; that is not confirmed.
+**Fix:** confirm the font scan first. If it is that, keep one font map for the process, or lay out `Text` with the built-in Typst engine, which draws a new string in about 0.5 s including its start.
+**Size:** M
+**Severity:** 6/10
+**Notes:** measured on the development machine: 15 to 26 s for each of seven strings of one or two letters. Single CJK letters in Microsoft YaHei and MS Gothic did not finish in 25 s. Other machines were not tried. Found while writing `CyberpunkStreet`, which uses `Typst` for this reason.
 
 ### P-27: Every mobject is inspected in Python on every frame, even a static one
 **File(s):** `phanimlib/renderer/rust_backend.py` (`_live_item`, `_submit`)
@@ -323,15 +341,6 @@ Sorted by severity, then by ID. Timings marked "measured" were run headless on t
 ## 3. Structure and design debt
 
 Sorted by severity, then by ID.
-
-### D-04: SSGI v1 uses lit color as its albedo proxy and only sees the frame
-**File(s):** `crates/phanim-render/src/postprocess.rs`, `phanimlib/shaders/postprocess/ssgi_*.wgsl`
-**Problem:** very bright or dark materials can be over- or under-lit, and there are no off-screen light sources or reflections.
-**Cause:** the screen-space GI tier has no G-buffer, so indirect light is multiplied by normalized lit color rather than true albedo, and rays only hit visible on-screen surfaces.
-**Fix:** replace SSGI as planned in `PLANS/RASTER_UPGRADE.md` (recommended): shaders multiply indirect light by their true albedo, without a G-buffer. The alternative is a G-buffer across every pipeline, which custom shader styles would have to support.
-**Size:** L
-**Severity:** 4/10
-**Notes:** the documented approximation for the non-RT tier, not a regression: GI is off by default.
 
 ### S-28: Draws and effects cross the FFI as long positional tuples
 **File(s):** `phanimlib/renderer/rust_backend.py`, `crates/phanim-python/src/renderer.rs`

@@ -14,6 +14,7 @@ the lights are written and converted here.
 #INSERT lighting_uniforms.wgsl
 #INSERT sky_filter.wgsl
 #INSERT screen_surface.wgsl
+#INSERT voxel_trace.wgsl
 
 const PBR_PI: f32 = 3.14159265359;
 // World-space offset along the normal where a ray starts, which keeps a
@@ -49,18 +50,29 @@ const PBR_MOST_WIDENING: f32 = 0.18;
 @group(0) @binding(10) var screen_visibility: texture_2d<f32>;
 @group(0) @binding(11) var screen_normals: texture_2d<f32>;
 // What voxel_cones.wgsl has found at the same places. It holds nothing while
-// lighting.gi_strength is 0.
+// lighting.has_gi is 0.
 @group(0) @binding(12) var screen_bounced: texture_2d<f32>;
+// The voxels that it was found in, for surfaces which the prepass leaves out
+@group(0) @binding(13) var voxel_levels: texture_3d<f32>;
+@group(0) @binding(14) var<uniform> voxel_grid: VoxelGrid;
+@group(0) @binding(15) var voxel_sampler: sampler;
 
 // The normal before normal mapping, for shaders that have one. See pbr_horizon.
 var<private> pbr_surface_normal: vec3f = vec3f(0.0);
 // How much reflections vary within this pixel, in the units of alpha squared
 var<private> pbr_reflection_spread: f32 = 0.0;
-// How much light from all around, and from the sky, gets here past other surfaces, and the light
-// of these that a white, diffuse surface reflects. See pbr_read_screen.
+// How much light from all around gets here past what is near. See pbr_read_screen.
 var<private> pbr_open: f32 = 1.0;
-var<private> pbr_sky_open: f32 = 1.0;
+// Whether light bounces, and what of it and of the sky's light a white, diffuse surface reflects
+var<private> pbr_has_bounced: bool = false;
 var<private> pbr_bounced_light: vec3f = vec3f(0.0);
+
+// The cones of a surface that is not in the prepass. No blur would hide a pattern there, so
+// they are the same everywhere, and wide enough to fill the hemisphere.
+// Only their pipelines turn that on, since the code slows down every surface that has it.
+override PBR_TRACES_VOXELS: bool = false;
+const PBR_WIDE_CONES: i32 = 6;
+const PBR_WIDE_FOOTPRINT: f32 = 1.0;
 
 ///// INSERT PBR RAY TRACING /////
 
@@ -83,8 +95,11 @@ fn pbr_sky_diffuse(n: vec3f) -> vec3f {
 
 /* All light that comes from no lamp, for the diffuse term. */
 fn pbr_indirect_light(normal: vec3f) -> vec3f {
-    return pbr_ambient_light() * pbr_open + pbr_sky_diffuse(normal) * pbr_sky_open
-        + pbr_bounced_light;
+    var light = pbr_bounced_light;
+    if (!pbr_has_bounced) {
+        light = pbr_sky_diffuse(normal);
+    }
+    return (pbr_ambient_light() + light) * pbr_open;
 }
 
 /* Whether what this surface shows stays in place on it, so that ray-traced
@@ -388,14 +403,36 @@ fn pbr_ambient(
         * pbr_horizon(reflection) * pbr_open;
 }
 
+/* Surfaces have no use for the voxels themselves, which would take two more textures. */
+fn voxel_finest(
+    cube: u32, place: vec3f, direction: vec3f, away: f32, start_normal: vec3f,
+) -> vec4f {
+    return voxel_sample_level(cube, place, direction, 0.0, away, start_normal);
+}
+
+/* The light that voxel_cones.wgsl finds, for a place that it left out. */
+fn pbr_trace_bounced(point: vec3f, normal: vec3f) -> vec3f {
+    var light = vec3f(0.0);
+    for (var i = 0; i < PBR_WIDE_CONES; i++) {
+        let direction = voxel_direction(normal, f32(i), f32(PBR_WIDE_CONES));
+        let met = voxel_trace(
+            point, normal, direction, PBR_WIDE_FOOTPRINT, 0.5,
+            (f32(i) + 0.5) / f32(PBR_WIDE_CONES),
+        );
+        light += met.rgb * voxel_grid.intensity
+            + (1.0 - min(met.a, 1.0)) * voxel_sky(direction);
+    }
+    return light / f32(PBR_WIDE_CONES);
+}
+
 /* Read what was found on the screen about the light that reaches a point from all around: how
 much nearby things block, and what bounces off them. Only texels of the prepass that show the
 same surface count, or there would be halos around whatever is in front. */
 fn pbr_read_screen(point: vec3f, normal_in: vec3f) {
-    let has_bounced = lighting.gi_strength > 0.0;
-    if ((lighting.ao_strength <= 0.0 && !has_bounced) || mob.is_fixed_in_frame > 0.0) {
+    if ((lighting.ao_strength <= 0.0 && lighting.has_gi <= 0.0) || mob.is_fixed_in_frame > 0.0) {
         return;
     }
+    pbr_has_bounced = lighting.has_gi > 0.0;
     let mapped = all(pbr_surface_normal == vec3f(0.0));
     let normal = select(pbr_surface_normal, normal_in, mapped);
     let scaled = (frame.view * vec4f(point, 1.0)).xyz * frame.frame_rescale_factors;
@@ -415,7 +452,7 @@ fn pbr_read_screen(point: vec3f, normal_in: vec3f) {
     // between two other surfaces
     for (var ring = 0; ring < 2; ring++) {
         var sum = 0.0;
-        var bounced = vec4f(0.0);
+        var bounced = vec3f(0.0);
         var weights = 0.0;
         for (var y = -ring; y <= 1 + ring; y++) {
             for (var x = -ring; x <= 1 + ring; x++) {
@@ -433,21 +470,23 @@ fn pbr_read_screen(point: vec3f, normal_in: vec3f) {
                 let weight = near.x * near.y * (0.05 + facing * facing * facing * facing)
                     * screen_same_surface(place, view_normal, other, texel_size);
                 sum += weight * textureLoad(screen_visibility, texel, 0).r;
-                if (has_bounced) {
-                    bounced += weight * textureLoad(screen_bounced, texel, 0);
+                if (pbr_has_bounced) {
+                    bounced += weight * textureLoad(screen_bounced, texel, 0).rgb;
                 }
                 weights += weight;
             }
         }
         if (weights > 1e-3) {
             pbr_open = mix(1.0, sum / weights, lighting.ao_strength);
-            pbr_sky_open = pbr_open;
-            if (has_bounced) {
-                pbr_bounced_light = bounced.rgb / weights * lighting.gi_strength;
-                pbr_sky_open = bounced.a / weights;
-            }
+            pbr_bounced_light = bounced / weights;
             return;
         }
+    }
+    // See-through surfaces are not in the prepass. Tiny opaque ones may be missing too, and get
+    // the light of the sky as if nothing was in its way.
+    pbr_has_bounced = pbr_has_bounced && PBR_TRACES_VOXELS;
+    if (pbr_has_bounced) {
+        pbr_bounced_light = pbr_trace_bounced(point, normal);
     }
 }
 

@@ -5,9 +5,9 @@ use std::mem::size_of;
 use wgpu::{
     BindGroupLayout, BlendComponent, BlendFactor, BlendOperation, BlendState, ColorTargetState,
     ColorWrites, CompareFunction, DepthStencilState, Device, Face, FragmentState, MultisampleState,
-    PipelineLayout, PipelineLayoutDescriptor, PrimitiveState, PrimitiveTopology, RenderPipeline,
-    RenderPipelineDescriptor, ShaderModule, ShaderStages, StencilFaceState, StencilOperation,
-    StencilState, TextureFormat, VertexState,
+    PipelineCompilationOptions, PipelineLayout, PipelineLayoutDescriptor, PrimitiveState,
+    PrimitiveTopology, RenderPipeline, RenderPipelineDescriptor, ShaderModule, ShaderStages,
+    StencilFaceState, StencilOperation, StencilState, TextureFormat, VertexState,
 };
 
 /// The finished picture, which readback, video and the window take, and what effects
@@ -98,6 +98,9 @@ pub struct PipelineState {
     pub stencil_read_mask: u32,
     pub stencil_write_mask: u32,
     pub stencil_reference: u32,
+    /// Whether a PBR surface looks for light that bounces itself, since the prepass left it
+    /// out, see `pbr_trace_bounced` in pbr.wgsl. Others are slower if they only could.
+    pub traces_voxels: bool,
 }
 
 const KEEP: [StencilOp; 3] = [StencilOp::Keep, StencilOp::Keep, StencilOp::Keep];
@@ -115,6 +118,7 @@ impl Default for PipelineState {
             stencil_read_mask: 0xFF,
             stencil_write_mask: 0xFF,
             stencil_reference: 0,
+            traces_voxels: false,
         }
     }
 }
@@ -131,6 +135,7 @@ impl PipelineState {
         stencil_read_mask: 0xFF,
         stencil_write_mask: 0xFF,
         stencil_reference: 0,
+        traces_voxels: false,
     };
 
     pub const WINDING_COUNT: Self = Self {
@@ -153,6 +158,7 @@ impl PipelineState {
         stencil_read_mask: 0x7F,
         stencil_write_mask: 0x7F,
         stencil_reference: GI_MASK_BIT,
+        traces_voxels: false,
     };
 
     pub const FILL_BORDER: Self = Self {
@@ -166,6 +172,7 @@ impl PipelineState {
         stencil_read_mask: 0x7F,
         stencil_write_mask: GI_MASK_BIT,
         stencil_reference: GI_MASK_BIT,
+        traces_voxels: false,
     };
 
     pub const WINDING_COVER: Self = Self {
@@ -182,6 +189,7 @@ impl PipelineState {
         // hidden vector fill was drawn after it.
         stencil_write_mask: 0x7F,
         stencil_reference: GI_MASK_BIT,
+        traces_voxels: false,
     };
 
     /// Stencil-only pass that clears the GI mask bit on visible vector fills.
@@ -198,6 +206,7 @@ impl PipelineState {
         stencil_read_mask: GI_MASK_BIT,
         stencil_write_mask: GI_MASK_BIT,
         stencil_reference: GI_MASK_BIT,
+        traces_voxels: false,
     };
 
     /// A stroke sits on top of its own fill and border, and its quads overlap each other at
@@ -216,6 +225,7 @@ impl PipelineState {
         stencil_read_mask: 0x7F,
         stencil_write_mask: GI_MASK_BIT,
         stencil_reference: GI_MASK_BIT,
+        traces_voxels: false,
     };
 
     /// Non-PBR draws clear the GI mask bit so an overlay is not tinted by GI.
@@ -232,6 +242,7 @@ impl PipelineState {
         stencil_read_mask: GI_MASK_BIT,
         stencil_write_mask: GI_MASK_BIT,
         stencil_reference: GI_MASK_BIT,
+        traces_voxels: false,
     };
 
     /// PBR surfaces set the GI mask bit without changing the vector winding bits.
@@ -246,6 +257,7 @@ impl PipelineState {
         stencil_read_mask: GI_MASK_BIT,
         stencil_write_mask: GI_MASK_BIT,
         stencil_reference: GI_MASK_BIT,
+        traces_voxels: false,
     };
 
     /// Full-screen GI composite: draw only where the PBR mask bit is set.
@@ -260,6 +272,7 @@ impl PipelineState {
         stencil_read_mask: GI_MASK_BIT,
         stencil_write_mask: 0,
         stencil_reference: GI_MASK_BIT,
+        traces_voxels: false,
     };
 
     pub fn resolved(self, depth_test: bool) -> Self {
@@ -271,6 +284,11 @@ impl PipelineState {
                 ..self
             }
         }
+    }
+
+    pub fn tracing_voxels(mut self, traces: bool) -> Self {
+        self.traces_voxels = traces;
+        self
     }
 
     /// The same stencil behaviour, but leaving the depth buffer untouched.
@@ -392,6 +410,7 @@ pub fn build_pipeline(
             })
         }));
     }
+    let constants = [("PBR_TRACES_VOXELS", 1.0)];
     device.create_render_pipeline(&RenderPipelineDescriptor {
         label: Some("phanim pipeline"),
         layout: Some(layout),
@@ -414,7 +433,10 @@ pub fn build_pipeline(
         fragment: Some(FragmentState {
             module,
             entry_point: Some("fs_main"),
-            compilation_options: Default::default(),
+            compilation_options: PipelineCompilationOptions {
+                constants: if state.traces_voxels { &constants } else { &[] },
+                ..Default::default()
+            },
             targets: &targets,
         }),
         multiview_mask: None,

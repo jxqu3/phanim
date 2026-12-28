@@ -114,6 +114,12 @@ class RenderState:
     ao: float = 1.0
     # How far away things darken a place, in scene units. None is a share of the frame.
     ao_radius: float | None = None
+    # Whether light bounces between surfaces, with any quality but "off", and what that light
+    # is multiplied by
+    gi: bool = True
+    gi_intensity: float = 1.0
+    # The center and size of the cube it bounces in. None follows the camera.
+    gi_bounds: list[float] | None = None
     # The curve from light to display colors, one of renderer.shader_source.TONE_MAPPINGS
     tone_mapping: str = "standard"
     # What light is multiplied by before that curve

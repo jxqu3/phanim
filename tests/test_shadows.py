@@ -197,7 +197,9 @@ class LightingSeekScene(Scene):
         self.set_background_color(BLUE, 0.5)
         self.sky = StudioSkybox(light_strength=0.5)
         camera.set_environment(self.sky)
-        camera.set_pbr_quality("high", ao=0.5, ao_radius=2.0)
+        camera.set_pbr_quality(
+            "high", ao=0.5, ao_radius=2.0, gi=False, gi_intensity=0.7, gi_bounds=((1, 2, 3), 4.0)
+        )
         self.wait(0.5)
 
         self.sky.set_light_strength(2.0)
@@ -263,6 +265,8 @@ class LightingTimelineTests(unittest.TestCase):
                 camera.render_state.ao, camera.render_state.ao_radius or 0.0,
                 TONE_MAPPINGS[camera.tone_mapping], camera.exposure,
                 *camera.background_rgba,
+                camera.render_state.gi, camera.render_state.gi_intensity,
+                *([0.0] * 4 if camera.render_state.gi_bounds is None else camera.render_state.gi_bounds),
             ])
             return values
 

@@ -685,3 +685,13 @@ The status should say whether the bug was explicitly fixed or instead went stale
 **Severity:** 3/10
 **Notes:** found while fixing S-26.
 **Status:** fixed as proposed, in `crates/phanim-render/src/frame/sync.rs`. Tested in `tests/test_renderer_rust.py`.
+
+### D-04: SSGI v1 uses lit color as its albedo proxy and only sees the frame
+**File(s):** `crates/phanim-render/src/postprocess.rs`, `phanimlib/shaders/postprocess/ssgi_*.wgsl`
+**Problem:** very bright or dark materials can be over- or under-lit, and there are no off-screen light sources or reflections.
+**Cause:** the screen-space GI tier has no G-buffer, so indirect light is multiplied by normalized lit color rather than true albedo, and rays only hit visible on-screen surfaces.
+**Fix:** replace SSGI as planned in `PLANS/RASTER_UPGRADE.md` (recommended): shaders multiply indirect light by their true albedo, without a G-buffer. The alternative is a G-buffer across every pipeline, which custom shader styles would have to support.
+**Size:** L
+**Severity:** 4/10
+**Notes:** the documented approximation for the non-RT tier, not a regression: GI is off by default.
+**Status:** fixed as proposed: SSGI is replaced by voxel GI (`Camera.set_pbr_quality`), which uses the true albedo and sees what is outside the frame. Reflections follow in phase V of the plan. Tested in `tests/test_voxel_gi.py`.

@@ -110,6 +110,15 @@ lit in linear light under every curve, so they need their exposure or lights adj
 - Shadows are sharper, since each light's shadow map now covers just the objects that cast them.
   Raise `softness` or give the light a radius for softer ones.
 
+# Migration notes: bounced light
+
+- `SSGI` and `SSAO` are removed and raise an error. Use `self.camera.set_pbr_quality("medium")`, or
+  `pbr_quality = "medium"` in the scene, instead of adding them.
+- With any `pbr_quality` but `off`, light now bounces between surfaces, and ones with `emission`
+  light what is around them. `set_pbr_quality(..., gi=False)` brings the old look back.
+- The default `ao_radius` is much shorter with bounced light. Scenes lit mostly by
+  `ambient_intensity` lose soft shadows where things touch, unless you set `ao_radius`.
+
 # Migration notes: fixes which change existing scenes
 
 - `color=` now colors a `Dot`, `Annulus`, `Sector`, `AnnularSector` and `Arrow`. It was ignored.

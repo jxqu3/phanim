@@ -62,7 +62,7 @@ GOLDEN_SCENES = (
     },
     {"name": "ShadowGolden", "requires": ()},
     {"name": "PBRQualityGolden", "requires": ()},
-    {"name": "SSGIGolden", "requires": ()},
+    {"name": "BouncedLightGolden", "requires": ()},
     {"name": "WaveOpticsGolden", "requires": ()},
     {
         "name": "RayTracingGolden",
@@ -346,27 +346,27 @@ class PBRQualityGolden(ThreeDScene):
         self.frame.reorient(20, 65)
 
 
-class SSGIGolden(ThreeDScene):
+class BouncedLightGolden(ThreeDScene):
+    """A red wall and a lamp light what is next to them, also a see-through ball."""
+
+    pbr_quality = "medium"
+
     def construct(self):
-        self.add_post_processing_effect(
-            SSGI(
-                radius=1.0,
-                intensity=1.8,
-                sample_count=8,
-                half_resolution=True,
-                denoise_steps=2,
-            )
-        )
         self.camera.set_lighting(
-            ambient_intensity=0.12,
-            key=Light([-3, -2, 8], color=WHITE, intensity=1.2),
+            ambient_intensity=0.0,
+            key=Light([3, -3, 5], color=WHITE, intensity=1.5),
+            fill=Light([0, 0, 5], intensity=0.0),
+            rim=Light([0, 0, 5], intensity=0.0),
         )
-        floor = Square3D(side_length=5.0, resolution=(4, 4), color=RED)
-        floor.set_pbr(metallic=0.0, roughness=0.9)
-        sphere = Sphere(radius=0.8, resolution=(28, 18), color="#f2f2f2")
-        sphere.move_to([0.0, 0.0, 0.8])
-        sphere.set_pbr(metallic=0.0, roughness=0.7)
-        self.add(floor, sphere)
+        matte = dict(metallic=0.0, roughness=0.9)
+        floor = Square3D(side_length=6, resolution=(4, 4), color="#c0c0c0").set_pbr(**matte)
+        wall = Square3D(side_length=6, resolution=(4, 4), color=RED).set_pbr(**matte)
+        wall.rotate(np.pi / 2, axis=UP).move_to([-2.5, 0, 3])
+        ball = Sphere(radius=0.9, resolution=(48, 24), color="#f0f0f0").set_pbr(**matte)
+        glass = ball.copy().set_opacity(0.6).move_to([1.6, -0.8, 0.9])
+        lamp = Sphere(radius=0.35, resolution=(32, 16), color=BLACK).move_to([0.4, 1.8, 0.35])
+        lamp.set_pbr(emission="#60a0ff", emission_strength=8.0, **matte)
+        self.add(floor, wall, ball.move_to([-1.2, 0.4, 0.9]), lamp, glass)
         self.frame.reorient(20, 65)
 
 

@@ -1,18 +1,49 @@
 /*
-A cube of voxels which holds the light that surfaces send out, for light that bounces, see
+Cubes of voxels which hold the light that surfaces send out, for light that bounces, see
 crates/phanim-render/src/voxels.rs.
+
+They lie within each other, each twice as wide as the one before. All have the same number of
+voxels, and lie one after the other along z in the same textures.
 
 Surfaces have two sides, and a wall without thickness keeps both of them within one voxel. So
 each voxel has two colors, for the side its normal points to and for the other one.
 */
+
+/* One cube, while it is filled. */
 struct VoxelVolume {
     // The lowest corner, and how wide a voxel is
     low: vec3f,
     voxel: f32,
-    // Voxels along each side of the cube
+    // Voxels along each side
     count: u32,
-    // 0 gives both sides their average, to compare with
-    two_sided: u32,
+    // Which of the cubes it is
+    cube: u32,
+    // 1 while surfaces are also lit by what the cubes hold already, for the second bounce
+    adds_bounce: u32,
+}
+
+const VOXEL_MOST_CUBES: u32 = 3u;
+
+/* All of them, for the cones that are traced through them. */
+struct VoxelGrid {
+    // The lowest corner of each, and how wide its voxels are
+    cubes: array<vec4f, VOXEL_MOST_CUBES>,
+    // Cones use a cube only this far from here along each axis. This moves with the camera,
+    // while the cubes themselves move in steps.
+    center: vec3f,
+    // The outer share of that in which more and more cones leave the cube
+    edge: f32,
+    reach: vec4f,
+    // The share of cones that use each cube
+    shares: vec4f,
+    cube_count: u32,
+    count: u32,
+    // How many cones each texel of the screen traces
+    cones: u32,
+    // What light that bounces is multiplied by
+    intensity: f32,
+    // The same for that of the sky, 0 without one
+    sky_light: f32,
 }
 
 // While surfaces are drawn, each voxel has sums of fixed-point numbers, which do not depend on

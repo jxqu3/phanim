@@ -221,7 +221,7 @@ self.add_post_processing_effect(RTDenoise(
 settings as a dictionary. The earlier bilateral filter and its arguments
 (`method`, `passes`, `radius`, `color_sigma`, `spatial_sigma`, `color_floor`)
 were removed; delete them from older scenes. `RTDenoise` always runs before other
-post-processing (including SSGI and bloom), is deterministic (except in the live
+post-processing (including bloom), is deterministic (except in the live
 preview, see below), and is ignored on frames without ray tracing. Its settings
 serialize for timeline seeking. Very low sample counts can still look noisy;
 raise `rt_reflection_samples`, `rt_shadow_samples` or `rt_ao_samples` to trade

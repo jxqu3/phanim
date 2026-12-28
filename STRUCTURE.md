@@ -35,7 +35,8 @@ preview startup.
   working notes: invariants, known bugs, planning/status. `archive/OLD_BUGS.md`
   holds the resolved bugs.
 - `example_scenes/` — categorized showcase scenes (`basics`, `math`, `text`,
-  `animation`, `surfaces`, `camera`, `styles`, `physics`, `pbr`);
+  `animation`, `surfaces`, `camera`, `styles`, `physics`, `pbr`,
+  `pbr_showcases`);
   `example_scenes/README.md` lists every scene. `example_scenes.py` re-exports
   all of them as a compatibility shim.
 - `pyproject.toml` — maturin build metadata, dependencies, `phanim` /
@@ -141,22 +142,21 @@ theme, glTF), `custom_config.yml`, `skybox.png`, `test.wav`, `downloads/`,
   - `lighting.py` (`Light`, `shadow_view_projection`), `pbr_quality.py` (what each level of
     `Camera.set_pbr_quality` turns on), `postprocess.py`
     (`PostProcessingEffect`, `ShaderPostProcessingEffect`, `Bloom`,
-    `Posterize`, `SSGI`, `SSAO`, `RTDenoise`).
+    `Posterize`, `RTDenoise`; `SSGI` and `SSAO` only name what replaced them).
   - `shader_source.py` (WGSL loading, layout/texture binding generation,
     `TEXTURE_KINDS`), `uniform_block.py` (`COMMON_UNIFORMS`,
     `STYLE_PARAM_SLOTS`, uniform dtype/code).
 - **`shaders/`** — WGSL loaded at runtime:
   - Mobject shaders: `fill`, `stroke`, `true_dot`, `image`, `video`, `skybox`,
     `procedural_skybox`, `planet`, `star`, `surface`, `textured_surface`,
-    `brdf_table` (what a GGX surface reflects, drawn once by `brdf_table.rs`), `environment` (filters the sky for `environment.rs`), `gltf_surface`, `shadow_surface` (with `shadow_styled_surface` for vertex styles and `shadow_cutout` for glTF `MASK`), `shadow_mips` (nearest depths for soft shadows, drawn by `shadow_mips.rs`), `prepass_surface` and `prepass_gltf` (normals and depths, drawn before the scene), `ambient_occlusion` (GTAO, reads them), `voxels` (averages and shrinks the voxel volume), `voxel_cones` (traces it from the prepass), `voxel_surface` (fills it for shaders that cannot), `temporal_surface`, `newton_fractal`,
+    `brdf_table` (what a GGX surface reflects, drawn once by `brdf_table.rs`), `environment` (filters the sky for `environment.rs`), `gltf_surface`, `shadow_surface` (with `shadow_styled_surface` for vertex styles and `shadow_cutout` for glTF `MASK`), `shadow_mips` (nearest depths for soft shadows, drawn by `shadow_mips.rs`), `prepass_surface` and `prepass_gltf` (normals and depths, drawn before the scene), `ambient_occlusion` (GTAO, reads them), `voxels` (averages and shrinks the voxel cubes), `voxel_cones` (traces it from the prepass), `voxel_surface` (fills it for shaders that cannot), `temporal_surface`, `newton_fractal`,
     `mandelbrot_fractal`, `wave_optics`.
   - Window/post: `present`, `upscale` (FSR, used by `phanim-window`), and
     `postprocess/*.wgsl` (bloom, copy, depth copy/resolve,
-    `display` (exposure and tone curve), `shader_postprocess`, `gi_common`, SSGI accumulate/blur/
-    composite, RT atrous/accumulate).
+    `display` (exposure and tone curve), `shader_postprocess`, `gi_common`, RT atrous/accumulate).
   - `inserts/` — `#INSERT` snippets: `NOTE.md`, `complex_functions`,
     `cie` (wavelength colors, shared by RT and wave optics),
-    `finalize_color`, `fill_color`, `ggx`, `pbr`, `pbr_rt`, `shadow_pass`, `prepass` (what the prepass writes), `screen_surface` (places on what it has drawn), `voxel_volume` (layout of the voxels), `voxel_store` (ends the voxel shader of a material), `lighting_uniforms`, `sky_cube` and `sky_filter` (the cube map of the sky), `color_space` (sRGB and
+    `finalize_color`, `fill_color`, `ggx`, `pbr`, `pbr_rt`, `shadow_pass`, `prepass` (what the prepass writes), `screen_surface` (places on what it has drawn), `voxel_volume` (layout of the voxels), `voxel_trace` (follows cones through them), `voxel_store` (ends the voxel shader of a material), `lighting_uniforms`, `sky_cube` and `sky_filter` (the cube map of the sky), `color_space` (sRGB and
     linear light, limits), `tonemap` (operator choice; `tonemap_khronos` and `tonemap_agx` have their own licenses), `clip_test`, `frame_units`,
     `frame_uniforms`, `image_quad`, `mobject_uniforms`, `project_point`,
     `quad_corners`, `read_data`, `space_skybox`, `studio_skybox`, `surface_mesh`.
@@ -190,7 +190,7 @@ theme, glTF), `custom_config.yml`, `skybox.png`, `test.wav`, `downloads/`,
 | Change light from the sky | `shaders/environment.wgsl`, `crates/phanim-render/src/environment.rs` | `fs_environment` in `skybox.wgsl` and `procedural_skybox.wgsl`; `pbr_environment` in `shaders/inserts/pbr.wgsl`; `_find_sky` in `renderer/rust_backend.py`; `SkyLightTests` in `tests/test_renderer_rust.py` |
 | Change raster shadows | `shaders/inserts/shadow_pass.wgsl`, `renderer/lighting.py` | `pbr_shadow` in `shaders/inserts/pbr.wgsl`; `shaders/shadow_*.wgsl`; `crates/phanim-render/src/frame/ahead.rs` and `shadow_mips.rs`; `_shadow_inputs` in `renderer/rust_backend.py`; `tests/test_shadows.py` |
 | Change ambient occlusion or the PBR quality levels | `shaders/ambient_occlusion.wgsl`, `renderer/pbr_quality.py` | `pbr_read_screen` in `shaders/inserts/pbr.wgsl`; `shaders/prepass_*.wgsl`; `crates/phanim-render/src/screen_gi.rs`; `_screen_gi_input` in `renderer/rust_backend.py`; `camera/render_state.py`; `tests/test_pbr_quality.py` |
-| Change light that bounces (no public API yet, `Camera._voxel_volume`) | `crates/phanim-render/src/voxels.rs`, `shaders/voxel_cones.wgsl` | `voxel_variant` in `crates/phanim-render/src/shader.rs`; `shaders/voxels.wgsl`; `shaders/inserts/voxel_*.wgsl`; `_voxel_input` in `renderer/rust_backend.py`; `tests/test_voxel_gi.py`; `benchmarks/bench_raster_pbr.py` |
+| Change light that bounces (`gi` in `Camera.set_pbr_quality`) | `crates/phanim-render/src/voxels.rs`, `shaders/voxel_cones.wgsl` | `voxel_variant` in `crates/phanim-render/src/shader.rs`; `shaders/voxels.wgsl`; `shaders/inserts/voxel_*.wgsl`; `place_voxels` in `renderer/pbr_quality.py`; `_voxel_input` in `renderer/rust_backend.py`; `tests/test_voxel_gi.py`; `benchmarks/bench_raster_pbr.py` |
 | Change glTF import | `mobject/types/three_d_model.py`, `crates/phanim-import/src/gltf.rs` | `shaders/gltf_surface.wgsl`, `tests/test_gltf.py` |
 | Change which surfaces emit light | `crates/phanim-render/src/emitters.rs` | `RtEmitter` in `shaders/inserts/pbr_rt.wgsl`; `crates/phanim-render/src/acceleration.rs` |
 | Change RT shadows/AO/refraction | `shaders/inserts/pbr_rt.wgsl`, `crates/phanim-render/src/acceleration.rs` | TLAS eligibility in `crates/phanim-render/src/frame/ray_tracing.rs`; `tests/test_renderer_rust.py` (`RayTracingShadingTests`) |
@@ -228,7 +228,7 @@ runs the whole suite on a machine with a GPU and lists what was skipped.
   `test_window_rust.py`, `test_sounds.py`, `test_output_files.py` (output names
   and which scene the command line picks).
 - **GPU/rendering:** `test_renderer_rust.py`, `test_shadows.py`, `test_pbr_quality.py`, `test_voxel_gi.py`,
-  `test_ssgi.py`, `test_temporal_history.py`, `test_golden_renders.py`
+  `test_temporal_history.py`, `test_golden_renders.py`
   (compares `tests/golden_scenes.py` renders with `tests/goldens/`; record with
   `tests/tools/make_goldens.py`).
 - **Helpers/fixtures:** `tests/scenes.py` (scenes for `render_compare.py`),

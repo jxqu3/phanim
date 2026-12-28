@@ -1,8 +1,12 @@
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
+from PIL import Image
+from scipy.ndimage import map_coordinates
 
 TESTS = Path(__file__).parent
 if str(TESTS) not in sys.path:
@@ -10,10 +14,13 @@ if str(TESTS) not in sys.path:
 
 import parity
 
-from phanimlib import BLACK, WHITE, Camera, Light, Planet, ShaderStyle, Sphere, Square3D, Star
+from phanimlib import (
+    BLACK, WHITE, Camera, Light, Planet, ShaderStyle, Skybox, Sphere, Square3D, Star,
+)
 from phanimlib.mobject.types.surface import TexturedSurface
 from phanimlib.mobject.types.three_d_model import TriangleMeshSurface, neutral_texture_path
-from phanimlib.renderer.pbr_quality import VoxelVolume
+from phanimlib.renderer.pbr_quality import CUBE_STEPS, place_voxels
+from phanimlib.renderer.shader_source import read_shader_file
 from phanimlib.renderer.texture import ImageFile
 
 DARK = Light([0, 0, 5], intensity=0.0)
@@ -31,6 +38,38 @@ def quad(center, u, v, color=WHITE, **settings):
     return pbr(mob, **settings)
 
 
+class VoxelPlacementTests(unittest.TestCase):
+    def test_cubes_move_in_steps_of_the_widest_sample(self):
+        """Or the levels of a cube would be made of other voxels wherever the camera goes."""
+        trace = read_shader_file("inserts/voxel_trace.wgsl")
+        self.assertIn(f"const VOXEL_WIDEST_PARTS: u32 = {CUBE_STEPS}u;", trace)
+        for x in np.linspace(-3, 3, 50):
+            for cube in place_voxels((x, 2 * x, -x), 8.0, 3).cubes:
+                steps = np.array(cube.low) / (cube.size / CUBE_STEPS)
+                np.testing.assert_array_equal(steps, np.round(steps))
+
+    def test_cones_stay_within_cubes_which_hold_the_frame(self):
+        for height in np.geomspace(1e-3, 1e5, 200):
+            center = height * np.array([0.3, -7.1, 2.2])
+            grid = place_voxels(center, height, 2)
+            for cube in grid.cubes:
+                offset = np.abs(np.array(cube.low) + cube.size / 2 - center)
+                self.assertLessEqual(offset.max() + cube.reach, cube.size / 2 * (1 + 1e-9))
+            widest = max(cube.reach for cube in grid.cubes if cube.share >= 1)
+            self.assertGreater(2 * widest, 16 / 9 * height * 0.98)
+
+    def test_zooming_fades_from_one_size_to_the_next(self):
+        """Every size keeps nearly its share of the cones from one height to the next."""
+        def shares(height):
+            grid = place_voxels((0, 0, 0), height, 3)
+            return {cube.size: cube.share for cube in grid.cubes}
+
+        heights = np.geomspace(1, 64, 3000)
+        for before, after in zip(map(shares, heights), map(shares, heights[1:])):
+            for size in before.keys() | after.keys():
+                self.assertAlmostEqual(before.get(size, 0), after.get(size, 0), delta=0.02)
+
+
 @unittest.skipUnless(parity.gpu_available(), "no GPU adapter available")
 class VoxelLightTests(unittest.TestCase):
     """What the cones find at half of the picture's size, in a cube around the origin."""
@@ -41,13 +80,15 @@ class VoxelLightTests(unittest.TestCase):
     def setUpClass(cls):
         cls.enterClassContext(parity.shared_renderer())
 
-    def camera(self, key=DARK, level="medium", center=(0, 0, 0), height=4.0, **volume):
-        camera = Camera(resolution=(self.SIZE, self.SIZE), samples=1)
+    def camera(
+        self, key=DARK, level="medium", center=(0, 0, 0), height=4.0, size_in_pixels=SIZE,
+        bounds=((0, 0, 0), 8.5), **settings,
+    ):
+        camera = Camera(resolution=(size_in_pixels, size_in_pixels), samples=1)
         camera.set_lighting(ambient_intensity=0.0, key=key, fill=DARK, rim=DARK)
         camera.frame.set_shape(height, height)
         camera.frame.move_to(center)
-        camera.set_pbr_quality(level)
-        camera._voxel_volume = VoxelVolume(**{"center": (0, 0, 0), "size": 8.5, **volume})
+        camera.set_pbr_quality(level, gi_bounds=bounds, **settings)
         return camera
 
     @staticmethod
@@ -72,10 +113,27 @@ class VoxelLightTests(unittest.TestCase):
         ]
         for level in ("low", "medium"):
             with self.subTest(level=level):
-                camera = self.camera(level=level, height=1.0, size=4.3)
+                camera = self.camera(level=level, height=1.0, bounds=((0, 0, 0), 4.3))
                 found = self.bounced(camera, *walls)
                 self.assertGreater(found[..., :3].min(), 0.8)
                 self.assertLess(found[..., :3].max(), 1.05)
+
+    def test_a_small_lamp_lights_a_floor_without_a_pattern(self):
+        """The light of a small lamp falls off evenly, whatever voxels and cones it is found with."""
+        floor = quad([0, 0, 0], [4, 0, 0], [0, 4, 0])
+        lamp = pbr(
+            Sphere(radius=0.12, resolution=(24, 12), color=BLACK),
+            emission=WHITE, emission_strength=30.0,
+        ).move_to([2.6, 0.3, 1.8])
+        # Voxels are 5 texels wide here
+        camera = self.camera(center=(-0.5, 0, 0), height=3.0, size_in_pixels=480)
+        light = self.bounced(camera, floor, lamp)[24:-24, 24:-24, 0].astype(float)
+        y, x = np.mgrid[-1:1:light.shape[0] * 1j, -1:1:light.shape[1] * 1j]
+        terms = np.stack([x**i * y**j for i in range(5) for j in range(5 - i)], axis=-1)
+        terms = terms.reshape(-1, terms.shape[-1])
+        even = terms @ np.linalg.lstsq(terms, light.ravel(), rcond=None)[0]
+        self.assertGreater(light.mean(), 0.01)
+        self.assertLess((light.ravel() - even).std() / light.mean(), 0.06)
 
     def rooms(self, turn):
         """Two rooms with a wall without thickness between them, a lamp in the first, and a
@@ -90,8 +148,8 @@ class VoxelLightTests(unittest.TestCase):
         # Its shadow map has to hold the other room, since places outside of it are lit
         lamp = Light(-x + 0.6 * z, intensity=2.0, shadow_target=-z, shadow_angle=80)
 
-        def light(room, **volume):
-            camera = self.camera(key=lamp, center=room - z, height=0.8, **volume)
+        def light(room, **settings):
+            camera = self.camera(key=lamp, center=room - z, height=0.8, **settings)
             return float(self.bounced(camera, *walls)[..., :3].mean())
 
         return light, -x, x
@@ -104,6 +162,103 @@ class VoxelLightTests(unittest.TestCase):
                 bright = light(lit)
                 self.assertGreater(bright, 0.05)
                 self.assertLess(light(dark), most * bright)
+
+    def test_it_stays_dark_with_cubes_that_follow_the_camera(self):
+        # As large as if the frame, which has to be within a room, was 4 units high
+        self.enterContext(patch("phanimlib.renderer.pbr_quality.FINEST_CUBE", 10.0))
+        for turn, most in ((0.0, 0.03), (np.pi / 6, 0.06)):
+            for level in ("low", "medium"):
+                with self.subTest(turn=turn, level=level):
+                    light, lit, dark = self.rooms(turn)
+                    bright = light(lit, level=level, bounds=None)
+                    self.assertGreater(bright, 0.05)
+                    self.assertLess(light(dark, level=level, bounds=None), most * bright)
+
+    def test_light_does_not_pop_where_cubes_move_or_change_their_size(self):
+        camera = self.camera(self.LAMP, bounds=None, size_in_pixels=240)
+        mobs = self.scene()
+
+        def light(height, x):
+            camera.frame.set_shape(height, height)
+            camera.frame.move_to([x, 0, 0])
+            found = self.bounced(camera, *mobs)[..., 0]
+            # The same part of the floor, from 1 to 2 along x and -1 to 0 along y
+            size = found.shape[0]
+            x_places = size / 2 + (np.linspace(1.05, 1.95, 40) - x) * size / height - 0.5
+            y_places = size / 2 + np.linspace(0.05, 0.95, 40) * size / height - 0.5
+            places = np.meshgrid(y_places, x_places, indexing="ij")
+            return map_coordinates(found.astype(float), places, order=1).mean()
+
+        paths = {
+            "zoom": [(height, 0.0) for height in np.geomspace(5.0, 11.5, 60)],
+            "pan": [(6.0, x) for x in np.linspace(-0.7, 0.7, 60)],
+        }
+        for name, path in paths.items():
+            with self.subTest(name):
+                found = np.array([light(*place) for place in path])
+                self.assertGreater(found.min(), 0.005)
+                self.assertLess(np.abs(np.diff(found)).max() / found.mean(), 0.02)
+
+    def test_a_frame_with_a_moving_camera_is_the_same_alone(self):
+        for level in ("medium", "high"):
+            with self.subTest(level):
+                camera = self.camera(self.LAMP, level, bounds=None)
+                for x in np.linspace(0, 1.3, 6):
+                    camera.frame.move_to([x, 0, 0]).set_shape(4 + 3 * x, 4 + 3 * x)
+                    last = self.bounced(camera, *self.scene())
+                shown = np.asarray(camera.get_image())
+                alone = self.camera(self.LAMP, level, bounds=None)
+                alone.frame = camera.frame.copy()
+                np.testing.assert_array_equal(self.bounced(alone, *self.scene()), last)
+                np.testing.assert_array_equal(np.asarray(alone.get_image()), shown)
+
+    def test_walls_block_the_light_of_the_sky(self):
+        """A white surface under an even sky is as bright as it, and dark in a closed box."""
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "white.png"
+            Image.new("RGB", (64, 32), (255, 255, 255)).save(path)
+            sky = Skybox(str(path))
+            floor = quad([0, 0, 0], [3, 0, 0], [0, 3, 0])
+            for level in ("low", "medium", "high"):
+                with self.subTest(level):
+                    camera = self.camera(level=level, height=0.8)
+                    camera.set_environment(sky)
+                    found = self.bounced(camera, floor)
+                    np.testing.assert_allclose(found[..., :3], 1.0, atol=0.03)
+                    axes = 2.0 * np.eye(3)
+                    box = [
+                        quad(side * axes[i], axes[i - 2], axes[i - 1], BLACK)
+                        for i in range(3) for side in (-1, 1)
+                    ]
+                    self.assertLess(self.bounced(camera, floor, *box)[..., :3].mean(), 0.03)
+            sky.image.close()
+
+    def test_light_bounces_twice_on_high(self):
+        """Behind a screen, only light that has bounced twice arrives."""
+        def light(level):
+            wall = quad([-1.5, 0, 1], [0, 2, 0], [0, 0, 1])
+            floor = quad([0, 0, 0], [1.5, 0, 0], [0, 2, 0])
+            shade = quad([0.5, 0, 0.6], [0.001, 0, 0], [0, 2, 0])
+            roof = quad([1.0, 0, 0.6], [0.5, 0, 0], [0, 2, 0])
+            lamp = Light([4, 0, 6], intensity=2.0, shadow_target=[0, 0, 0], shadow_angle=40)
+            camera = self.camera(lamp, level, center=(1.1, 0, 0), height=0.4)
+            return self.bounced(camera, wall, floor, shade, roof)[..., :3].mean()
+
+        self.assertGreater(light("high"), 1.15 * light("medium"))
+
+    def test_see_through_surfaces_find_bounced_light_themselves(self):
+        def shown(opacity, **settings):
+            wall = quad([-1, 0, 1], [0, 2, 0], [0, 0, 1], "#ff0000")
+            ball = pbr(Sphere(radius=0.4, resolution=(48, 24), color=WHITE)).move_to([0, 0, 0.8])
+            camera = self.camera(self.LAMP, **settings)
+            camera.capture(wall, ball.set_opacity(opacity))
+            pixels = np.asarray(camera.get_image(), dtype=float)
+            # The side of the ball that faces the wall
+            return pixels[76:84, 66:71, 0].mean()
+
+        solid = shown(0.999) - shown(0.999, gi=False)
+        self.assertGreater(solid, 5)
+        self.assertAlmostEqual(solid, shown(1.0) - shown(1.0, gi=False), delta=0.35 * solid)
 
     def scene(self, x=0.0):
         """A lit red wall next to a floor that the lamp does not reach."""
@@ -212,7 +367,7 @@ class VoxelLightTests(unittest.TestCase):
         camera.set_pbr_quality("off")
         self.assertIsNone(self.bounced(camera, *self.scene()))
         self.assertEqual(camera.renderer.native.voxel_bytes(), 0)
-        self.assertEqual(float(camera.gpu.lighting_uniforms["gi_strength"]), 0.0)
+        self.assertEqual(float(camera.gpu.lighting_uniforms["has_gi"]), 0.0)
 
 
 if __name__ == "__main__":

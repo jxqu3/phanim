@@ -3,8 +3,6 @@
 The end of the voxel shader of a material, which shader::voxel_variant makes of its main one:
 what a fragment stores in place of returning it.
 */
-#INSERT voxel_volume.wgsl
-
 @group(3) @binding(0) var<uniform> voxel_volume: VoxelVolume;
 @group(3) @binding(1) var<storage, read_write> voxel_sums: array<atomic<u32>>;
 
@@ -46,7 +44,32 @@ fn voxel_store(color: vec4f, point: vec3f, normal: vec3f) {
     }
 }
 
-/* What a PBR surface sends out to all sides, as light that bounces: that of the three lights.
+// Cones of each fragment for the second bounce. Fragments next to each other have other ones,
+// which repeat every CELLS half voxels.
+const VOXEL_BOUNCE_CONES: i32 = 4;
+const VOXEL_BOUNCE_CELLS: i32 = 4;
+
+/* The light that reaches a surface from the others, and from the sky past them. */
+fn voxel_bounce(point: vec3f, normal: vec3f) -> vec3f {
+    let half_voxels = vec3i(floor(2.0 * point / voxel_volume.voxel));
+    let cell = half_voxels & vec3i(VOXEL_BOUNCE_CELLS - 1);
+    let place = cell.x + VOXEL_BOUNCE_CELLS * (cell.y + VOXEL_BOUNCE_CELLS * cell.z);
+    let places = VOXEL_BOUNCE_CELLS * VOXEL_BOUNCE_CELLS * VOXEL_BOUNCE_CELLS;
+    var light = vec3f(0.0);
+    for (var i = 0; i < VOXEL_BOUNCE_CONES; i++) {
+        let index = f32(i * places + place);
+        let direction = voxel_direction(normal, index, f32(VOXEL_BOUNCE_CONES * places));
+        let met = voxel_trace(
+            point, normal, direction, VOXEL_FOOTPRINT,
+            fract((index + 0.5) * VOXEL_PLASTIC_RATIO), fract((index + 0.5) * VOXEL_PLASTIC_SQUARE),
+        );
+        light += met.rgb + (1.0 - min(met.a, 1.0)) * voxel_sky(direction);
+    }
+    return light / f32(VOXEL_BOUNCE_CONES);
+}
+
+/* What a PBR surface sends out to all sides, as light that bounces: that of the three lights,
+and for the second bounce also what the other surfaces send to it.
 A metal counts as a matte surface of its color. Emission is added by the shader as always. */
 fn pbr_voxel_lighting(albedo: vec3f, point: vec3f, normal_in: vec3f) -> vec3f {
     let normal = pbr_safe_normal(normal_in, vec3f(0.0, 0.0, 1.0));
@@ -57,5 +80,9 @@ fn pbr_voxel_lighting(albedo: vec3f, point: vec3f, normal_in: vec3f) -> vec3f {
             * frame.fill_intensity * written_to_linear(frame.fill_color.rgb)
         + visible.z * max(dot(normal, pbr_safe_normal(frame.rim_position - point, normal)), 0.0)
             * frame.rim_intensity * written_to_linear(frame.rim_color.rgb);
-    return albedo * light / PBR_PI;
+    var color = albedo * light / PBR_PI;
+    if (voxel_volume.adds_bounce > 0u) {
+        color += albedo * voxel_bounce(point, normal);
+    }
+    return color;
 }

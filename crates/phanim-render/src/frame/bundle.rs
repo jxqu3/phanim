@@ -141,6 +141,7 @@ impl Renderer {
                     uniform_bg,
                     resource_bg,
                     state.fixed_in_frame,
+                    state.traces_voxels,
                 )
             };
             let (
@@ -157,6 +158,7 @@ impl Renderer {
                 uniform_bg,
                 resource_bg,
                 fixed_in_frame,
+                traces_voxels,
             ) = needs;
             let mut passes: Vec<PassDraw> = Vec::new();
             let material = self
@@ -199,7 +201,9 @@ impl Renderer {
                 }
                 DrawingKind::Surface => {
                     let main_state = if material.desc.gi_mask {
-                        PipelineState::PBR_MASK.resolved(depth_test)
+                        PipelineState::PBR_MASK
+                            .resolved(depth_test)
+                            .tracing_voxels(traces_voxels)
                     } else {
                         PipelineState::CLEAR_GI_MASK.resolved(depth_test)
                     };

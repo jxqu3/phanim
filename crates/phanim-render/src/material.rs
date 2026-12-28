@@ -120,7 +120,7 @@ pub struct Material {
 /// The textures of the frame bind group, the shadow map with its nearest depths, the BRDF table,
 /// the sky, and the visibility of the screen with its normals and its bounced light, which count
 /// against the same limit as a material's own. Ray tracing adds its atlas.
-const FRAME_TEXTURES: u32 = 7;
+const FRAME_TEXTURES: u32 = 8;
 
 /// The main module of a PBR surface, writing to the noise target too. Only made
 /// for frames that have one, see `ensure_noise_module`.
@@ -926,6 +926,9 @@ impl ShaderCaches {
             (module_name, NoiseTarget::Kept)
         };
         let source = material.module_source(module_name)?;
+        // A shader of the user's need not have what only PBR surfaces do
+        let traces = state.traces_voxels && source.contains("override PBR_TRACES_VOXELS");
+        let state = state.tracing_voxels(traces);
         let key = PipelineKey {
             program: material.program_ids[module_name],
             state,

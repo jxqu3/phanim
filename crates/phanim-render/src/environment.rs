@@ -355,6 +355,11 @@ impl Environment {
         })
     }
 
+    /// Hash of the sky that `view` holds.
+    pub fn signature(&self) -> u64 {
+        self.signature.unwrap_or(0)
+    }
+
     /// Take over an edited shader, and draw the sky again in any case, since its own shader
     /// may be the edited one.
     pub fn reload(&mut self, shader_dir: &Path) -> Result<(), String> {

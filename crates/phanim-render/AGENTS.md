@@ -25,10 +25,10 @@ together" tripwire is in the repository root `AGENTS.md`.
 - Do not widen bloom by spacing taps apart (banding): `bloom_level_weights` picks smaller levels.
   It relies on the variance of the filters in `bloom.wgsl`; change both together. The
   bright pass uses the brightest channel, not luminance.
-- GI (SSGI/SSAO) uses stencil bit `GI_MASK_BIT` as every stencil reference:
+- The RT denoiser uses stencil bit `GI_MASK_BIT` as every stencil reference:
   PBR surfaces set it, other draws zero it, winding uses the low 7 bits, and
   `GI_MASK_CLEAR` stops hidden fills erasing it. Fixed-in-frame 2D overlays
-  write no depth. GI runs before `Bloom`. Keep `gi_common.wgsl` in step with
+  write no depth. It runs before `Bloom`. Keep `gi_common.wgsl` in step with
   `project_point.wgsl`.
 - Materials output linear light (`written_to_light`, or `bounded_light` if already linear) into
   the half-float scene target, and only `display.wgsl` applies exposure and the curve. Never tone
@@ -45,11 +45,18 @@ together" tripwire is in the repository root `AGENTS.md`.
 - `ambient_occlusion.wgsl` must leave an open surface at exactly 1, or whole floors change their
   color with the quality. Compare changes with ray-traced AO (`rt_ao`) at the same radius, as the
   bias alone can look like an improvement.
-- Voxels: check leaks and lamps together after any change to `voxel_cones.wgsl` or `voxels.wgsl`
+- Voxels: check leaks and lamps together after any change to `voxel_trace.wgsl`, `voxel_cones.wgsl` or `voxels.wgsl`
   (`wall`, `turned_wall`, `lamps` and `cornell` of `benchmarks/bench_raster_pbr.py`). Wider samples
-  smooth small lamps but reach through walls. Blocking adds up along a cone (`voxel_add`); when
+  smooth small lamps but reach through walls. Samples more than a texel apart leave stripes, and
+  `PATTERN` belongs to the steps of the three blurs. Judge small lamps against `World.bounces = 1`,
+  since the path tracer lights matte surfaces from them directly. Blocking adds up along a cone (`voxel_add`); when
   multiplied, thin walls let half of the light through. Judge brightness against a path-traced
   single bounce (`World.bounces = 2`), since the references have all of them.
+- Voxel cubes only move in steps of the widest sample (`CUBE_STEPS` and `VOXEL_WIDEST_PARTS`), and
+  their sizes are powers of two, or light swims while the camera moves. With two bounces, every cube
+  is filled again when one changes, since the second reads the first from all of them.
+- Cone code in a surface shader slows down every surface that has it, even if it is not run. It is
+  only compiled for draws outside the prepass (`PBR_TRACES_VOXELS`, `PipelineState::traces_voxels`).
 - A style's vertex code is slow to compile, and each pass that uses it adds to every hot reload.
   Leave out the styled normal where it is not needed (`NEEDS_STYLED_NORMAL`).
 - The sky's opacity and `light_strength` are applied while shading, never drawn into its cube map,

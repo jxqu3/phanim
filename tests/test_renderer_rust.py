@@ -77,8 +77,9 @@ from phanimlib.mobject.types.three_d_model import (  # noqa: E402
 from phanimlib.utils.directories import get_shader_dir  # noqa: E402
 from phanimlib.renderer.postprocess import (  # noqa: E402
     Bloom,
-    RTDenoise,
     SSAO,
+    SSGI,
+    RTDenoise,
     ShaderPostProcessingEffect,
 )
 
@@ -593,10 +594,18 @@ class RustRendererTests(unittest.TestCase):
             mobs.picture.textures = {"Texture": ImageFile(str(folder / "1.png"))}
 
         def add_ambient_occlusion(mobs, camera, folder):
-            camera.post_processing_effects = [SSAO(radius=2.0, intensity=1.0)]
+            camera.set_pbr_quality("low")
 
-        def remove_effects(mobs, camera, folder):
-            camera.post_processing_effects = []
+        def remove_ambient_occlusion(mobs, camera, folder):
+            camera.set_pbr_quality("off")
+
+        def fade_in_bounced_light(mobs, camera, folder):
+            # The order of its triangles was sorted before too, but it is no longer opaque
+            mobs.ball.set_opacity(0.5)
+
+        def bounce_light_on_sorted_ball(mobs, camera, folder):
+            camera.set_pbr_quality("low")
+            mobs.ball.sort_to_camera = True
 
         changes = {
             "depth test": lambda mobs, *_: mobs.lines[1].apply_depth_test(),
@@ -615,7 +624,8 @@ class RustRendererTests(unittest.TestCase):
             "texture filter": lambda mobs, *_: mobs.picture.set_texture_filter("nearest"),
             "z order": lambda mobs, *_: mobs.lines[0].set_z_index(1),
             "occlusion on": add_ambient_occlusion,
-            "occlusion off": remove_effects,
+            "occlusion off": remove_ambient_occlusion,
+            "see-through under bounced light": fade_in_bounced_light,
             "samples": lambda mobs, camera, _: setattr(camera, "samples", 4),
             "material": lambda mobs, *_: green.apply(mobs.squares[1]),
             "one draw less": lambda mobs, *_: mobs.lines.pop(0),
@@ -625,6 +635,7 @@ class RustRendererTests(unittest.TestCase):
         prepare = {
             "fill on": changes["fill off"],
             "occlusion off": add_ambient_occlusion,
+            "see-through under bounced light": bounce_light_on_sorted_ball,
         }
 
         def capture(camera, mobs):
@@ -654,7 +665,7 @@ class RustRendererTests(unittest.TestCase):
                         resolution=(160, 90), bundle_draws=False, samples=camera.samples
                     )
                     plain.frame.reorient(20, 40)
-                    plain.post_processing_effects = camera.post_processing_effects
+                    plain.set_pbr_quality(camera.pbr_quality)
                     expected = capture(plain, mobs)
                     self.assertGreater(int(np.abs(before - expected).max()), 20)
                     np.testing.assert_array_equal(changed, expected)
@@ -775,7 +786,7 @@ class RustRendererTests(unittest.TestCase):
             }
             with patch.dict(os.environ, PHANIM_GPU_TIER="minimum"):
                 camera = Camera(resolution=(16, 9))
-            with self.assertRaisesRegex(Exception, "20 textures.*Extra18.*allows 9"):
+            with self.assertRaisesRegex(Exception, "20 textures.*Extra18.*allows 8"):
                 camera.capture(picture)
             picture.image.close()
 
@@ -1489,6 +1500,45 @@ class SkyLightTests(unittest.TestCase):
 
 
 @unittest.skipUnless(HAS_GPU, "no GPU adapter available")
+class EffectSettingsTests(unittest.TestCase):
+    def test_rt_denoise_defaults_setters_tuple_and_timeline(self):
+        from phanimlib.renderer.rust_backend import RustEngineRenderer
+
+        effect = RTDenoise()
+        self.assertIs(effect.set_levels(0), effect)
+        effect.set_noise_sigma(100.0).set_strength(-1.0).set_enabled(False)
+        self.assertEqual(effect.levels, 1)
+        self.assertEqual(effect.noise_sigma, 16.0)
+        self.assertEqual(effect.strength, 0.0)
+        self.assertFalse(effect.enabled)
+        with self.assertRaises(ValueError):
+            effect.set_levels(float("nan"))
+        with self.assertRaises(ValueError):
+            effect.set_noise_sigma(float("inf"))
+
+        tuned = RTDenoise(
+            strength=0.8, levels=9, noise_sigma=1.5, firefly_clamp=False
+        )
+        renderer = object.__new__(RustEngineRenderer)
+        renderer.camera = SimpleNamespace(
+            post_processing_effects=[Bloom(intensity=1.0), tuned]
+        )
+        self.assertIn(("rt_atrous", 0.8, 5, 1.5, False), renderer._effects())
+        state = tuned._timeline_state()
+        tuned.set_params(levels=1, noise_sigma=3.0, firefly_clamp=True, enabled=False)
+        tuned._restore_timeline_state(state)
+        self.assertEqual(tuned.get_params(), state)
+
+        renderer.camera = SimpleNamespace(post_processing_effects=[effect])
+        disabled = renderer._effects()[0]
+        self.assertEqual(disabled[1], 0.0)
+
+    def test_removed_effects_name_what_replaces_them(self):
+        for effect in (SSGI, SSAO):
+            with self.assertRaisesRegex(RuntimeError, "set_pbr_quality"):
+                effect(radius=1.0)
+
+
 class RayTracingFallbackTests(unittest.TestCase):
     def setUp(self):
         self.camera = Camera(resolution=(32, 32))
@@ -2745,8 +2795,6 @@ class RayTracingShadingTests(unittest.TestCase):
         np.testing.assert_array_equal(plain, ignored)
 
     def test_rt_denoise_msaa_and_post_effects_are_deterministic(self):
-        from phanimlib import SSGI
-
         image, camera, group = self._render_secondary(
             rt_reflections=True,
             mirror_roughness=0.35,
@@ -2754,10 +2802,7 @@ class RayTracingShadingTests(unittest.TestCase):
             rt_ao=True,
             samples=4,
             resolution=(96, 96),
-            post_effects=[
-                RTDenoise(levels=3),
-                SSGI(radius=0.75, intensity=1.0, sample_count=4, denoise_steps=1),
-            ],
+            post_effects=[RTDenoise(levels=3), Bloom(intensity=0.6, threshold=0.5, radius=3.0)],
         )
         self.assertTrue(camera.renderer.ray_tracing_active)
         self.assertGreater(int(image.max()), 0)
@@ -2799,6 +2844,21 @@ class RayTracingShadingTests(unittest.TestCase):
                 # Measured: 0.71 to 0.74 of the unfiltered error
                 self.assertLess(error(atrous), 0.85 * error(raw))
                 np.testing.assert_array_equal(atrous, capture())
+
+    def test_a_hidden_fill_does_not_keep_the_denoiser_from_a_surface(self):
+        # Behind the floor, so only the stencil bit of the floor could change
+        hidden = Square(side_length=20.0, fill_color=RED, fill_opacity=1.0, stroke_width=0)
+        hidden.move_to([0.0, 0.0, -3.0]).apply_depth_test()
+        images = {}
+        for denoised in (False, True):
+            for extra in ((), (hidden,)):
+                camera, group = self._noisy_scene(samples=1, rt_shadows=True)
+                camera.post_processing_effects[0].set_params(strength=float(denoised))
+                camera.capture(group, *extra)
+                images[denoised, bool(extra)] = np.asarray(camera.get_image()).copy()
+        self.assertFalse(np.array_equal(images[False, False], images[True, False]))
+        for denoised in (False, True):
+            np.testing.assert_array_equal(images[denoised, False], images[denoised, True])
 
     @staticmethod
     def _noisy_scene(samples=4, **rt):

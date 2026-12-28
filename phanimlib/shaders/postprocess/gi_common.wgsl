@@ -1,5 +1,5 @@
 /*
-Shared screen-space GI helpers, inserted into the GI shaders by
+Places and normals from the depth buffer, inserted into rt_atrous.wgsl by
 PostProcessCache. The depth mapping is the inverse of project_point.wgsl's
 projection: clip w = 1 - scaled.z and depth = 0.5 * (1 - 1.1 * scaled.z) / w,
 so w = 0.1 / (1.1 - 2 * depth). Keep this in step with project_point.wgsl.
@@ -34,20 +34,6 @@ fn depth_at(uv: vec2f) -> f32 {
         vec2i(floor(uv * dims)), vec2i(0), vec2i(dims) - vec2i(1)
     );
     return textureLoad(depth_texture, coord, 0);
-}
-
-// Forward projection, the same mapping project_point.wgsl applies.
-fn project_view(point: vec3f) -> vec3f {
-    let scaled = point * frame.frame_rescale_factors;
-    let w = 1.0 - scaled.z;
-    if (w <= 0.02) {
-        return vec3f(-1.0, -1.0, w);
-    }
-    return vec3f(
-        0.5 + 0.5 * scaled.x / w,
-        0.5 - 0.5 * scaled.y / w,
-        w,
-    );
 }
 
 // View-space normal from depth derivatives. The depth mapping is nonlinear,

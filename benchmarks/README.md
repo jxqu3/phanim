@@ -22,7 +22,6 @@ uv run python benchmarks/bench_implicit_surface.py
 uv run python benchmarks/bench_timeline.py
 uv run python benchmarks/bench_reload.py
 uv run python benchmarks/bench_renderer.py
-uv run python benchmarks/bench_ssgi.py
 uv run python benchmarks/bench_moving.py
 uv run python benchmarks/bench_long.py
 uv run python benchmarks/bench_pbr.py
@@ -50,9 +49,6 @@ uv run python benchmarks/bench_import.py
 - `bench_renderer.py`: frame capture CPU time for a text-heavy scene and a
   moving object, and the CPU and GPU time at 1080p with 4x MSAA of twelve lines of text and of
   800 shapes. It records a `skipped` entry when no GPU adapter is available.
-- `bench_ssgi.py`: synchronized frame time (including readback) for SSGI at
-  half and full resolution and for SSAO at half resolution on a PBR floor and
-  sphere, recorded as skipped when no GPU adapter is available.
 - `bench_moving.py`: `DamagedHelmet.glb` and 40 spheres, still and moving: the capture at
   1080p with ray tracing, raster only and raster shadows, and the time to blend, record,
   `shift` and `rotate` them. `--write` saves this to `moving_baseline.json` under `--label`.
@@ -66,10 +62,10 @@ uv run python benchmarks/bench_import.py
   ray-traced shadows, AO and reflections at 1 to 32 samples per pixel. Shadows
   trace up to that many rays for each of the three lights. `emissive` lights a room
   with one lamp at 0 to 32 samples and with 32 lamps, each time next to a glowing strip.
-- `bench_raster_pbr.py`: PBR without ray tracing, plain and with SSGI and SSAO, in seven
-  scenes: bounced light, glowing lamps, metals under a sky, soft shadows, mirrors, glass and
+- `bench_raster_pbr.py`: PBR without ray tracing, plain and with each level of `pbr_quality`, in nine
+  scenes: bounced light, how much of it leaks through two walls, glowing lamps, metals under a sky, soft shadows, mirrors, glass and
   a glTF model. Gives the GPU time at 1080p per section, still and moving, and the RMS error
-  (out of 255) against the references in `reference/raster/`. `--write [plain | ssgi]` saves the
+  (out of 255) against the references in `reference/raster/`. `--write [setting ...]` saves the
   results for this GPU and tier to `raster_pbr_baseline.json`, `--pictures` the frames. `--reference [scene ...]`
   renders the references again (about half an hour for all, needs ray tracing). Do so when
   the BRDF or the ray tracer changes; those of `cornell`, `lamps` and `metals` come from

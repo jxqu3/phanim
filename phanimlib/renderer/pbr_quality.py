@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from typing import NamedTuple
+import math
+from typing import NamedTuple, Sequence
+
+import numpy as np
 
 
 class PBRQuality(NamedTuple):
@@ -17,27 +20,38 @@ class PBRQuality(NamedTuple):
     # The lines ambient occlusion searches through each texel, and the steps to each side
     ao_slices: int
     ao_steps: int
-    # How many voxels light bounces between, along each side of their cube
+    # How many voxels light bounces between, along each side of a cube, and how many cubes
     voxels: int
+    voxel_cubes: int
+    # How often it does
+    bounces: int
+    # How many cones look for that light from each texel of the screen
+    cones: int
 
 
-class VoxelVolume(NamedTuple):
-    """The cube that light bounces in, see ``Camera._voxel_volume``."""
-
-    center: tuple[float, float, float]
+class VoxelCube(NamedTuple):
+    low: tuple[float, float, float]
     size: float
-    # Overrides the quality's
-    voxels: int | None = None
-    # Whether both sides of a wall keep their own colors. Only turned off to compare.
-    two_sided: bool = True
+    # How far from the center of the grid cones use it, and which share of them
+    reach: float
+    share: float
+
+
+class VoxelGrid(NamedTuple):
+    """The cubes that light bounces in, from the finest to the widest."""
+
+    cubes: list[VoxelCube]
+    center: tuple[float, float, float]
+    # The outer share of the reach in which cones leave a cube one by one
+    edge: float
 
 
 # "off" only has shadows if they are turned on by themselves
 PBR_QUALITIES = {
-    "off": PBRQuality(2048, 128, False, 0, 0, 0),
-    "low": PBRQuality(1024, 32, False, 1, 4, 64),
-    "medium": PBRQuality(2048, 64, False, 2, 6, 128),
-    "high": PBRQuality(2048, 128, True, 3, 6, 128),
+    "off": PBRQuality(2048, 128, False, 0, 0, 0, 0, 0, 0),
+    "low": PBRQuality(1024, 32, False, 1, 4, 64, 2, 1, 2),
+    "medium": PBRQuality(2048, 64, False, 2, 6, 128, 2, 1, 3),
+    "high": PBRQuality(2048, 128, True, 3, 6, 128, 3, 2, 3),
 }
 
 # How large a light without a radius is with any quality but "off", as a share of its distance
@@ -45,6 +59,62 @@ PBR_QUALITIES = {
 AUTOMATIC_RADIUS = 0.02
 # How far away things darken a place by default, as a share of the frame's height
 AUTOMATIC_AO_RADIUS = 0.15
+# The same in voxels while light bounces between them, which finds what is farther away
+AO_VOXELS = 1.0
+
+# The finest voxel cube is this many times as wide as the frame is high, up to a factor of
+# 2 ** 0.5, since its size is a power of two
+FINEST_CUBE = 2.0
+# Cubes move in steps of this share of their size. That is the widest sample of a cone
+# (VOXEL_WIDEST_PARTS in voxel_trace.wgsl), so all its samples stay in place in the scene, and
+# light does not change where the camera moves.
+CUBE_STEPS = 8
+# While the frame's height doubles, the widest cube fades in and the finest out, each within
+# this share of the way
+CUBE_FADE = 0.3
+CUBE_EDGE = 0.25
+
+
+def place_voxels(
+    center: Sequence[float],
+    height: float,
+    cube_count: int,
+    bounds: Sequence[float] | None = None,
+) -> VoxelGrid:
+    """
+    The cubes for a camera frame with this center and height, or the one with the given
+    bounds: its center and size. It depends on nothing else, so no frame depends on another.
+    """
+    if bounds is not None:
+        *middle, size = map(float, bounds)
+        low = tuple(value - size / 2 for value in middle)
+        return VoxelGrid([VoxelCube(low, size, size / 2, 1.0)], tuple(middle), 0.0)
+    octave = math.log2(height * FINEST_CUBE) + 0.5
+    # From 0 to 1 while the finest cube has this size
+    way = octave - math.floor(octave)
+    cubes = []
+    for index in range(cube_count):
+        size = 2.0 ** (math.floor(octave) + index)
+        step = size / CUBE_STEPS
+        middle = np.round(np.asarray(center, dtype=float) / step) * step
+        share = 1.0
+        if index == 0:
+            share = min(share, (1.0 - way) / CUBE_FADE)
+        if index == cube_count - 1:
+            share = min(share, way / CUBE_FADE)
+        # What is left of the cube wherever its middle was rounded to
+        reach = (size - step) / 2
+        cubes.append(VoxelCube(tuple((middle - size / 2).tolist()), size, reach, share))
+    return VoxelGrid(cubes, tuple(map(float, center)), CUBE_EDGE)
+
+
+def automatic_ao_radius(quality: PBRQuality, height: float, bounds=None, *, gi: bool) -> float:
+    """How far away things darken a place, for a frame of this height."""
+    if not gi:
+        return AUTOMATIC_AO_RADIUS * height
+    # Not the size of the present voxels, which jumps while zooming
+    size = FINEST_CUBE * height if bounds is None else float(bounds[3])
+    return AO_VOXELS * size / quality.voxels
 
 
 def check_pbr_quality(level: str) -> str:

@@ -76,8 +76,8 @@ LIGHTING_UNIFORMS = (
     ("ambient_share", 1),
     # How much ambient occlusion darkens, 0 on frames without it
     ("ao_strength", 1),
-    # What light that bounces is multiplied by, 0 on frames without it
-    ("gi_strength", 1),
+    # 1 on frames where light bounces, see voxel_cones.wgsl
+    ("has_gi", 1),
     # The shadow maps of the key, fill and rim light: the columns of their matrices, and
     # the settings and depth of lighting._ShadowView. The first setting is 0 without a map.
     ("shadow_columns", 4, 12),
@@ -254,9 +254,6 @@ class Camera(object):
         )
         self.set_tone_mapping(tone_mapping)
         self.set_exposure(exposure)
-        # The cube in which light bounces between surfaces, a VoxelVolume. For trying it out:
-        # there is no public way to ask for it yet, see PLANS/PLAN.md
-        self._voxel_volume = None
         self.set_pbr_quality(pbr_quality)
         self.animation_time = 0.0
         # Whether ray-traced preview frames vary their noise and are averaged with the
@@ -532,18 +529,28 @@ class Camera(object):
         self,
         level: str,
         *,
+        gi: bool = True,
+        gi_intensity: float = 1.0,
+        gi_bounds: tuple[Vect3, float] | None = None,
         ao: bool | float = True,
         ao_radius: float | None = None,
     ) -> Camera:
         """Choose how much to spend on realistic light on PBR surfaces.
 
         ``"low"``, ``"medium"`` and ``"high"`` turn on soft shadows from the key, fill and
-        rim light, and ambient occlusion, which darkens corners and the places where things
-        touch. ``"off"`` is the default. Ray-traced surfaces have their own settings.
+        rim light, light that bounces between surfaces and comes from glowing ones, and
+        ambient occlusion, which darkens corners and the places where things touch.
+        ``"off"`` is the default. Ray-traced surfaces have their own settings.
+
+        ``gi`` turns bounced light off, and ``gi_intensity`` scales it. It is found around
+        what the camera looks at, or in a fixed cube with ``gi_bounds=(center, size)``. A
+        cube which fits a room closely shows more detail, and does not change with the camera.
 
         ``ao`` turns ambient occlusion off, or scales it by a number from 0 to 1.
-        ``ao_radius`` is how far away things darken a place, in scene units, and 15% of
-        the frame's height by default. Every call sets all of these.
+        ``ao_radius`` is how far away things darken a place, in scene units. By default it is
+        15% of the frame's height, or far less with ``gi``, which darkens larger corners.
+        That leaves out ``ambient_intensity``, so set a radius in scenes lit mostly by it.
+        Every call sets all of these.
 
         ``enable_shadows`` takes precedence over the shadows chosen here, and so does a
         light's own ``radius``, also if it is 0.
@@ -556,8 +563,18 @@ class Camera(object):
             ao_radius = float(ao_radius)
             if not np.isfinite(ao_radius) or ao_radius <= 0:
                 raise ValueError("The radius of ambient occlusion must be positive")
+        gi_intensity = float(gi_intensity)
+        if not np.isfinite(gi_intensity) or gi_intensity < 0:
+            raise ValueError("The intensity of bounced light must be finite and not negative")
+        bounds = None
+        if gi_bounds is not None:
+            center, size = gi_bounds
+            bounds = [*np.asarray(center, dtype=float).reshape(3).tolist(), float(size)]
+            if not np.all(np.isfinite(bounds)) or bounds[3] <= 0:
+                raise ValueError("gi_bounds must be a center and a positive size")
         state = self.render_state
         state.pbr_quality, state.ao, state.ao_radius = level, strength, ao_radius
+        state.gi, state.gi_intensity, state.gi_bounds = bool(gi), gi_intensity, bounds
         return self
 
     def enable_shadows(

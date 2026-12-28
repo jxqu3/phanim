@@ -17,12 +17,12 @@ page for the feature you need:
 | [wave-optics.md](wave-optics.md) | Illustrative interference and diffraction patterns: `SlitPattern`, `AiryPattern`, `WaveSources` |
 | [gltf-models.md](gltf-models.md) | Loading glTF/GLB models |
 | [transforms.md](transforms.md) | How 3D surfaces are moved: `get_points`, `get_transform`, custom shaders |
-| [shadows-and-hdr.md](shadows-and-hdr.md) | `pbr_quality`: soft shadows and ambient occlusion; raster shadows, tone mapping and exposure |
+| [shadows-and-hdr.md](shadows-and-hdr.md) | `pbr_quality`: soft shadows, bounced light and ambient occlusion; raster shadows, tone mapping and exposure |
 | [skyboxes.md](skyboxes.md) | Image, `.hdr`, procedural, space and studio skyboxes, and the light they give |
 | [planets-and-stars.md](planets-and-stars.md) | Procedural `Planet` and `Star` |
 | [animation-and-slides.md](animation-and-slides.md) | Background animations and slides |
 | [zones-and-camera.md](zones-and-camera.md) | Zones and subzones, camera keyframes, camera follow |
-| [post-processing.md](post-processing.md) | Post-processing effects, `Bloom`, `SSGI`, `SSAO` |
+| [post-processing.md](post-processing.md) | Post-processing effects, `Bloom` |
 | [styles-and-themes.md](styles-and-themes.md) | Style modifiers, themes, shader styles |
 | [field-lines.md](field-lines.md) | `FieldLines`, point-charge/mass templates, live refresh |
 | [physics-mobjects.md](physics-mobjects.md) | `Particle`, `ThreeDParticle`, `BohrAtom`, `ThreeDAtom` |

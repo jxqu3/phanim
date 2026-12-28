@@ -210,6 +210,7 @@ pub(crate) fn create_frame_bind_group(
     environment: &Environment,
     screen_gi: &ScreenGi,
     voxels: &Voxels,
+    voxel_levels: &TextureView,
 ) -> BindGroup {
     device.create_bind_group(&BindGroupDescriptor {
         label: Some("phanim frame bind group"),
@@ -275,6 +276,18 @@ pub(crate) fn create_frame_bind_group(
             BindGroupEntry {
                 binding: 12,
                 resource: BindingResource::TextureView(voxels.bounced()),
+            },
+            BindGroupEntry {
+                binding: 13,
+                resource: BindingResource::TextureView(voxel_levels),
+            },
+            BindGroupEntry {
+                binding: 14,
+                resource: voxels.grid().as_entire_binding(),
+            },
+            BindGroupEntry {
+                binding: 15,
+                resource: BindingResource::Sampler(voxels.sampler()),
             },
         ],
     })
@@ -476,6 +489,23 @@ impl Renderer {
                     },
                     count: None,
                 },
+                BindGroupLayoutEntry {
+                    binding: 13,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D3,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                lighting_block(14),
+                BindGroupLayoutEntry {
+                    binding: 15,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
             ],
         });
         let frame_buffer = create_frame_buffer(&device);
@@ -544,6 +574,7 @@ impl Renderer {
             &environment,
             &screen_gi,
             &voxels,
+            voxels.levels(),
         );
         let mobject_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("phanim mobject layout"),
@@ -861,8 +892,9 @@ impl Renderer {
             &self.environment,
             &self.screen_gi,
             &self.voxels,
+            self.voxels.levels(),
         );
-        self.voxels.frame_bind_group = None;
+        self.voxels.forget_bind_groups();
         self.bundling.invalidate();
     }
 

@@ -144,6 +144,9 @@ impl Renderer {
                 );
                 changes |= replace(&mut state.ordered, ordered);
                 changes |= replace(&mut state.order_count, count);
+                let in_prepass = input.depth_test && state.surface_order.opaque();
+                let traces = self.voxels.is_active() && material.desc.gi_mask && !in_prepass;
+                changes |= replace(&mut state.traces_voxels, traces);
             }
             DrawingKind::Vector => {
                 changes |= replace(&mut state.stroke_behind, input.stroke_behind);

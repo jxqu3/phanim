@@ -42,6 +42,10 @@ uv run phanim example_scenes.py OpeningManimExample
 - `RayTracingShowcase`
 - `EmissiveLightsShowcase`
 
+## `pbr_showcases.py` - larger scenes without ray tracing
+
+- `CyberpunkStreet`
+
 ## `physics.py` - field lines and physics objects
 
 - `FieldLinesExample`

@@ -5,7 +5,7 @@ Also fixing some of the bugs in BUGS.md
 
 A second, separate plan is at the end of this file: test suite cleanup (done).
 
-**Status:** Phases 0 to IV-B are done. Phase IV-B waits at gate IV-B for the user to decide: go or no-go for voxels.
+**Status:** Phases 0 to IV-C are done. The user passed gate IV-B: go for voxels. Phase IV-C waits at gate IV-C for the user to look at the pictures, see "Results of phase IV-C".
 
 | Phase                                                 | Size | Status            |
 | ----------------------------------------------------- | ---- | ----------------- |
@@ -14,8 +14,8 @@ A second, separate plan is at the end of this file: test suite cleanup (done).
 | II. Environment lighting from the skybox              | L    | done              |
 | III. Shadows for all three lights                     | M    | done              |
 | IV-A. Quality presets, prepass and GTAO               | M    | done              |
-| IV-B. Voxel prototype: go or no-go on leaks and speed | M    | done, at the gate |
-| IV-C. Full voxel GI; SSGI and SSAO removed            | L    | not started       |
+| IV-B. Voxel prototype: go or no-go on leaks and speed | M    | done              |
+| IV-C. Full voxel GI; SSGI and SSAO removed            | L    | done, at the gate |
 | V. Reflections (screen, voxels, sky)                  | L    | not started       |
 | VI. Glass with refraction                             | L    | not started       |
 | VII. Showcase, documentation and final checks         | S    | not started       |
@@ -479,7 +479,7 @@ Recorded on 2026-12-25 with `benchmarks/bench_raster_pbr.py`. All numbers are in
     | Shadows, automatic radius | on             | on              | on              | IV-A |
     | Screen pass               | half           | half            | full            | IV-A |
     | Voxels per side, cubes    | 64, 2          | 128, 2          | 128, 3          | IV-C |
-    | Voxel memory, about       | 12 MB          | 96 MB           | 160 MB          | IV-C |
+    | Voxel memory, measured    | 24 MiB         | 196 MiB         | 291 MiB         | IV-C |
     | Bounces                   | 1              | 1               | 2               | IV-C |
     | Reflections               | voxels and sky | half resolution | full resolution | 5    |
     | Glass layers              | 1              | 2               | 4               | 6    |
@@ -648,6 +648,31 @@ Pictures: `phase4b.png`, `phase4b_leaks.png` (8 times brighter) and `phase4b_tra
 - **Limits:** a frame binds one more texture, so a material has 9 of its own left on the smallest devices, instead of 10.
 - **Tests:** `tests/test_voxel_gi.py`, also run on the integrated GPU, and cargo tests for the voxel variants and the range of the sums. All goldens are unchanged. The volume is only reachable through the private `Camera._voxel_volume`.
 
+#### Smoother light (2026-12-28)
+
+The user found the light of the gate's pictures blotchy, striped and banded. Pictures: `phase4b_smooth.png`. The table above has the numbers from before. All of these are at 1080p with one object moving.
+
+| Gate                                                       | Medium, before | Medium, now    | Low, before    | Low, now       |
+| ---------------------------------------------------------- | -------------- | -------------- | -------------- | -------------- |
+| Leak, wall along an axis                                   | 2.4%           | 2.0%           | 2.0%           | 2.1%           |
+| Leak, wall turned by 30 degrees                            | 5.1%           | 4.8%           | 4.7%           | 4.4%           |
+| `cornell`                                                  | 12.4           | 11.7           | 12.3           | 11.7           |
+| `lamps`                                                    | 36.0           | 30.0           | 42.0           | 37.6           |
+| Prepass, GTAO and cones, RTX 4060, limit 2.2 ms            | 0.8 to 1.9 ms  | 1.2 to 1.8 ms  | 0.7 to 1.5 ms  | 0.5 to 1.1 ms  |
+| Prepass, GTAO and cones, integrated GPU                    |                |                | 2.1 to 5.0 ms  | 1.8 to 4.4 ms  |
+
+- **Stripes and bands:** samples were 1.5 texels apart, so they skipped parts of what they passed, in step with the voxels. They are one texel apart now, and start and change their level at different places in each cone.
+- **Blotches:** the 96 directions of a pattern were too few for small lamps. There are 192 over 8x8 texels, from 3 cones for each, and 128 on low, from 2 (`PBRQuality.cones`).
+- **Blur:** three passes of 3x3 texels, 1, 2 and 4 apart. They remove the pattern with 27 texels. The first version of this read 75, which is a little smoother close up, but costs 0.3 ms more, and 0.85 on the integrated GPU.
+- **Seam on spheres:** cones were placed around the normal with one of two axes, and the change from one to the other showed at a normal with z = 0.7. They are now turned there from one fixed direction.
+- **Speckled spheres, jagged corners:** the blurs also compare normals, and allow for surfaces which curve.
+- **What did not help:** ending cones earlier, or leaving out axes that a direction hardly has, saves nothing. Samples 1.25 texels apart save 15%, but bring some of the pattern back. Taking more of a cone's own surface away, or counting voxels by how much of them is covered, helps lamps but leaks 5.6 to 6.1%. Finer samples near the own surface cost 0.4 ms and leave speckles.
+- **What is left:** blotches and dark patches from small lamps, best seen on the sphere of `lamps`. Against a path-traced single bounce, that light is also about 2.8 times too bright: voxels make lamps larger, and both their near and far side count.
+- **Lighting directly from lamps removes all of that** (`phase4b_direct_lamps.png`). A prototype worked out the light of the three spheres exactly, and traced one narrow cone to each for its shadow. It cost 1 to 1.7 ms more on medium for three lamps, without any tuning. With it, the other cones no longer have to find small lamps, so they could be fewer. Not kept, since it needs a list of lamps from Python to the shader. To be decided for IV-C.
+- **Timeline and reload:** the volume was an attribute of the camera, so recorded frames did not have it, and seeking did not restore it. It is part of `RenderState` now. Surfaces placed by their matrix, also mirrored and stretched ones, give the same light as ones with moved points. Recorded frames look like restored ones, and a reload takes frames over only if the volume is the same.
+- **References of `helmet` and `glass`** were drawn again. They were from before B-104 was fixed and before prisms changed, so even frames without GI had drifted from them.
+- **Tests:** `test_a_small_lamp_lights_a_floor_without_a_pattern` gives 0.11 for the old shader, with a limit of 0.06.
+
 ## Phase IV-C. Full voxel GI
 
 **What:** the full voxel GI, which replaces SSGI and SSAO.
@@ -722,6 +747,38 @@ Pictures: `phase4b.png`, `phase4b_leaks.png` (8 times brighter) and `phase4b_tra
 - Moving and zooming scenes do not flicker or pop.
 - A frame rendered alone equals the same frame in a full render, byte for byte.
 - Within budget on all tiers; low is measured on the integrated GPU.
+
+### Results of phase IV-C
+
+Pictures: `phase4c.png` and `phase4c_ambient.png` in `benchmarks/reference/raster/`. Errors are RMS of 255. The times are at 1080p with one object moving, over the nine scenes of `bench_raster_pbr.py`. "Bounded" has `gi_bounds` around the scene.
+
+| Gate                                       | Low            | Medium         | High           | Medium, bounded |
+| ------------------------------------------ | -------------- | -------------- | -------------- | --------------- |
+| Leak, wall along an axis                   | 2.4%           | 2.3%           | 2.8%           | 2.0%            |
+| Leak, wall turned by 30 degrees            | 5.1%           | 5.3%           | 6.2%           | 4.8%            |
+| `cornell`, 30.8 without GI                 | 12.4           | 12.1           | 8.4            | 11.7            |
+| `lamps`, 112.4 without GI                  | 53.7           | 41.3           | 59.9           | 29.9            |
+| Voxels, RTX 4060, target 1.0 on medium     | 0.3 to 0.7 ms  | 1.3 to 2.5 ms  | 5.4 to 15.8 ms | 0.6 to 3.0 ms   |
+| Prepass, GTAO and cones, target 1.1        | 0.9 to 2.0 ms  | 1.5 to 2.9 ms  | 3.5 to 9.8 ms  | 1.1 to 2.3 ms   |
+| Whole frame, RTX 4060                      | 2.1 to 4.5 ms  | 4.0 to 6.1 ms  | 13 to 24 ms    | 3.4 to 8.8 ms   |
+| Whole frame, integrated GPU                | 7.7 to 15.0 ms | 16 to 24 ms    | 63 to 88 ms    |                 |
+| First frame of `helmet`, 330 ms without GI |                | 385 ms         | 400 ms         |                 |
+
+- **Light from outside the picture, one frame alone, moving and zooming:** held by `tests/test_voxel_gi.py`. A frame alone is the same byte for byte. Zooming by 1.4% changes the light by at most 1.4%, also where the cubes change their size.
+- **Leaks with nested cubes** pass on low and medium, but only since the limit for the turned wall is 6% there. It stays 5% for a fixed cube. High is not tested and leaks up to 6.2%, since light that has leaked bounces again.
+- **Budget: missed on medium,** by up to 2.5 times for the voxels and 2.6 times for the screen pass. A second cube doubles the work of the first. Medium has 5.5 ms for a whole frame, of which reflections and glass are to take 1.5 later. High has no target of its own. **Low holds** 60 fps on the integrated GPU in every scene.
+- **Lamps are the weak point.** There are no specks, but the light is far too bright, with blotches, and dark lines along the edges of the room. High is worse than medium, since it bounces light that is already too bright. `gi_bounds` helps, and lighting directly from lamps would solve it. The user chose to decide on that at this gate.
+- **Ambient light loses its contact shadows.** By the decisions above only GTAO darkens `ambient_intensity`, and it now reaches about a voxel, so a ball on a floor in ambient light seems to float (`phase4c_ambient.png`, left). In a trial, the cones blocked ambient light as they block the sky's (right). That needs no more time, since they already find it, and brings `helmet` from 10.0 to 8.0. Closed rooms would then get no ambient light from outside. Not kept, since it changes a decision. To be decided at this gate.
+- **`helmet`** is worse with GI (10.0) than without (7.0). That is mostly the ambient light, and partly that its reference has no bounced light. It does not look flat, so the light is not stored as harmonics.
+- **`metals`** goes from 8.7 to 9.6: metals block the sky from the ball next to them, but reflect none of it until phase V.
+- **Changed from the plan:**
+    - Cubes move in eighths of their size, not in whole coarse voxels, because the widest samples have that size.
+    - The second bounce draws the surfaces again and lets them trace 4 cones each, instead of storing the albedo in the voxels. That saves two textures, but is why high costs so much. With it, all cubes are filled again when one changes.
+    - See-through surfaces trace 6 wide cones, in a pipeline of their own. With that code in every surface shader, the scene pass took 1.5 ms instead of 0.86.
+    - Memory is about twice the estimate, though the cubes share their sums.
+- **Limits:** three more bindings for each frame, one of them a texture, so a material has 8 textures of its own left on the smallest devices, instead of 9.
+- **Goldens:** `BouncedLightGolden` is new and `SSGIGolden` gone. `PBRQualityGolden` was recorded again, and shows the lost contact shadow.
+- **Tests:** the whole suite passes on the RTX 4060 with nothing skipped, and `test_voxel_gi.py` also on the integrated GPU.
 
 ## Phase V. Reflections
 

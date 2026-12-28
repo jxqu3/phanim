@@ -25,7 +25,6 @@ from golden_scenes import GOLDEN_SCENES
 from make_goldens import GOLDENS, render_golden, scene_available
 
 from phanimlib import *
-from phanimlib.renderer.pbr_quality import VoxelVolume
 
 HAS_GPU = parity.gpu_available()
 
@@ -60,12 +59,10 @@ class ChangingSettingsScene(ThreeDScene):
         self.wait(0.2)
 
 
-class VoxelLightScene(golden_scenes.PBRQualityGolden):
-    """No golden scene has light which bounces between voxels."""
+class TwoBouncesScene(golden_scenes.BouncedLightGolden):
+    """The second bounce reads the voxels of the first, which no golden scene has."""
 
-    def construct(self):
-        self.camera._voxel_volume = VoxelVolume(center=(0, 0, 0), size=8.0)
-        super().construct()
+    pbr_quality = "high"
 
 
 class MorphingSurfacesScene(ThreeDScene):
@@ -141,7 +138,7 @@ class GoldenRenderTests(unittest.TestCase):
             spec["name"]: moving(getattr(golden_scenes, spec["name"]))
             for spec in GOLDEN_SCENES if scene_available(spec)
         }
-        scenes["VoxelLightScene"] = moving(VoxelLightScene)
+        scenes["TwoBouncesScene"] = moving(TwoBouncesScene)
         scenes["ChangingSettingsScene"] = ChangingSettingsScene
         scenes["MorphingSurfacesScene"] = MorphingSurfacesScene
 

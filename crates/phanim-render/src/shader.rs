@@ -548,7 +548,7 @@ mod tests {
         (
             "// LIGHTING_UNIFORMS".to_string(),
             "    sky_light: f32,\n    sky_cover: f32,\n    ambient_share: f32,\n    \
-             ao_strength: f32,\n    gi_strength: f32,\n    \
+             ao_strength: f32,\n    has_gi: f32,\n    \
              shadow_columns: array<vec4f, 12>,\n    shadow_settings: array<vec4f, 3>,\n    \
              shadow_depth: array<vec4f, 3>,"
                 .to_string(),

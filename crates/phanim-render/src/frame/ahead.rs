@@ -15,8 +15,9 @@ pub(super) struct Ahead {
     /// levels. What casts the shadows is in `Renderer::shadow_batches`.
     pub shadows: Vec<(usize, bool)>,
     pub prepass: Vec<SurfaceDraw>,
-    /// `None` if the volume is still right.
-    pub voxels: Option<Vec<SurfaceDraw>>,
+    /// The voxel cubes to fill again, and what with.
+    pub voxel_cubes: Vec<usize>,
+    pub voxels: Vec<SurfaceDraw>,
 }
 
 impl Renderer {
@@ -33,10 +34,11 @@ impl Renderer {
                 material.prepass_pipeline.as_ref()
             });
         }
-        let voxels = self.prepare_voxels(frame, order)?;
+        let (voxel_cubes, voxels) = self.prepare_voxels(frame, order)?;
         Ok(Ahead {
             shadows,
             prepass,
+            voxel_cubes,
             voxels,
         })
     }
@@ -74,42 +76,53 @@ impl Renderer {
         Ok(redrawn)
     }
 
-    /// The volume is kept like a shadow map. Its light changes with the shadows too.
+    /// The cubes are kept like a shadow map. Their light changes with the shadows too.
     fn prepare_voxels(
         &mut self,
         frame: &FrameInput,
         order: &[usize],
-    ) -> Result<Option<Vec<SurfaceDraw>>, String> {
+    ) -> Result<(Vec<usize>, Vec<SurfaceDraw>), String> {
         let Some(input) = frame.voxels.as_ref().filter(|_| self.voxels.is_active()) else {
-            return Ok(None);
+            return Ok(Default::default());
         };
+        self.voxels.bind_cones(
+            &self.device,
+            &self.frame_buffer,
+            &self.screen_gi,
+            &self.environment.view,
+        );
         self.ensure_voxel_pipelines(frame)?;
         let (surfaces, reads_time) = self.voxel_signature(frame, order);
-        if !self.voxels.needs_filling(input, surfaces, reads_time) {
-            return Ok(None);
+        let sky = self.environment.signature();
+        let cubes = self
+            .voxels
+            .cubes_to_fill(&self.queue, input, surfaces, sky, reads_time);
+        if cubes.is_empty() {
+            return Ok(Default::default());
         }
-        self.queue
-            .write_buffer(&self.voxels.frame_buffer, 0, input.frame_uniforms);
-        if self.voxels.frame_bind_group.is_none() {
-            self.voxels.frame_bind_group = Some(create_frame_bind_group(
-                &self.device,
-                &self.frame_layout,
-                &self.voxels.frame_buffer,
-                &self.shadow_samplers,
-                &self.shadow_view,
-                &self.shadow_nearest,
-                &self.brdf_table,
-                &self.lighting_buffer,
-                &self.environment,
-                &self.screen_gi,
-                &self.voxels,
-            ));
+        if self.voxels.frame_bind_groups.is_empty() {
+            self.voxels.frame_bind_groups = (self.voxels.frame_buffers.iter())
+                .map(|frame_buffer| {
+                    create_frame_bind_group(
+                        &self.device,
+                        &self.frame_layout,
+                        frame_buffer,
+                        &self.shadow_samplers,
+                        &self.shadow_view,
+                        &self.shadow_nearest,
+                        &self.brdf_table,
+                        &self.lighting_buffer,
+                        &self.environment,
+                        &self.screen_gi,
+                        &self.voxels,
+                        self.voxels.levels_to_fill_with(),
+                    )
+                })
+                .collect();
         }
-        Ok(Some(self.build_surface_draws(
-            frame,
-            order,
-            |material, _| material.voxel_pipeline.as_ref(),
-        )))
+        let draws =
+            self.build_surface_draws(frame, order, |material, _| material.voxel_pipeline.as_ref());
+        Ok((cubes, draws))
     }
 
     /// Get ready to draw the smaller levels of these layers, if they are soft.

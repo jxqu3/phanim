@@ -5,7 +5,7 @@ inserts/voxel_store.wgsl.
 average_sums turns them into the colors of both sides, with 1 as alpha where there is a surface,
 and empties them for the next time. The coarser levels are made six times, for light that travels
 along each axis both ways, so that a wall shows only the side that is met first. They lie next to
-each other in one texture: +x, -x, +y, -y, +z, -z.
+each other along x in one texture: +x, -x, +y, -y, +z, -z. The cubes do so along z.
 */
 #INSERT voxel_volume.wgsl
 
@@ -49,18 +49,14 @@ fn average_sums(@builtin(global_invocation_id) place: vec3u) {
         sums[VOXEL_SIDES * index + 1u] = 0u;
         let share = 1.0 / f32(VOXEL_STEPS);
         normal *= share / (added.x + added.y);
-        if (volume.two_sided == 0u) {
-            colors[0] = (colors[0] + colors[1]) * share / (added.x + added.y);
-            colors[1] = colors[0];
-        } else {
-            colors[0] *= share / max(added.x, 1.0);
-            colors[1] *= share / max(added.y, 1.0);
-        }
+        colors[0] *= share / max(added.x, 1.0);
+        colors[1] *= share / max(added.y, 1.0);
     }
     let alpha = select(0.0, 1.0, filled);
-    textureStore(written_colors, place, vec4f(colors[0], alpha));
-    textureStore(written_colors, place + vec3u(count, 0u, 0u), vec4f(colors[1], alpha));
-    textureStore(written_normals, place, vec4f(normal, 0.0));
+    let target_place = place + vec3u(0u, 0u, volume.cube * count);
+    textureStore(written_colors, target_place, vec4f(colors[0], alpha));
+    textureStore(written_colors, target_place + vec3u(count, 0u, 0u), vec4f(colors[1], alpha));
+    textureStore(written_normals, target_place, vec4f(normal, 0.0));
 }
 
 /* The corner of a block of 2 by 2 by 2 voxels that light meets first or last in a column. */
@@ -82,7 +78,7 @@ fn shrink_voxels(@builtin(global_invocation_id) place: vec3u) {
     var sides: array<array<vec4f, 2>, 8>;
     var turned: array<vec3f, 8>;
     for (var i = 0u; i < 8u; i++) {
-        let voxel = 2u * place + vec3u(i % 2u, (i / 2u) % 2u, i / 4u);
+        let voxel = 2u * place + vec3u(i % 2u, (i / 2u) % 2u, i / 4u + volume.cube * count);
         sides[i][0] = textureLoad(colors, voxel, 0);
         if (sides[i][0].a > 0.0) {
             sides[i][1] = textureLoad(colors, voxel + vec3u(count, 0u, 0u), 0);
@@ -104,7 +100,8 @@ fn shrink_voxels(@builtin(global_invocation_id) place: vec3u) {
             }
             sum += 0.25 * met;
         }
-        textureStore(written_level, place + vec3u(direction * count / 2u, 0u, 0u), sum);
+        let tile = vec3u(direction, 0u, volume.cube) * (count / 2u);
+        textureStore(written_level, place + tile, sum);
     }
 }
 
@@ -115,13 +112,15 @@ fn shrink_level(@builtin(global_invocation_id) place: vec3u) {
         return;
     }
     for (var direction = 0u; direction < DIRECTIONS; direction++) {
-        let tile = 2u * place + vec3u(direction * finer, 0u, 0u);
+        let tile = 2u * place + vec3u(direction, 0u, volume.cube) * finer;
         var sum = vec4f(0.0);
         for (var column = 0u; column < 4u; column++) {
             let first = textureLoad(finer_level, tile + child(direction, column, false), 0);
             let last = textureLoad(finer_level, tile + child(direction, column, true), 0);
             sum += 0.25 * voxel_add(first, last);
         }
-        textureStore(written_level, place + vec3u(direction * finer / 2u, 0u, 0u), sum);
+        textureStore(
+            written_level, place + vec3u(direction, 0u, volume.cube) * (finer / 2u), sum,
+        );
     }
 }

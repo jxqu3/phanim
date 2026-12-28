@@ -2,8 +2,8 @@
 
 ## PBR quality
 
-One setting gives surfaces with `set_pbr` soft shadows and ambient occlusion, without ray tracing
-and on every GPU:
+One setting gives surfaces with `set_pbr` soft shadows, light that bounces between them and ambient
+occlusion, without ray tracing:
 
 ```python
 class MyScene(ThreeDScene):
@@ -13,12 +13,37 @@ class MyScene(ThreeDScene):
 self.camera.set_pbr_quality("medium")
 ```
 
-| Level | Shadow maps | Ambient occlusion | For |
-| --- | --- | --- | --- |
-| `off` | only with `enable_shadows()` | none | The default |
-| `low` | 1024 pixels | half resolution, coarse | Integrated GPUs |
-| `medium` | 2048 pixels | half resolution | Most scenes |
-| `high` | 2048 pixels, smoothest edges | full resolution | Final renders |
+| Level | Shadow maps | Bounced light | Ambient occlusion | For |
+| --- | --- | --- | --- | --- |
+| `off` | only with `enable_shadows()` | none | none | The default |
+| `low` | 1024 pixels | one bounce, coarse | half resolution, coarse | Integrated GPUs |
+| `medium` | 2048 pixels | one bounce | half resolution | Most scenes |
+| `high` | 2048 pixels, smoothest edges | two bounces, fills shadows in rooms | full resolution | Final renders |
+
+### Bounced light
+
+A red wall tints the floor next to it, also if the wall is outside the picture. Surfaces with
+`emission` light what is around them, and what is under a roof gets no light from the sky.
+
+```python
+self.camera.set_pbr_quality("medium", gi_intensity=1.5)          # stronger; gi=False turns it off
+self.camera.set_pbr_quality("medium", gi_bounds=(ORIGIN, 10.0))  # the center and size of a cube
+```
+
+- Light is found on a grid of small cubes around what the camera looks at. Without `gi_bounds`, the
+  grid follows the camera. Give a room its bounds: the grid is finer then, and stays the same while
+  the camera moves.
+- Walls should be thicker than nothing where it matters: about 2 to 6% of the light in one room
+  leaks through a single `Square3D` into the next.
+- Small bright lamps give too much light, up to three times what is right, with soft blotches. Use
+  [ray tracing](ray-tracing.md) if a scene is lit by them alone.
+- Mirrors and metals do not pass light on yet, and vectors, text and images take no part.
+- Every opaque 3D surface gives light, but only those with `set_pbr` receive it. See-through ones
+  receive it and do not block it.
+- `medium` needs about 200 MiB of video memory for it, `high` 290 and `low` 25. A GPU that cannot
+  write to memory while it draws has no bounced light, and warns.
+
+### Ambient occlusion
 
 Ambient occlusion darkens corners and the places where things touch. It only takes away ambient
 light and light from the sky; the key, fill and rim light have their shadows. It knows only what
@@ -29,18 +54,23 @@ self.camera.set_pbr_quality("high", ao_radius=0.5)  # how far things darken, in 
 self.camera.set_pbr_quality("high", ao=0.5)         # half as dark; False turns it off
 ```
 
-The default `ao_radius` is 15% of the frame's height. Every call sets all of these again.
+The default `ao_radius` is 15% of the frame's height with `gi=False`. With bounced light it is far
+shorter, since that already darkens larger corners. This does not hold for `ambient_intensity`, which
+bounced light leaves alone: in a scene lit mostly by it, set a larger `ao_radius` to keep the shadows
+where things touch.
+
+Every call sets all of the settings again.
 
 - With any level but `off`, a light without a `radius` gets one of 2% of its distance to its
   target, so its shadows are soft. `radius=0` keeps them sharp.
 - After `enable_shadows(...)`, also `enable_shadows(False)`, that call decides about shadows and
   the size of their maps, not the level.
 - See-through surfaces neither darken other things nor count as something in front of them.
-- Do not add `SSAO` or `SSGI` as well: corners would be darkened twice.
 - Ray-traced surfaces have their own shadows and occlusion, see [ray-tracing.md](ray-tracing.md).
 
-At 1080p on an RTX 4060 Laptop GPU, ambient occlusion takes about 0.4 ms per frame on `medium` and
-2 to 3 ms on `high`.
+At 1080p on an RTX 4060 Laptop GPU, bounced light and ambient occlusion take 1.3 to 2.5 ms per
+frame on `low`, 3 to 4.5 ms on `medium` and 12 to 23 ms on `high` while something moves. About half
+of that is saved while nothing moves. On an integrated GPU, use `low`.
 
 ## Shadows
 

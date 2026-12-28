@@ -7,13 +7,13 @@ use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1};
 use phanim_core::storage::Field;
 use phanim_render::environment::EnvironmentInput;
 use phanim_render::material::{DrawingKind, MaterialDesc, ModuleSpec};
-use phanim_render::postprocess::{EffectDesc, GiKind};
+use phanim_render::postprocess::EffectDesc;
 use phanim_render::renderer::{
     DrawInput, FrameInput, Renderer as InnerRenderer, ShadowLight, TextureInput,
 };
 use phanim_render::resources::TextureKind;
 use phanim_render::screen_gi::ScreenGiInput;
-use phanim_render::voxels::VoxelInput;
+use phanim_render::voxels::{VoxelCube, VoxelInput};
 use phanim_window::scaler::{FrameScaler, ScalerShaders, Upscaler};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -198,6 +198,45 @@ fn parse_draws(list: &Bound<'_, PyAny>) -> PyResult<Vec<ParsedDraw>> {
     Ok(draws)
 }
 
+/// What `_voxel_input` in rust_backend.py returns.
+#[derive(FromPyObject)]
+#[pyo3(from_item_all)]
+struct ParsedVoxels {
+    cubes: Vec<([f32; 3], f32, f32, f32, Vec<u8>)>,
+    center: [f32; 3],
+    edge: f32,
+    count: u32,
+    cones: u32,
+    two_bounces: bool,
+    intensity: f32,
+    sky_light: f32,
+}
+
+impl ParsedVoxels {
+    fn input(&self) -> VoxelInput<'_> {
+        VoxelInput {
+            cubes: self
+                .cubes
+                .iter()
+                .map(|(low, size, reach, share, frame_uniforms)| VoxelCube {
+                    low: *low,
+                    size: *size,
+                    reach: *reach,
+                    share: *share,
+                    frame_uniforms,
+                })
+                .collect(),
+            center: self.center,
+            edge: self.edge,
+            count: self.count,
+            cones: self.cones,
+            two_bounces: self.two_bounces,
+            intensity: self.intensity,
+            sky_light: self.sky_light,
+        }
+    }
+}
+
 fn parse_effects(list: &Bound<'_, PyAny>) -> PyResult<Vec<EffectDesc>> {
     let mut effects = Vec::new();
     for item in list.try_iter()? {
@@ -214,27 +253,6 @@ fn parse_effects(list: &Bound<'_, PyAny>) -> PyResult<Vec<EffectDesc>> {
                     threshold,
                     radius,
                     resolution_scale,
-                });
-            }
-            "ssgi" | "ssao" => {
-                let radius: f32 = item.get_item(1)?.extract()?;
-                let intensity: f32 = item.get_item(2)?.extract()?;
-                let ao_intensity: f32 = item.get_item(3)?.extract()?;
-                let sample_count: u32 = item.get_item(4)?.extract()?;
-                let half_resolution: bool = item.get_item(5)?.extract()?;
-                let denoise_steps: u32 = item.get_item(6)?.extract()?;
-                effects.push(EffectDesc::Gi {
-                    kind: if kind == "ssgi" {
-                        GiKind::Ssgi
-                    } else {
-                        GiKind::Ssao
-                    },
-                    radius,
-                    intensity,
-                    ao_intensity,
-                    sample_count,
-                    half_resolution,
-                    denoise_steps,
                 });
             }
             "rt_atrous" => {
@@ -513,7 +531,7 @@ impl RustRenderer {
         shadow_lights: Vec<(usize, Vec<u8>, u64, bool)>,
         shadow_resolution: u32,
         screen_gi: Option<(bool, f32, u32, u32)>,
-        voxels: Option<([f32; 3], f32, u32, bool, Vec<u8>)>,
+        voxels: Option<ParsedVoxels>,
         tone_mapping: u32,
         exposure: f32,
         history_epoch: Option<u64>,
@@ -581,15 +599,7 @@ impl RustRenderer {
                 slices,
                 steps,
             }),
-            voxels: voxels
-                .as_ref()
-                .map(|(low, size, count, two_sided, frame_uniforms)| VoxelInput {
-                    low: *low,
-                    size: *size,
-                    count: *count,
-                    two_sided: *two_sided,
-                    frame_uniforms,
-                }),
+            voxels: voxels.as_ref().map(ParsedVoxels::input),
             tone_mapping,
             exposure,
             history_epoch,
