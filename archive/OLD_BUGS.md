@@ -725,3 +725,13 @@ The status should say whether the bug was explicitly fixed or instead went stale
 **Severity:** 3/10
 **Notes:** profiled while fixing P-48.
 **Status:** fixed as proposed, four times in a second and only in the preview. A render still asks on every frame, since its frames must not depend on how fast it is. Tested in `tests/test_renderer_rust.py`.
+
+### B-153: The public API fixture lacks three example scenes
+**File(s):** `tests/fixtures/public_api.json`, `example_scenes/`
+**Problem:** `test_fixture_file_is_current` fails: `Boxes`, `CyberpunkStreet` and `RT_CyberpunkStreet` are not in the fixture.
+**Cause:** the scenes were added without recording the fixture again.
+**Fix:** run `uv run python tests/tools/record_public_api.py`, if all three are meant to be public example scenes.
+**Size:** S
+**Severity:** 1/10
+**Notes:** found during phase II of `PLANS/FAST_GI.md`. Users are not affected.
+**Status:** fixed as proposed. The two streets are listed in `example_scenes/README.md`, and `Boxes` is a public helper like `FireShader`. Everything else that changed in the fixture is what the example scenes use, not the API of `phanimlib`.

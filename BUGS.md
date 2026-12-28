@@ -222,15 +222,6 @@ Sorted by severity, then by ID.
 **Severity:** 1/10
 **Notes:** found while improving the voxel light of `PLANS/RASTER_UPGRADE.md`. The cause comes from reading the code. Users are not affected.
 
-### B-153: The public API fixture lacks three example scenes
-**File(s):** `tests/fixtures/public_api.json`, `example_scenes/`
-**Problem:** `test_fixture_file_is_current` fails: `Boxes`, `CyberpunkStreet` and `RT_CyberpunkStreet` are not in the fixture.
-**Cause:** the scenes were added without recording the fixture again.
-**Fix:** run `uv run python tests/tools/record_public_api.py`, if all three are meant to be public example scenes.
-**Size:** S
-**Severity:** 1/10
-**Notes:** found during phase II of `PLANS/FAST_GI.md`. Users are not affected.
-
 ### B-154: Bumps catch light on the side that faces away from it
 **File(s):** `phanimlib/shaders/inserts/raster_shadows.wgsl` (`pbr_shadows`)
 **Problem:** where a normal map tilts a surface towards a light behind it, a part of that light shows, although the surface is in its own shadow.
