@@ -14,6 +14,7 @@ pub mod implicit;
 pub mod layout;
 pub mod math;
 pub mod radiance;
+pub mod shadow;
 pub mod spill;
 pub mod storage;
 pub mod timeline;

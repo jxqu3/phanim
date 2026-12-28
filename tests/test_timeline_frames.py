@@ -326,7 +326,7 @@ class TimelineFrameTests(unittest.TestCase):
         dot = scene.mobjects[1]
         self.assertIs(type(dot), Dot)
         now = timeline._play_wall_start
-        with patch("phanimlib.scene.timeline.time.time", return_value=now + 0.01), \
+        with patch("phanimlib.scene.timeline.time.perf_counter", return_value=now + 0.01), \
                 patch("phanimlib.scene.timeline.time.sleep"):
             timeline.step_interact()
         self.assertEqual(shown(), [Dot])
@@ -369,7 +369,7 @@ class TimelineFrameTests(unittest.TestCase):
         self.assertTrue(timeline.show_slide(0, play=True))
         self.assertEqual([type(mob) for mob in scene.mobjects[1:]], [Square])
         now = timeline._play_wall_start
-        with patch("phanimlib.scene.timeline.time.time", return_value=now + 5), \
+        with patch("phanimlib.scene.timeline.time.perf_counter", return_value=now + 5), \
                 patch("phanimlib.scene.timeline.time.sleep"):
             timeline.step_interact()
         self.assertFalse(timeline.is_playing)

@@ -121,6 +121,8 @@ class SceneTimeline:
         # Set while `pump` draws
         self._pumping = False
         self._next_pump = 0.0
+        # When the last picture was due, see `_pace_frame`
+        self._picture_due = 0.0
         self._pumped_frames = 0
         # Whether playback waits for the build to get further
         self._waiting = False
@@ -729,7 +731,10 @@ class SceneTimeline:
 
     def _reset_play_clock(self) -> None:
         self._play_anchor_time = self.current_time
-        self._play_wall_start = time.time()
+        self._play_wall_start = time.perf_counter()
+        # Pictures are due in the middle of what each frame covers. Halfway between two, a
+        # little delay would skip one frame and show another twice.
+        self._picture_due = self._play_wall_start
 
     def _note_window_event(self) -> None:
         if self.scene.window is not None:
@@ -985,8 +990,17 @@ class SceneTimeline:
         """Seconds from one picture of the window to the next."""
         return 1.0 / WINDOW_FPS
 
-    def _pace_frame(self, loop_start: float, frame_dt: float) -> None:
-        time.sleep(max(frame_dt - (time.time() - loop_start), 0.0))
+    def _pace_frame(self) -> None:
+        """
+        Sleep until the next picture is due. That is counted from when the last one was due,
+        not from when it was drawn, as each sleep ends a little late.
+        """
+        frame_dt = self._frame_dt()
+        now = time.perf_counter()
+        # Pictures that were missed are left out
+        missed = max(int((now - self._picture_due) / frame_dt), 1)
+        self._picture_due += missed * frame_dt
+        time.sleep(max(self._picture_due - now, 0.0))
 
     def _draw_idle_frame(self) -> None:
         self.keep_memory_budget()
@@ -1045,7 +1059,7 @@ class SceneTimeline:
         ``limit_index``, pausing when ``pause_at_limit`` is set, or wraps back to
         the start when ``loop_at_limit`` is set.
         """
-        elapsed = (time.time() - self._play_wall_start) * self.playback_speed
+        elapsed = (time.perf_counter() - self._play_wall_start) * self.playback_speed
         target_time = self._play_anchor_time + elapsed
         reached = target_time >= limit_time
         self.keep_memory_budget()
@@ -1110,7 +1124,6 @@ class SceneTimeline:
         """Let the user go back in time until playback has caught up with the live run."""
         from phanimlib.scene.scene import EndScene
 
-        frame_dt = self._frame_dt()
         while not (self.is_playing and self.at_end):
             if self.scene._end_scene_requested:
                 self.scene._end_scene_requested = False
@@ -1119,13 +1132,12 @@ class SceneTimeline:
                 raise EndScene()
             self.scene.check_for_source_reload()
 
-            loop_start = time.time()
             if self.is_playing:
                 if self._playback_step(self.end_time, len(self.frames) - 1):
                     break
             else:
                 self._draw_idle_frame()
-            self._pace_frame(loop_start, frame_dt)
+            self._pace_frame()
 
     # Building ahead
 
@@ -1198,11 +1210,8 @@ class SceneTimeline:
     def step_interact(self) -> None:
         """Runs one iteration of Scene.interact()."""
         self.scene.check_for_source_reload()
-        frame_dt = self._frame_dt()
-        loop_start = time.time()
-
         if not self.is_playing and self._still_frame_moves():
-            self.scene.update_frame(frame_dt)
+            self.scene.update_frame(self._frame_dt())
             return
         with self.browsing():
             if self.is_playing and self.frames:
@@ -1210,7 +1219,7 @@ class SceneTimeline:
             else:
                 self._draw_idle_frame()
 
-        self._pace_frame(loop_start, frame_dt)
+        self._pace_frame()
 
     def step_beside_build(self) -> None:
         """Like ``step_interact``, but without waiting, while another scene is being built."""

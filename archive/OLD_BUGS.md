@@ -695,3 +695,33 @@ The status should say whether the bug was explicitly fixed or instead went stale
 **Severity:** 4/10
 **Notes:** the documented approximation for the non-RT tier, not a regression: GI is off by default.
 **Status:** fixed as proposed: SSGI is replaced by voxel GI (`Camera.set_pbr_quality`), which uses the true albedo and sees what is outside the frame. Reflections follow in phase V of the plan. Tested in `tests/test_voxel_gi.py`.
+
+### P-48: The shadow cones of moving scenes are fitted in Python on every frame
+**File(s):** `phanimlib/renderer/lighting.py` (`_narrowest_cone`, `_light_axes`), `phanimlib/renderer/rust_backend.py` (`_caster_corners`)
+**Problem:** with shadows, `CyberpunkStreet` needs 15.5 ms on the CPU for each frame of the preview, and 7.4 without a `pbr_quality`. So it only just reaches 60 fps, whatever the GPU does.
+**Cause:** whenever anything moves, the box of each caster that changed is worked out from its points, and each of the three lights tries up to 16 cones around the corners of all boxes. Both are Python loops over small NumPy calls.
+**Fix:** move the fit to `phanim-core`, with the boxes of the casters as its input (recommended, it is pure math without other dependencies). Or find the box of a moved caster from its box in the mesh's own coordinates, which only saves the first half.
+**Size:** M
+**Severity:** 5/10
+**Notes:** profiled in the preview at 1080p during phase VI of `PLANS/FAST_GI.md`.
+**Status:** fixed as recommended: `crates/phanim-core/src/shadow.rs` fits the cones, and reads the boxes of casters straight from what is recorded. A recorded frame of the street takes 9.7 ms on the CPU instead of 14.9. The cones are the same ones, compared for 5,000 random sets of casters. Tested in `tests/test_shadows.py`.
+
+### P-49: The preview shows 57 pictures in a second instead of 60
+**File(s):** `phanimlib/scene/timeline.py` (`_pace_frame`)
+**Problem:** playback leaves out about 3 of 60 frames in each second, also for scenes that need only half of the time.
+**Cause:** each frame sleeps for what is left of its own 1/60 s. The sleep always ends a little late, and the next frame starts to count only then, so the delays add up.
+**Fix:** count from a deadline that moves on by 1/60 s with each frame, and start again when it is missed by more than one.
+**Size:** S
+**Severity:** 3/10
+**Notes:** measured in the preview at 1080p during phase VI of `PLANS/FAST_GI.md`: 57.3 fps while 9 of 17 ms were spent waiting.
+**Status:** fixed as proposed, except that missed pictures are left out instead of starting again, so that pictures stay in step with the frames of the video. Playback also reads a finer clock, as `time.time()` moves in steps of 1 to 16 ms on Windows. The loop now runs at 60.0 fps with 4 to 15.5 ms of work, instead of 57.5. Measured without a window. Tested in `tests/test_timeline.py`.
+
+### P-50: Every image texture asks for its file's date on every frame
+**File(s):** `phanimlib/renderer/rust_backend.py` (`_describe_texture`, `_file_signature`)
+**Problem:** the five textures of the helmet in `CyberpunkStreet` cost 0.8 ms on the CPU in each frame, of 9.7 in all.
+**Cause:** `os.stat` runs for each `ImageFile` whenever it is drawn, so that an edited image shows at once. It takes 0.17 ms on Windows.
+**Fix:** ask for each file at most a few times in a second.
+**Size:** S
+**Severity:** 3/10
+**Notes:** profiled while fixing P-48.
+**Status:** fixed as proposed, four times in a second and only in the preview. A render still asks on every frame, since its frames must not depend on how fast it is. Tested in `tests/test_renderer_rust.py`.

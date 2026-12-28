@@ -22,6 +22,7 @@ use crate::import::{
 };
 use crate::layout::{layout_codes, layout_validate};
 use crate::renderer::{RustRenderer, decode_radiance, frame_uniform_size, texture_kinds};
+use crate::shadow::{shadow_caster_bounds, shadow_light_axes, shadow_narrowest_cone};
 use crate::storage::{
     storage_append_child, storage_append_parent, storage_attach_buffer, storage_buffer_address,
     storage_buffer_len, storage_bump_field_version, storage_children, storage_create_handle,
@@ -104,6 +105,9 @@ fn _phanim(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(geometry_transform_points, m)?)?;
     m.add_function(wrap_pyfunction!(geometry_bounds, m)?)?;
     m.add_function(wrap_pyfunction!(geometry_transformed_bounds, m)?)?;
+    m.add_function(wrap_pyfunction!(shadow_light_axes, m)?)?;
+    m.add_function(wrap_pyfunction!(shadow_narrowest_cone, m)?)?;
+    m.add_function(wrap_pyfunction!(shadow_caster_bounds, m)?)?;
     m.add_function(wrap_pyfunction!(geometry_arrays_equal_f32, m)?)?;
     m.add_class::<ArcPath>()?;
     m.add_class::<BlendRules>()?;

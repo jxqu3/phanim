@@ -692,6 +692,26 @@ class RustRendererTests(unittest.TestCase):
                 camera.capture(image)
                 self.assertEqual(center(camera), list(color))
 
+    def test_the_preview_asks_for_an_edited_image_now_and_then(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "edited.png"
+            Image.new("RGB", (16, 16)).save(path)
+            camera = Camera(resolution=(32, 32))
+            engine, source = camera.renderer, ImageFile(str(path))
+
+            def width(now):
+                with patch("phanimlib.renderer.rust_backend.time.perf_counter", lambda: now):
+                    return engine._describe_texture(source, 0, "Texture")[3]
+
+            self.assertEqual(width(10.0), 16)
+            Image.new("RGB", (32, 32)).save(path)
+            with patch.object(camera, "window", object()):
+                self.assertEqual(width(10.1), 16)
+                self.assertEqual(width(10.5), 32)
+            # Without a window, every frame has the image as it is then
+            Image.new("RGB", (64, 64)).save(path)
+            self.assertEqual(width(10.5), 64)
+
     def test_image_edited_before_a_reload_is_uploaded_by_the_next_engine(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "edited.png"

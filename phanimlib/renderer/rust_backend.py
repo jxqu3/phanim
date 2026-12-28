@@ -12,16 +12,18 @@ import json
 import logging
 import operator
 import os
+import time
 import weakref
 
 import numpy as np
 
+from phanimlib import _phanim
 from phanimlib._engine import hardware_capability
 from phanimlib._engine import storage as _storage
 from phanimlib._engine.layout import describe_layout
 from phanimlib.constants import FRAME_HEIGHT
 from phanimlib.mobject.mobject import PBRGroup, _is_3d_surface, _pbr_ray_tracing_group
-from phanimlib.renderer.display_list import DrawItem, RecordedItems
+from phanimlib.renderer.display_list import DrawItem, RecordedItems, _caster_layout
 from phanimlib.renderer.drawing import SurfaceDrawing, VDrawing
 from phanimlib.renderer.lighting import _shadow_view
 from phanimlib.renderer.pbr_quality import (
@@ -69,12 +71,14 @@ class _DrawingInfo:
         return self._info()[1]
 
 
+# How long the preview may show an image after its file was edited
+_IMAGE_CHECK_SECONDS = 0.25
+
+
 class RustEngineRenderer:
     """Display-list and resource bridge between ``Camera`` and ``phanim-render``."""
 
     def __init__(self, camera: Camera):
-        from phanimlib import _phanim
-
         self.camera = camera
         # A window's presenter owns a GPU device; sharing it lets the finished
         # frame be presented directly instead of read back and uploaded again.
@@ -121,6 +125,8 @@ class RustEngineRenderer:
         # uid -> (uniforms, their version, whether it takes part in PBR, whether it uses it)
         self._pbr_states: dict[int, tuple[Any, int, bool, bool]] = {}
         self._textures_sent: dict[str, tuple[int, int, int, int]] = {}
+        # When each image file was last asked for its signature, see `_image_signature`
+        self._images_checked: dict[str, float] = {}
         # path -> (file signature, width, height, pixels)
         self._image_cache: dict[
             str, tuple[tuple[int, int] | None, int, int, np.ndarray]
@@ -129,7 +135,7 @@ class RustEngineRenderer:
         self._voxels_warned: set[str] = set()
         self._sky_warned: set[str] = set()
         # uid -> (data version, lowest and highest corner) of what cast shadows last
-        self._caster_boxes: dict[int, tuple[int, np.ndarray, np.ndarray]] = {}
+        self._caster_boxes: dict[int, tuple[tuple[int, int], list[float] | None]] = {}
         self._ray_tracing_active = False
         self._ray_tracing_wanted = False
         self.drawings: dict[Any, _DrawingInfo] = {}
@@ -276,6 +282,7 @@ class RustEngineRenderer:
         self.native.drop_images()
         self._textures_sent.clear()
         self._image_cache.clear()
+        self._images_checked.clear()
 
     @staticmethod
     def _file_signature(path: str) -> tuple[int, int] | None:
@@ -284,6 +291,21 @@ class RustEngineRenderer:
         except OSError:
             return None
         return (stat.st_mtime_ns, stat.st_size)
+
+    def _image_signature(self, path: str) -> tuple[int, int] | None:
+        """
+        The signature of an image to draw. Asking the file is slow, so the preview only does
+        it now and then. A render always does, or its frames would depend on how fast it is.
+        """
+        now = time.perf_counter()
+        cached = self._image_cache.get(path)
+        if (
+            self.camera.window is not None and cached is not None
+            and now - self._images_checked.get(path, -np.inf) < _IMAGE_CHECK_SECONDS
+        ):
+            return cached[0]
+        self._images_checked[path] = now
+        return self._file_signature(path)
 
     def assets_changed(self) -> bool:
         """Whether a cached image file changed on disk since it was loaded."""
@@ -436,8 +458,6 @@ class RustEngineRenderer:
     def _read_image(source: ImageFile) -> tuple[int, int, np.ndarray]:
         """The width, height and pixels of an image file."""
         if source.holds_light():
-            from phanimlib import _phanim
-
             with open(source.path, "rb") as file:
                 data = file.read()
             try:
@@ -453,7 +473,7 @@ class RustEngineRenderer:
         self, source: Any, uid: int, name: str
     ) -> tuple[str, str, int, int, int, int, np.ndarray | None]:
         if isinstance(source, ImageFile):
-            signature = self._file_signature(source.path)
+            signature = self._image_signature(source.path)
             cached = self._image_cache.get(source.path)
             if cached is None or cached[0] != signature:
                 cached = (signature, *self._read_image(source))
@@ -673,25 +693,26 @@ class RustEngineRenderer:
         boxes = {}
         styled = False
         for item in active:
-            if not (item.depth_test and issubclass(item.drawing_class, SurfaceDrawing)):
+            if item.caster is None:
                 continue
-            mob, uid = item.source(), item.uid
-            if not (
-                mob.uniforms["pbr_light_options"][1] > 0.5
-                and not mob.is_fixed_in_frame()
-            ):
-                continue
-            styled = styled or item.drawing_class.moves_vertices(mob)
-            version = (item.data_version, mob.uniforms["model"].tobytes())
-            known = self._caster_boxes.get(uid)
+            moves_vertices, layout = item.caster
+            version = (item.data_version, item.uniform_version)
+            known = self._caster_boxes.get(item.uid)
             if known is None or known[0] != version:
-                points = mob._points_to_bound()
-                known = (version, points.min(axis=0), points.max(axis=0))
-            boxes[uid] = known
+                mob = item.mobject
+                recorded = item.node is not None
+                known = (version, _phanim.shadow_caster_bounds(
+                    item.node if recorded else mob.data.bytes,
+                    item.node if recorded else mob.uniforms.bytes,
+                    layout,
+                ))
+            boxes[item.uid] = known
+            styled = styled or moves_vertices and known[1] is not None
         self._caster_boxes = boxes
-        if styled or not boxes:
+        ends = [box for _, box in boxes.values() if box is not None]
+        if styled or not ends:
             return np.zeros((0, 3))
-        ends = np.array([box[1:] for box in boxes.values()], dtype=float)
+        ends = np.array(ends, dtype=float).reshape(-1, 2, 3)
         ends = ends[np.isfinite(ends).all(axis=(1, 2))]
         x, y, z = np.indices((2, 2, 2)).reshape(3, -1)
         return np.stack(
@@ -850,6 +871,7 @@ class RustEngineRenderer:
         item.texture_filter = mob.texture_filter
         item.texture_wrap = getattr(mob, "_texture_wrap", "clamp,clamp")
         item.textures = mob.textures
+        item.caster = _caster_layout(mob, drawing_class)
         item.uniform_version = mob.uniforms.version
         item.is_3d, item.uses_pbr = self._pbr_state(mob, uid, item.uniform_version)
         item.ray_traced = item.is_3d and self._in_ray_tracing_scope(mob, uid)

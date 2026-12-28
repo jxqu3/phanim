@@ -14,6 +14,7 @@ import numpy as np
 from phanimlib import _phanim
 from phanimlib._engine import frames as _frames
 from phanimlib.mobject.mobject import Mobject, _is_3d_surface
+from phanimlib.renderer.drawing import SurfaceDrawing
 
 if TYPE_CHECKING:
     from typing import Any
@@ -33,6 +34,8 @@ class DrawItem:
         "texture_filter", "texture_wrap", "textures",
         # Whether it takes part in PBR, uses it, and is in the scope of a ray-tracing group
         "is_3d", "uses_pbr", "ray_traced",
+        # How to find what its shadow depends on, see `_caster_layout`
+        "caster",
         # What to upload, see `optional_buffer` in crates/phanim-python/src/renderer.rs
         "data", "data_version", "uniforms", "uniform_version",
     )
@@ -44,6 +47,24 @@ class DrawItem:
         return self.mobject
 
 
+def _caster_layout(mob: Mobject, drawing_class: type) -> tuple[bool, tuple] | None:
+    """
+    Whether a style moves the vertices of a surface that may cast shadows, and the
+    `CasterLayout` of crates/phanim-core/src/shadow.rs. None for anything else.
+    """
+    if not (mob.depth_test and issubclass(drawing_class, SurfaceDrawing)):
+        return None
+    uniforms = mob.uniforms.dtype.fields
+    return drawing_class.moves_vertices(mob), (
+        mob.data.dtype.itemsize,
+        mob.data.dtype.fields[mob.point_key][1],
+        uniforms["model"][1],
+        # The second of its four numbers
+        uniforms["pbr_light_options"][1] + 4,
+        uniforms["is_fixed_in_frame"][1],
+    )
+
+
 class _Look:
     """What the attributes of a recorded mobject say of how it is drawn.
 
@@ -53,7 +74,7 @@ class _Look:
     __slots__ = (
         "drawing_class", "draws", "depth_test", "stroke_behind", "fill_group",
         "sort_to_camera", "z_index", "texture_filter", "texture_wrap", "textures",
-        "surface", "materials",
+        "surface", "caster", "materials",
     )
 
     def __init__(self, mob: Mobject):
@@ -69,6 +90,7 @@ class _Look:
         self.texture_wrap = getattr(mob, "_texture_wrap", "clamp,clamp")
         self.textures = mob.textures
         self.surface = _is_3d_surface(mob)
+        self.caster = _caster_layout(mob, self.drawing_class)
         # Material keys by the renderer's generation, ray tracing and GI mask
         self.materials: dict[tuple, str] = {}
 
@@ -93,6 +115,7 @@ def _recorded_item(node, last: DrawItem | None) -> DrawItem:
     item.texture_filter = look.texture_filter
     item.texture_wrap = look.texture_wrap
     item.textures = look.textures
+    item.caster = look.caster
     item.data = item.uniforms = node
     item.data_version = _RECORDED_VERSIONS + node.blob_id(0)
     item.uniform_version = _RECORDED_VERSIONS + node.blob_id(1)

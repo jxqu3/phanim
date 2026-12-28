@@ -97,7 +97,7 @@ together" tripwire is in the repository root `AGENTS.md`.
 
 - A surface's records hold its mesh, and the `model` uniform places it (`phanim_core::transform`).
   Whatever reads points applies it: `surface_mesh.wgsl` (the only shader to read them), the
-  triangle order (`surface.rs`), ray tracing (below), the history of `temporal_surface.wgsl`, and shadow bounds in `rust_backend.py`.
+  triangle order (`surface.rs`), ray tracing (below), the history of `temporal_surface.wgsl`, and the boxes of shadow casters (`phanim-core/src/shadow.rs`).
 - A matrix which mirrors keeps the front of each triangle the front. Rays judge it in the
   coordinates of the mesh. `read_surface_vertex` swaps two corners of a listed triangle, so read
   `vertex.index` and never the index the vertex shader got. Grids need neither: their normals

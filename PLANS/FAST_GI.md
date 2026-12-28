@@ -2,7 +2,7 @@
 
 Keeps the voxels of `RASTER_UPGRADE.md`, but changes how they are filled and how lamps light a scene. Also makes the scene pass cheaper, so that `high` runs in real time.
 
-**Status:** gates I to V were a go. Phase VII went after the goals that phase VI had missed, and waits at gate VII for the user to look at its picture and to accept what is still missed, see "Results of phase VII". The error of `lamps` misses its limit, which the user accepted, see "Results of phase III".
+**Status:** gates I to V were a go. Phase VII went after the goals that phase VI had missed. The user accepted what is still missed for now, see "Results of phase VII". The error of `lamps` misses its limit, which the user accepted, see "Results of phase III".
 
 | Phase                                              | Size | Status      |
 | -------------------------------------------------- | ---- | ----------- |
@@ -12,7 +12,7 @@ Keeps the voxels of `RASTER_UPGRADE.md`, but changes how they are filled and how
 | IV. The screen pass and ambient light              | M    | done        |
 | V. A cheaper scene pass                            | M    | done        |
 | VI. Documentation and final checks                 | S    | done        |
-| VII. Goals that were missed                        | M    | at the gate |
+| VII. Goals that were missed                        | M    | done        |
 
 Work stops at every gate for the user to look at the pictures. This plan takes over the open points of gate IV-C in `RASTER_UPGRADE.md` (budget, lamps, ambient light). Its phase V, reflections, should follow this plan, since it reads the same voxels.
 
@@ -689,6 +689,7 @@ Picture in `benchmarks/reference/raster/`: `fast_gi_7_street.png` (the street, `
 - **The integrated GPU often lowers its clock** in this benchmark now, since it waits for the CPU half of the time. Then the street takes 21 to 23 ms. Whether it stays at full clock while it is busy in the preview was not measured.
 - **The RTX 4060 does so too, less often.** Some runs of the street on `medium` take 11 to 12 ms, among them the one at 7 s in
   `raster_pbr_baseline.json`. Compare several runs, not one.
+- **CPU:** a recorded frame of the street takes 9.7 ms instead of 14.9 since P-48 is fixed, and the preview no longer loses pictures while it waits (P-49). Both came after this phase. The times above are from before.
 - **Small lamps on `low`** need the list of lamps, which was decided against for `low`. The pass for 8 lamps takes 7 to 8 ms there at half the size, so about 2 ms at a quarter, by estimate, and highlights come on top.
 - **Other errors on `low`:** `lamps_once` went from 20.4 to 21.9 and the leaks of `wall` / `turned_wall` from 2.3% / 4.9% to 3.3% / 5.4%, as the blurs reach farther on the floor. `cornell`, `shadows` and `helmet` got better by 0.1 to 0.2. While the camera zooms, light jumps about 10% more than before from frame to frame.
 - **Edges:** shadows as thin as a pixel or two get softer on `low` and `medium`. The picture has slightly fewer single bright pixels than before.

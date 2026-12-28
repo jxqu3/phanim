@@ -130,14 +130,14 @@ class TimelineTests(unittest.TestCase):
         tl.play()
 
         # Simulate elapsed wall time advancing playback to t=1.2
-        with patch("phanimlib.scene.timeline.time.time", return_value=tl._play_wall_start + 1.2):
+        with patch("phanimlib.scene.timeline.time.perf_counter", return_value=tl._play_wall_start + 1.2):
             with patch("phanimlib.scene.timeline.time.sleep"):
                 tl.step_interact()
         self.assertTrue(tl.is_playing)
         self.assertAlmostEqual(tl.current_time, 1.2, places=2)
 
         # Advance past end without loop -> pauses at end
-        with patch("phanimlib.scene.timeline.time.time", return_value=tl._play_wall_start + 5.0):
+        with patch("phanimlib.scene.timeline.time.perf_counter", return_value=tl._play_wall_start + 5.0):
             with patch("phanimlib.scene.timeline.time.sleep"):
                 tl.step_interact()
         self.assertFalse(tl.is_playing)
@@ -146,11 +146,35 @@ class TimelineTests(unittest.TestCase):
         # With loop=True -> wraps back to start and stays playing
         tl.loop = True
         tl.play()
-        with patch("phanimlib.scene.timeline.time.time", return_value=tl._play_wall_start + 5.0):
+        with patch("phanimlib.scene.timeline.time.perf_counter", return_value=tl._play_wall_start + 5.0):
             with patch("phanimlib.scene.timeline.time.sleep"):
                 tl.step_interact()
         self.assertTrue(tl.is_playing)
         self.assertEqual(tl.current_index, 0)
+
+    def test_late_sleeps_do_not_add_up_or_skip_frames(self):
+        scene = self._build_demo_scene()
+        tl = scene.timeline
+        frame_dt = tl._frame_dt()
+        clock = [100.0]
+        starts, late, busy = [], 0.0015, 0.5 * frame_dt
+
+        def sleep(seconds):
+            clock[0] += seconds + (late if seconds > 0 else 0.0)
+
+        with patch("phanimlib.scene.timeline.time.perf_counter", lambda: clock[0]), \
+                patch("phanimlib.scene.timeline.time.sleep", sleep):
+            tl._reset_play_clock()
+            for index in range(120):
+                clock[0] += 5 * frame_dt if index == 60 else busy
+                tl._pace_frame()
+                starts.append((clock[0] - 100.0) / frame_dt)
+        # Each picture shows a frame of its own. The slow one leaves out what it missed.
+        shown = np.round(starts)
+        np.testing.assert_array_equal(
+            np.diff(shown), np.where(np.arange(119) == 59, 5, 1)
+        )
+        self.assertLess(np.abs(starts - shown).max(), 1.01 * late / frame_dt)
 
     def test_jumps_reset_the_frame_history_and_playback_does_not(self):
         scene = self._build_demo_scene()
@@ -163,7 +187,7 @@ class TimelineTests(unittest.TestCase):
 
         def playback(elapsed):
             now = tl._play_wall_start + elapsed
-            with patch("phanimlib.scene.timeline.time.time", return_value=now):
+            with patch("phanimlib.scene.timeline.time.perf_counter", return_value=now):
                 with patch("phanimlib.scene.timeline.time.sleep"):
                     tl.step_interact()
 
@@ -820,7 +844,7 @@ class TimelineTests(unittest.TestCase):
         self.assertTrue(tl.is_playing)
         self.assertEqual(tl.current_slide, 1)
 
-        with patch("phanimlib.scene.timeline.time.time", return_value=tl._play_wall_start + 0.6):
+        with patch("phanimlib.scene.timeline.time.perf_counter", return_value=tl._play_wall_start + 0.6):
             with patch("phanimlib.scene.timeline.time.sleep"):
                 tl.step_interact()
         self.assertFalse(tl.is_playing)

@@ -18,7 +18,7 @@ from phanimlib import _phanim
 from phanimlib.camera.camera import FRAME_DTYPE
 from phanimlib.mobject.types.three_d_model import TriangleMeshSurface, neutral_texture_path
 from phanimlib.renderer.lighting import (
-    _fitted_shadow_cone, _narrowest_cone, shadow_view_projection,
+    _fitted_shadow_cone, shadow_view_projection,
 )
 from phanimlib.renderer.pbr_quality import PBR_QUALITIES
 from phanimlib.renderer.shader_source import TONE_MAPPINGS
@@ -71,13 +71,10 @@ class LightShadowTests(unittest.TestCase):
             np.testing.assert_array_equal(target, own.shadow_target)
             self.assertEqual(angle, own.shadow_angle)
 
-    def test_a_cone_is_fitted_again_only_after_a_change(self):
+    def test_a_cone_follows_its_casters_and_its_light(self):
         corners = np.random.default_rng(4).uniform(-1, 1, (8, 3))
         light = Light([-4, -3, 9])
-        _narrowest_cone.cache_clear()
         first = _fitted_shadow_cone(light, light.position, corners)
-        _fitted_shadow_cone(light, light.position, corners.copy())
-        self.assertEqual(_narrowest_cone.cache_info().misses, 1)
         # Both are changed in place, as an array of a scene may be
         corners *= 3
         wider = _fitted_shadow_cone(light, light.position, corners)

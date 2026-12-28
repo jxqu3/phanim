@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-from functools import lru_cache
 from typing import NamedTuple
 
 import numpy as np
 
+from phanimlib import _phanim
 from phanimlib.constants import WHITE
 from phanimlib.utils.color import color_to_rgb
-from phanimlib.utils.space_ops import cross
 
 
 class Light:
@@ -101,21 +100,12 @@ class Light:
 # The cone of a light which was given none
 _DEFAULT_ANGLE = 60.0
 _DEFAULT_TARGET = (0.0, 0.0, 0.0)
-# Each step of a fitted cone is narrower by this, down to about half a degree
-_CONE_STEP = 2.0 ** -0.5
-_CONE_STEPS = 16
 
 
 def _light_axes(forward: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Which way is right and up in the shadow map of a light that looks along forward."""
-    up_hint = (
-        np.array([0.0, 0.0, 1.0])
-        if abs(forward[2]) < 0.99
-        else np.array([0.0, 1.0, 0.0])
-    )
-    right = cross(forward, up_hint)
-    right /= np.linalg.norm(right)
-    return right, cross(right, forward)
+    right, up = _phanim.shadow_light_axes(forward)
+    return np.array(right), np.array(up)
 
 
 def _fitted_shadow_cone(light: Light, position, corners: np.ndarray):
@@ -131,44 +121,12 @@ def _fitted_shadow_cone(light: Light, position, corners: np.ndarray):
         or tuple(light.shadow_target) != _DEFAULT_TARGET
     ):
         return own
-    eye = np.asarray(position, dtype=float).reshape(3)
-    corners = np.asarray(corners, dtype=float)
-    fitted = _narrowest_cone(eye.tobytes(), corners.tobytes())
-    return own if fitted is None else fitted
-
-
-# Room for the three lights of a few cameras. While nothing moves, no cone is fitted again.
-@lru_cache(maxsize=16)
-def _narrowest_cone(eye_bytes: bytes, corner_bytes: bytes):
-    """The fitted target and half-angle, or None if no cone fits. Keyed on the values."""
-    eye = np.frombuffer(eye_bytes)
-    corners = np.frombuffer(corner_bytes).reshape(-1, 3)
-    middle = (corners.min(axis=0) + corners.max(axis=0)) / 2 - eye
-    distance = float(np.linalg.norm(middle))
-    if distance < 1e-9:
-        return None
-    rays = corners - eye
-    fitted = None
-    tangent = np.tan(np.radians(_DEFAULT_ANGLE))
-    for _ in range(_CONE_STEPS):
-        step = tangent / 4
-        aim = np.round(middle / distance / step) * step
-        length = float(np.linalg.norm(aim))
-        if length > 1e-9:
-            aim /= length
-            depths = rays @ aim
-            sides = np.abs(rays @ np.array(_light_axes(aim)).T).max(axis=1)
-            if np.any(depths <= 0) or np.any(sides > 0.98 * tangent * depths):
-                # A narrower cone fits no better, unless its direction was rounded badly
-                if fitted is not None:
-                    break
-            else:
-                target = eye + aim * distance
-                # Shared by every caller
-                target.flags.writeable = False
-                fitted = (target, float(np.degrees(np.arctan(tangent))))
-        tangent *= _CONE_STEP
-    return fitted
+    fitted = _phanim.shadow_narrowest_cone(
+        np.asarray(position, dtype=float).reshape(3),
+        np.asarray(corners, dtype=float),
+        _DEFAULT_ANGLE,
+    )
+    return own if fitted is None else (np.array(fitted[0]), fitted[1])
 
 
 def _near_plane(far: float) -> float:

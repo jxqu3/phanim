@@ -46,7 +46,7 @@ preview startup.
 - `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml` — Rust workspace and pinned
   1.97.1 toolchain.
 - `crates/` — Rust workspace:
-  - `phanim-core` — pure numerics: `math`, `bezier`, `color`, `geometry`,
+  - `phanim-core` — pure numerics: `math`, `bezier`, `color`, `geometry`, `shadow`,
     `layout`, `storage`, `timeline`, `chunk` (recorded buffers and their memory budget),
     `spill` (the temporary file for what is past it), `transform` (the matrix which places a
     mesh), `error`, rayon `field_lines`,
@@ -188,7 +188,7 @@ theme, glTF), `custom_config.yml`, `skybox.png`, `test.wav`, `downloads/`,
 | Change LaTeX/Typst | `utils/tex_file_writing.py`, `utils/typst_file_writing.py` | `crates/phanim-import/src/`, `mobject/svg/` |
 | Change PBR shading or materials | `shaders/inserts/pbr.wgsl`, `mobject/mobject.py` (`set_pbr`, `PBRMaterial`, `PBRGroup`) | `crates/phanim-render/AGENTS.md`; `renderer/uniform_block.py`; `tests/test_pbr.py` |
 | Change light from the sky | `shaders/environment.wgsl`, `crates/phanim-render/src/environment.rs` | `fs_environment` in `skybox.wgsl` and `procedural_skybox.wgsl`; `pbr_environment` in `shaders/inserts/pbr.wgsl`; `_find_sky` in `renderer/rust_backend.py`; `SkyLightTests` in `tests/test_renderer_rust.py` |
-| Change raster shadows | `shaders/inserts/shadow_pass.wgsl`, `renderer/lighting.py` | `shaders/inserts/raster_shadows.wgsl`; `shaders/screen_shadows.wgsl` with `crates/phanim-render/src/screen_shadows.rs`, and `pbr_read_screen` in `shaders/inserts/pbr.wgsl`; `shaders/shadow_*.wgsl`; `crates/phanim-render/src/frame/ahead.rs` and `shadow_mips.rs`; `_shadow_inputs` in `renderer/rust_backend.py`; `tests/test_shadows.py` |
+| Change raster shadows | `shaders/inserts/shadow_pass.wgsl`, `renderer/lighting.py` | `crates/phanim-core/src/shadow.rs` (fitted cones, boxes of casters); `shaders/inserts/raster_shadows.wgsl`; `shaders/screen_shadows.wgsl` with `crates/phanim-render/src/screen_shadows.rs`, and `pbr_read_screen` in `shaders/inserts/pbr.wgsl`; `shaders/shadow_*.wgsl`; `crates/phanim-render/src/frame/ahead.rs` and `shadow_mips.rs`; `_shadow_inputs` in `renderer/rust_backend.py`; `tests/test_shadows.py` |
 | Change ambient occlusion or the PBR quality levels | `shaders/ambient_occlusion.wgsl`, `renderer/pbr_quality.py` | `pbr_read_screen` in `shaders/inserts/pbr.wgsl`; `shaders/prepass_*.wgsl`; `crates/phanim-render/src/screen_gi.rs`; `_screen_gi_input` in `renderer/rust_backend.py`; `camera/render_state.py`; `tests/test_pbr_quality.py` |
 | Change light that bounces (`gi` in `Camera.set_pbr_quality`) | `crates/phanim-render/src/voxels.rs`, `voxel_light.rs` and `voxel_keep.rs`, `shaders/voxel_cones.wgsl`, `shaders/voxel_light.wgsl` | `voxel_variant` in `crates/phanim-render/src/shader.rs`; `shaders/voxels.wgsl`; `shaders/inserts/voxel_*.wgsl`; `place_voxels` in `renderer/pbr_quality.py`; `_voxel_input` in `renderer/rust_backend.py`; `tests/test_voxel_gi.py`; `benchmarks/bench_raster_pbr.py` |
 | Change glTF import | `mobject/types/three_d_model.py`, `crates/phanim-import/src/gltf.rs` | `shaders/gltf_surface.wgsl`, `tests/test_gltf.py` |
