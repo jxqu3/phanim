@@ -37,10 +37,11 @@ from phanimlib.renderer.shader_source import read_shader_file
 from phanimlib.renderer.shader_source import tone_mapping_index
 from phanimlib.renderer.uniform_block import uniform_block_code
 from phanimlib.renderer.texture import ImageFile, LayeredPixels
+from phanimlib.scene import profiler
 from phanimlib.utils.color import _written_to_linear
 from phanimlib.utils.directories import get_shader_dir
 
-from typing import TYPE_CHECKING
+from typing import NamedTuple, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from typing import Any, Iterable
@@ -69,6 +70,26 @@ class _DrawingInfo:
     @property
     def order_count(self) -> int:
         return self._info()[1]
+
+
+class FrameSettings(NamedTuple):
+    """What a frame was drawn with, for the debug window."""
+
+    size: tuple[int, int]
+    samples: int
+    # The PBR quality of the scene, and the one the preview used
+    quality: str
+    shown_quality: str
+    effects: tuple[Any, ...]
+    # How many lights have a shadow map
+    shadow_maps: int
+    shadow_size: int
+    has_ao: bool
+    # The size of each cube that light bounces in
+    voxel_cubes: tuple[float, ...]
+    has_sky: bool
+    tone_mapping: str
+    exposure: float
 
 
 # How long the preview may show an image after its file was edited
@@ -138,6 +159,7 @@ class RustEngineRenderer:
         self._caster_boxes: dict[int, tuple[tuple[int, int], list[float] | None]] = {}
         self._ray_tracing_active = False
         self._ray_tracing_wanted = False
+        self.last_frame: FrameSettings | None = None
         self.drawings: dict[Any, _DrawingInfo] = {}
 
     # -- lifecycle hooks -------------------------------------------------
@@ -335,7 +357,8 @@ class RustEngineRenderer:
         rust_window = getattr(window, "_rust", None)
         if rust_window is None:
             return False
-        return bool(self.native.present_to(rust_window))
+        with profiler.presenting(rust_window):
+            return bool(self.native.present_to(rust_window))
 
     def clear_surface_cache(self) -> None:
         self.native.clear_surface_cache()
@@ -900,12 +923,27 @@ class RustEngineRenderer:
         ]
 
     def draw(self, mobjects: Iterable[Mobject], attachments: Any = None) -> None:
-        self._submit(self._collect(mobjects))
+        with profiler.section("describing mobjects"):
+            items = self._collect(mobjects)
+        self._submit(items)
+
+    def _render_frame(self, *inputs) -> list[str]:
+        measuring = profiler.active
+        if measuring is None:
+            return self.native.render_frame(*inputs)
+        with profiler.section("rendering"):
+            self.native.set_frame_number(measuring.frame)
+            evicted_textures = self.native.render_frame(*inputs)
+            measuring.add_parts(self.native.cpu_timings())
+        return evicted_textures
 
     def draw_state(self, state: SceneState) -> None:
         """Draw a state the timeline recorded, without the mobjects it was taken from."""
-        self._submit(self._recorded.collect(state, self._collect_copied))
+        with profiler.section("describing mobjects"):
+            items = self._recorded.collect(state, self._collect_copied)
+        self._submit(items)
 
+    @profiler.timed("drawing")
     def _submit(self, active: list[DrawItem]) -> None:
         """
         Draw these items with the camera as it is. What the preview's switches turn off is
@@ -978,7 +1016,7 @@ class RustEngineRenderer:
         has_hard_shadows = not all(soft for *_, soft in shadow_lights)
         screen_gi = self._screen_gi_input(reads_screen_gi, has_hard_shadows)
         frame_uniforms = camera.gpu.frame_uniforms.bytes
-        evicted_textures = self.native.render_frame(
+        evicted_textures = self._render_frame(
             int(width),
             int(height),
             int(camera.gpu.samples),
@@ -1010,6 +1048,20 @@ class RustEngineRenderer:
         # Commit only after the frame succeeded.
         self._ray_tracing_active = pending_ray_tracing_active
         self._ray_tracing_wanted = pending_ray_tracing_wanted
+        self.last_frame = FrameSettings(
+            size=(int(width), int(height)),
+            samples=int(camera.gpu.samples),
+            quality=camera.pbr_quality,
+            shown_quality=camera._shown_pbr_quality(),
+            effects=tuple(camera.post_processing_effects),
+            shadow_maps=len(shadow_lights),
+            shadow_size=int(camera.render_state.shadow_size(camera._shown_pbr_quality())),
+            has_ao=screen_gi is not None and camera.gpu.lighting_uniforms["ao_strength"] > 0,
+            voxel_cubes=() if voxels is None else tuple(cube[1] for cube in voxels["cubes"]),
+            has_sky=environment is not None,
+            tone_mapping=camera._shown_tone_mapping(),
+            exposure=float(camera.exposure),
+        )
         self._sent_states = pending_states
         self._textures_sent.update(pending_textures)
         for key in evicted_textures:

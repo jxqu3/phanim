@@ -32,6 +32,7 @@ from phanimlib.renderer.texture import check_texture_filter
 from phanimlib.renderer.uniform_block import COMMON_UNIFORMS
 from phanimlib.renderer.uniform_block import Uniforms
 from phanimlib.renderer.uniform_block import uniform_block_dtype
+from phanimlib.scene import profiler as _profiler
 from phanimlib.utils.structured_array import StructuredArray
 from phanimlib.utils.color import color_gradient
 from phanimlib.utils.color import color_to_rgb
@@ -2031,6 +2032,9 @@ class Mobject(object):
         if recurse:
             for submob in self.submobjects:
                 submob.update(dt, recurse, frame_rate)
+        if _profiler.active is not None:
+            _profiler.run_updaters(_profiler.active, self, dt, frame_rate)
+            return self
         for updater in self.updaters:
             updater(self, dt, frame_rate)
         return self
@@ -4480,6 +4484,8 @@ class Updater(object):
     def __init__(self, func: UpdateFunction):
         self.func = func
         self.takes_dt = self.func_takes_dt(func)
+        # What the profiler calls it, once it has
+        self.label: str | None = None
 
     @staticmethod
     def func_takes_dt(func: UpdateFunction) -> bool:

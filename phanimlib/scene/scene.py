@@ -38,6 +38,7 @@ from phanimlib.scene.controllers import SceneRuntime as _SceneRuntime
 from phanimlib.scene.controllers import SoundTrack as _SoundTrack
 from phanimlib.scene.controllers import TimelineController as _TimelineController
 from phanimlib.scene.controllers import ZoneManager as _ZoneManager
+from phanimlib.scene import profiler as _profiler
 from phanimlib.scene.fast_forward import FastForward as _FastForward
 from phanimlib.scene.reload import ERROR_TITLE as _ERROR_TITLE
 from phanimlib.scene.reload import KeptPreview as _KeptPreview
@@ -489,6 +490,7 @@ class Scene(object):
         self.update_mobjects(dt)
         self.draw_frame(dt, force_draw)
 
+    @_profiler.timed("watching files")
     def check_for_source_reload(self) -> None:
         """Restart a preview when its source changes and still compiles."""
         if self._end_scene_requested:
@@ -670,7 +672,8 @@ class Scene(object):
             mobjects = list(self.mobjects)
             # The overlay outlines the video's part of the view, which a resize changes
             self.camera.resize_target()
-            self.window.set_overlay_state(self.timeline.overlay_state())
+            with _profiler.section("interface state"):
+                self.window.set_overlay_state(self.timeline.overlay_state())
         if self.timeline.shown_state is not None:
             self.camera.capture_state(self.timeline.shown_state)
             return
@@ -686,9 +689,11 @@ class Scene(object):
         window_dt = self.timeline._frame_dt()
         while (left := wall_time - time.time()) > 0:
             if left <= 1.5 * window_dt:
-                time.sleep(left)
+                with _profiler.waiting():
+                    time.sleep(left)
                 return
-            time.sleep(window_dt)
+            with _profiler.waiting():
+                time.sleep(window_dt)
             self.window.poll_events()
             if self.is_window_closing():
                 return
@@ -701,6 +706,7 @@ class Scene(object):
 
     # Related to updating
 
+    @_profiler.timed("updaters")
     def update_mobjects(self, dt: float) -> None:
         # The camera keyframe track reads the scene time, not dt, so a seek to a
         # time and a render of that time put the camera in the same place
@@ -711,6 +717,18 @@ class Scene(object):
             # as it does when animations are skipped, time based updaters are
             # still called once per frame that would have been rendered
             mobject.update(dt, frame_rate=self.camera.fps)
+
+    def profile(self, name: str):
+        """
+        Time a part of your own code, as a row of the profiler in the debug window (F12):
+
+            with self.profile("physics"):
+                self.simulate(dt)
+
+        The row belongs to whatever calls the code, such as an updater. While the profiler
+        is not shown this does nothing, so it can stay in the code.
+        """
+        return _profiler.section(str(name))
 
     def should_update_mobjects(self) -> bool:
         return self.always_update_mobjects or any(
@@ -1067,10 +1085,12 @@ class Scene(object):
             # The clock moves before anything else in the frame, so that time
             # based updaters are evaluated at the moment the frame stands for.
             self.increment_time(dt)
-            for animation in animations:
-                animation.update_reference_mobjects(dt, frame_rate=self.camera.fps)
-                alpha = t / animation.run_time if animation.run_time else 1.0
-                animation.interpolate(alpha)
+            with _profiler.section("animations"):
+                for animation in animations:
+                    with _profiler.section(type(animation).__name__):
+                        animation.update_reference_mobjects(dt, frame_rate=self.camera.fps)
+                        alpha = t / animation.run_time if animation.run_time else 1.0
+                        animation.interpolate(alpha)
             self._progress_background_animations(dt)
             # Updaters on the mobjects themselves have the last word, applied
             # on top of whatever the animations just interpolated

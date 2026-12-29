@@ -4,23 +4,27 @@ use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+use std::time::Instant;
 
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalPosition, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::ModifiersState;
 use winit::window::{Fullscreen, Window, WindowId};
 
+use crate::debug_window::{
+    DebugInfo, DebugPage, DebugWindow, Placement, ProfileFrame, SectionName,
+};
 use crate::input::{
-    HeldKeys, HostEvent, SceneButtons, logical_size_from_physical, mouse_button_code,
+    HeldKeys, HostEvent, SceneButtons, is_debug_key, logical_size_from_physical, mouse_button_code,
     translate_key_event, translate_modifiers, wheel_units,
 };
 use crate::math::{
     MonitorArea, clamp_monitor_index, default_size, monitor_containing, position_from_string,
 };
 use crate::overlay::OverlayState;
-use crate::presenter::{OpenDevice, Presenter, WgpuPresenter};
+use crate::presenter::{GpuTimes, MakeTimer, OpenDevice, PresentTimes, Presenter, WgpuPresenter};
 use crate::scaler::{ScalerShaders, Upscaler};
 
 const DEFAULT_ASPECT_RATIO: f64 = 16.0 / 9.0;
@@ -36,6 +40,7 @@ pub struct WindowOptions {
     pub shaders: ScalerShaders,
     pub upscaler: Upscaler,
     pub open_device: OpenDevice,
+    pub make_timer: MakeTimer,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -76,6 +81,14 @@ enum Command {
     SetTitle(String),
     Focus,
     SetOverlay(OverlayState),
+    /// Time the next present, as part of the frame with this number.
+    TimePresent(u64),
+    AddProfile {
+        names: Vec<SectionName>,
+        frame: ProfileFrame,
+    },
+    AddGpuTimes(Vec<(u64, GpuTimes)>),
+    ShowPage(DebugPage),
     Present {
         width: u32,
         height: u32,
@@ -100,6 +113,7 @@ type ReadyResult = Result<(u32, u32), String>;
 struct Shared {
     events: Mutex<VecDeque<HostEvent>>,
     status: Mutex<HostStatus>,
+    present_times: Mutex<PresentTimes>,
 }
 
 struct App {
@@ -114,7 +128,28 @@ struct App {
     buttons: Vec<u32>,
     scene_buttons: SceneButtons,
     held_keys: HeldKeys,
+    debug: Option<DebugWindow>,
+    /// Where the debug window was when it was last closed.
+    debug_placement: Option<Placement>,
     ready_tx: Option<Sender<ReadyResult>>,
+}
+
+/// Which of the two windows an event is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Target {
+    Preview,
+    Debug,
+}
+
+/// Late events of a debug window that is closed by now are for neither.
+fn find_target(id: WindowId, preview: Option<WindowId>, debug: Option<WindowId>) -> Option<Target> {
+    if preview == Some(id) {
+        Some(Target::Preview)
+    } else if debug == Some(id) {
+        Some(Target::Debug)
+    } else {
+        None
+    }
 }
 
 impl App {
@@ -167,6 +202,27 @@ impl App {
                     if let Some(presenter) = &mut self.presenter {
                         presenter.set_overlay_state(state);
                     }
+                    if let Some(debug) = &mut self.debug {
+                        debug.request_draw();
+                    }
+                }
+                Command::TimePresent(frame) => {
+                    if let Some(presenter) = &mut self.presenter {
+                        presenter.time_next(frame);
+                    }
+                }
+                Command::AddProfile { names, frame } => {
+                    if let Some(debug) = &mut self.debug {
+                        debug.history().add(names, frame);
+                        debug.request_draw();
+                    }
+                }
+                Command::AddGpuTimes(frames) => self.add_gpu_times(frames),
+                Command::ShowPage(page) => {
+                    if let Some(debug) = &mut self.debug {
+                        debug.show_page(page);
+                        debug.request_draw();
+                    }
                 }
                 Command::Present {
                     width,
@@ -202,6 +258,7 @@ impl App {
                     let _ = done.send(result);
                 }
                 Command::Close => {
+                    self.debug = None;
                     if let Some(window) = &self.window {
                         window.set_visible(false);
                     }
@@ -232,7 +289,103 @@ impl App {
         {
             self.push_event(HostEvent::Wake);
         }
+        if let Some(debug) = &mut self.debug {
+            debug.request_draw();
+        }
+        if let Some(presenter) = &self.presenter
+            && let Ok(mut times) = self.shared.present_times.lock()
+        {
+            *times = presenter.times();
+        }
         let _ = done.send(result);
+    }
+
+    fn add_gpu_times(&mut self, frames: Vec<(u64, GpuTimes)>) {
+        if let Some(debug) = &mut self.debug
+            && !frames.is_empty()
+        {
+            for (number, times) in frames {
+                debug.history().add_gpu(number, times);
+            }
+            debug.request_draw();
+        }
+    }
+
+    fn toggle_debug(&mut self, active: &ActiveEventLoop) {
+        if self.debug.is_some() {
+            self.close_debug();
+            return;
+        }
+        let (Some(window), Some(presenter)) = (&self.window, &self.presenter) else {
+            return;
+        };
+        match DebugWindow::open(
+            active,
+            window,
+            presenter.instance(),
+            self.options.open_device,
+            presenter.device().limits().max_texture_dimension_2d as usize,
+            self.debug_placement,
+        ) {
+            Ok(debug) => {
+                self.push_event(HostEvent::DebugView(Some(debug.tab())));
+                self.debug = Some(debug);
+            }
+            // The preview works without it
+            Err(error) => eprintln!("{error}"),
+        }
+    }
+
+    fn close_debug(&mut self) {
+        if let Some(debug) = self.debug.take() {
+            self.debug_placement = debug.placement().or(self.debug_placement);
+            self.push_event(HostEvent::DebugView(None));
+        }
+    }
+
+    /// Draw the debug window if it is time to. Returns when it wants to be drawn next.
+    fn draw_debug(&mut self) -> Option<Instant> {
+        if let Some(presenter) = &mut self.presenter {
+            let frames = presenter.take_gpu_times();
+            self.add_gpu_times(frames);
+        }
+        let (Some(debug), Some(presenter)) = (&mut self.debug, &self.presenter) else {
+            return None;
+        };
+        if debug.due().is_none_or(|due| due > Instant::now()) {
+            return debug.due();
+        }
+        let overlay = presenter.overlay();
+        let tab = debug.tab();
+        let result = debug.draw(&DebugInfo {
+            state: overlay.state(),
+            fps: overlay.fps(),
+            frame_time_ms: overlay.frame_time_ms(),
+            surface_size: presenter.target_size(),
+            pointer: self.cursor,
+            gpu_cannot_time: presenter.cannot_time(),
+            upscaler: presenter.upscaler_name(),
+        });
+        let (due, new_tab) = (debug.due(), debug.tab());
+        if new_tab != tab {
+            self.push_event(HostEvent::DebugView(Some(new_tab)));
+        }
+        match result {
+            Ok(asked) => {
+                for action in asked.actions {
+                    self.push_event(HostEvent::OverlayAction(action));
+                }
+                for request in asked.requests {
+                    self.push_event(HostEvent::PageRequest(request));
+                }
+                due
+            }
+            Err(error) => {
+                eprintln!("{error}");
+                self.close_debug();
+                None
+            }
+        }
     }
 
     fn create_window(&mut self, active: &ActiveEventLoop) -> Result<(), String> {
@@ -347,6 +500,7 @@ impl App {
             &self.options.shaders,
             self.options.upscaler,
             self.options.open_device,
+            self.options.make_timer,
         )?;
         self.window = Some(shared_window);
         self.presenter = Some(presenter);
@@ -386,7 +540,28 @@ impl ApplicationHandler<UserEvent> for App {
         self.handle_commands(active);
     }
 
-    fn window_event(&mut self, active: &ActiveEventLoop, _window_id: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, active: &ActiveEventLoop, window_id: WindowId, event: WindowEvent) {
+        let target = find_target(
+            window_id,
+            self.window.as_ref().map(|window| window.id()),
+            self.debug.as_ref().map(DebugWindow::id),
+        );
+        if target.is_some() && is_debug_key(&event) {
+            self.toggle_debug(active);
+            return;
+        }
+        match target {
+            Some(Target::Preview) => {}
+            Some(Target::Debug) => {
+                if matches!(event, WindowEvent::CloseRequested) {
+                    self.close_debug();
+                } else if let Some(debug) = &mut self.debug {
+                    debug.on_window_event(&event);
+                }
+                return;
+            }
+            None => return,
+        }
         let scale_factor = self
             .window
             .as_ref()
@@ -528,9 +703,14 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn about_to_wait(&mut self, active: &ActiveEventLoop) {
         self.handle_commands(active);
+        active.set_control_flow(match self.draw_debug() {
+            Some(due) => ControlFlow::WaitUntil(due),
+            None => ControlFlow::Wait,
+        });
     }
 
     fn exiting(&mut self, _active: &ActiveEventLoop) {
+        self.debug = None;
         self.update_status(|model| {
             model.closed = true;
             model.hidden = true;
@@ -620,6 +800,7 @@ impl WindowHost {
         let shared = Arc::new(Shared {
             events: Mutex::new(VecDeque::new()),
             status: Mutex::new(HostStatus::default()),
+            present_times: Mutex::new(PresentTimes::default()),
         });
         let thread_shared = shared.clone();
         let thread = std::thread::Builder::new()
@@ -649,6 +830,8 @@ impl WindowHost {
                     buttons: Vec::new(),
                     scene_buttons: SceneButtons::default(),
                     held_keys: HeldKeys::default(),
+                    debug: None,
+                    debug_placement: None,
                     ready_tx: Some(ready_tx),
                 };
                 let _ = app.proxy.send_event(UserEvent::Wake);
@@ -706,13 +889,30 @@ impl WindowHost {
         }
     }
 
+    /// Send a command to the window thread. It does nothing once the window is closed, which
+    /// can happen at any time in the middle of a frame.
     fn send(&self, command: Command) -> Result<(), String> {
-        self.commands
-            .send(command)
-            .map_err(|_| "window host has stopped".to_string())?;
-        self.proxy
-            .send_event(UserEvent::Wake)
-            .map_err(|_| "window host has stopped".to_string())
+        let is_sent =
+            self.commands.send(command).is_ok() && self.proxy.send_event(UserEvent::Wake).is_ok();
+        if is_sent || self.is_closed() {
+            Ok(())
+        } else {
+            Err("window host has stopped".to_string())
+        }
+    }
+
+    /// Wait until a frame is presented, or until the window is closed.
+    fn wait_presented(&self, done: Receiver<Result<(), String>>) -> Result<(), String> {
+        match done.recv() {
+            Ok(result) => result,
+            Err(_) if self.is_closed() => Ok(()),
+            Err(_) => Err("window host stopped while presenting".to_string()),
+        }
+    }
+
+    /// Whether the window was closed, not whether its thread failed.
+    fn is_closed(&self) -> bool {
+        (self.shared.status.lock()).is_ok_and(|status| status.model.closed)
     }
 
     pub fn poll_events(&self) -> Vec<HostEvent> {
@@ -776,6 +976,33 @@ impl WindowHost {
         self.send(Command::SetOverlay(state))
     }
 
+    /// Time the next present on the GPU, as part of the frame with this number.
+    pub fn time_present(&self, frame: u64) -> Result<(), String> {
+        self.send(Command::TimePresent(frame))
+    }
+
+    /// What the last present took on the CPU.
+    pub fn present_times(&self) -> PresentTimes {
+        (self.shared.present_times.lock())
+            .map(|times| *times)
+            .unwrap_or_default()
+    }
+
+    /// Give the debug window the CPU times of a frame, and the sections it is the first to have.
+    pub fn add_profile(&self, names: Vec<SectionName>, frame: ProfileFrame) -> Result<(), String> {
+        self.send(Command::AddProfile { names, frame })
+    }
+
+    /// Give the debug window GPU times of earlier frames.
+    pub fn add_gpu_times(&self, frames: Vec<(u64, GpuTimes)>) -> Result<(), String> {
+        self.send(Command::AddGpuTimes(frames))
+    }
+
+    /// Give one of the debug window's tabs something new to show.
+    pub fn show_page(&self, page: DebugPage) -> Result<(), String> {
+        self.send(Command::ShowPage(page))
+    }
+
     pub fn present_rgba(&self, width: u32, height: u32, rgba: Vec<u8>) -> Result<(), String> {
         if width == 0 || height == 0 {
             return Ok(());
@@ -787,9 +1014,7 @@ impl WindowHost {
             rgba,
             done: done_tx,
         })?;
-        done_rx
-            .recv()
-            .map_err(|_| "window host stopped while presenting".to_string())?
+        self.wait_presented(done_rx)
     }
 
     /// Present a texture that already lives on the window's device, without
@@ -800,9 +1025,7 @@ impl WindowHost {
             view,
             done: done_tx,
         })?;
-        done_rx
-            .recv()
-            .map_err(|_| "window host stopped while presenting".to_string())?
+        self.wait_presented(done_rx)
     }
 
     /// The device and queue the surface and overlay use, so a renderer can
@@ -826,5 +1049,19 @@ impl WindowHost {
 impl Drop for WindowHost {
     fn drop(&mut self) {
         self.close();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn events_of_a_closed_debug_window_do_not_reach_the_preview() {
+        let [preview, debug] = [1, 2].map(WindowId::from);
+        let find = |id, open: bool| find_target(id, Some(preview), open.then_some(debug));
+        assert_eq!(find(preview, true), Some(Target::Preview));
+        assert_eq!(find(debug, true), Some(Target::Debug));
+        assert_eq!(find(debug, false), None);
     }
 }

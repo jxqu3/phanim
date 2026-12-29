@@ -58,9 +58,10 @@ preview startup.
     order by `render_frame` in `mod.rs`), `material`, `pipeline`,
     `shader`, `resources`, `texture_mips` (smaller levels of surface textures), `shared_buffer`, `surface`, `targets`,
     `postprocess`, `readback`, `environment` (the sky as light), `brdf_table`, `shadow_mips`, `screen_gi` (prepass and ambient occlusion), `voxels` (light that bounces), `voxel_light` (lights the voxels), `voxel_keep` (which surfaces need not be drawn into them again), `lamps` (lists the strongest lamps and their shapes), `acceleration`, `emitters`, `temporal`, `rt_atrous`,
-    `timing`. `tests/tonemap.rs` checks the tone curves.
+    `timing`, `memory` (what the GPU memory is used for). `tests/tonemap.rs` checks the tone curves.
   - `phanim-window` — winit host/input/model/math, presenter + FSR `scaler`,
-    and the egui `overlay/` HUD.
+    the egui `overlay/` HUD, and the `debug_window/` of `F12` (painted on its own thread and device;
+    `profiler.rs` and `pages.rs` hold its tabs, `table.rs` their tables).
   - `phanim-python` — PyO3 bindings for `phanimlib._phanim`; `bridge.rs` holds
     shared NumPy/error/panic helpers.
 - `benchmarks/` — benchmark scripts and results (`baseline_python.json`,
@@ -101,7 +102,8 @@ theme, glTF), `custom_config.yml`, `skybox.png`, `test.wav`, `downloads/`,
   state), `reload.py` (`SourceWatcher`, and `KeptPreview`: the old scene during
   a hot reload), `fast_forward.py` (`FastForward`: which plays a reload takes
   from the last run), `code_changes.py` (the first statement of `construct()` an
-  edit can affect), `interactive_scene.py`, `zone.py`, `scene_file_writer.py`,
+  edit can affect), `profiler.py` and `inspector.py` (what the debug window shows),
+  `interactive_scene.py`, `zone.py`, `scene_file_writer.py`,
   `scene_embed.py`.
 - **`mobject/`** — scene objects:
   - Core: `mobject.py` (`Mobject`, `Group`, `PBRGroup`, `PBRMaterial`,
@@ -195,6 +197,8 @@ theme, glTF), `custom_config.yml`, `skybox.png`, `test.wav`, `downloads/`,
 | Change the lamps that light surfaces without ray tracing | `crates/phanim-render/src/lamps.rs`, `shaders/inserts/lamps.wgsl` | `fs_lamps` in `shaders/voxel_cones.wgsl`; `pbr_lamp_highlights` in `shaders/inserts/pbr.wgsl`; `voxel_listed_share` in `shaders/inserts/voxel_store.wgsl`; `find_lamps` in `frame/ahead.rs`; `lamps` and `lamp_cones` in `renderer/pbr_quality.py` |
 | Change which surfaces emit light | `crates/phanim-render/src/emitters.rs` | `RtEmitter` in `shaders/inserts/pbr_rt.wgsl`; `crates/phanim-render/src/acceleration.rs` |
 | Change RT shadows/AO/refraction | `shaders/inserts/pbr_rt.wgsl`, `crates/phanim-render/src/acceleration.rs` | TLAS eligibility in `crates/phanim-render/src/frame/ray_tracing.rs`; `tests/test_renderer_rust.py` (`RayTracingShadingTests`) |
+| Change what the profiler measures | `phanimlib/scene/profiler.py` | `Window._end_profiled_frame`, `crates/phanim-render/src/timing.rs` (GPU marks and CPU laps), `crates/phanim-window/src/debug_window/` |
+| Change the renderer, scene or memory tab | `phanimlib/scene/inspector.py`, `crates/phanim-window/src/debug_window/pages.rs` | `crates/phanim-python/src/window.rs`; draw counts in `crates/phanim-render/src/frame/counts.rs`, groups of memory in `crates/phanim-render/src/memory.rs`; `tests/test_inspector.py` |
 | Change reload behavior | `phanimlib/scene/reload.py`, `phanimlib/__main__.py`, `scene/scene.py` | `module_loader.py`, `window.py`, timeline state restore |
 | Change which plays a reload skips | `phanimlib/scene/fast_forward.py`, `scene/code_changes.py` | `_engine/carry.py`, `TimelineCarrier` in `crates/phanim-python/src/timeline.rs`; `tests/tools/check_fast_forward.py` |
 | Add a CLI/config option | `phanimlib/config.py` | `default_config.yml` and its consumer |
@@ -221,6 +225,7 @@ runs the whole suite on a machine with a GPU and lists what was skipped.
 - **Scene/timeline/UI:** `test_timeline.py`, `test_timeline_rust.py`,
   `test_timeline_frames.py` (every recorded frame against the video's),
   `test_reload.py` (the hot reload loop on a window without a surface),
+  `test_profiler.py` and `test_inspector.py` (what the debug window shows),
   `test_fast_forward.py` (skipped plays against a run in full; all example
   scenes: `tests/tools/check_fast_forward.py`), a check that recorded buffers come back
   bit for bit (`tests/tools/check_recipes.py`),

@@ -24,6 +24,7 @@ use crate::rt_atrous::{AtrousDenoiser, AtrousSettings};
 use crate::shader::{read_shader_file, validate_wgsl};
 use crate::targets::RenderTargets;
 use crate::temporal::TemporalHistory;
+use crate::timing::GpuTimer;
 
 #[derive(Clone, Debug)]
 pub enum EffectDesc {
@@ -62,7 +63,28 @@ pub enum EffectDesc {
     StraightAlpha,
 }
 
+/// The custom shaders of a frame, in order. All past the last share its name.
+const SHADER_LABELS: [&str; 6] = [
+    "post/shader 1",
+    "post/shader 2",
+    "post/shader 3",
+    "post/shader 4",
+    "post/shader 5",
+    "post/more shaders",
+];
+
 impl EffectDesc {
+    /// What its GPU time is called. `shaders` counts the custom ones up to and with this one.
+    fn timing_label(&self, shaders: usize) -> &'static str {
+        match self {
+            Self::Bloom { .. } => "post/bloom",
+            Self::Shader { .. } => SHADER_LABELS[shaders.clamp(1, SHADER_LABELS.len()) - 1],
+            Self::RtAtrous { .. } => "post/denoise",
+            Self::Display { .. } => "post/tone curve",
+            Self::StraightAlpha => "post/alpha",
+        }
+    }
+
     pub fn default_rt_denoise() -> Self {
         Self::RtAtrous {
             strength: 1.0,
@@ -802,7 +824,13 @@ impl PostProcessCache {
         effects: &[EffectDesc],
         frame_uniforms: &[u8],
         mut temporal: Option<&mut TemporalHistory>,
+        mut timer: Option<&mut GpuTimer>,
     ) -> Result<(), String> {
+        let mut mark = |encoder: &mut CommandEncoder, part| {
+            if let Some(timer) = &mut timer {
+                timer.mark(encoder, part);
+            }
+        };
         let width = targets.width;
         let height = targets.height;
         // RT denoise reads depth and the frame uniforms, so it needs the MSAA
@@ -891,6 +919,7 @@ impl PostProcessCache {
                 pass.set_bind_group(0, &source_bg, &[]);
                 pass.draw(0..3, 0..1);
             }
+            mark(encoder, "post/depth");
         }
         for (index, effect) in effects.iter().enumerate() {
             match effect {
@@ -912,6 +941,7 @@ impl PostProcessCache {
             }
             self.ensure_params(device, index);
         }
+        let mut shaders = 0;
         for (index, effect) in effects.iter().enumerate() {
             let source_view = if index == 0 {
                 targets
@@ -1100,6 +1130,10 @@ impl PostProcessCache {
                     pass.draw(0..3, 0..1);
                 }
             }
+            if matches!(effect, EffectDesc::Shader { .. }) {
+                shaders += 1;
+            }
+            mark(encoder, effect.timing_label(shaders));
         }
         Ok(())
     }

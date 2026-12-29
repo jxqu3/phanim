@@ -63,3 +63,10 @@ code that snapshots and restores scene state. Snapshot shell mechanics live in
   rather than `.pyc`. `--fast-reload` still replays `construct()` but records
   only from the old playhead (`SceneTimeline.record_from`), always keeping the
   final frame.
+- The profiler (`profiler.py`) splits the time between two pictures into playback, building and
+  waiting. A new loop has to say which it is: `profiler.playing()` around breaks of a build,
+  `profiler.waiting()` around a sleep, `end_loop()` once a round, and `stop_building()` where the
+  scene goes live. Per-frame work without a section only shows up in what its parent has left over.
+- The inspector (`inspector.py`) only reads, and only for the tab on screen. It must not call
+  `give_shown_state()` or anything else that changes the scene, and does work for closed rows only
+  while searching.

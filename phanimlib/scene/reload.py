@@ -23,6 +23,7 @@ from phanimlib.config import manim_config
 from phanimlib.event_handler import EVENT_DISPATCHER
 from phanimlib.event_handler.event_dispatcher import EventDispatcher
 from phanimlib.logger import log
+from phanimlib.scene import profiler
 from phanimlib.scene.timeline import WINDOW_FPS
 
 from typing import TYPE_CHECKING
@@ -310,7 +311,7 @@ class KeptPreview:
             self.window.poll_events()
         else:
             try:
-                with self._in_charge():
+                with self._in_charge(), profiler.playing():
                     scene.timeline.step_beside_build()
             except EndScene:
                 raise

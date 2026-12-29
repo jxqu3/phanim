@@ -81,6 +81,27 @@ pub fn monitor_containing(monitors: &[MonitorArea], x: f64, y: f64) -> Option<us
     })
 }
 
+/// Where to open a window beside another one on the same monitor: to its right or left if there
+/// is room, or else at the edge of the monitor on the side with more of it.
+pub fn place_beside(monitor: MonitorArea, other: MonitorArea, size: (u32, u32)) -> (i32, i32) {
+    let (width, height) = (size.0 as i32, size.1 as i32);
+    let right = monitor.left + monitor.width as i32;
+    let bottom = monitor.top + monitor.height as i32;
+    let other_right = other.left + other.width as i32;
+    let (left_room, right_room) = (other.left - monitor.left, right - other_right);
+    let x = if right_room >= width {
+        other_right
+    } else if left_room >= width {
+        other.left - width
+    } else if right_room >= left_room {
+        right - width
+    } else {
+        monitor.left
+    };
+    let y = other.top.min(bottom - height);
+    (x.max(monitor.left), y.max(monitor.top))
+}
+
 /// Pick a monitor index, clamped to the last available monitor.
 pub fn clamp_monitor_index(count: usize, index: usize) -> Option<usize> {
     if count == 0 {
@@ -193,6 +214,25 @@ mod tests {
         assert_eq!(monitor_containing(&monitors, 500.0, 500.0), Some(0));
         assert_eq!(monitor_containing(&monitors, 3500.0, 500.0), Some(1));
         assert_eq!(monitor_containing(&monitors, 2500.0, 500.0), None);
+    }
+
+    #[test]
+    fn a_window_beside_another_covers_it_only_without_room() {
+        let monitor = area();
+        let other = |left, width| MonitorArea {
+            left,
+            top: 200,
+            width,
+            height: 540,
+        };
+        let size = (800, 600);
+        assert_eq!(place_beside(monitor, other(100, 960), size), (1060, 200));
+        assert_eq!(place_beside(monitor, other(1060, 960), size), (260, 200));
+        assert_eq!(place_beside(monitor, other(400, 1500), size), (100, 200));
+        assert_eq!(place_beside(monitor, other(200, 1500), size), (1220, 200));
+        // A full-screen preview, and a window larger than the monitor
+        assert_eq!(place_beside(monitor, monitor, size), (1220, 50));
+        assert_eq!(place_beside(monitor, monitor, (3000, 2000)), (100, 50));
     }
 
     #[test]

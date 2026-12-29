@@ -17,10 +17,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from phanimlib import _phanim
 from phanimlib.camera.camera import Camera
 from phanimlib.config import manim_config
 from phanimlib.event_handler import EVENT_DISPATCHER
-from phanimlib.scene import fast_forward, reload
+from phanimlib.scene import fast_forward, profiler, reload
 from phanimlib.scene.reload import SourceWatcher
 from phanimlib.scene.scene import Scene
 from phanimlib.utils.directories import get_shader_dir
@@ -61,6 +62,8 @@ class _Surface:
         self.events = []
         self.deadline = time.monotonic() + 30
         self.failure = None
+        self.section_names, self.profile = [], []
+        self.scene_pages = []
 
     def physical_size(self):
         return (64, 36)
@@ -86,6 +89,13 @@ class _Surface:
 
     def set_overlay_state(self, **_state):
         pass
+
+    def add_profile(self, number, names, times):
+        self.section_names.extend(name for _, name in names)
+        self.profile.append((number, {self.section_names[index] for index, *_ in times}))
+
+    def show_scene(self, _facts, rows, _search):
+        self.scene_pages.append([(row.depth, row.kind) for row in rows])
 
     def destroy(self):
         self.is_closing = True
@@ -225,6 +235,123 @@ class HotReloadTests(unittest.TestCase):
             window.press("Home")
             yield from self.until(lambda: window.drawn)
             self.assertEqual(set(window.drawn), {window.scene.camera})
+
+        self.preview(user)
+
+    def test_the_profiler_goes_on_across_a_reload(self):
+        self.save(scene_code(1, run_time=1))
+
+        def user(window):
+            yield from self.finished(window, 1)
+            window.surface.events.append(("debug_view", {"tab": "profiler"}))
+            window.scene.timeline.play()
+            yield from self.until(lambda: len(window.surface.profile) > 5)
+            self.assertFalse(any("building" in names for _, names in window.surface.profile))
+            self.save(scene_code(2, delay=0.02, run_time=1))
+            yield from self.until(lambda: window.kept_preview is not None)
+            seen = len(window.surface.profile)
+            window.scene.timeline.play()
+            yield from self.until(lambda: window.kept_preview is None)
+            during = [names for _, names in window.surface.profile[seen:]]
+            self.assertTrue(any({"building", "playback"} <= names for names in during))
+            yield from self.finished(window, 2)
+            seen = len(window.surface.profile)
+            window.scene.timeline.play()
+            yield from self.until(lambda: len(window.surface.profile) > seen + 5)
+            after = [names for _, names in window.surface.profile[seen + 2:]]
+            self.assertFalse(any("building" in names for names in after))
+            numbers = [number for number, _ in window.surface.profile]
+            self.assertEqual(numbers, list(range(len(numbers))))
+            # Closed, it measures nothing more
+            window.surface.events.append(("debug_view", {"tab": None}))
+            yield from self.until(lambda: window.debug_tab is None)
+            self.assertIsNone(profiler.active)
+
+        # Without a GPU device of the window there are no GPU times to send
+        with patch.object(_FakeWindow, "_time_renderer", lambda window: None):
+            self.preview(user)
+
+    def test_the_scene_tab_leaves_the_recorded_frames_as_they_are(self):
+        self.save(scene_code(1, delay=0.005, run_time=0.5, extra="""
+            group = Group(Square(), Zone("inner", ORIGIN), Text("a b"))
+            group[0].add_updater(lambda mob: mob.shift(0.1 * RIGHT))
+            self.add(group)
+            self.play(group.animate.rotate(1), run_time=0.5)
+            self.remove(dot)
+            self.wait(0.2)
+        """))
+        recorded = {}
+
+        def user(window, watched):
+            yield from self.until(
+                lambda: window.scene and len(window.scene.timeline.frames) > 10
+            )
+            timeline = window.scene.timeline
+            if watched:
+                window.surface.events.append(("debug_view", {"tab": "scene"}))
+                yield from self.until(lambda: window.surface.scene_pages)
+                # As often as possible, with everything open
+                inspector = window._inspector
+                show = inspector.show
+
+                def show_all(tab, scene, rust_window):
+                    inspector._show_soon()
+                    if scene is not None:
+                        inspector._open.update(
+                            row.id for row in inspector.scene_page(scene)[1]
+                        )
+                    show(tab, scene, rust_window)
+
+                inspector.show = show_all
+            timeline.pause()
+            for index in (2, 8, 5):
+                timeline.seek_frame(index)
+                yield
+            self.assertTrue(timeline.is_live)
+            timeline.play()
+            yield from self.finished(window, 1)
+            for index in (0, 40, 20, len(timeline.frames) - 1):
+                timeline.seek_frame(index)
+                yield
+            recorded[watched] = [
+                (frame.time, [
+                    (node.attributes.record.type.__name__, node.blob_bytes(0), node.blob_bytes(1))
+                    for node in _phanim.timeline_family(frame.state._recorded_nodes())
+                ])
+                for frame in timeline.frames
+            ]
+            if watched:
+                pages = window.surface.scene_pages
+                self.assertTrue(any((1, "Square") in page for page in pages))
+                self.assertGreater(len(pages), 20)
+
+        for watched in (False, True):
+            self.preview(lambda window: user(window, watched))
+        self.assertGreater(len(recorded[True]), 40)
+        self.assertEqual(recorded[True], recorded[False])
+
+    def test_open_mobjects_stay_open_across_a_reload(self):
+        extra = "self.add(VGroup(Dot()), VGroup(Square(), Circle()))"
+        self.save(scene_code(1, extra=extra))
+
+        def user(window):
+            yield from self.finished(window, 1)
+            window.scene.timeline.seek_to_end()
+            window.surface.events.append(("debug_view", {"tab": "scene"}))
+            yield from self.until(lambda: window.surface.scene_pages)
+            rows = window._inspector.scene_page(window.scene)[1]
+            second = [row for row in rows if row.kind == "VGroup"][1]
+            window.surface.events.append(("page_request", {"toggle": second.id}))
+            yield from self.until(lambda: (1, "Square") in window.surface.scene_pages[-1])
+            self.save(scene_code(2, extra=extra))
+            yield from self.finished(window, 2)
+            window.scene.timeline.seek_to_end()
+            window.surface.scene_pages.clear()
+            window.note_event()
+            yield from self.until(lambda: window.surface.scene_pages)
+            page = window.surface.scene_pages[-1]
+            self.assertIn((1, "Square"), page)
+            self.assertNotIn((1, "Dot"), page)
 
         self.preview(user)
 

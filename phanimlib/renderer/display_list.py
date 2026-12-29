@@ -95,6 +95,16 @@ class _Look:
         self.materials: dict[tuple, str] = {}
 
 
+def is_drawn(part) -> bool:
+    """Whether a mobject, or the node which recorded one, is given to the GPU."""
+    if isinstance(part, Mobject):
+        return bool(part.drawing_class.draws(part)) and len(part.data) > 0
+    record = part.attributes.record
+    if record.look is None:
+        record.look = _Look(_frames.describe(part))
+    return record.look.draws and part.blob_len(0) > 0
+
+
 def _recorded_item(node, last: DrawItem | None) -> DrawItem:
     record = node.attributes.record
     item = DrawItem()

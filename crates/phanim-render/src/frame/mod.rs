@@ -4,6 +4,7 @@
 
 mod ahead;
 mod bundle;
+mod counts;
 mod effects;
 mod group;
 mod ray_tracing;
@@ -25,6 +26,7 @@ use crate::targets::{RenderTargets, TargetLayout};
 use crate::temporal::{DrawHistory, TemporalHistory};
 use phanim_core::transform::{IDENTITY, Model};
 
+pub use counts::{DrawCount, DrawStats};
 use effects::{EffectPlan, plan_effects};
 
 /// What a stage changed for the stages after it. Neither implies the other: a color
@@ -154,6 +156,8 @@ impl DrawState {
 pub(crate) struct BundlingState {
     allowed: bool,
     bundle: Option<RenderBundle>,
+    /// What the draws of the scene add up to, also while the bundle has them.
+    count: DrawCount,
     settled: u32,
     stale: bool,
     /// Whether the cached bundle was recorded for a frame with GI effects.
@@ -165,6 +169,7 @@ impl BundlingState {
         Self {
             allowed,
             bundle: None,
+            count: DrawCount::default(),
             settled: 0,
             stale: true,
             gi_active: false,
@@ -228,17 +233,24 @@ impl Renderer {
             frame.exposure,
         );
         let mut changes = self.prepare_frame(frame, &plan, ray_tracing)?;
+        self.lap("targets and uniforms");
         let (order, synced) = self.sync_draws(frame)?;
         changes |= synced;
+        self.lap("syncing draws");
         let (evicted, uploaded) = self.upload_textures(frame, &order)?;
         changes |= uploaded;
+        self.lap("uploading textures");
         changes |= self.group_runs(frame, &order, changes)?;
         changes |= self.upload_records(frame, &order)?;
+        self.lap("uploading mobjects");
         changes |= self.bind_textures(frame, &order)?;
         changes |= self.find_lamps(frame, &order);
+        self.lap("binding");
         let batches = self.choose_bundle(changes, plan.reads_depth())?;
+        self.lap("draw commands");
         let ahead = self.prepare_ahead(frame, &order)?;
         self.update_acceleration(frame, &order, ray_tracing);
+        self.lap("shadows, voxels, rays");
         self.record_frame(
             frame,
             &order,
@@ -251,6 +263,7 @@ impl Renderer {
         // Drop state for drawings no longer present.
         let active_inputs: HashSet<u64> = frame.draws.iter().map(|i| i.id).collect();
         self.draws.retain(|id, _| active_inputs.contains(id));
+        self.lap("tidying up");
         Ok(evicted)
     }
 

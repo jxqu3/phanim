@@ -3,9 +3,10 @@
 use std::collections::HashMap;
 
 use winit::dpi::PhysicalSize;
-use winit::event::{KeyEvent, MouseButton, MouseScrollDelta};
+use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::keyboard::{Key, ModifiersState, NamedKey, PhysicalKey};
 
+use crate::debug_window::{DebugTab, PageRequest};
 use crate::overlay::OverlayAction;
 
 pub fn translate_key_name(key: &str, text: Option<&str>) -> Option<String> {
@@ -20,6 +21,22 @@ pub fn translate_key_name(key: &str, text: Option<&str>) -> Option<String> {
         other => Key::Character(other.into()),
     };
     translate_key(&parsed, text)
+}
+
+/// Whether an event asks to open or close the debug window.
+pub fn is_debug_key(event: &WindowEvent) -> bool {
+    matches!(
+        event,
+        WindowEvent::KeyboardInput {
+            event: KeyEvent {
+                logical_key: Key::Named(NamedKey::F12),
+                state: ElementState::Pressed,
+                repeat: false,
+                ..
+            },
+            ..
+        }
+    )
 }
 
 pub const WHEEL_NOTCH: f64 = 100.0;
@@ -64,6 +81,10 @@ pub enum HostEvent {
     },
     /// An overlay widget was used; the timeline handles it.
     OverlayAction(OverlayAction),
+    /// What the debug window shows now, or `None` once it is closed.
+    DebugView(Option<DebugTab>),
+    /// What a tab of the debug window asks for.
+    PageRequest(PageRequest),
     /// The overlay consumed an input event; a frame is still needed.
     Wake,
     Close,

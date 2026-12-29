@@ -8,6 +8,7 @@ pub mod environment;
 mod frame;
 mod lamps;
 pub mod material;
+pub mod memory;
 pub mod pipeline;
 pub mod postprocess;
 pub mod readback;
@@ -30,7 +31,9 @@ pub mod voxels;
 
 pub use acceleration::*;
 pub use device::{GpuTier, open_device};
+pub use frame::{DrawCount, DrawStats};
 pub use material::*;
+pub use memory::{MemoryReport, MemoryUse};
 pub use pipeline::*;
 pub use postprocess::*;
 pub use readback::*;
@@ -40,4 +43,7 @@ pub use screen_gi::ScreenGiInput;
 pub use shader::*;
 pub use shared_buffer::*;
 pub use targets::*;
-pub use timing::TIMING_FEATURES;
+/// For crates that pass devices and encoders on to this one.
+pub use wgpu;
+
+pub use timing::{GpuTimer, Section, TIMING_FEATURES, WhenBusy};

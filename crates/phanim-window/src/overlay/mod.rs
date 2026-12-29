@@ -1,6 +1,6 @@
 //! The interactive preview overlay.
 //!
-//! The transport bar, render toggles, FPS counter and debug panel used to be ordinary mobjects
+//! The transport bar, render toggles and FPS counter used to be ordinary mobjects
 //! rebuilt by the Python scene every frame. They are now an egui interface
 //! inside the Rust window host: Python only pushes [`OverlayState`] and reacts
 //! to the [`OverlayAction`]s the widgets produce.
@@ -18,7 +18,7 @@ use winit::event::{ElementState, KeyEvent, WindowEvent};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::Window;
 
-use renderer::OverlayRenderer;
+pub(crate) use renderer::OverlayRenderer;
 
 /// A snapshot of the timeline, sent by the Python scene with each frame.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -123,7 +123,7 @@ impl OverlayAction {
     }
 }
 
-/// Rolling frame-rate estimate for the FPS counter and debug panel.
+/// Rolling frame-rate estimate for the FPS counter and the debug window.
 #[derive(Default)]
 struct FpsMeter {
     frame_times: VecDeque<Instant>,
@@ -164,7 +164,7 @@ impl FpsMeter {
     }
 }
 
-fn configure(ctx: &egui::Context) {
+pub(crate) fn configure(ctx: &egui::Context) {
     ctx.set_visuals(egui::Visuals::dark());
     // Icon buttons are named by their tooltips, so show those at once.
     ctx.global_style_mut(|style| {
@@ -188,7 +188,6 @@ pub struct InteractiveOverlay {
     renderer: OverlayRenderer,
     state: OverlayState,
     fps_visible: bool,
-    debug_visible: bool,
     fps: FpsMeter,
     actions: Vec<OverlayAction>,
     repaint: bool,
@@ -216,8 +215,6 @@ impl InteractiveOverlay {
             state: OverlayState::default(),
             // The FPS counter kept its place from the old HUD; F11 hides it.
             fps_visible: true,
-            // Detailed diagnostics are opt-in with F12.
-            debug_visible: false,
             fps: FpsMeter::default(),
             actions: Vec::new(),
             repaint: false,
@@ -243,20 +240,17 @@ impl InteractiveOverlay {
         self.fps.fps()
     }
 
+    /// The time between the last two presented frames.
+    pub fn frame_time_ms(&self) -> f32 {
+        self.fps.frame_time_ms()
+    }
+
     pub fn fps_visible(&self) -> bool {
         self.fps_visible
     }
 
-    pub fn debug_visible(&self) -> bool {
-        self.debug_visible
-    }
-
     pub fn toggle_fps(&mut self) {
         self.fps_visible = !self.fps_visible;
-    }
-
-    pub fn toggle_debug(&mut self) {
-        self.debug_visible = !self.debug_visible;
     }
 
     /// Feed one winit event to egui. Returns whether egui wants the event.
@@ -282,12 +276,9 @@ impl InteractiveOverlay {
                 },
             ..
         } = event
+            && *logical_key == Key::Named(NamedKey::F11)
         {
-            match logical_key {
-                Key::Named(NamedKey::F11) => self.toggle_fps(),
-                Key::Named(NamedKey::F12) => self.toggle_debug(),
-                _ => {}
-            }
+            self.toggle_fps();
         }
         let consumed = self.input.on_window_event(window, event).consumed;
         let over_panel = matches!(
@@ -311,11 +302,7 @@ impl InteractiveOverlay {
         target_size: (u32, u32),
         fsr: FsrStatus,
     ) -> bool {
-        if !(self.state.visible
-            || self.state.toggles_visible
-            || self.fps_visible
-            || self.debug_visible)
-        {
+        if !(self.state.visible || self.state.toggles_visible || self.fps_visible) {
             // Keep egui's input queue from growing while the HUD is hidden.
             drop(self.input.take_egui_input(window));
             self.panel_rects.clear();
@@ -334,9 +321,6 @@ impl InteractiveOverlay {
                 &self.state,
                 self.fps.fps(),
                 self.fps_visible,
-                self.debug_visible,
-                self.fps.frame_time_ms(),
-                target_size,
                 fsr,
                 &mut actions,
             );

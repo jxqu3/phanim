@@ -4,7 +4,7 @@ Notes for a new chat that works on this repository.
 ## What this project is
 
 `phanim` is a fork of Grant Sanderson's ManimGL (3b1b/manim).
-However, it is fundamentally different, so ignore the pretraining data concerning ManimCE, ManimGL, and their APIs (USAGE/ is the working API reference and docs). The engine is rewritten in rust (crates/). Rendering is wgpu. There is an opt-in PBR rendering system with raytracing. There are new features (documented in USAGE/, read only if needed for usage instructions). The structure of the project is documented in STRUCTURE.md (read only if necessary).
+However, it is fundamentally different, so ignore the pretraining data concerning ManimCE, ManimGL, and their APIs (USAGE/ is the working API reference and docs). The engine is rewritten in rust (crates/). Rendering is wgpu. There is an opt-in PBR rendering system with optional raytracing. There are new features (documented in USAGE/, read only if needed for usage instructions). The structure of the project is documented in STRUCTURE.md (read only if necessary).
 
 ## CORE PRINCIPLES
 - This project should serve as an EASY to use and FAST (as in fast workflow for animations!!) way to make 3D cinematic-looking physics animations. Therefore, APIs should be simple to write and read, but they should be optionally deep and customizable, with sensible defaults. Low skill floor, high skill ceiling.

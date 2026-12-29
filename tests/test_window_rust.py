@@ -201,6 +201,21 @@ class WindowRustTests(unittest.TestCase):
             window.set_overlay_state({"tone_mapping": "standard"})
             self.assertEqual(states[-1]["tone_mapping"], index)
 
+    def test_the_window_knows_which_debug_tab_is_shown(self):
+        from types import SimpleNamespace
+
+        from phanimlib.window import Window
+
+        window = object.__new__(Window)
+        window.scene = None
+        for tab in ("overview", None):
+            window.undrawn_event = False
+            events = [("debug_view", {"tab": tab})]
+            window._rust = SimpleNamespace(poll_events=lambda: events)
+            window.poll_events()
+            self.assertEqual(window.debug_tab, tab)
+            self.assertTrue(window.has_undrawn_event())
+
 
 if __name__ == "__main__":
     unittest.main()

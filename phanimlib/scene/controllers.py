@@ -18,6 +18,7 @@ from phanimlib.config import manim_config
 from phanimlib.constants import OUT, RIGHT, ORIGIN
 from phanimlib.logger import log
 from phanimlib.mobject.mobject import Mobject
+from phanimlib.scene import profiler
 from phanimlib.scene.zone import Subzone, Zone, _normalize_direction
 from phanimlib.utils.rate_functions import smooth
 
@@ -34,6 +35,7 @@ class SceneRuntime:
         self.scene = scene
         self.background_animations: list[tuple[Animation, float]] = []
 
+    @profiler.timed("animations")
     def progress_background_animations(self, dt: float) -> None:
         scene = self.scene
         if not self.background_animations:
@@ -42,10 +44,11 @@ class SceneRuntime:
         finished = []
         for animation, elapsed in self.background_animations:
             elapsed += dt
-            animation.update_reference_mobjects(dt, frame_rate=scene.camera.fps)
             run_time = animation.run_time
             alpha = 1.0 if run_time <= 0 else min(elapsed / run_time, 1.0)
-            animation.interpolate(alpha)
+            with profiler.section(type(animation).__name__):
+                animation.update_reference_mobjects(dt, frame_rate=scene.camera.fps)
+                animation.interpolate(alpha)
             if run_time <= 0 or elapsed >= run_time - 1e-9:
                 finished.append(animation)
             else:
@@ -80,7 +83,8 @@ class SceneRuntime:
         if len(animations) > 2:
             description += ", ..."
         scene.pre_play(description, record_segment=False)
-        scene.begin_animations(animations)
+        with profiler.section("starting animations"):
+            scene.begin_animations(animations)
         # Animation.begin() establishes each mobject's true starting appearance
         # (for example, an empty path for ShowCreation). Capture that state after
         # it runs so timeline playback never flashes the untouched full object.

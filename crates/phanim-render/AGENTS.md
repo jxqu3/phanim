@@ -103,6 +103,10 @@ together" tripwire is in the repository root `AGENTS.md`.
   `vertex.index` and never the index the vertex shader got. Grids need neither: their normals
   are worked out from placed points.
 
+- A new GPU pass ends with a `mark`, and a new stage on the CPU with a `lap` (`timing.rs`), or its time counts
+  for the next one. Benchmarks read whole sections, so split one with `section/part`. Compare GPU times only
+  under the same load: a GPU with pauses clocks down, and the same frame then took twice as long.
+
 ## PBR, glTF, ray tracing
 
 - PBR is opt-in via `pbr_params.w`. A shader with its own `uniform_dtype` must
@@ -193,3 +197,6 @@ together" tripwire is in the repository root `AGENTS.md`.
   that moves them outside `read_surface_vertex` gets a wrong velocity.
 - `make_goldens` hides its argv while importing `phanimlib`, which parses
   `sys.argv`. `RayTracingGolden` needs ray-query hardware.
+- The memory tab of the debug window sorts GPU memory by label. Give each new buffer and texture a
+  label, and its prefix a group in `LABELS` (`memory.rs`), or it counts as "other". A new pass that
+  draws mobjects adds its draws to `DrawStats` (`frame/counts.rs`).

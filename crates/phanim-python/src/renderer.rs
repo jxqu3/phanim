@@ -13,6 +13,7 @@ use phanim_render::renderer::{
 };
 use phanim_render::resources::TextureKind;
 use phanim_render::screen_gi::ScreenGiInput;
+use phanim_render::timing::{Section, WhenBusy};
 use phanim_render::voxels::{VoxelCube, VoxelInput};
 use phanim_window::scaler::{FrameScaler, ScalerShaders, Upscaler};
 use pyo3::exceptions::PyValueError;
@@ -21,6 +22,9 @@ use pyo3::types::{PyAnyMethods, PyBytes};
 
 use crate::bridge::catch_string;
 use crate::timeline::TimelineNode;
+
+/// `(group, label, count, bytes)` of what has the same label.
+type LabelUse = (&'static str, String, u32, u64);
 
 struct ParsedTexture {
     key: String,
@@ -432,13 +436,77 @@ impl RustRenderer {
         self.inner.adapter_name()
     }
 
-    /// Switch per-section GPU timing on or off; returns whether it is on.
-    fn set_gpu_timing(&mut self, enabled: bool) -> bool {
-        self.inner.set_gpu_timing(enabled)
+    /// The graphics API the GPU is reached through.
+    fn backend_name(&self) -> String {
+        self.inner.backend_name()
+    }
+
+    /// `(pass, draw calls, triangles, vertices)` for each pass of the last frame that draws
+    /// mobjects, and whether the commands of the scene were those of an earlier frame.
+    fn draw_stats(&self) -> (Vec<(&'static str, u64, u64, u64)>, bool) {
+        let stats = self.inner.draw_stats();
+        let passes = (stats.passes.iter())
+            .map(|(name, count)| (*name, count.draws, count.triangles(), count.vertices))
+            .collect();
+        (passes, stats.reused_bundle)
+    }
+
+    /// How many lamps lit surfaces directly in the last frame.
+    fn lamp_count(&self) -> usize {
+        self.inner.lamp_count()
+    }
+
+    /// What takes up the memory of the GPU: the uses by label, the bytes in use and those
+    /// reserved. `None` if the graphics API does not tell.
+    fn memory_report(&self) -> Option<(Vec<LabelUse>, u64, u64)> {
+        let report = self.inner.memory_report()?;
+        let uses = (report.uses.into_iter())
+            .map(|part| (part.group, part.label, part.count, part.bytes))
+            .collect();
+        Some((uses, report.used_bytes, report.reserved_bytes))
+    }
+
+    /// Switch per-section GPU timing on or off; returns whether it is on. Without `wait`,
+    /// a frame gets no times if those of too many earlier ones are still on their way.
+    #[pyo3(signature = (enabled, wait=true))]
+    fn set_gpu_timing(&mut self, enabled: bool, wait: bool) -> bool {
+        let busy = if wait { WhenBusy::Wait } else { WhenBusy::Skip };
+        self.inner.set_gpu_timing(enabled.then_some(busy))
+    }
+
+    /// Switch timing of the stages of a frame on the CPU on or off, see `cpu_timings`.
+    fn set_cpu_timing(&mut self, enabled: bool) {
+        self.inner.set_cpu_timing(enabled);
+    }
+
+    /// The number that `take_gpu_timings` gives the times of the next frame with.
+    fn set_frame_number(&mut self, number: u64) {
+        self.inner.set_frame_number(number);
+    }
+
+    /// `(frame, [(section, milliseconds)])` for each frame whose GPU times have arrived
+    /// since the last call. Parts of a section are called `section/part`. Never waits.
+    fn take_gpu_timings(&mut self) -> PyResult<Vec<(u64, Vec<Section>)>> {
+        catch_string(|| self.inner.take_gpu_timings())
+    }
+
+    /// Like `take_gpu_timings`, but give them to the debug window.
+    fn send_gpu_timings(&mut self, window: &crate::window::RustWindow) -> PyResult<()> {
+        let frames = catch_string(|| self.inner.take_gpu_timings())?;
+        if frames.is_empty() {
+            return Ok(());
+        }
+        let host = window.host()?;
+        catch_string(|| host.add_gpu_times(frames))
+    }
+
+    /// `(stage, milliseconds)` of the last frame on the CPU.
+    fn cpu_timings(&self) -> Vec<Section> {
+        self.inner.cpu_timings().to_vec()
     }
 
     /// Wait for the last frame and return `(section, milliseconds)` pairs.
-    fn gpu_timings(&self) -> PyResult<Vec<(&'static str, f64)>> {
+    fn gpu_timings(&mut self) -> PyResult<Vec<Section>> {
         self.inner
             .gpu_timings()
             .map_err(pyo3::exceptions::PyRuntimeError::new_err)
@@ -550,6 +618,7 @@ impl RustRenderer {
         exposure: f32,
         history_epoch: Option<u64>,
     ) -> PyResult<Vec<String>> {
+        self.inner.start_laps();
         let frame_slice = frame_uniforms.as_slice().map_err(|e| {
             PyValueError::new_err(format!("frame uniforms must be contiguous: {e}"))
         })?;
@@ -619,6 +688,7 @@ impl RustRenderer {
             exposure,
             history_epoch,
         };
+        self.inner.lap("reading inputs");
         catch_string(|| self.inner.render_frame(&frame))
     }
 

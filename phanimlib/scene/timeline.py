@@ -14,6 +14,7 @@ from phanimlib import _phanim
 from phanimlib._engine.frames import close_chunks, pack_states
 from phanimlib.config import manim_config
 from phanimlib.logger import log
+from phanimlib.scene import profiler
 
 if TYPE_CHECKING:
     from phanimlib.scene.scene import Scene, SceneState
@@ -480,6 +481,7 @@ class SceneTimeline:
             self.frame_times.append(last.time)
             self._follow(len(self.frames) - 1)
 
+    @profiler.timed("recording")
     def record_frame(self, force: bool = False) -> None:
         """Record the scene at its current time.
 
@@ -559,6 +561,7 @@ class SceneTimeline:
 
     # Memory
 
+    @profiler.timed("memory budget")
     def keep_memory_budget(self) -> None:
         """
         Pack the recorded frames far from the playhead, and keep all of them within
@@ -619,6 +622,10 @@ class SceneTimeline:
         end = time.monotonic()
         spent = end - max(start, min(pack_until, end))
         self._next_budget_check = end + max(_BUDGET_CHECK_SECONDS, 20 * spent)
+
+    def memory_bytes(self, stats: dict[str, int]) -> int:
+        """What recorded frames take up in memory, given ``timeline_stats()``."""
+        return stats["held_bytes"] + stats["record_bytes"] + len(self.frames) * _FRAME_BYTES
 
     def _records_by_distance(self, pack_until: float) -> tuple[list, list, list]:
         """
@@ -725,7 +732,8 @@ class SceneTimeline:
             return
         state, self.shown_state = self.shown_state, None
         if state is not None:
-            self.scene.restore_state(state)
+            with profiler.section("restoring the scene"):
+                self.scene.restore_state(state)
 
     # Transport controls
 
@@ -864,6 +872,7 @@ class SceneTimeline:
         idx = min(index, len(self.frames) - 1)
         self._show_state(idx, state or self.frames[idx].state, True, reset_play_clock)
 
+    @profiler.timed("finding the state")
     def _show_state(
         self,
         index: int,
@@ -964,9 +973,7 @@ class SceneTimeline:
             "frame_index": self.current_index,
             "frame_count": len(self.frames),
             "building": self.building,
-            "memory_bytes": (
-                memory["held_bytes"] + memory["record_bytes"] + len(self.frames) * _FRAME_BYTES
-            ),
+            "memory_bytes": self.memory_bytes(memory),
             "disk_bytes": memory["disk_bytes"],
             "ray_tracing": ray_tracing,
             "scene_title": type(self.scene).__name__,
@@ -1000,7 +1007,10 @@ class SceneTimeline:
         # Pictures that were missed are left out
         missed = max(int((now - self._picture_due) / frame_dt), 1)
         self._picture_due += missed * frame_dt
-        time.sleep(max(self._picture_due - now, 0.0))
+        with profiler.waiting():
+            time.sleep(max(self._picture_due - now, 0.0))
+        if profiler.active is not None:
+            profiler.active.end_loop()
 
     def _draw_idle_frame(self) -> None:
         self.keep_memory_budget()
@@ -1021,9 +1031,10 @@ class SceneTimeline:
         ):
             scene.update_mobjects(0)
             return
-        for mobject in scene.get_timeline_ignored_mobjects():
-            if mobject in scene.mobjects:
-                mobject.update(0)
+        with profiler.section("updaters"):
+            for mobject in scene.get_timeline_ignored_mobjects():
+                if mobject in scene.mobjects:
+                    mobject.update(0)
 
     def _playback_limit(self) -> tuple[float, int]:
         """Time and frame where the current play stretch ends."""
@@ -1159,7 +1170,7 @@ class SceneTimeline:
         try:
             if self.frames and self.shown_state is None:
                 self.shown_state = self.frames[self.current_index].state
-            with self.browsing():
+            with self.browsing(), profiler.playing():
                 if self.is_playing and self.frames:
                     self._play_on()
                 else:
@@ -1187,7 +1198,7 @@ class SceneTimeline:
             # As in `pump`, what is drawn here is the recorded state at the playhead
             self._pumping = True
             try:
-                with self.browsing():
+                with self.browsing(), profiler.playing():
                     self._browse_live_run()
             finally:
                 self._pumping = False
@@ -1196,6 +1207,7 @@ class SceneTimeline:
             self._sync_audio()
         self.detached = False
         self.shown_state = None
+        profiler.stop_building()
 
     @contextmanager
     def live(self):
@@ -1209,6 +1221,7 @@ class SceneTimeline:
 
     def step_interact(self) -> None:
         """Runs one iteration of Scene.interact()."""
+        profiler.stop_building()
         self.scene.check_for_source_reload()
         if not self.is_playing and self._still_frame_moves():
             self.scene.update_frame(self._frame_dt())

@@ -735,3 +735,13 @@ The status should say whether the bug was explicitly fixed or instead went stale
 **Severity:** 1/10
 **Notes:** found during phase II of `PLANS/FAST_GI.md`. Users are not affected.
 **Status:** fixed as proposed. The two streets are listed in `example_scenes/README.md`, and `Boxes` is a public helper like `FireShader`. Everything else that changed in the fixture is what the example scenes use, not the API of `phanimlib`.
+
+### B-155: Closing the preview in the middle of a frame can print an error
+**File(s):** `phanimlib/scene/scene.py` (`draw_frame`), `crates/phanim-window/src/host.rs` (`present_texture`, `present_rgba`)
+**Problem:** closing the window during playback sometimes ends with "window host stopped while presenting" and a traceback, instead of a normal exit.
+**Cause:** `draw_frame` checks whether the window is closing before it draws. If it closes after that, the window thread is gone when the frame is presented, which counts as an error.
+**Fix:** let both present calls succeed without doing anything once the window is closed. The next `draw_frame` then ends the scene as usual.
+**Size:** S
+**Severity:** 2/10
+**Notes:** found during phase I of `PLANS/DEBUG_WINDOW.md`. It came up once in about 30 closes. The cause comes from reading the code.
+**Status:** fixed as proposed, during phase IV of `PLANS/DEBUG_WINDOW.md`, and for every other command to the window too. With the debug window open it came up in 7 of 10 closes during playback of `CyberpunkStreet`, and in none of 15 since. A window thread that fails still raises. There is no test, as it takes a real window.

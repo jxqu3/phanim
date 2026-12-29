@@ -8,7 +8,7 @@ use wgpu::{
 
 use crate::frame::ahead::Ahead;
 use crate::frame::bundle::record_batches;
-use crate::frame::{DrawBatch, SurfaceDraw};
+use crate::frame::{DrawBatch, DrawCount, DrawStats, SurfaceDraw};
 use crate::material::DrawingKind;
 use crate::pipeline::GI_MASK_BIT;
 use crate::postprocess::EffectDesc;
@@ -27,13 +27,17 @@ impl Renderer {
         batches: Option<&[DrawBatch]>,
         ray_tracing: bool,
     ) -> Result<(), String> {
+        self.draw_stats = DrawStats {
+            passes: Vec::new(),
+            reused_bundle: batches.is_none(),
+        };
         let mut encoder = self
             .device
             .create_command_encoder(&CommandEncoderDescriptor {
                 label: Some("phanim frame"),
             });
         if let Some(timer) = &mut self.timer {
-            timer.start(&mut encoder);
+            timer.start(&self.device, &mut encoder, self.frame_number);
         }
         self.encode_acceleration(&mut encoder, ray_tracing)?;
         self.encode_shadows(&mut encoder, ahead);
@@ -56,12 +60,18 @@ impl Renderer {
             effects,
             frame.frame_uniforms,
             self.temporal.as_mut(),
+            self.timer.as_mut(),
         )?;
-        self.mark(&mut encoder, "post");
         if let Some(timer) = &mut self.timer {
             timer.finish(&mut encoder);
         }
-        self.queue.submit([encoder.finish()]);
+        let commands = encoder.finish();
+        self.lap("encoding");
+        self.queue.submit([commands]);
+        if let Some(timer) = &mut self.timer {
+            timer.submitted();
+        }
+        self.lap("submitting");
         self.voxels.submitted();
         if let Some(temporal) = &mut self.temporal {
             temporal.finish(&self.frame_uniforms);
@@ -73,6 +83,13 @@ impl Renderer {
     fn mark(&mut self, encoder: &mut CommandEncoder, section: &'static str) {
         if let Some(timer) = &mut self.timer {
             timer.mark(encoder, section);
+        }
+    }
+
+    /// Take note of what a pass draws, if it draws anything.
+    fn note_count(&mut self, pass: &'static str, count: DrawCount) {
+        if count.draws > 0 {
+            self.draw_stats.passes.push((pass, count));
         }
     }
 
@@ -97,7 +114,9 @@ impl Renderer {
     fn encode_shadows(&mut self, encoder: &mut CommandEncoder, ahead: &Ahead) {
         // The pass runs even when nothing casts, since its clear is what
         // removes the shadows of casters that have left the scene.
+        let mut count = DrawCount::default();
         for &(layer, soft) in &ahead.shadows {
+            count.add_surfaces(&self.shadow_batches, 1);
             let layer = &self.shadow_layers[layer];
             let shadow_depth = RenderPassDepthStencilAttachment {
                 view: &layer.view,
@@ -123,6 +142,7 @@ impl Renderer {
                 mips.encode(encoder, passes);
             }
         }
+        self.note_count("shadow", count);
         self.mark(encoder, "shadow");
     }
 
@@ -139,6 +159,14 @@ impl Renderer {
         if ahead.voxels.is_empty() {
             return;
         }
+        // One instance for each axis
+        let instances = 3;
+        let mut count = DrawCount::default();
+        for draws in &ahead.voxels {
+            count.add_surfaces(&draws.listed, instances);
+            count.add_surfaces(&draws.others, instances);
+        }
+        self.note_count("voxels", count);
         let frames = self.voxels.frame_bind_groups.clone();
         let cubes: Vec<_> = (ahead.voxels.iter())
             .map(|draws| (draws.cube, draws.keep))
@@ -150,8 +178,7 @@ impl Renderer {
             // Those with the same lamps, which most have none of
             for draws in part.chunk_by(|a, b| a.lamps == b.lamps) {
                 pass.set_bind_group(3, store, &[draws[0].lamps]);
-                // One instance for each axis
-                record_surface_draws(pass, draws, 3);
+                record_surface_draws(pass, draws, instances);
             }
         };
         self.voxels
@@ -167,6 +194,9 @@ impl Renderer {
             pass.set_bind_group(0, &self.shadow_frame_bind_group, &[]);
             record_surface_draws(pass, &ahead.prepass, 1);
         });
+        let mut count = DrawCount::default();
+        count.add_surfaces(&ahead.prepass, 1);
+        self.note_count("prepass", count);
         self.mark(encoder, "prepass");
         if let (true, Some(shadows)) = (ahead.screen_shadows, &self.screen_shadows) {
             let sources = ShadowSources {
@@ -217,6 +247,9 @@ impl Renderer {
         pass.set_bind_group(0, &self.frame_bind_group, &[]);
         record_surface_draws(&mut pass, draws, 1);
         drop(pass);
+        let mut count = DrawCount::default();
+        count.add_surfaces(draws, 1);
+        self.note_count("depth", count);
         self.mark(encoder, "depth");
     }
 
@@ -290,6 +323,7 @@ impl Renderer {
             record_batches(&mut pass, batches, self.ray_tracing_bind_group.as_ref());
         }
         drop(pass);
+        self.note_count("scene", self.bundling.count);
         self.mark(encoder, "scene");
     }
 
@@ -304,6 +338,10 @@ impl Renderer {
         };
         self.ensure_temporal_pipelines(frame, &temporal)?;
         let draws = self.build_temporal_draws(frame, order);
+        let mut count = DrawCount::default();
+        for draw in &draws {
+            count.add(draw.vertices, 1);
+        }
         temporal.encode(
             &self.device,
             &self.queue,
@@ -313,6 +351,7 @@ impl Renderer {
             &draws,
         );
         self.temporal = Some(temporal);
+        self.note_count("temporal", count);
         self.mark(encoder, "temporal");
         Ok(())
     }

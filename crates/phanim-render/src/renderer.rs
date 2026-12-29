@@ -16,8 +16,9 @@ use wgpu::{
 use crate::acceleration::{AccelerationBudget, AccelerationStats, AccelerationStructures};
 use crate::brdf_table::BrdfTable;
 use crate::environment::{Environment, EnvironmentInput};
-use crate::frame::{BundlingState, DrawState, SurfaceDraw};
+use crate::frame::{BundlingState, DrawState, DrawStats, SurfaceDraw};
 use crate::material::{Material, MaterialDesc, ShaderCaches, make_ray_tracing_layout};
+use crate::memory::MemoryReport;
 use crate::pipeline::{FRAME_UNIFORM_SIZE, SHADOW_DEPTH_FORMAT};
 use crate::postprocess::{EffectDesc, PostProcessCache};
 use crate::readback::{ReadbackRing, ReadbackScratch, padded_row, read_output_rgba};
@@ -28,7 +29,7 @@ use crate::shadow_mips::{ShadowMips, create_nearest_depths, level_view};
 use crate::shared_buffer::SharedBuffer;
 use crate::targets::RenderTargets;
 use crate::temporal::TemporalHistory;
-use crate::timing::GpuTimer;
+use crate::timing::{CpuTimer, GpuTimer, Section, WhenBusy, whole_sections};
 use crate::voxels::{VoxelInput, Voxels};
 
 const DEFAULT_UNIFORM_BLOCKS: u64 = 256;
@@ -366,6 +367,10 @@ pub struct Renderer {
     pub(crate) temporal: Option<TemporalHistory>,
     /// Present only while GPU timing is switched on.
     pub(crate) timer: Option<GpuTimer>,
+    cpu_timer: Option<CpuTimer>,
+    pub(crate) draw_stats: DrawStats,
+    /// Told apart by it when their times arrive, see [`Self::take_gpu_timings`].
+    pub(crate) frame_number: u64,
     pub(crate) readback_rings: HashMap<u64, ReadbackRing>,
     pub(crate) next_ring: u64,
     pub(crate) readback_scratch: ReadbackScratch,
@@ -735,6 +740,9 @@ impl Renderer {
                 .then(|| AccelerationStructures::new(AccelerationBudget::default())),
             temporal: None,
             timer: None,
+            cpu_timer: None,
+            draw_stats: DrawStats::default(),
+            frame_number: 0,
             readback_rings: HashMap::new(),
             next_ring: 1,
             readback_scratch: ReadbackScratch::new(),
@@ -773,24 +781,78 @@ impl Renderer {
         self.ray_tracing_supported
     }
 
+    /// How much the last frame drew.
+    pub fn draw_stats(&self) -> &DrawStats {
+        &self.draw_stats
+    }
+
+    /// How many lamps lit surfaces directly in the last frame.
+    pub fn lamp_count(&self) -> usize {
+        self.voxels.lamps.count()
+    }
+
+    /// What takes up the memory of the GPU, along with that of a window which shares the device.
+    pub fn memory_report(&self) -> Option<MemoryReport> {
+        MemoryReport::of(&self.device)
+    }
+
     /// The name of the GPU this renderer draws with.
     pub fn adapter_name(&self) -> String {
         self.device.adapter_info().name
     }
 
+    /// The graphics API it is reached through, such as `Vulkan`.
+    pub fn backend_name(&self) -> String {
+        match self.device.adapter_info().backend {
+            wgpu::Backend::Dx12 => "DirectX 12".to_string(),
+            other => format!("{other:?}"),
+        }
+    }
+
     /// Time the GPU sections of each following frame. Returns whether timing is
     /// on, which it cannot be without the device's timestamp features.
-    pub fn set_gpu_timing(&mut self, enabled: bool) -> bool {
-        let supported = self
-            .device
-            .features()
-            .contains(crate::timing::TIMING_FEATURES);
-        if !(enabled && supported) {
-            self.timer = None;
-        } else if self.timer.is_none() {
-            self.timer = Some(GpuTimer::new(&self.device));
+    pub fn set_gpu_timing(&mut self, wanted: Option<WhenBusy>) -> bool {
+        if wanted != self.timer.as_ref().map(GpuTimer::when_busy) {
+            self.timer = wanted.and_then(|busy| GpuTimer::new(&self.device, &self.queue, busy));
         }
         self.timer.is_some()
+    }
+
+    /// The number that the times of the next frame are given with.
+    pub fn set_frame_number(&mut self, number: u64) {
+        self.frame_number = number;
+    }
+
+    /// The frames whose GPU times have arrived, with their parts (`post/bloom`). Never waits.
+    pub fn take_gpu_timings(&mut self) -> Result<Vec<(u64, Vec<Section>)>, String> {
+        match &mut self.timer {
+            Some(timer) => timer.take(&self.device),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// Time the stages of each following frame on the CPU.
+    pub fn set_cpu_timing(&mut self, enabled: bool) {
+        self.cpu_timer = enabled.then(CpuTimer::new);
+    }
+
+    /// Start timing a frame, for callers with work of their own ahead of `render_frame`.
+    pub fn start_laps(&mut self) {
+        if let Some(timer) = &mut self.cpu_timer {
+            timer.start();
+        }
+    }
+
+    /// End a stage of the frame, while timing is on.
+    pub fn lap(&mut self, stage: &'static str) {
+        if let Some(timer) = &mut self.cpu_timer {
+            timer.lap(stage);
+        }
+    }
+
+    /// The stages of the last frame and their milliseconds. Empty while timing is off.
+    pub fn cpu_timings(&self) -> &[Section] {
+        self.cpu_timer.as_ref().map_or(&[], CpuTimer::laps)
     }
 
     /// Wait for the last frame and return `(section, milliseconds)` pairs:
@@ -800,9 +862,9 @@ impl Renderer {
     /// directly), `cones` (on frames with voxels), `depth` (on frames with ambient occlusion), `scene`, `temporal`
     /// (on frames with a history) and `post` (which holds the RT denoise).
     /// Empty while timing is off.
-    pub fn gpu_timings(&self) -> Result<Vec<(&'static str, f64)>, String> {
-        match &self.timer {
-            Some(timer) => timer.read(&self.device, self.queue.get_timestamp_period()),
+    pub fn gpu_timings(&mut self) -> Result<Vec<Section>, String> {
+        match &mut self.timer {
+            Some(timer) => Ok(whole_sections(&timer.read_last(&self.device)?)),
             None => Ok(Vec::new()),
         }
     }
@@ -1044,18 +1106,14 @@ impl Renderer {
             crate::pipeline::COLOR_FORMAT,
         );
         let view = texture.create_view(&Default::default());
-        let mut timer = self
-            .device
-            .features()
-            .contains(crate::timing::TIMING_FEATURES)
-            .then(|| GpuTimer::new(&self.device));
+        let mut timer = GpuTimer::new(&self.device, &self.queue, WhenBusy::Wait);
         let mut encoder = self
             .device
             .create_command_encoder(&CommandEncoderDescriptor {
                 label: Some("phanim offscreen"),
             });
         if let Some(timer) = &mut timer {
-            timer.start(&mut encoder);
+            timer.start(&self.device, &mut encoder, 0);
         }
         let state = before(&self.device, &mut encoder);
         {
@@ -1082,11 +1140,11 @@ impl Renderer {
             timer.finish(&mut encoder);
         }
         self.queue.submit([encoder.finish()]);
-        let ms = match &timer {
-            Some(timer) => timer
-                .read(&self.device, self.queue.get_timestamp_period())?
-                .first()
-                .map(|(_, ms)| *ms),
+        let ms = match &mut timer {
+            Some(timer) => {
+                timer.submitted();
+                timer.read_last(&self.device)?.first().map(|(_, ms)| *ms)
+            }
             None => None,
         };
         let mut scratch = ReadbackScratch::new();

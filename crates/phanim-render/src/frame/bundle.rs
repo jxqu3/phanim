@@ -6,7 +6,7 @@ use wgpu::{
     RenderPipeline,
 };
 
-use crate::frame::{Changes, DrawBatch, PassDraw};
+use crate::frame::{Changes, DrawBatch, DrawCount, PassDraw};
 use crate::material::{DrawingKind, Material, ShaderCaches};
 use crate::pipeline::{DEPTH_STENCIL_FORMAT, PipelineState, SCENE_FORMAT};
 use crate::renderer::{BufferKey, Renderer};
@@ -90,6 +90,7 @@ impl Renderer {
             return Ok(None);
         }
         let batches = self.build_draw_batches(gi_active)?;
+        self.bundling.count = DrawCount::of_batches(&batches);
         if self.bundling.allowed && self.bundling.settled >= FRAMES_BEFORE_BUNDLING {
             self.bundling.bundle = Some(self.record_bundle(&batches));
         }

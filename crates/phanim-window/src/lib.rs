@@ -1,5 +1,6 @@
 //! Rust window, input and presentation host for phanim.
 
+pub mod debug_window;
 pub mod host;
 pub mod input;
 pub mod math;
@@ -8,6 +9,7 @@ pub mod overlay;
 pub mod presenter;
 pub mod scaler;
 
+pub use debug_window::DebugTab;
 pub use host::{HostStatus, WindowHost, WindowOptions};
 pub use input::{
     HostEvent, logical_size_from_physical, mouse_button_code, translate_key, translate_key_event,

@@ -23,6 +23,7 @@ from phanimlib.renderer.pbr_quality import check_pbr_quality
 from phanimlib.renderer.postprocess import Bloom, PostProcessingEffect
 from phanimlib.renderer.shader_source import tone_mapping_index
 from phanimlib.renderer.uniform_block import Uniforms, uniform_block_dtype
+from phanimlib.scene import profiler as _profiler
 from phanimlib.utils.color import color_to_rgba
 
 from typing import TYPE_CHECKING
@@ -721,14 +722,16 @@ class Camera(object):
             self.window.note_frame_presented()
             return
         width, height = self.pixel_shape
-        frame = self._rust_renderer.get_frame_bytes()
+        with _profiler.section("reading back"):
+            frame = self._rust_renderer.get_frame_bytes()
         self.window.show(_FrameView(width, height, frame))
 
     # Rendering
     def capture(self, *mobjects: Mobject) -> None:
-        self._begin_capture()
-        self._recorded_pose = None
-        self.refresh_uniforms()
+        with _profiler.section("camera"):
+            self._begin_capture()
+            self._recorded_pose = None
+            self.refresh_uniforms()
         self.renderer.draw(mobjects, None)
         if self.window is not None:
             self._present_rust_frame()
@@ -738,10 +741,12 @@ class Camera(object):
         Draw a state the timeline recorded, as the scene would look if it was restored to
         it. Neither its mobjects nor the settings of this camera change.
         """
-        self._begin_capture()
-        self._place_recorded_frame(state)
+        with _profiler.section("camera"):
+            self._begin_capture()
+            self._place_recorded_frame(state)
         with self._using_settings_of(state):
-            self.refresh_uniforms()
+            with _profiler.section("camera"):
+                self.refresh_uniforms()
             self.renderer.draw_state(state)
         # Handles events, which should find the scene's own settings
         if self.window is not None:

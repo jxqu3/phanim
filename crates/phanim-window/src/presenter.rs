@@ -1,6 +1,7 @@
 //! Present pass: uploads a finished RGBA frame and draws it onto a surface.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use wgpu::{
     BindGroup, CurrentSurfaceTexture, Device, LoadOp, Operations, RenderPassColorAttachment,
@@ -21,6 +22,37 @@ pub type OpenDevice = fn(
     Option<&Surface<'_>>,
 ) -> Result<(wgpu::Adapter, Device, wgpu::Queue), String>;
 
+/// Times what the GPU does for a present. The renderer has the timer, but this crate does not
+/// depend on the renderer's.
+pub trait PresentTimer {
+    fn start(&mut self, device: &Device, encoder: &mut wgpu::CommandEncoder, frame: u64);
+    /// End the section called `label`.
+    fn mark(&mut self, encoder: &mut wgpu::CommandEncoder, label: &'static str);
+    fn finish(&mut self, encoder: &mut wgpu::CommandEncoder);
+    fn submitted(&mut self);
+    /// The frames whose times have arrived since the last call, without waiting.
+    fn take(&mut self, device: &Device) -> Vec<(u64, GpuTimes)>;
+}
+
+/// Sections and their milliseconds.
+pub type GpuTimes = Vec<(&'static str, f64)>;
+
+/// Makes a timer, unless the device cannot time.
+pub type MakeTimer = fn(&Device, &wgpu::Queue) -> Option<Box<dyn PresentTimer>>;
+
+/// What a present took on the CPU, in milliseconds.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PresentTimes {
+    pub interface: f64,
+    pub encoding: f64,
+    /// For the screen and for the GPU.
+    pub waiting: f64,
+}
+
+fn milliseconds(from: Instant, to: Instant) -> f64 {
+    to.duration_since(from).as_secs_f64() * 1e3
+}
+
 /// Owns only the present pass and surface target. Creation, focus and size live
 /// in the window host.
 pub trait Presenter {
@@ -33,12 +65,20 @@ pub trait Presenter {
 pub struct WgpuPresenter {
     surface: Surface<'static>,
     config: SurfaceConfiguration,
+    instance: wgpu::Instance,
     device: Device,
     queue: wgpu::Queue,
     scaler: FrameScaler,
     frame_texture: Option<(u32, u32, wgpu::Texture, TextureView, BindGroup)>,
     window: Arc<Window>,
     overlay: InteractiveOverlay,
+    make_timer: MakeTimer,
+    timer: Option<Box<dyn PresentTimer>>,
+    /// Whether no timer could be made, as the GPU has no timestamps.
+    cannot_time: bool,
+    /// The number of the frame presented next, if its GPU times are wanted.
+    timed_frame: Option<u64>,
+    times: PresentTimes,
 }
 
 impl WgpuPresenter {
@@ -47,6 +87,7 @@ impl WgpuPresenter {
         shaders: &ScalerShaders,
         upscaler: Upscaler,
         open_device: OpenDevice,
+        make_timer: MakeTimer,
     ) -> Result<Self, String> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(
             Box::new(window.clone()),
@@ -84,12 +125,18 @@ impl WgpuPresenter {
         Ok(Self {
             surface,
             config,
+            instance,
             device,
             queue,
             scaler,
             frame_texture: None,
             window,
             overlay,
+            make_timer,
+            timer: None,
+            cannot_time: false,
+            timed_frame: None,
+            times: PresentTimes::default(),
         })
     }
 
@@ -101,6 +148,15 @@ impl WgpuPresenter {
 
     pub fn queue(&self) -> wgpu::Queue {
         self.queue.clone()
+    }
+
+    /// For the surface of another window.
+    pub fn instance(&self) -> &wgpu::Instance {
+        &self.instance
+    }
+
+    pub fn overlay(&self) -> &InteractiveOverlay {
+        &self.overlay
     }
 
     fn ensure_frame_texture(&mut self, width: u32, height: u32) {
@@ -196,6 +252,15 @@ impl WgpuPresenter {
         bind_group: &BindGroup,
         frame_size: (u32, u32),
     ) -> Result<(), String> {
+        let started = Instant::now();
+        self.times = PresentTimes::default();
+        let timed_frame = self.timed_frame.take();
+        if timed_frame.is_none() {
+            self.timer = None;
+        } else if self.timer.is_none() {
+            self.timer = (self.make_timer)(&self.device, &self.queue);
+            self.cannot_time = self.timer.is_none();
+        }
         self.overlay.note_present();
         let overlay_ready = self.overlay.prepare(
             &self.device,
@@ -221,6 +286,7 @@ impl WgpuPresenter {
                 _ => {}
             }
         }
+        let interface_done = Instant::now();
         let frame = match self.surface.get_current_texture() {
             CurrentSurfaceTexture::Success(frame) | CurrentSurfaceTexture::Suboptimal(frame) => {
                 frame
@@ -240,12 +306,16 @@ impl WgpuPresenter {
                 ));
             }
         };
+        let acquired = Instant::now();
         let view = frame.texture.create_view(&Default::default());
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("phanim present encoder"),
             });
+        if let (Some(timer), Some(number)) = (&mut self.timer, timed_frame) {
+            timer.start(&self.device, &mut encoder, number);
+        }
         self.scaler.prepare(
             &self.device,
             &mut encoder,
@@ -253,6 +323,9 @@ impl WgpuPresenter {
             frame_size,
             (frame.texture.width(), frame.texture.height()),
         );
+        if let Some(timer) = &mut self.timer {
+            timer.mark(&mut encoder, "present/upscale");
+        }
         {
             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                 label: Some("phanim present pass"),
@@ -275,9 +348,54 @@ impl WgpuPresenter {
                 self.overlay.render(&mut pass);
             }
         }
+        if let Some(timer) = &mut self.timer {
+            timer.mark(&mut encoder, "present/window");
+            timer.finish(&mut encoder);
+        }
         self.queue.submit([encoder.finish()]);
+        if let Some(timer) = &mut self.timer {
+            timer.submitted();
+        }
+        let encoded = Instant::now();
         self.queue.present(frame);
+        self.times = PresentTimes {
+            interface: milliseconds(started, interface_done),
+            encoding: milliseconds(acquired, encoded),
+            waiting: milliseconds(interface_done, acquired) + milliseconds(encoded, Instant::now()),
+        };
         Ok(())
+    }
+
+    /// Time the next present on the GPU, as part of the frame with this number.
+    pub fn time_next(&mut self, frame: u64) {
+        self.timed_frame = Some(frame);
+    }
+
+    /// The GPU times which have arrived since the last call, with their frames.
+    pub fn take_gpu_times(&mut self) -> Vec<(u64, GpuTimes)> {
+        match &mut self.timer {
+            Some(timer) => timer.take(&self.device),
+            None => Vec::new(),
+        }
+    }
+
+    /// Whether GPU times were asked for, but the GPU has none.
+    pub fn cannot_time(&self) -> bool {
+        self.cannot_time
+    }
+
+    /// How a frame smaller than the window is scaled up to it.
+    pub fn upscaler_name(&self) -> &'static str {
+        if self.scaler.fsr() {
+            "FSR 1"
+        } else {
+            "bilinear"
+        }
+    }
+
+    /// What the last present took on the CPU.
+    pub fn times(&self) -> PresentTimes {
+        self.times
     }
 
     /// Replace the timeline snapshot shown by the overlay.

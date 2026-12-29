@@ -68,7 +68,7 @@ timeline:
   memory_budget_mb: 4096
 ```
 
-The `F12` panel shows what the frames take up in memory and on disk.
+The debug window (`F12`) shows what the frames take up in memory and on disk.
 
 ## Preview controls
 
@@ -80,7 +80,7 @@ The preview timeline supports:
 - frame step: `,` and `.`
 - segment navigation: `[` and `]`
 
-The transport bar at the bottom of the window is clickable and scrubbable; `tab` shows or hides it, `F11` toggles the FPS counter, and `F12` opens the debug panel. The debug panel shows whether the current scene frame uses ray tracing (`ray tracing  on/off`), which confirms when `PBRGroup(ray_tracing="auto")` is active. Audio added with `self.add_sound(...)` follows timeline playback and seeking.
+The transport bar at the bottom of the window is clickable and scrubbable; `tab` shows or hides it, `F11` toggles the FPS counter, and `F12` opens or closes the [debug window](#the-debug-window). It shows whether the current scene frame uses ray tracing (`ray tracing  on/off`), which confirms when `PBRGroup(ray_tracing="auto")` is active. Audio added with `self.add_sound(...)` follows timeline playback and seeking.
 
 The preview steps the scene at the fps of the video (60 by default, `--fps` or `fps` under `camera` in the configuration), so every preview frame is a frame of the video. Moving the view stays smooth at any fps.
 
@@ -98,9 +98,50 @@ A thin gray outline marks the video's edges, and only what is inside it is writt
 
 Objects that wait outside the video's frame are visible beyond the outline. A background made to fill the frame, such as an image, ends at the outline, while [skyboxes](skyboxes.md) fill the window.
 
+### The debug window
+
+`F12` opens a second window beside the preview, and closes it again. It works in either window. The overview tab lists the frame rate, the place in the timeline, memory and the size of the preview. Keys other than `F12` that you press in the debug window do not reach the scene.
+
+The window stays open across hot reloads. Closing it leaves the preview running, and closing the preview closes both. If you open it again during the same preview, it is where you left it.
+
+#### The profiler
+
+The profiler tab shows what a frame spends its time on, on the CPU and on the GPU. It only measures while it is shown. The line at the top says which of the two limits the frame rate.
+
+The graph has a bar for each of the last 600 frames. Click on one to see its times in the tables, or drag across them. That pauses the graph, not the preview. The left and right arrow keys go to the frames beside it, and another click on it or `Live` goes back to the latest frames. A white tip marks a bar that is too long for the graph.
+
+- Click on a row with an arrow to see its parts, and on a column to sort by it. Hover over a row to read what it does and which setting makes it cheaper.
+- `average` covers the last second, and `worst` all frames of the graph. `other` is what the parts of a row do not cover.
+- `playback` is the work for the picture on screen, and `waiting` the time left over. While the preview still builds the scene ahead, `building ahead` is the work of `construct()` between two pictures.
+- Under `updaters` and `animations`, each updater and animation has a row by its name. Rows of the same name are added up, with the number of calls.
+- A preview draws only when something changes, so press play to get new frames.
+- A GPU with little to do slows its clock down, and then every section takes longer. Compare GPU times only between scenes that keep it busy.
+
+To see a part of your own code as a row, put it into `self.profile(...)`:
+
+```python
+def step(mob, dt):
+    with self.profile("forces"):
+        forces = compute_forces(mob)
+    with self.profile("integration"):
+        integrate(mob, forces, dt)
+
+particles.add_updater(step)
+```
+
+This does nothing while the profiler is closed or a video is written, so it can stay in your code.
+
+#### Renderer, scene and memory
+
+These tabs help to explain the times, and update up to four times a second.
+
+- **Renderer** shows what the last frame was drawn with: the GPU, size, antialiasing, quality, lights and effects, and how many triangles each step drew.
+- **Scene** lists the mobjects of the frame on screen, also while you scrub. Click on a row to see its parts, or search by type or name. A mobject that you keep as `self.ball` is found as `self.ball`. It is a good place to look for mobjects you forgot to remove.
+- **Memory** shows the recorded frames against their limit, and what the memory of the GPU is used for.
+
 ### Comparing tone curves
 
-The `tone curve` list in the `F12` panel shows the preview through another [tone curve](shadows-and-hdr.md) straight away. The choice stays across hot reloads until you close the window, and never changes written frames. The first entry, `Scene (...)`, goes back to the scene's own curve. To keep a curve you like, set it in the scene with `self.set_tone_mapping("agx")`.
+The `tone curve` list in the debug window (`F12`) shows the preview through another [tone curve](shadows-and-hdr.md) straight away. The choice stays across hot reloads until you close the window, and never changes written frames. The first entry, `Scene (...)`, goes back to the scene's own curve. To keep a curve you like, set it in the scene with `self.set_tone_mapping("agx")`.
 
 ### Render toggles
 

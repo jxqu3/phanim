@@ -1,5 +1,11 @@
 //! PyO3 bindings for the phase 5 Rust window host and pure window helpers.
 
+use phanim_render::timing::{GpuTimer, WhenBusy};
+use phanim_render::wgpu;
+use phanim_window::debug_window::{
+    CpuTime, DebugPage, Fact, FactGroup, GpuMemory, MemoryPage, MemoryPart, MobjectRow,
+    PageRequest, PassCount, ProfileFrame, RendererPage, ScenePage, SectionName,
+};
 use phanim_window::host::{WindowHost, WindowOptions};
 use phanim_window::input::{HostEvent, translate_key_name};
 use phanim_window::math::{
@@ -8,6 +14,7 @@ use phanim_window::math::{
 };
 use phanim_window::model::WindowModel;
 use phanim_window::overlay::{OverlayState, Toggle};
+use phanim_window::presenter::{GpuTimes, PresentTimer};
 use phanim_window::scaler::{ScalerShaders, Upscaler};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -81,10 +88,79 @@ fn event_payload(py: Python<'_>, event: &HostEvent) -> PyResult<(String, Py<PyDi
             dict.set_item("value", action.value())?;
             "overlay_action"
         }
+        HostEvent::DebugView(tab) => {
+            dict.set_item("tab", tab.map(|tab| tab.name()))?;
+            "debug_view"
+        }
+        HostEvent::PageRequest(request) => {
+            match request {
+                PageRequest::Toggle(mobject) => dict.set_item("toggle", *mobject)?,
+                PageRequest::Search(text) => dict.set_item("search", text)?,
+            }
+            "page_request"
+        }
         HostEvent::Wake => "wake",
         HostEvent::Close => "close",
     };
     Ok((kind.to_string(), dict.unbind()))
+}
+
+/// `(name, value, hint)`.
+type ParsedFact = (String, String, String);
+
+fn make_facts(facts: Vec<ParsedFact>) -> Vec<Fact> {
+    (facts.into_iter())
+        .map(|(name, value, hint)| Fact { name, value, hint })
+        .collect()
+}
+
+/// `_Row` of phanimlib/scene/inspector.py.
+#[derive(FromPyObject)]
+struct ParsedMobject {
+    id: u64,
+    depth: u32,
+    kind: String,
+    name: String,
+    parts: usize,
+    points: usize,
+    updaters: usize,
+    is_drawn: bool,
+    is_open: bool,
+    more: usize,
+}
+
+/// The uses, used bytes and reserved bytes of `RustRenderer.memory_report`.
+type ParsedMemory = (Vec<(String, String, u32, u64)>, u64, u64);
+
+/// Lets the window use the renderer's timer.
+struct WindowTimer(GpuTimer);
+
+impl PresentTimer for WindowTimer {
+    fn start(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, frame: u64) {
+        self.0.start(device, encoder, frame);
+    }
+
+    fn mark(&mut self, encoder: &mut wgpu::CommandEncoder, label: &'static str) {
+        self.0.mark(encoder, label);
+    }
+
+    fn finish(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        self.0.finish(encoder);
+    }
+
+    fn submitted(&mut self) {
+        self.0.submitted();
+    }
+
+    fn take(&mut self, device: &wgpu::Device) -> Vec<(u64, GpuTimes)> {
+        // Without times the rest of the frame is still worth showing
+        self.0.take(device).unwrap_or_default()
+    }
+}
+
+fn make_present_timer(device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Box<dyn PresentTimer>> {
+    let timer = GpuTimer::new(device, queue, WhenBusy::Skip)?;
+    Some(Box::new(WindowTimer(timer)))
 }
 
 #[pyclass(module = "phanimlib._phanim", name = "RustWindow")]
@@ -128,6 +204,7 @@ impl RustWindow {
             upscaler: Upscaler::from_settings(upscaler, upscale_sharpness)
                 .map_err(PyValueError::new_err)?,
             open_device: phanim_render::open_device,
+            make_timer: make_present_timer,
         };
         let host = catch_string(|| {
             if wait {
@@ -263,6 +340,121 @@ impl RustWindow {
         catch_string(|| host.present_rgba(width, height, bytes))
     }
 
+    /// Time the next present on the GPU, as part of the frame with this number.
+    fn time_present(&self, frame: u64) -> PyResult<()> {
+        let host = self.host()?;
+        catch_string(|| host.time_present(frame))
+    }
+
+    /// Milliseconds the last present took on the CPU: `(interface, encoding, waiting)`.
+    fn present_times(&self) -> PyResult<(f64, f64, f64)> {
+        let times = self.host()?.present_times();
+        Ok((times.interface, times.encoding, times.waiting))
+    }
+
+    /// Give the debug window a frame of the profiler: the `(parent, name)` of sections which
+    /// it does not know yet, and `(section, milliseconds, calls)` for those in the frame.
+    fn add_profile(
+        &self,
+        number: u64,
+        names: Vec<(Option<u32>, String)>,
+        times: Vec<(u32, f64, u32)>,
+    ) -> PyResult<()> {
+        let host = self.host()?;
+        let names = (names.into_iter())
+            .map(|(parent, name)| SectionName { parent, name })
+            .collect();
+        let cpu = (times.into_iter())
+            .map(|(section, ms, calls)| CpuTime { section, ms, calls })
+            .collect();
+        catch_string(|| host.add_profile(names, ProfileFrame::new(number, cpu)))
+    }
+
+    /// Fill the renderer tab of the debug window: groups of `(name, value, hint)`, and what
+    /// `RustRenderer.draw_stats` returned.
+    fn show_renderer(
+        &self,
+        groups: Vec<(String, Vec<ParsedFact>)>,
+        passes: Vec<(String, u64, u64, u64)>,
+        reused_bundle: bool,
+    ) -> PyResult<()> {
+        let groups = (groups.into_iter())
+            .map(|(title, facts)| FactGroup {
+                title,
+                facts: make_facts(facts),
+            })
+            .collect();
+        let passes = (passes.into_iter())
+            .map(|(name, draws, triangles, vertices)| PassCount {
+                name,
+                draws,
+                triangles,
+                vertices,
+            })
+            .collect();
+        self.show_page(DebugPage::Renderer(RendererPage {
+            groups,
+            passes,
+            reused_bundle,
+        }))
+    }
+
+    /// Fill the scene tab of the debug window.
+    fn show_scene(
+        &self,
+        facts: Vec<ParsedFact>,
+        rows: Vec<ParsedMobject>,
+        search: String,
+    ) -> PyResult<()> {
+        let rows = (rows.into_iter())
+            .map(|row| MobjectRow {
+                id: row.id,
+                depth: row.depth,
+                kind: row.kind,
+                name: row.name,
+                parts: row.parts,
+                points: row.points,
+                updaters: row.updaters,
+                is_drawn: row.is_drawn,
+                is_open: row.is_open,
+                more: row.more,
+            })
+            .collect();
+        self.show_page(DebugPage::Scene(ScenePage {
+            facts: make_facts(facts),
+            rows,
+            search,
+        }))
+    }
+
+    /// Fill the memory tab of the debug window.
+    fn show_memory(
+        &self,
+        facts: Vec<ParsedFact>,
+        recorded_bytes: u64,
+        budget_bytes: u64,
+        gpu: Option<ParsedMemory>,
+    ) -> PyResult<()> {
+        let gpu = gpu.map(|(parts, used_bytes, reserved_bytes)| GpuMemory {
+            parts: (parts.into_iter())
+                .map(|(group, label, count, bytes)| MemoryPart {
+                    group,
+                    label,
+                    count,
+                    bytes,
+                })
+                .collect(),
+            used_bytes,
+            reserved_bytes,
+        });
+        self.show_page(DebugPage::Memory(MemoryPage {
+            facts: make_facts(facts),
+            recorded_bytes,
+            budget_bytes,
+            gpu,
+        }))
+    }
+
     fn destroy(&mut self) {
         if let Some(mut host) = self.host.take() {
             host.close();
@@ -275,6 +467,11 @@ impl RustWindow {
         self.host
             .as_ref()
             .ok_or_else(|| PyValueError::new_err("window has been destroyed"))
+    }
+
+    fn show_page(&self, page: DebugPage) -> PyResult<()> {
+        let host = self.host()?;
+        catch_string(|| host.show_page(page))
     }
 }
 

@@ -8,6 +8,8 @@ from phanimlib.event_keys import Keys
 from phanimlib.event_keys import Mods
 from phanimlib._presenter import FrameView as _FrameView
 from phanimlib.renderer.shader_source import TONE_MAPPINGS as _TONE_MAPPINGS
+from phanimlib.scene import profiler as _profiler
+from phanimlib.scene.inspector import Inspector as _Inspector
 from phanimlib.renderer.shader_source import read_shader_file
 
 from typing import TYPE_CHECKING
@@ -132,8 +134,16 @@ class Window(object):
     effects_enabled: bool = True
     # Replaces the camera's render_scale once the slider has been moved
     preview_render_scale: float | None = None
-    # Replaces the camera's tone_mapping once one is chosen in the debug panel
+    # Replaces the camera's tone_mapping once one is chosen in the debug window
     preview_tone_mapping: str | None = None
+    # Which tab the debug window shows, None while it is closed
+    debug_tab: str | None = None
+    # Fills those tabs which show the renderer, the scene and memory. Made with the first one.
+    _inspector: _Inspector | None = None
+    # Kept while the debug window is open, which knows its sections by number
+    _own_profiler: _profiler.Profiler | None = None
+    # The renderer that times its frames for it
+    _timed_renderer = None
 
     def __init__(
         self,
@@ -244,7 +254,9 @@ class Window(object):
         """Present one finished RGBA frame through the Rust window host."""
         if width <= 0 or height <= 0 or min(self.get_size()) <= 0:
             return
-        self._rust.present_rgba(int(width), int(height), bytes(rgba))
+        with _profiler.presenting(self._rust):
+            self._rust.present_rgba(int(width), int(height), bytes(rgba))
+        self._note_drawn_frame()
         self.undrawn_event = False
         self.poll_events()
 
@@ -255,8 +267,51 @@ class Window(object):
         device, so no RGBA bytes pass through Python, but the window still has
         to record the present and drain its events like ``_show_rgba`` does.
         """
+        self._note_drawn_frame()
         self.undrawn_event = False
         self.poll_events()
+
+    def _note_drawn_frame(self) -> None:
+        self._end_profiled_frame()
+        if self._inspector is not None:
+            self._inspector.is_outdated = True
+
+    def _end_profiled_frame(self) -> None:
+        """Send the times of the frame which was just presented to the debug window."""
+        profiler = _profiler.active
+        if profiler is None or profiler is not self._own_profiler or self._rust is None:
+            return
+        # What this takes counts for the next frame
+        with _profiler.section("profiler"):
+            self._time_renderer()
+            self._rust.add_profile(*profiler.end_frame())
+
+    def _time_renderer(self) -> None:
+        """Have the renderer time its frames exactly while the profiler is measuring."""
+        measuring = self._own_profiler is not None and _profiler.active is self._own_profiler
+        wanted = self._native_renderer if measuring else None
+        if wanted is self._timed_renderer:
+            return
+        if self._timed_renderer is not None:
+            self._timed_renderer.set_cpu_timing(False)
+            self._timed_renderer.set_gpu_timing(False)
+        if wanted is not None:
+            wanted.set_cpu_timing(True)
+            wanted.set_gpu_timing(True, wait=False)
+        self._timed_renderer = wanted
+
+    def _show_profiler(self, tab: str | None) -> None:
+        """Measure while the profiler's tab is shown."""
+        if tab == "profiler":
+            if self._own_profiler is None:
+                self._own_profiler = _profiler.Profiler()
+            self._own_profiler.start()
+        elif self._own_profiler is not None:
+            self._own_profiler.stop()
+            if tab is None:
+                # The next debug window starts without the names of the sections
+                self._own_profiler = None
+        self._time_renderer()
 
     def set_overlay_state(self, state: dict | None = None) -> None:
         """Hand the timeline HUD state to the Rust ``InteractiveOverlay``."""
@@ -308,6 +363,7 @@ class Window(object):
         """Compatibility no-op; the Rust presenter draws onto the surface."""
         return None
 
+    @_profiler.timed("events")
     def poll_events(self) -> None:
         """
         Hands whatever the window has to say to the handlers below, and notices if it has been
@@ -315,6 +371,8 @@ class Window(object):
         """
         if self._rust is None:
             return
+        if self._timed_renderer is not None:
+            self._timed_renderer.send_gpu_timings(self._rust)
         for event_type, event in _merge_pointer_moves(self._rust.poll_events()):
             if event_type == "wake":
                 # The overlay took an input event; the scene still needs a frame.
@@ -341,6 +399,8 @@ class Window(object):
             handler = getattr(self, f"on_{event_type}", None)
             if handler is not None:
                 handler(event)
+        if self._inspector is not None and self._rust is not None:
+            self._inspector.show(self.debug_tab, self.scene, self._rust)
 
     @property
     def is_closing(self) -> bool:
@@ -359,6 +419,7 @@ class Window(object):
             self._rust.focus()
 
     def destroy(self) -> None:
+        self._show_profiler(None)
         native = self._rust
         self._rust = None
         self._native_renderer = None
@@ -528,6 +589,23 @@ class Window(object):
         self.note_event()
         if self.scene:
             self.scene.on_resize(event["width"], event["height"])
+
+    def on_debug_view(self, event: dict) -> None:
+        self.debug_tab = event["tab"]
+        self._show_profiler(self.debug_tab)
+        if self._inspector is None:
+            self._inspector = _Inspector()
+        self._inspector.change_tab(self.debug_tab)
+        # A tab may show what is only collected with a frame
+        self.note_event()
+
+    def on_page_request(self, event: dict) -> None:
+        if self._inspector is None:
+            return
+        if "toggle" in event:
+            self._inspector.toggle(event["toggle"])
+        else:
+            self._inspector.search_for(event["search"])
 
     def on_close(self, event: dict) -> None:
         self.note_event()
