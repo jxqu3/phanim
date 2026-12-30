@@ -24,6 +24,7 @@ for entry in (TESTS, TESTS / "tools"):
         sys.path.insert(0, str(entry))
 
 import parity  # noqa: E402
+from phanimlib import _phanim  # noqa: E402
 from phanimlib import (  # noqa: E402
     BLACK,
     BLUE,
@@ -599,6 +600,12 @@ class RustRendererTests(unittest.TestCase):
         def remove_ambient_occlusion(mobs, camera, folder):
             camera.set_pbr_quality("off")
 
+        def show_reflections(mobs, camera, folder):
+            camera.set_pbr_quality("medium")
+
+        def hide_reflections(mobs, camera, folder):
+            camera.set_pbr_quality("medium", reflections=False)
+
         def fade_in_bounced_light(mobs, camera, folder):
             # The order of its triangles was sorted before too, but it is no longer opaque
             mobs.ball.set_opacity(0.5)
@@ -619,12 +626,20 @@ class RustRendererTests(unittest.TestCase):
             "record count": lambda mobs, *_: mobs.label.set_points_as_corners(
                 [[-6, -3, 0], [-4, -3, 0], [-4, -1, 0], [-6, -3, 0]]
             ),
+            "first points": lambda mobs, *_: mobs.label.set_points_as_corners(
+                [[-6, -3, 0], [-4, -3, 0], [-4, -1, 0], [-6, -3, 0]]
+            ),
+            "points gone": lambda mobs, *_: mobs.label.clear_points(),
             "surface opacity": lambda mobs, *_: mobs.ball.set_opacity(0.5),
+            "transmission on": lambda mobs, *_: mobs.ball.set_pbr(transmission=1.0),
+            "transmission off": lambda mobs, *_: mobs.ball.set_pbr(transmission=0.0),
             "texture": set_picture,
             "texture filter": lambda mobs, *_: mobs.picture.set_texture_filter("nearest"),
             "z order": lambda mobs, *_: mobs.lines[0].set_z_index(1),
             "occlusion on": add_ambient_occlusion,
             "occlusion off": remove_ambient_occlusion,
+            "reflections on": show_reflections,
+            "reflections off": hide_reflections,
             "see-through under bounced light": fade_in_bounced_light,
             "samples": lambda mobs, camera, _: setattr(camera, "samples", 4),
             "material": lambda mobs, *_: green.apply(mobs.squares[1]),
@@ -634,7 +649,11 @@ class RustRendererTests(unittest.TestCase):
         # What some of them need to have been otherwise before
         prepare = {
             "fill on": changes["fill off"],
+            "first points": changes["points gone"],
+            "transmission off": lambda mobs, *_: mobs.ball.set_pbr(transmission=1.0),
             "occlusion off": add_ambient_occlusion,
+            "reflections on": hide_reflections,
+            "reflections off": show_reflections,
             "see-through under bounced light": bounce_light_on_sorted_ball,
         }
 
@@ -665,7 +684,9 @@ class RustRendererTests(unittest.TestCase):
                         resolution=(160, 90), bundle_draws=False, samples=camera.samples
                     )
                     plain.frame.reorient(20, 40)
-                    plain.set_pbr_quality(camera.pbr_quality)
+                    plain.set_pbr_quality(
+                        camera.pbr_quality, reflections=camera.render_state.reflections,
+                    )
                     expected = capture(plain, mobs)
                     self.assertGreater(int(np.abs(before - expected).max()), 20)
                     np.testing.assert_array_equal(changed, expected)
@@ -806,7 +827,7 @@ class RustRendererTests(unittest.TestCase):
             }
             with patch.dict(os.environ, PHANIM_GPU_TIER="minimum"):
                 camera = Camera(resolution=(16, 9))
-            with self.assertRaisesRegex(Exception, "20 textures.*Extra18.*allows 7"):
+            with self.assertRaisesRegex(Exception, "20 textures.*Extra18.*allows 6"):
                 camera.capture(picture)
             picture.image.close()
 
@@ -1543,15 +1564,21 @@ class EffectSettingsTests(unittest.TestCase):
         renderer.camera = SimpleNamespace(
             post_processing_effects=[Bloom(intensity=1.0), tuned]
         )
-        self.assertIn(("rt_atrous", 0.8, 5, 1.5, False), renderer._effects())
+        self.assertIn(
+            _phanim.PostEffect.denoise(
+                strength=0.8, levels=5, noise_sigma=1.5, firefly_clamp=False
+            ),
+            renderer._effects(),
+        )
         state = tuned._timeline_state()
         tuned.set_params(levels=1, noise_sigma=3.0, firefly_clamp=True, enabled=False)
         tuned._restore_timeline_state(state)
         self.assertEqual(tuned.get_params(), state)
 
         renderer.camera = SimpleNamespace(post_processing_effects=[effect])
-        disabled = renderer._effects()[0]
-        self.assertEqual(disabled[1], 0.0)
+        self.assertEqual(renderer._effects(), [_phanim.PostEffect.denoise(
+            strength=0.0, levels=1, noise_sigma=16.0, firefly_clamp=True
+        )])
 
     def test_removed_effects_name_what_replaces_them(self):
         for effect in (SSGI, SSAO):
@@ -3091,14 +3118,14 @@ class RayTracingShadingTests(unittest.TestCase):
         kept = float((fine_detail(filtered) * detail).sum() / (detail * detail).sum())
         self.assertGreater(kept, 0.95)
 
-    def test_transparent_material_stays_opaque_without_rt(self):
+    def test_glass_without_ray_tracing_builds_nothing_for_rays(self):
         clear, camera0, _ = self._render_secondary(
             glass=True, mode="off", rt_reflections=False, transmission=0.0
         )
         tinted, camera1, _ = self._render_secondary(
             glass=True, mode="off", rt_reflections=True, transmission=1.0
         )
-        np.testing.assert_array_equal(clear, tinted)
+        self.assertGreater(np.abs(clear.astype(float) - tinted).max(), 20)
         self.assertFalse(camera0.renderer.ray_tracing_active)
         self.assertFalse(camera1.renderer.ray_tracing_active)
         self.assertEqual(camera0.renderer.acceleration_info["instances"], 0)

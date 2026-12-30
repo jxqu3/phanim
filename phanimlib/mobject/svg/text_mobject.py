@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import tempfile
+import threading as _threading
 from functools import lru_cache
 
 import manimpango
@@ -37,20 +38,47 @@ DEFAULT_LINE_SPACING_SCALE = 0.6
 DEFAULT_CANVAS_WIDTH = 16384
 DEFAULT_CANVAS_HEIGHT = 16384
 _FONTS_DIR = Path(__file__).resolve().parent.parent.parent / "fonts"
+_BUNDLED_FONTS = {"Fira Sans": "FiraSans-*.ttf", "Fira Math": "FiraMath-*.otf"}
+_font_lock = _threading.Lock()
+# Pango keeps one font map per thread. This holds the fonts each one already has.
+_font_map = _threading.local()
 
 
 @lru_cache(maxsize=1)
-def _register_bundled_fonts() -> None:
-    """Make the fonts shipped with phanim visible to Pango, once per process."""
-    if not hasattr(manimpango, "register_font"):
+def _installed_families() -> frozenset[str]:
+    return frozenset(name.lower() for name in manimpango.list_fonts())
+
+
+@lru_cache(maxsize=None)
+def _register_bundled_family(family: str) -> None:
+    """Make a font shipped with phanim visible to Pango, unless it is installed."""
+    if family.lower() in _installed_families():
         return
-    for pattern in ("*.ttf", "*.otf"):
-        for path in sorted(_FONTS_DIR.glob(pattern)):
-            try:
-                manimpango.register_font(str(path))
-            except Exception:
-                # A font already known to fontconfig stays usable.
-                continue
+    for path in sorted(_FONTS_DIR.glob(_BUNDLED_FONTS[family])):
+        try:
+            manimpango.register_font(str(path))
+        except Exception:
+            # A font already known to fontconfig stays usable.
+            continue
+
+
+@contextmanager
+def _fonts_added_once():
+    """
+    `text2svg` adds every registered font to the font map again on each call, and on
+    Windows each one makes Pango read all installed fonts (2 seconds with 1,200 of
+    them). Hide the fonts which the map of this thread already has.
+    """
+    registered = manimpango.registered_fonts
+    with _font_lock:
+        known = _font_map.__dict__.setdefault("fonts", set())
+        hidden = registered & known
+        registered -= hidden
+        try:
+            yield
+            known |= registered
+        finally:
+            registered |= hidden
 
 
 # Temporary handler
@@ -81,6 +109,10 @@ def markup_to_svg(
             f"{validate_error}"
         )
 
+    for family in _BUNDLED_FONTS:
+        if family.lower() in markup_str.lower():
+            _register_bundled_family(family)
+
     # `manimpango` is under construction,
     # so the following code is intended to suit its interface
     alignment = _Alignment(alignment)
@@ -91,25 +123,26 @@ def markup_to_svg(
 
     # Write the result to a temporary svg file, and return it's contents.
     temp_file = Path(tempfile.gettempdir(), hash_string(markup_str)).with_suffix(".svg")
-    manimpango.MarkupUtils.text2svg(
-        text=markup_str,
-        font="",                     # Already handled
-        slant="NORMAL",              # Already handled
-        weight="NORMAL",             # Already handled
-        size=1,                      # Already handled
-        _=0,                         # Empty parameter
-        disable_liga=False,
-        file_name=str(temp_file),
-        START_X=0,
-        START_Y=0,
-        width=DEFAULT_CANVAS_WIDTH,
-        height=DEFAULT_CANVAS_HEIGHT,
-        justify=justify,
-        indent=indent,
-        line_spacing=None,           # Already handled
-        alignment=alignment,
-        pango_width=pango_width
-    )
+    with _fonts_added_once():
+        manimpango.MarkupUtils.text2svg(
+            text=markup_str,
+            font="",                     # Already handled
+            slant="NORMAL",              # Already handled
+            weight="NORMAL",             # Already handled
+            size=1,                      # Already handled
+            _=0,                         # Empty parameter
+            disable_liga=False,
+            file_name=str(temp_file),
+            START_X=0,
+            START_Y=0,
+            width=DEFAULT_CANVAS_WIDTH,
+            height=DEFAULT_CANVAS_HEIGHT,
+            justify=justify,
+            indent=indent,
+            line_spacing=None,           # Already handled
+            alignment=alignment,
+            pango_width=pango_width
+        )
     result = temp_file.read_text()
     os.remove(temp_file)
     return result
@@ -185,7 +218,6 @@ class MarkupText(StringMobject):
         isolate: Selector = re.compile(r"\w+", re.U),
         **kwargs
     ):
-        _register_bundled_fonts()
         text_config = manim_config.text
         self.text = text
         self.font_size = font_size
@@ -528,3 +560,6 @@ def register_font(font_file: str | Path):
         yield
     finally:
         manimpango.unregister_font(str(file_path))
+        # Registering the file again has to add it again
+        known = _font_map.__dict__.get("fonts", set())
+        known.intersection_update(manimpango.registered_fonts)

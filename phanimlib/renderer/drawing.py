@@ -80,12 +80,15 @@ class SurfaceDrawing(Drawing):
             moved["const NEEDS_STYLED_NORMAL: bool = true;"] = (
                 "const NEEDS_STYLED_NORMAL: bool = false;"
             )
+        is_gltf = "BaseColorTexture" in mobject.textures
         # What the alpha of a glTF texture cuts away casts none
         cutout = [("shadow_cutout", "shadow_cutout.wgsl", {})]
         return [
             *super().module_specs(mobject),
             ("shadow", shadow_file, moved),
-            *(cutout if "BaseColorTexture" in mobject.textures else ()),
+            *(cutout if is_gltf else ()),
+            # What light passes through colors it
+            ("shadow_tint", "shadow_tint_gltf.wgsl" if is_gltf else "shadow_tint.wgsl", moved),
             cls._prepass_spec(mobject, moved),
             # With the replacements, since these can move vertices and normals
             ("temporal", "temporal_surface.wgsl", mobject.shader_code_replacements),

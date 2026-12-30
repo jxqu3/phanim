@@ -302,6 +302,30 @@ fn pbr_rt_basis(normal: vec3f) -> mat3x3f {
     return mat3x3f(tangent, bitangent, normal);
 }
 
+struct PbrRtCorners {
+    indices: vec3u,
+    found: bool,
+}
+
+/* The vertices of a triangle that a ray met. None if the buffers do not have it. */
+fn pbr_rt_corners(instance: u32, primitive: u32) -> PbrRtCorners {
+    let nothing = PbrRtCorners(vec3u(0u), false);
+    if (instance >= arrayLength(&rt_ranges) || instance >= arrayLength(&rt_instances)) {
+        return nothing;
+    }
+    let range = rt_ranges[instance];
+    let first = range.index_offset + primitive * 3u;
+    if (primitive >= range.index_count / 3u || first + 2u >= arrayLength(&rt_indices)) {
+        return nothing;
+    }
+    let indices = vec3u(rt_indices[first], rt_indices[first + 1u], rt_indices[first + 2u]);
+    let end = min(range.vertex_offset + range.vertex_count, arrayLength(&rt_vertices));
+    if (any(indices < vec3u(range.vertex_offset)) || any(indices >= vec3u(end))) {
+        return nothing;
+    }
+    return PbrRtCorners(indices, true);
+}
+
 /* Closest triangle hit through the TLAS. Candidate intersections are
 confirmed in the loop so a future skip rule can ignore selected instances;
 the committed result is the nearest confirmed triangle. The instance's
@@ -344,34 +368,13 @@ fn pbr_rt_trace(
         return result;
     }
     let instance = intersection.instance_custom_data;
-    if (instance >= arrayLength(&rt_ranges) || instance >= arrayLength(&rt_instances)) {
+    let corners = pbr_rt_corners(instance, intersection.primitive_index);
+    if (!corners.found) {
         return result;
     }
-    let range = rt_ranges[instance];
-    if (intersection.primitive_index >= range.index_count / 3u) {
-        return result;
-    }
-    let first = range.index_offset + intersection.primitive_index * 3u;
-    if (first + 2u >= arrayLength(&rt_indices)) {
-        return result;
-    }
-    let i0 = rt_indices[first];
-    let i1 = rt_indices[first + 1u];
-    let i2 = rt_indices[first + 2u];
-    let vertex_end = range.vertex_offset + range.vertex_count;
-    if (
-        i0 < range.vertex_offset || i0 >= vertex_end
-        || i1 < range.vertex_offset || i1 >= vertex_end
-        || i2 < range.vertex_offset || i2 >= vertex_end
-        || i0 >= arrayLength(&rt_vertices)
-        || i1 >= arrayLength(&rt_vertices)
-        || i2 >= arrayLength(&rt_vertices)
-    ) {
-        return result;
-    }
-    let v0 = rt_vertices[i0];
-    let v1 = rt_vertices[i1];
-    let v2 = rt_vertices[i2];
+    let v0 = rt_vertices[corners.indices.x];
+    let v1 = rt_vertices[corners.indices.y];
+    let v2 = rt_vertices[corners.indices.z];
     let bary = intersection.barycentrics;
     let w0 = 1.0 - bary.x - bary.y;
     let geometric = pbr_safe_normal(
@@ -661,7 +664,7 @@ fn pbr_rt_trace_path(
             eta = current_ior / below;
         }
         let refracted = refract(direction, normal, eta);
-        var reflectance = pbr_rt_fresnel_dielectric(cos_i, eta);
+        var reflectance = pbr_fresnel_dielectric(cos_i, eta);
         let total_internal = dot(refracted, refracted) <= 0.5;
         if (total_internal) {
             reflectance = 1.0;
@@ -686,8 +689,8 @@ fn pbr_rt_trace_path(
             radiance += throughput * reflectance
                 * pbr_environment(reflect(direction, normal), roughness);
             throughput *= vec3f(1.0 - reflectance);
-            direction = normalize(refracted);
             if (closed) {
+                direction = normalize(refracted);
                 if (entering) {
                     if (stack_depth < i32(PBR_RT_MAX_MEDIUM_STACK)) {
                         stack_ior[stack_depth] = surface_ior;
@@ -744,20 +747,6 @@ fn pbr_rt_reflection_sample(
 fn pbr_rt_dielectric_f0(ior: f32) -> f32 {
     let ratio = (ior - 1.0) / (ior + 1.0);
     return ratio * ratio;
-}
-
-/* Unpolarized dielectric Fresnel reflectance for an interface where eta is
-the incident index over the transmitted one. Beyond the critical angle the
-square root would be imaginary, so the result is total internal reflection. */
-fn pbr_rt_fresnel_dielectric(cos_i: f32, eta: f32) -> f32 {
-    let sin2_t = eta * eta * max(1.0 - cos_i * cos_i, 0.0);
-    if (sin2_t >= 1.0) {
-        return 1.0;
-    }
-    let cos_t = sqrt(max(1.0 - sin2_t, 0.0));
-    let rs = (eta * cos_i - cos_t) / max(eta * cos_i + cos_t, 1e-5);
-    let rp = (cos_i - eta * cos_t) / max(cos_i + eta * cos_t, 1e-5);
-    return clamp(0.5 * (rs * rs + rp * rp), 0.0, 1.0);
 }
 
 #INSERT cie.wgsl
@@ -1210,43 +1199,41 @@ fn pbr_rt_spectral_transmitted(
     );
 }
 
-// What a shadow or AO ray meets, see pbr_rt_occlusion.
-const PBR_RT_CLEAR: u32 = 0u;
-const PBR_RT_SEE_THROUGH: u32 = 1u;
-const PBR_RT_BLOCKED: u32 = 2u;
-
-/* Whether a ray is clear, blocked, or has to be walked. An opaque instance
-blocks it at any hit, so the traversal stops there and reads no geometry.
-See-through instances are not opaque to the ray query (acceleration.rs decides),
-so they come up as candidates; the first one ends this and leaves the ray to the
-walk, which keeps scenes full of them from paying for two traversals. */
-fn pbr_rt_occlusion(origin: vec3f, unit_direction: vec3f, t_max: f32) -> u32 {
-    var query: ray_query;
-    rayQueryInitialize(
-        &query,
-        tlas,
-        RayDesc(
-            RAY_FLAG_TERMINATE_ON_FIRST_HIT, PBR_RT_SHADOW_MASK,
-            PBR_RT_EPSILON, t_max, origin, unit_direction,
-        ),
-    );
-    if (rayQueryProceed(&query)) {
-        return PBR_RT_SEE_THROUGH;
+/* What a see-through surface leaves of a shadow or AO ray, and in w whether it counts as
+a hit. MASK-clipped places do not. */
+fn pbr_rt_candidate_transmittance(instance: u32, primitive: u32, bary: vec2f) -> vec4f {
+    let nothing = vec4f(1.0, 1.0, 1.0, 0.0);
+    let corners = pbr_rt_corners(instance, primitive);
+    if (!corners.found) {
+        return nothing;
     }
-    if (
-        rayQueryGetCommittedIntersection(&query).kind
-        != RAY_QUERY_INTERSECTION_NONE
-    ) {
-        return PBR_RT_BLOCKED;
+    let i = corners.indices;
+    let w0 = 1.0 - bary.x - bary.y;
+    var hit: PbrRtHit;
+    hit.color = w0 * rt_vertices[i.x].color
+        + bary.x * rt_vertices[i.y].color + bary.y * rt_vertices[i.z].color;
+    hit.uv = w0 * rt_vertices[i.x].uv.xy
+        + bary.x * rt_vertices[i.y].uv.xy + bary.y * rt_vertices[i.z].uv.xy;
+    let material = rt_instances[instance];
+    let base = pbr_rt_hit_base_color(hit, material);
+    if (pbr_rt_hit_clipped(material, base.a)) {
+        return nothing;
     }
-    return PBR_RT_CLEAR;
+    let transmission = clamp(material.params.w, 0.0, 1.0);
+    if (pbr_rt_surface_is_opaque(base, transmission)) {
+        return vec4f(0.0, 0.0, 0.0, 1.0);
+    }
+    return vec4f(pbr_rt_surface_transmittance(base, transmission), 1.0);
 }
 
-/* Transmittance of a shadow/AO ray. Rays that meet something see-through are
-walked: closest hit, attenuated by its opacity and transmission, then continued
-from just past the hit. Opaque hits stop the ray; MASK-clipped hits are skipped;
-the loop stops at the hit limit or t_max.
-*/
+/* Transmittance of a shadow/AO ray. An opaque instance blocks it at any hit, so the
+traversal stops there and reads no geometry. See-through instances are not opaque to the
+ray query (acceleration.rs decides), so they come up as candidates, in any order, and each
+takes its share of the light. Those past the hit limit are ignored, but not what is opaque.
+
+Keep this to one query in one loop. A test for occluders followed by a second query, which
+walks through what is see-through, makes the integrated AMD GPU hang until its device is
+lost, even in scenes without anything see-through. */
 fn pbr_rt_shadow_transmittance(
     origin: vec3f,
     direction: vec3f,
@@ -1257,46 +1244,35 @@ fn pbr_rt_shadow_transmittance(
         return transmittance;
     }
     let unit_direction = pbr_safe_normal(direction, vec3f(0.0, 0.0, 1.0));
-    let met = pbr_rt_occlusion(origin, unit_direction, t_max);
-    if (met != PBR_RT_SEE_THROUGH) {
-        return vec3f(select(1.0, 0.0, met == PBR_RT_BLOCKED));
-    }
-    var current_origin = origin;
-    var remaining = t_max;
-    let max_hits = pbr_rt_max_attenuation_hits();
-    for (var index: i32 = 0; index < max_hits; index = index + 1) {
-        let hit = pbr_rt_trace(
-            current_origin, unit_direction, PBR_RT_EPSILON, remaining,
-            PBR_RT_SHADOW_MASK,
-        );
-        if (hit.hit < 0.5) {
-            break;
-        }
-        let material = rt_instances[hit.instance];
-        let base = pbr_rt_hit_base_color(hit, material);
-        if (pbr_rt_hit_clipped(material, base.a)) {
-            current_origin = hit.point + unit_direction * PBR_RT_TRACE_OFFSET;
-            remaining -= hit.distance + PBR_RT_TRACE_OFFSET;
-            if (remaining <= PBR_RT_EPSILON) {
-                break;
-            }
+    var hits_left = pbr_rt_max_attenuation_hits();
+    var query: ray_query;
+    rayQueryInitialize(
+        &query,
+        tlas,
+        RayDesc(
+            RAY_FLAG_TERMINATE_ON_FIRST_HIT, PBR_RT_SHADOW_MASK,
+            PBR_RT_EPSILON, t_max, origin, unit_direction,
+        ),
+    );
+    while (rayQueryProceed(&query)) {
+        if (hits_left == 0) {
             continue;
         }
-        let transmission = clamp(material.params.w, 0.0, 1.0);
-        if (pbr_rt_surface_is_opaque(base, transmission)) {
-            return vec3f(0.0);
+        let candidate = rayQueryGetCandidateIntersection(&query);
+        let through = pbr_rt_candidate_transmittance(
+            candidate.instance_custom_data, candidate.primitive_index, candidate.barycentrics,
+        );
+        if (through.w < 0.5) {
+            continue;
         }
-        transmittance *= pbr_rt_surface_transmittance(base, transmission);
+        hits_left -= 1;
+        transmittance *= through.rgb;
         if (max(transmittance.r, max(transmittance.g, transmittance.b)) <= 1e-4) {
             return vec3f(0.0);
         }
-        current_origin = hit.point + unit_direction * PBR_RT_TRACE_OFFSET;
-        remaining -= hit.distance + PBR_RT_TRACE_OFFSET;
-        if (remaining <= PBR_RT_EPSILON) {
-            break;
-        }
     }
-    return transmittance;
+    let blocked = rayQueryGetCommittedIntersection(&query).kind != RAY_QUERY_INTERSECTION_NONE;
+    return select(transmittance, vec3f(0.0), blocked);
 }
 
 /* Fraction of a disk-shaped light visible from point, as a transmittance

@@ -99,7 +99,6 @@ _UNTRACKED_ATTRS = frozenset({
     "_pbr_override_original", "_pbr_syncing", "_rt_stack", "_rt_original",
     "_bound", "_rt_bound",
 })
-_changed_members = _engine_storage.changed_members
 
 
 def _pbr_unit(value, name: str) -> float:
@@ -857,16 +856,18 @@ class Mobject(object):
         self._note_changed_attributes()
 
     def _note_changed_attributes(self) -> None:
-        """Have the timeline look at the attributes again when it next records.
+        """Have the timeline and the renderer look at the attributes again.
 
         Assignments do this by themselves. Call it after writing into `__dict__` or
         changing a value in place, arrays aside.
         """
         try:
-            _changed_members.add(self._engine_handle)
+            handle = self._engine_handle
         except AttributeError:
             # Not set up yet, or a copy held by a recorded state
-            pass
+            return
+        for changed in _engine_storage.attribute_watchers:
+            changed.add(handle)
 
     def _set_engine_attr(self, name, value):
         if name in ("data", "uniforms"):
@@ -976,10 +977,10 @@ class Mobject(object):
         # shadows by default; AO and reflections stay opt-in.
         self.uniforms["pbr_options"] = np.array([1.0, 0.0, 0.0, 0.0])
         # (transmission, ior, reflection samples, abbe). Raster shaders
-        # ignore this.
+        # ignore the last two.
         self.uniforms["pbr_transmission"] = np.array([0.0, 1.5, 16.0, 0.0])
         # (shadow samples, AO samples, spectral bands, absorption). Raster
-        # shaders ignore this. Shadow and AO default to 16 samples.
+        # shaders ignore all but the last. Shadow and AO default to 16 samples.
         self.uniforms["pbr_rt_samples"] = np.array([16.0, 16.0, 0.0, 0.0])
         # (grating spacing, grating orders, grating efficiency, film thickness).
         # Zero spacing disables the grating and zero thickness the film.
@@ -2810,8 +2811,8 @@ class Mobject(object):
         ``specular`` scales the dielectric reflectance from 0 to 0.08, so 0.5
         is the usual glass-like 0.04. ``emission`` is a color (or RGB vector)
         added after the reflected light, scaled by ``emission_strength``.
-        ``transmission`` (0 to 1) and ``ior`` (at least 1.0) select ray-traced
-        glass on RT materials; raster shaders ignore them.
+        ``transmission`` (0 to 1) and ``ior`` (at least 1.0) make glass, which
+        bends and tints what is seen through it.
 
         ``rt_shadows``, ``rt_ao``, ``rt_reflections`` and ``sample_seed`` set
         ``pbr_options`` for ray-traced materials. ``rt_reflection_samples``
@@ -2828,7 +2829,7 @@ class Mobject(object):
         number (0 disables it). ``spectral_samples`` (clamped to 1..16, default
         8) is the number of wavelength bands per ray, and ``absorption``
         attenuates transmitted light with distance. These are inert without
-        ray tracing and transmission.
+        transmission, and the first two also without ray tracing.
 
         ``grating_spacing`` (nanometres) turns the surface into a diffraction
         grating: transmitted rays spawn into orders following

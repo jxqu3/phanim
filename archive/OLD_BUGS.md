@@ -745,3 +745,93 @@ The status should say whether the bug was explicitly fixed or instead went stale
 **Severity:** 2/10
 **Notes:** found during phase I of `PLANS/DEBUG_WINDOW.md`. It came up once in about 30 closes. The cause comes from reading the code.
 **Status:** fixed as proposed, during phase IV of `PLANS/DEBUG_WINDOW.md`, and for every other command to the window too. With the debug window open it came up in 7 of 10 closes during playback of `CyberpunkStreet`, and in none of 15 since. A window thread that fails still raises. There is no test, as it takes a real window.
+
+### B-93: glTF `alphaMode: BLEND` is drawn opaque
+**File(s):** `phanimlib/mobject/types/three_d_model.py`, `crates/phanim-render/src/renderer.rs`
+**Problem:** BLEND materials are drawn opaque, with a warning, and BLEND draw-order sorting is not applied to glTF surfaces.
+**Cause:** sorted transparency for glTF surfaces is deferred.
+**Fix:** route BLEND materials through the sorted transparent path once it exists.
+**Size:** M
+**Severity:** 3/10
+**Notes:** phase VI of `PLANS/RASTER_UPGRADE.md` settles this.
+**Status:** fixed as proposed, during that phase. `test_surfaces_that_blend_are_drawn_from_far_to_near` in `tests/test_glass.py` holds it.
+
+### B-157: Ray-traced panes behind other glass bent light
+**File(s):** `phanimlib/shaders/inserts/pbr_rt.wgsl` (`pbr_rt_trace_path`)
+**Problem:** what was seen through two `Square3D` panes, one behind the other, was moved to the side. `USAGE/ray-tracing.md` says that a pane does not bend light.
+**Cause:** the first pane was right, but a pane that a ray met later refracted it like the surface of a solid.
+**Fix:** only change the direction at closed surfaces.
+**Size:** S
+**Severity:** 3/10
+**Notes:** found and fixed during phase VI of `PLANS/RASTER_UPGRADE.md`, since the reference picture for glass had it.
+**Status:** fixed as proposed.
+
+### B-158: A wall on the side of `gi_bounds` lets light through in patches
+**File(s):** `phanimlib/renderer/pbr_quality.py` (`place_voxels`), `phanimlib/camera/camera.py` (`set_pbr_quality`)
+**Problem:** with bounds that fit a room exactly, a wall that lies on a side of the cube gets pale bands with hard edges. In `PBRGallery` with `gi_bounds=([-5, 0, 4], 20)` they cross the back wall at y = 10. A size of 22 is clean, and so are automatic bounds.
+**Cause:** cones only use a cube for points within it, and a point on its side can be outside by a rounding error. It then found no cube at all and saw the whole sky. Walls on a side were also partly missing in the voxels. A closed room with exact bounds got 57 to 96% of the ambient light outside.
+**Fix:** let `place_voxels` make the cube larger than the given bounds by a voxel or two on each side. It moves the voxels of every scene with bounds, so goldens and the errors of `bench_raster_pbr.py` have to be recorded again.
+**Size:** S
+**Severity:** 4/10
+**Notes:** found during phase VII of `PLANS/RASTER_UPGRADE.md`.
+**Status:** fixed as proposed, with two voxels (`BOUNDS_MARGIN`). More made no steady difference. `test_walls_on_the_sides_of_the_bounds_block_light` in `tests/test_voxel_gi.py` holds it. No golden uses bounds, so none changed.
+
+### P-47: Each new `Text` string takes about 20 seconds
+**File(s):** `phanimlib/mobject/svg/text_mobject.py` (`markup_to_svg`)
+**Problem:** a scene with a few uncached `Text` objects seems to hang before it starts. Cached strings are instant.
+**Cause:** the time is spent inside `manimpango.MarkupUtils.text2svg`, also for the second and third string of one process. Probably Pango scans all installed fonts again on each call; that is not confirmed.
+**Fix:** confirm the font scan first. If it is that, keep one font map for the process, or lay out `Text` with the built-in Typst engine, which draws a new string in about 0.5 s including its start.
+**Size:** M
+**Severity:** 6/10
+**Notes:** measured on the development machine: 15 to 26 s for each of seven strings of one or two letters. Single CJK letters in Microsoft YaHei and MS Gothic did not finish in 25 s. Other machines were not tried. Found while writing `CyberpunkStreet`, which uses `Typst` for this reason.
+**Status:** fixed. Pango did not scan again by itself: `manimpango` added the six bundled fonts to the font map on each call, and each one made it read all installed fonts (2 s with 1,200 of them). Each is now added once, only when a string names its family and it is not installed. The first new string of a process takes 2 s, or 10 s where Fira Sans has to be added next to that many fonts, and later ones about 0.01 s. `test_a_bundled_font_is_added_to_the_font_map_once` in `tests/test_import_rust.py` holds it.
+
+### B-119: Closure numbers of a lowered field are frozen
+**File(s):** `phanimlib/_engine/expr.py` (`_Lowerer`)
+**Problem:** a field reads `a` from outside; after `a = 5` the drawn field still uses the first value, without a warning.
+**Cause:** a plain number found in a closure or in the globals is written into the program as a constant. Only trackers, dicts and such become bindings. The module docstring states it, `USAGE/` does not.
+**Fix:** make names from outside bindings too (recommended, a binding costs one read per evaluation), or document that a `ValueTracker` is needed.
+**Size:** M
+**Severity:** 5/10
+**Notes:** reproduced.
+**Status:** fixed; numbers from closures and globals are bindings too. Reassigned names of objects and subscript keys, which were also kept from the first call, are now looked up each time. `test_outside_names_are_read_at_every_call` in `tests/test_engine_expr.py` holds it.
+
+### B-90: An integrated AMD GPU loses its device with ray tracing
+**File(s):** unknown; seen through ray-traced scenes
+**Problem:** Vulkan reports the device as lost, and every later call fails with "buffer map failed".
+**Cause:** unknown. Neither Windows nor wgpu gives a reason.
+**Fix:** try a newer driver and the DX12 backend first.
+**Size:** ?
+**Severity:** 5/10
+**Notes:** on "AMD Radeon(TM) Graphics" (driver 24.10.38), `PHANIM_GPU_ADAPTER=amd`: `bench_raster_pbr.py` failed in most runs with the removed SSGI and SSAO, and the ray tracing tests fail after a while. Frames without either were never affected, also not with voxel GI on every quality level. Not seen on the RTX 4060.
+**Status:** fixed. There were two causes. Shadow and AO rays used a test for occluders and then a second query that walks through see-through surfaces; compiled together, this made the GPU hang for 5 seconds until Windows reset it, in any scene with such rays. `pbr_rt_shadow_transmittance` now does both with one query, which also made shadows through glass 21 to 27% faster on the RTX 4060. The losses that were left, in the denoiser of antialiased frames, were B-156. The ray tracing tests now pass on that GPU, all in one process. A lost device is also reported as such.
+
+### B-156: The AMD GPU can be lost after a frame with reflections and antialiasing
+**File(s):** `crates/phanim-render/src/reflections.rs` (`encode`), `phanimlib/shaders/reflection_data.wgsl`, `tests/test_reflections.py`
+**Problem:** on the integrated AMD GPU (driver 24.10.38), `test_reflections.py` often fails with "buffer map failed" when the whole file runs, since the device is lost. Each test passes by itself, and so do animations of 90 frames on `medium` and `high`. It does not happen on the RTX 4060.
+**Cause:** not known. It takes about 12 frames without antialiasing on `low` and `medium`, then one with 4 samples and reflections. The next frame with 4 samples is lost, with or without reflections. It goes away if `reflection_data.wgsl` reads neither of its multisampled textures, and is the same with Vulkan and DirectX 12, so it may be the driver.
+**Fix:** try a newer driver first. If that does not help, read the samples in a compute shader, or let the scene pass resolve what the shader needs. Also handle a lost device with a clear message.
+**Size:** M
+**Severity:** 4/10
+**Notes:** found during phase V of `PLANS/RASTER_UPGRADE.md`. To reproduce: `PHANIM_GPU_ADAPTER=amd`, then run `test_a_closed_room_reflects_no_ambient_light` and `test_a_mirror_shows_what_stands_on_it` together. `reflections=False` avoids it.
+**Status:** fixed in another way than proposed, still with driver 24.10.38. AMD's driver finds the samples of a multisampled texture with a second descriptor, in a copy of the descriptors 4 GiB above them. Closing any device of the process takes that copy away from the others, and the next shader that reads a multisampled texture causes a page fault (seen with the DRED data of DirectX 12). The tests opened and closed a device to look for a GPU, and closing the debug window would do the same in a preview (not tried). Devices of AMD's GPUs are now never closed, and renderers without a window share one (`crates/phanim-render/src/device.rs`). All tests ran on that GPU in one process without a loss; those that fail there compare with goldens or sizes of the RTX 4060. The fix was tried with Vulkan only.
+
+### S-28: Draws and effects cross the FFI as long positional tuples
+**File(s):** `phanimlib/renderer/rust_backend.py`, `crates/phanim-python/src/renderer.rs`
+**Problem:** a draw has 15 positions, effects depend on position, and `_material_by_uid` holds seven values while its annotation lists six. Its validity check is written twice (`draw` and `_material_for`).
+**Cause:** plain tuples are used as records.
+**Fix:** a small `#[pyclass]` draw record and named effect structs, and one validity check.
+**Size:** M
+**Severity:** 4/10
+**Notes:** also enables the rest of P-27.
+**Status:** fixed as proposed. Draws, their textures and effects are named records with keyword arguments (`Draw`, `DrawLook`, `DrawTexture` and `PostEffect` in `crates/phanim-python/src/draw.rs`), and the sky is a `Draw` too. `_KnownMaterial.fits` is the one validity check. The renderer itself now says which bytes it already has (`Renderer::held_versions`), so Python no longer keeps a second list of what was sent.
+
+### P-27: Every mobject is inspected in Python on every frame, even a static one
+**File(s):** `phanimlib/renderer/rust_backend.py` (`_live_item`, `_submit`)
+**Problem:** frame time grows with the number of mobjects, even when nothing changes.
+**Cause:** the draw list is cached, but each frame still reads the settings and versions of every mobject into a `DrawItem`, checks its material, and builds a 15-element tuple.
+**Fix:** send only changed draws and let Rust keep the rest.
+**Size:** M
+**Severity:** 5/10
+**Notes:** measured: 1,000 static squares take 4.3 ms, 1.8 ms of it to describe them. The first step is done: the PBR group and PBR state of a surface are remembered, which took 1,000 spheres in nested groups from 9.6 to 4.9 ms. What is left needs S-28.
+**Status:** fixed in a similar way to what was proposed. Python keeps the `Draw` of every mobject between frames. `_collect` only describes those again which had an attribute assigned, and Rust compares the versions of all others in one call (`refresh_draws`). The list is still passed whole, but is the same object while nothing changes. Per frame, 1,000 still squares went from 4.4 to 1.3 ms (describing them from 1.9 to 0.1 ms), and 1,000 still spheres in nested groups from 6.1 to 1.4 ms (3.0 to 0.05 ms). `test_a_change_reaches_a_recorded_bundle` and `test_pbr.py` hold that changes still arrive.

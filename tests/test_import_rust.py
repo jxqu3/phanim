@@ -1,5 +1,7 @@
 import shutil
+import threading
 import unittest
+from pathlib import Path
 
 import numpy as np
 
@@ -151,13 +153,42 @@ class ImportKernelTests(unittest.TestCase):
         self.assertEqual(svg.PATH_TO_POINTS, {})
 
     def test_bundled_text_fonts_are_registered(self):
-        from phanimlib.mobject.svg.text_mobject import _FONTS_DIR, Text, _register_bundled_fonts
+        from phanimlib.mobject.svg.text_mobject import _FONTS_DIR, Text
 
         self.assertTrue((_FONTS_DIR / "FiraSans-Regular.ttf").exists())
-        _register_bundled_fonts()
         bundled = Text("Hello", font="Fira Sans")
         missing = Text("Hello", font="No Such Font 123")
         self.assertNotEqual(bundled.get_width(), missing.get_width())
+
+    def test_a_bundled_font_is_added_to_the_font_map_once(self):
+        from unittest.mock import patch
+        import manimpango
+        from phanimlib.mobject.svg import text_mobject
+
+        added = []
+
+        def text2svg(file_name, **kwargs):
+            added.append({Path(font.path).name for font in manimpango.registered_fonts})
+            Path(file_name).write_text("<svg/>")
+
+        draw = text_mobject.markup_to_svg.__wrapped__.__wrapped__
+        text_mobject._register_bundled_family.cache_clear()
+        self.addCleanup(text_mobject._register_bundled_family.cache_clear)
+        with (
+            patch.object(text_mobject, "_installed_families", return_value=frozenset()),
+            patch.object(text_mobject, "_font_map", threading.local()),
+            patch.object(manimpango, "MarkupUtils") as utils,
+        ):
+            utils.validate.return_value = ""
+            utils.text2svg.side_effect = text2svg
+            draw("<span font_family='Fira Sans'>a</span>")
+            registered = set(manimpango.registered_fonts)
+            for font in registered:
+                self.addCleanup(manimpango.unregister_font, font.path)
+            draw("<span font_family='Fira Sans'>b</span>")
+        self.assertIn("FiraSans-Regular.ttf", added[0])
+        self.assertEqual(added[1], set())
+        self.assertEqual(manimpango.registered_fonts, registered)
 
     def test_number_character_cache_and_unhashable_config(self):
         from phanimlib.mobject.numbers import char_to_cached_mob

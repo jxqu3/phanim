@@ -10,6 +10,9 @@ use wgpu::{
     StencilFaceState, StencilOperation, StencilState, TextureFormat, VertexState,
 };
 
+use crate::glass::FAR_FORMAT;
+use crate::shadow_tints::TINT_FORMAT;
+
 /// The finished picture, which readback, video and the window take, and what effects
 /// after the tone curve work on.
 pub const COLOR_FORMAT: TextureFormat = TextureFormat::Rgba8Unorm;
@@ -32,17 +35,43 @@ pub const GI_MASK_BIT: u32 = 0x80;
 /// The variance of ray-traced colors, summed over the channels.
 pub const NOISE_FORMAT: TextureFormat = TextureFormat::R16Float;
 
-/// What a scene pipeline does with the noise and unshadowed targets. Every pipeline
-/// of a pass has to declare the same targets, so those without noise need a variant
-/// too.
+/// How much of its surroundings a pixel reflects. 8 bits would show steps, since most surfaces
+/// reflect only 4%.
+pub const SHARE_FORMAT: TextureFormat = TextureFormat::Rgb10a2Unorm;
+/// The surface that does, see `PBR_REFLECTS_LATER` in `pbr.wgsl`.
+pub const REFLECTING_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
+
+/// What the scene pass draws besides colors.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SceneExtra {
+    #[default]
+    Nothing,
+    /// See `NoiseTargets`.
+    Noise,
+    /// See `ReflectionTargets`.
+    Reflections,
+}
+
+impl SceneExtra {
+    /// The formats of its two targets.
+    pub fn formats(self) -> &'static [TextureFormat] {
+        match self {
+            Self::Nothing => &[],
+            Self::Noise => &[NOISE_FORMAT, SCENE_FORMAT],
+            Self::Reflections => &[SHARE_FORMAT, REFLECTING_FORMAT],
+        }
+    }
+}
+
+/// What a scene pipeline does with those targets. Every pipeline of a pass has to declare the
+/// same ones, so those that draw nothing there need a variant too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum NoiseTarget {
-    /// The pass has none.
-    Absent,
-    /// Leave it: what is drawn clears the PBR mask, so its noise is never read.
-    Kept,
-    /// The shader writes it, see `shader::noise_variant`.
-    Written,
+pub struct ExtraTargets {
+    pub kind: SceneExtra,
+    /// Whether the shader writes them, see `shader::noise_variant` and
+    /// `shader::reflection_variant`. Noise is only read where the PBR mask is set, so what clears
+    /// the mask can leave it.
+    pub written: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -105,6 +134,14 @@ pub struct PipelineState {
     pub shows_lamps: bool,
     /// Whether a PBR surface takes its shadows from the screen alone, see `pbr_read_blended`.
     pub only_screen: bool,
+    /// Whether a PBR surface leaves what it reflects of its surroundings to `reflections.rs`.
+    pub reflects_later: bool,
+    /// Whether reflected rays end at this surface, which then hands on its depth.
+    pub blocks_reflections: bool,
+    /// Whether a PBR surface shows the colored shadows of glass, see `shadow_tints.rs`.
+    pub shows_tints: bool,
+    /// Whether a glTF surface covers what is behind it by the alpha of its base color.
+    pub blends: bool,
 }
 
 const KEEP: [StencilOp; 3] = [StencilOp::Keep, StencilOp::Keep, StencilOp::Keep];
@@ -125,6 +162,10 @@ impl Default for PipelineState {
             traces_voxels: false,
             shows_lamps: false,
             only_screen: false,
+            reflects_later: false,
+            blocks_reflections: false,
+            shows_tints: false,
+            blends: false,
         }
     }
 }
@@ -144,6 +185,10 @@ impl PipelineState {
         traces_voxels: false,
         shows_lamps: false,
         only_screen: false,
+        reflects_later: false,
+        blocks_reflections: false,
+        shows_tints: false,
+        blends: false,
     };
 
     pub const WINDING_COUNT: Self = Self {
@@ -169,6 +214,10 @@ impl PipelineState {
         traces_voxels: false,
         shows_lamps: false,
         only_screen: false,
+        reflects_later: false,
+        blocks_reflections: false,
+        shows_tints: false,
+        blends: false,
     };
 
     pub const FILL_BORDER: Self = Self {
@@ -185,6 +234,10 @@ impl PipelineState {
         traces_voxels: false,
         shows_lamps: false,
         only_screen: false,
+        reflects_later: false,
+        blocks_reflections: false,
+        shows_tints: false,
+        blends: false,
     };
 
     pub const WINDING_COVER: Self = Self {
@@ -204,6 +257,10 @@ impl PipelineState {
         traces_voxels: false,
         shows_lamps: false,
         only_screen: false,
+        reflects_later: false,
+        blocks_reflections: false,
+        shows_tints: false,
+        blends: false,
     };
 
     /// Stencil-only pass that clears the GI mask bit on visible vector fills.
@@ -223,6 +280,10 @@ impl PipelineState {
         traces_voxels: false,
         shows_lamps: false,
         only_screen: false,
+        reflects_later: false,
+        blocks_reflections: false,
+        shows_tints: false,
+        blends: false,
     };
 
     /// A stroke sits on top of its own fill and border, and its quads overlap each other at
@@ -244,6 +305,10 @@ impl PipelineState {
         traces_voxels: false,
         shows_lamps: false,
         only_screen: false,
+        reflects_later: false,
+        blocks_reflections: false,
+        shows_tints: false,
+        blends: false,
     };
 
     /// Non-PBR draws clear the GI mask bit so an overlay is not tinted by GI.
@@ -263,6 +328,10 @@ impl PipelineState {
         traces_voxels: false,
         shows_lamps: false,
         only_screen: false,
+        reflects_later: false,
+        blocks_reflections: false,
+        shows_tints: false,
+        blends: false,
     };
 
     /// PBR surfaces set the GI mask bit without changing the vector winding bits.
@@ -280,6 +349,10 @@ impl PipelineState {
         traces_voxels: false,
         shows_lamps: false,
         only_screen: false,
+        reflects_later: false,
+        blocks_reflections: false,
+        shows_tints: false,
+        blends: false,
     };
 
     /// Full-screen GI composite: draw only where the PBR mask bit is set.
@@ -297,6 +370,10 @@ impl PipelineState {
         traces_voxels: false,
         shows_lamps: false,
         only_screen: false,
+        reflects_later: false,
+        blocks_reflections: false,
+        shows_tints: false,
+        blends: false,
     };
 
     pub fn resolved(self, depth_test: bool) -> Self {
@@ -322,6 +399,26 @@ impl PipelineState {
 
     pub fn reading_only_screen(mut self, reads: bool) -> Self {
         self.only_screen = reads;
+        self
+    }
+
+    pub fn reflecting_later(mut self, reflects: bool) -> Self {
+        self.reflects_later = reflects;
+        self
+    }
+
+    pub fn blocking_reflections(mut self, blocks: bool) -> Self {
+        self.blocks_reflections = blocks;
+        self
+    }
+
+    pub fn showing_tints(mut self, shows: bool) -> Self {
+        self.shows_tints = shows;
+        self
+    }
+
+    pub fn blending(mut self, blends: bool) -> Self {
+        self.blends = blends;
         self
     }
 
@@ -409,7 +506,7 @@ pub fn build_pipeline(
     state: PipelineState,
     samples: u32,
     format: TextureFormat,
-    noise: NoiseTarget,
+    extra: ExtraTargets,
 ) -> RenderPipeline {
     let depth_stencil = depth_stencil_state(state);
     let mut targets = vec![Some(ColorTargetState {
@@ -421,33 +518,38 @@ pub fn build_pipeline(
             ColorWrites::empty()
         },
     })];
-    if noise != NoiseTarget::Absent {
-        // The shader has scaled both by its alpha already.
-        let over = BlendComponent {
-            src_factor: BlendFactor::One,
-            dst_factor: BlendFactor::OneMinusSrcAlpha,
-            operation: BlendOperation::Add,
-        };
-        let written = noise == NoiseTarget::Written && state.color_write;
-        targets.extend([NOISE_FORMAT, format].map(|format| {
-            Some(ColorTargetState {
-                format,
-                blend: written.then_some(BlendState {
-                    color: over,
-                    alpha: over,
-                }),
-                write_mask: if written {
-                    ColorWrites::ALL
-                } else {
-                    ColorWrites::empty()
-                },
-            })
+    // The shader has scaled what it writes by its alpha already.
+    let over = BlendComponent {
+        src_factor: BlendFactor::One,
+        dst_factor: BlendFactor::OneMinusSrcAlpha,
+        operation: BlendOperation::Add,
+    };
+    for &format in extra.kind.formats() {
+        // Two surfaces cannot be blended. One that lets others through reflects nothing here, and
+        // leaves the depth of what is behind it.
+        let is_surface = extra.kind == SceneExtra::Reflections && format == REFLECTING_FORMAT;
+        let written =
+            extra.written && state.color_write && (!is_surface || state.blocks_reflections);
+        targets.push(Some(ColorTargetState {
+            format,
+            blend: (written && !is_surface).then_some(BlendState {
+                color: over,
+                alpha: over,
+            }),
+            write_mask: if written {
+                ColorWrites::ALL
+            } else {
+                ColorWrites::empty()
+            },
         }));
     }
     let constants: Vec<(&str, f64)> = [
         ("PBR_TRACES_VOXELS", state.traces_voxels),
         ("PBR_HAS_LAMPS", state.shows_lamps),
         ("PBR_ONLY_SCREEN", state.only_screen),
+        ("PBR_REFLECTS_LATER", state.reflects_later),
+        ("PBR_HAS_TINTS", state.shows_tints),
+        ("PBR_BLENDS", state.blends),
     ]
     .into_iter()
     .filter_map(|(name, is_on)| is_on.then_some((name, 1.0)))
@@ -725,6 +827,91 @@ pub fn build_prepass_pipeline(
 ) -> RenderPipeline {
     let formats = [TEMPORAL_FORMAT, PREPASS_DEPTH_FORMAT];
     build_surface_data_pipeline(device, layout, module, "phanim prepass pipeline", formats)
+}
+
+/// The far side of glass, see `glass.rs`: the prepass, but for what is farthest away.
+pub fn build_far_side_pipeline(
+    device: &Device,
+    layout: &PipelineLayout,
+    module: &ShaderModule,
+) -> RenderPipeline {
+    let depth = DepthStencilState {
+        format: GI_DEPTH_FORMAT,
+        depth_write_enabled: Some(true),
+        depth_compare: Some(CompareFunction::Greater),
+        stencil: StencilState::default(),
+        bias: wgpu::DepthBiasState::default(),
+    };
+    let target = ColorTargetState {
+        format: FAR_FORMAT,
+        blend: None,
+        write_mask: ColorWrites::ALL,
+    };
+    let constants = [("PREPASS_FINDS_FAR", 1.0)];
+    build_glass_pipeline(device, layout, module, Some(depth), target, &constants)
+}
+
+/// The shadow of glass, see `inserts/shadow_tint.wgsl`.
+pub fn build_tint_pipeline(
+    device: &Device,
+    layout: &PipelineLayout,
+    module: &ShaderModule,
+) -> RenderPipeline {
+    let target = ColorTargetState {
+        format: TINT_FORMAT,
+        blend: Some(BlendState {
+            // Every surface takes its part of the light
+            color: BlendComponent {
+                src_factor: BlendFactor::Dst,
+                dst_factor: BlendFactor::Zero,
+                operation: BlendOperation::Add,
+            },
+            alpha: BlendComponent {
+                src_factor: BlendFactor::One,
+                dst_factor: BlendFactor::One,
+                operation: BlendOperation::Min,
+            },
+        }),
+        write_mask: ColorWrites::ALL,
+    };
+    build_glass_pipeline(device, layout, module, None, target, &[])
+}
+
+fn build_glass_pipeline(
+    device: &Device,
+    layout: &PipelineLayout,
+    module: &ShaderModule,
+    depth_stencil: Option<DepthStencilState>,
+    target: ColorTargetState,
+    constants: &[(&str, f64)],
+) -> RenderPipeline {
+    device.create_render_pipeline(&RenderPipelineDescriptor {
+        label: Some("phanim glass data pipeline"),
+        layout: Some(layout),
+        vertex: VertexState {
+            module,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: PrimitiveState {
+            topology: PrimitiveTopology::TriangleList,
+            ..Default::default()
+        },
+        depth_stencil,
+        multisample: MultisampleState::default(),
+        fragment: Some(FragmentState {
+            module,
+            entry_point: Some("fs_main"),
+            compilation_options: PipelineCompilationOptions {
+                constants,
+                ..Default::default()
+            },
+            targets: &[Some(target)],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 /// What the voxel pass draws into, which no shader writes to.

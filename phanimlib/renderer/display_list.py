@@ -1,7 +1,7 @@
 """What the renderer has to know of each mobject it draws.
 
 The same ``DrawItem`` describes a live mobject and one recorded by the timeline, so that
-``RustEngineRenderer.submit`` does not care where a frame comes from. Whatever depends on
+``RustEngineRenderer._submit`` does not care where a frame comes from. Whatever depends on
 the preview's switches is decided there and not here.
 """
 
@@ -13,6 +13,7 @@ import numpy as np
 
 from phanimlib import _phanim
 from phanimlib._engine import frames as _frames
+from phanimlib._engine import storage as _storage
 from phanimlib.mobject.mobject import Mobject, _is_3d_surface
 from phanimlib.renderer.drawing import SurfaceDrawing
 
@@ -20,24 +21,20 @@ if TYPE_CHECKING:
     from typing import Any
     from phanimlib.scene.scene import SceneState
 
-# Buffers of live mobjects are told apart by counting the writes, recorded ones by the id of
-# their blob. This keeps the two from meeting where a mobject is drawn both ways in turn.
-_RECORDED_VERSIONS = 1 << 62
-
 
 class DrawItem:
     """One mobject to draw, as it is now or as it was recorded."""
 
     __slots__ = (
-        "mobject", "node", "look", "drawing_class", "uid", "draws",
-        "depth_test", "stroke_behind", "fill_group", "sort_to_camera", "z_index",
-        "texture_filter", "texture_wrap", "textures",
-        # Whether it takes part in PBR, uses it, and is in the scope of a ray-tracing group
-        "is_3d", "uses_pbr", "ray_traced",
+        "mobject", "node", "look", "drawing_class", "uid", "draws", "z_index", "textures",
+        # Whether it is a 3D surface, which takes part in PBR unless fixed in frame, uses PBR,
+        # and is in the scope of a ray-tracing group
+        "surface", "is_3d", "uses_pbr", "ray_traced",
         # How to find what its shadow depends on, see `_caster_layout`
         "caster",
-        # What to upload, see `optional_buffer` in crates/phanim-python/src/renderer.rs
-        "data", "data_version", "uniforms", "uniform_version",
+        # What the engine gets, see crates/phanim-python/src/draw.rs, and what its material
+        # was chosen for
+        "draw", "material_for",
     )
 
     def source(self) -> Mobject:
@@ -45,6 +42,19 @@ class DrawItem:
         if self.mobject is None:
             self.mobject = _frames.describe(self.node)
         return self.mobject
+
+
+def _draw_look(mob: Mobject, fill_group: int | None) -> _phanim.DrawLook:
+    """What the engine has to know of the attributes. ``fill_group`` is an id."""
+    return _phanim.DrawLook(
+        depth_test=bool(mob.depth_test),
+        stroke_behind=bool(getattr(mob, "stroke_behind", False)),
+        fill_group=fill_group,
+        sort_to_camera=bool(getattr(mob, "sort_to_camera", False)),
+        z_index=float(mob.z_index),
+        texture_filter=mob.texture_filter,
+        texture_wrap=getattr(mob, "_texture_wrap", "clamp,clamp"),
+    )
 
 
 def _caster_layout(mob: Mobject, drawing_class: type) -> tuple[bool, tuple] | None:
@@ -72,22 +82,16 @@ class _Look:
     """
 
     __slots__ = (
-        "drawing_class", "draws", "depth_test", "stroke_behind", "fill_group",
-        "sort_to_camera", "z_index", "texture_filter", "texture_wrap", "textures",
-        "surface", "caster", "materials",
+        "drawing_class", "draws", "for_engine", "z_index", "textures", "surface", "caster",
+        "materials",
     )
 
     def __init__(self, mob: Mobject):
         self.drawing_class = mob.drawing_class
         self.draws = bool(self.drawing_class.draws(mob))
-        self.depth_test = bool(mob.depth_test)
-        self.stroke_behind = bool(getattr(mob, "stroke_behind", False))
         group = getattr(mob, "fill_group", None)
-        self.fill_group = getattr(group, "handle", None)
-        self.sort_to_camera = bool(getattr(mob, "sort_to_camera", False))
+        self.for_engine = _draw_look(mob, getattr(group, "handle", None))
         self.z_index = float(mob.z_index)
-        self.texture_filter = mob.texture_filter
-        self.texture_wrap = getattr(mob, "_texture_wrap", "clamp,clamp")
         self.textures = mob.textures
         self.surface = _is_3d_surface(mob)
         self.caster = _caster_layout(mob, self.drawing_class)
@@ -116,25 +120,19 @@ def _recorded_item(node, last: DrawItem | None) -> DrawItem:
     item.look = look
     item.drawing_class = look.drawing_class
     item.uid = node.handle
-    item.draws = look.draws and node.blob_len(0) > 0
-    item.depth_test = look.depth_test
-    item.stroke_behind = look.stroke_behind
-    item.fill_group = look.fill_group
-    item.sort_to_camera = look.sort_to_camera
+    item.draw = _phanim.Draw.recorded(node, look.for_engine)
+    item.material_for = None
+    item.draws = look.draws and not item.draw.is_empty
     item.z_index = look.z_index
-    item.texture_filter = look.texture_filter
-    item.texture_wrap = look.texture_wrap
     item.textures = look.textures
     item.caster = look.caster
-    item.data = item.uniforms = node
-    item.data_version = _RECORDED_VERSIONS + node.blob_id(0)
-    item.uniform_version = _RECORDED_VERSIONS + node.blob_id(1)
+    item.surface = look.surface
     item.ray_traced = False
     if not look.surface:
         item.is_3d = item.uses_pbr = False
     elif (
         last is not None and last.look is look
-        and last.uniform_version == item.uniform_version
+        and last.draw.uniform_version == item.draw.uniform_version
     ):
         item.is_3d, item.uses_pbr = last.is_3d, last.uses_pbr
     else:
@@ -142,6 +140,29 @@ def _recorded_item(node, last: DrawItem | None) -> DrawItem:
         item.is_3d = not uniforms["is_fixed_in_frame"]
         item.uses_pbr = bool(uniforms["pbr_params"][3] > 0.5)
     return item
+
+
+class LiveItems:
+    """The mobjects drawn last, so that the next frame only looks at what changed.
+
+    ``RustEngineRenderer._collect`` keeps it up to date.
+    """
+
+    def __init__(self):
+        # What `RustEngineRenderer._resolve` gave
+        self.resolved: list | None = None
+        # Also those without points, which may get some
+        self.items: list[DrawItem] = []
+        self.by_uid: dict[int, DrawItem] = {}
+        self.draws: list[_phanim.Draw] = []
+        # Those without a handle, whose changes nobody notes
+        self.unwatched: list[DrawItem] = []
+        # Whether the GPU could trace rays
+        self.ray_tracing: bool | None = None
+        # What there is to draw. Another list as soon as any of it is drawn in another way,
+        # new points and uniforms aside.
+        self.active: list[DrawItem] = []
+        self.changed = _storage.watch_attributes(self)
 
 
 class RecordedItems:

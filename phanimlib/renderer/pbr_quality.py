@@ -34,6 +34,12 @@ class PBRQuality(NamedTuple):
     # and to how many of them each texel traces a cone for their shadows
     lamps: int
     lamp_cones: int
+    # Whether opaque surfaces reflect what is on the screen and what light bounces between. If not,
+    # they reflect the sky as far as nothing blocks it.
+    reflections: bool
+    # How often glass takes a new look at what is behind it. Glass that shares a look with other
+    # glass does not show it.
+    glass_layers: int
 
 
 class VoxelCube(NamedTuple):
@@ -55,10 +61,10 @@ class VoxelGrid(NamedTuple):
 
 # "off" only has shadows if they are turned on by themselves
 PBR_QUALITIES = {
-    "off": PBRQuality(2048, 128, True, 0, 0, 0, 0, 0, 0, 1, 0, 0),
-    "low": PBRQuality(1024, 32, False, 1, 4, 64, 2, 1, 2, 2, 0, 0),
-    "medium": PBRQuality(2048, 64, False, 2, 6, 128, 2, 2, 2, 1, 8, 1),
-    "high": PBRQuality(2048, 128, True, 3, 6, 128, 3, 3, 2, 1, 16, 1),
+    "off": PBRQuality(2048, 128, True, 0, 0, 0, 0, 0, 0, 1, 0, 0, False, 1),
+    "low": PBRQuality(1024, 32, False, 1, 4, 64, 2, 1, 2, 2, 0, 0, False, 1),
+    "medium": PBRQuality(2048, 64, False, 2, 6, 128, 2, 2, 2, 1, 8, 1, True, 2),
+    "high": PBRQuality(2048, 128, True, 3, 6, 128, 3, 3, 2, 1, 16, 1, True, 4),
 }
 
 # How large a light without a radius is with any quality but "off", as a share of its distance
@@ -80,20 +86,26 @@ CUBE_STEPS = 8
 # this share of the way
 CUBE_FADE = 0.3
 CUBE_EDGE = 0.25
+# How many voxels a cube with bounds goes on past them on each side. A wall that lies on a side
+# would be outside of it by a rounding error, and cones would leave before they meet all of it.
+BOUNDS_MARGIN = 2
 
 
 def place_voxels(
     center: Sequence[float],
     height: float,
     cube_count: int,
+    voxels: int,
     bounds: Sequence[float] | None = None,
 ) -> VoxelGrid:
     """
     The cubes for a camera frame with this center and height, or the one with the given
     bounds: its center and size. It depends on nothing else, so no frame depends on another.
+    voxels is how many there are along each side of a cube.
     """
     if bounds is not None:
         *middle, size = map(float, bounds)
+        size *= voxels / (voxels - 2 * BOUNDS_MARGIN)
         low = tuple(value - size / 2 for value in middle)
         return VoxelGrid([VoxelCube(low, size, size / 2, 1.0)], tuple(middle), 0.0)
     octave = math.log2(height * FINEST_CUBE) + 0.5

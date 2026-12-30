@@ -124,8 +124,8 @@ blocks the ray, and the traversal stops after 8 hits (4 in live preview).
 Spectral dispersion, diffraction gratings and thin-film coatings are evaluated
 on the primary surface only; secondary interfaces in a path use the ordinary
 dielectric Fresnel term. Without hardware ray tracing or outside an RT group,
-transmission and IOR are ignored and the surface stays opaque. BLEND
-draw-order sorting is still not applied to glTF surfaces.
+glass is drawn from the picture of what is behind it, see
+[pbr-materials.md](pbr-materials.md#glass). glTF `BLEND` surfaces are only sorted there.
 
 ## Spectral dispersion
 

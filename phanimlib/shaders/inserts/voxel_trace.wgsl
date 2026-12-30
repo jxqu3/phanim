@@ -1,6 +1,7 @@
 /*
 Traces cones through the voxel cubes. Whoever inserts this declares voxel_grid, voxel_levels,
-voxel_sampler and sky_cube, and voxel_finest for the voxels themselves.
+voxel_sampler and sky_cube, voxel_finest for the voxels themselves, and VOXEL_BLENDS_LEVELS, for
+cones that no blur follows: they change their level gradually, and start with the blurred ones.
 */
 #INSERT voxel_volume.wgsl
 
@@ -245,7 +246,11 @@ fn voxel_trace(
         let away = dot(at - point, normal) / voxel;
         // Whole levels only, which cost half as much as blended ones. Cones change it in
         // different places, so that their average is blended.
-        let level = clamp(floor(log2(footprint * along / voxel) + shift), 0.0, last_level);
+        let wanted = log2(footprint * along / voxel) + shift;
+        let level = clamp(
+            select(floor(wanted), wanted - 0.5, VOXEL_BLENDS_LEVELS),
+            select(0.0, 1.0, VOXEL_BLENDS_LEVELS), last_level,
+        );
         let glow_level = max(level - 1.0, 0.0);
         let surfaces = voxel_surfaces(cube, place, glow_level);
         if (surfaces.a <= 0.0) {

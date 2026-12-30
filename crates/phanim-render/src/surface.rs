@@ -40,6 +40,14 @@ impl SurfaceOrder {
         self.opaque
     }
 
+    /// Scan the opacity of every vertex, unless the data is the same as the last time.
+    pub fn check_opacity(&mut self, material: &Material, data: &[u8], data_version: u64) {
+        if self.opacity_version != data_version {
+            self.opaque = material.is_opaque(data, material.desc.record_size as usize);
+            self.opacity_version = data_version;
+        }
+    }
+
     pub fn clear_cache(&mut self) {
         self.version = u64::MAX;
         self.ordered = false;
@@ -62,11 +70,7 @@ pub fn order_surface(
     camera: [f32; 3],
     order: &mut SurfaceOrder,
 ) -> (bool, u32) {
-    // The opacity scan walks every vertex, so reuse its result until the data changes.
-    if order.opacity_version != data_version {
-        order.opaque = material.is_opaque(data, material.desc.record_size as usize);
-        order.opacity_version = data_version;
-    }
+    order.check_opacity(material, data, data_version);
     let should_sort = sort_to_camera || !order.opaque;
     if !should_sort {
         order.ordered = false;

@@ -33,24 +33,6 @@ None at the moment.
 
 Sorted by severity, then by ID.
 
-### B-90: An integrated AMD GPU loses its device with ray tracing
-**File(s):** unknown; seen through ray-traced scenes
-**Problem:** Vulkan reports the device as lost, and every later call fails with "buffer map failed".
-**Cause:** unknown. Neither Windows nor wgpu gives a reason.
-**Fix:** try a newer driver and the DX12 backend first.
-**Size:** ?
-**Severity:** 5/10
-**Notes:** on "AMD Radeon(TM) Graphics" (driver 24.10.38), `PHANIM_GPU_ADAPTER=amd`: `bench_raster_pbr.py` failed in most runs with the removed SSGI and SSAO, and the ray tracing tests fail after a while. Frames without either were never affected, also not with voxel GI on every quality level. Not seen on the RTX 4060.
-
-### B-119: Closure numbers of a lowered field are frozen
-**File(s):** `phanimlib/_engine/expr.py` (`_Lowerer`)
-**Problem:** a field reads `a` from outside; after `a = 5` the drawn field still uses the first value, without a warning.
-**Cause:** a plain number found in a closure or in the globals is written into the program as a constant. Only trackers, dicts and such become bindings. The module docstring states it, `USAGE/` does not.
-**Fix:** make names from outside bindings too (recommended, a binding costs one read per evaluation), or document that a `ValueTracker` is needed.
-**Size:** M
-**Severity:** 5/10
-**Notes:** reproduced.
-
 ### B-124: A shared submobject leaves a stale bounding box
 **File(s):** `phanimlib/mobject/mobject.py`, `phanimlib/_engine/storage.py`
 **Problem:** when a mobject is in two groups and is moved through one, the other still gives its old center.
@@ -95,15 +77,6 @@ Sorted by severity, then by ID.
 **Size:** M
 **Severity:** 3/10
 **Notes:** the proposed fix covers textured glTF emitters only.
-
-### B-93: glTF `alphaMode: BLEND` is drawn opaque
-**File(s):** `phanimlib/mobject/types/three_d_model.py`, `crates/phanim-render/src/renderer.rs`
-**Problem:** BLEND materials are drawn opaque, with a warning, and BLEND draw-order sorting is not applied to glTF surfaces.
-**Cause:** sorted transparency for glTF surfaces is deferred.
-**Fix:** route BLEND materials through the sorted transparent path once it exists.
-**Size:** M
-**Severity:** 3/10
-**Notes:** phase VI of `PLANS/RASTER_UPGRADE.md` settles this.
 
 ### B-97: Several glTF features are unsupported
 **File(s):** `crates/phanim-import/src/gltf.rs`
@@ -231,29 +204,38 @@ Sorted by severity, then by ID.
 **Severity:** 2/10
 **Notes:** found during phase V of `PLANS/FAST_GI.md`. It mostly shows with `ao=False` and `gi=False` or without a `pbr_quality`, as other frames take most shadows from the screen (all of them on `low` and `medium`).
 
+### B-155: Metals next to each other reflect each other too dark
+**File(s):** `phanimlib/shaders/inserts/voxel_store.wgsl` (`pbr_voxel_lighting`), `phanimlib/shaders/voxel_light.wgsl` (`store_light`)
+**Problem:** on `medium` and `high`, polished balls that nearly touch show dark patches where they reflect each other. In `metals` of `bench_raster_pbr.py` the error is 14.5 with these reflections, and 9.2 with only the sky.
+**Cause:** voxels store a metal as a matte surface of its color, which does not reflect the sky like a mirror does. In narrow gaps, most of what it gets has bounced more often than the voxels follow: a white ball in a gap of 0.1 has 0.04 of the light on `medium`, and 0.15 with the third bounce of `high`.
+**Fix:** store how metallic a voxel is, and add the sky that its normal reflects towards the cone. A guess at the missing bounces alone lowers it by only 0.2.
+**Size:** M
+**Severity:** 4/10
+**Notes:** found during phase V of `PLANS/RASTER_UPGRADE.md`. What the screen shows of a ball is right, but its own reflections come from the voxels. `reflections=False` avoids it.
+
+### B-159: A frame can differ in the last bit once renderers have shared a device
+**File(s):** unknown; seen through `crates/phanim-render/src/screen_gi.rs` (`bounced`)
+**Problem:** two of 25,600 values, always the same, sometimes differ by the last bit of a half float from the same frame drawn before.
+**Cause:** unknown. It needs a device that renderers used before which are gone by now. With a device for each renderer it did not happen.
+**Fix:** find out which pass gives the first different value, and what it reads.
+**Size:** ?
+**Severity:** 1/10
+**Notes:** on the RTX 4060: `test_lamps_enter_and_leave_the_list_without_a_trace` failed in 13 of 48 runs while renderers shared a device, and in none of 48 without. Renderers only share one on AMD's GPUs (see B-156 in `archive/OLD_BUGS.md`), where the test did not fail. Nobody can see it, but frames are meant to be exact.
+
 ---
 
 ## 2. Performance bottlenecks
 
 Sorted by severity, then by ID. Timings marked "measured" were run headless on the development GPU; they are medians at 640x360 and show relative cost, not a target.
 
-### P-47: Each new `Text` string takes about 20 seconds
-**File(s):** `phanimlib/mobject/svg/text_mobject.py` (`markup_to_svg`)
-**Problem:** a scene with a few uncached `Text` objects seems to hang before it starts. Cached strings are instant.
-**Cause:** the time is spent inside `manimpango.MarkupUtils.text2svg`, also for the second and third string of one process. Probably Pango scans all installed fonts again on each call; that is not confirmed.
-**Fix:** confirm the font scan first. If it is that, keep one font map for the process, or lay out `Text` with the built-in Typst engine, which draws a new string in about 0.5 s including its start.
+### P-51: A dashed line is one mobject for each dash
+**File(s):** `phanimlib/mobject/geometry.py` (`DashedLine`), `phanimlib/mobject/types/vectorized_mobject.py` (`DashedVMobject`)
+**Problem:** building a dashed line is slow, and so is redrawing one in an updater, as `get_h_line` and `get_v_line` in `always_redraw` do.
+**Cause:** each dash is its own mobject, which is constructed, aligned and copied by itself.
+**Fix:** hold the dashes as subpaths of one `VMobject` (recommended). It changes what `submobjects` gives, and how creation animations run over the dashes.
 **Size:** M
 **Severity:** 6/10
-**Notes:** measured on the development machine: 15 to 26 s for each of seven strings of one or two letters. Single CJK letters in Microsoft YaHei and MS Gothic did not finish in 25 s. Other machines were not tried. Found while writing `CyberpunkStreet`, which uses `Typst` for this reason.
-
-### P-27: Every mobject is inspected in Python on every frame, even a static one
-**File(s):** `phanimlib/renderer/rust_backend.py` (`_live_item`, `_submit`)
-**Problem:** frame time grows with the number of mobjects, even when nothing changes.
-**Cause:** the draw list is cached, but each frame still reads the settings and versions of every mobject into a `DrawItem`, checks its material, and builds a 15-element tuple.
-**Fix:** send only changed draws and let Rust keep the rest.
-**Size:** M
-**Severity:** 5/10
-**Notes:** measured: 1,000 static squares take 4.3 ms, 1.8 ms of it to describe them. The first step is done: the PBR group and PBR state of a surface are remembered, which took 1,000 spheres in nested groups from 9.6 to 4.9 ms. What is left needs S-28.
+**Notes:** measured: 9.0 ms for a line of 45 dashes, 0.83 ms for a solid one. `CoordinateSystemExample` redraws two in each frame of its updaters.
 
 ### P-37: The soundtrack is copied for each sound
 **File(s):** `phanimlib/scene/scene_file_writer.py` (`add_audio_segment`), `phanimlib/scene/timeline.py` (`audio_changed`)
@@ -351,15 +333,6 @@ Sorted by severity, then by ID. Timings marked "measured" were run headless on t
 
 Sorted by severity, then by ID.
 
-### S-28: Draws and effects cross the FFI as long positional tuples
-**File(s):** `phanimlib/renderer/rust_backend.py`, `crates/phanim-python/src/renderer.rs`
-**Problem:** a draw has 15 positions, effects depend on position, and `_material_by_uid` holds seven values while its annotation lists six. Its validity check is written twice (`draw` and `_material_for`).
-**Cause:** plain tuples are used as records.
-**Fix:** a small `#[pyclass]` draw record and named effect structs, and one validity check.
-**Size:** M
-**Severity:** 4/10
-**Notes:** also enables the rest of P-27.
-
 ### S-29: The frame uniform layout is kept by hand in four places
 **File(s):** `phanimlib/camera/camera.py` (`FRAME_DTYPE`), `phanimlib/shaders/inserts/frame_uniforms.wgsl`, the `FramePrefix` copies in the GI and denoise shaders, `crates/phanim-render/src/frame/sync.rs` (`camera_position`), `crates/phanim-render/src/pipeline.rs` (`FRAME_UNIFORM_SIZE`)
 **Problem:** two swapped fields of equal size pass unnoticed.
@@ -427,7 +400,7 @@ Sorted by severity, then by ID.
 **File(s):** `crates/phanim-core/src/field_lines.rs`, `crates/phanim-python/src/field_lines.rs`
 **Problem:** the four `refresh_*` methods take more than 25 positional arguments each, so a swapped pair goes unnoticed.
 **Cause:** each kind of source got a copy.
-**Fix:** one join function, and a settings struct as in the renderer (see S-28).
+**Fix:** one join function, and named settings as the renderer has (`crates/phanim-python/src/draw.rs`).
 **Size:** M
 **Severity:** 3/10
 **Notes:** found by reading the code, not run.

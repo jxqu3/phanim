@@ -401,7 +401,7 @@ fn same_array(left: &Bound<'_, PyAny>, right: &Bound<'_, PyAny>) -> PyResult<boo
 #[pyclass(frozen, weakref, module = "phanimlib._phanim")]
 pub struct TimelineNode {
     #[pyo3(get)]
-    handle: u64,
+    pub(crate) handle: u64,
     fields: [Arc<Blob>; 2],
     #[pyo3(get)]
     attributes: Py<TimelineAttributes>,
@@ -527,6 +527,10 @@ impl TimelineNode {
     /// A buffer to draw from, kept alive without the node.
     pub(crate) fn shared_bytes(&self, field: Field) -> PyResult<Arc<[u8]>> {
         Ok(self.fields[field as usize].read()?)
+    }
+
+    pub(crate) fn shared_blob(&self, field: Field) -> Arc<Blob> {
+        Arc::clone(&self.fields[field as usize])
     }
 }
 

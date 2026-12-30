@@ -64,6 +64,8 @@ GOLDEN_SCENES = (
     {"name": "PBRQualityGolden", "requires": ()},
     {"name": "BouncedLightGolden", "requires": ()},
     {"name": "ManyLampsGolden", "requires": ()},
+    {"name": "ReflectionGolden", "requires": ()},
+    {"name": "GlassGolden", "requires": ()},
     {"name": "WaveOpticsGolden", "requires": ()},
     {
         "name": "RayTracingGolden",
@@ -394,6 +396,68 @@ class ManyLampsGolden(ThreeDScene):
         sign.rotate(-np.pi / 2, axis=UP).move_to([2.8, -0.5, 0.9])
         self.add(tube.set_pbr(emission="#ff40a0", emission_strength=10.0))
         self.add(sign.set_pbr(emission="#40c0ff", emission_strength=5.0))
+        self.frame.reorient(10, 65)
+
+
+class ReflectionGolden(ThreeDScene):
+    """A polished floor and metal balls in a room, with a label in front of them."""
+
+    pbr_quality = "medium"
+
+    def construct(self):
+        self.camera.set_lighting(
+            ambient_intensity=0.4,
+            key=Light([-3, -5, 6], color=WHITE, intensity=1.5),
+            fill=Light([0, 0, 5], intensity=0.0),
+            rim=Light([0, 0, 5], intensity=0.0),
+        )
+        floor = Square3D(side_length=8, resolution=(4, 4), color="#707070")
+        floor.set_pbr(metallic=0.8, roughness=0.08)
+        wall = Square3D(side_length=8, resolution=(4, 4), color=RED)
+        wall.rotate(np.pi / 2, axis=UP).move_to([-3, 0, 4]).set_pbr(metallic=0.0, roughness=0.9)
+        box = Cube(side_length=1.4, color=YELLOW).move_to([0, 1.8, 0.7])
+        box.set_pbr(metallic=0.0, roughness=0.9)
+        self.add(floor, wall, box)
+        for x, roughness in ((-1.5, 0.05), (1.6, 0.4)):
+            ball = Sphere(radius=0.8, resolution=(64, 32), color="#f0f0f0").move_to([x, -0.2, 0.8])
+            self.add(ball.set_pbr(metallic=1.0, roughness=roughness))
+        label = Text("mirror", font_size=60, fill_color=WHITE).to_edge(DOWN)
+        self.add(label.fix_in_frame())
+        self.frame.reorient(15, 65)
+
+
+class GlassGolden(ThreeDScene):
+    """A clear ball, a colored prism behind a frosted pane, and labels on both sides of it."""
+
+    pbr_quality = "medium"
+
+    def construct(self):
+        self.camera.set_lighting(
+            ambient_intensity=0.4,
+            key=Light([-4, -3, 7], color=WHITE, intensity=1.8, shadow_angle=50),
+            fill=Light([0, 0, 5], intensity=0.0),
+            rim=Light([0, 0, 5], intensity=0.0),
+        )
+        self.camera.enable_shadows()
+        for index in range(48):
+            row, column = divmod(index, 8)
+            tile = Square3D(resolution=(2, 2), color=WHITE if (row + column) % 2 else BLUE)
+            tile.set_width(1.5).move_to([1.5 * column - 5.25, 1.5 * row - 3.75, 0])
+            self.add(tile.set_pbr(metallic=0.0, roughness=0.9))
+        ball = Sphere(radius=1.0, resolution=(64, 32), color=WHITE).move_to([-2.2, 0, 1])
+        prism = TriangularPrism(width=1.6, height=1.8, depth=1.4, color="#ff9040")
+        pane = Square3D(resolution=(2, 2), color="#c0ffd0").rotate(np.pi / 2, axis=RIGHT)
+        # Not in the order they are drawn in
+        self.add(pane.set_width(2.4).move_to([1.6, -1.2, 1.3]).set_pbr(
+            metallic=0.0, roughness=0.3, transmission=1.0,
+        ))
+        self.add(ball.set_pbr(metallic=0.0, roughness=0.0, transmission=1.0))
+        self.add(prism.move_to([1.6, 0.6, 0.95]).set_pbr(
+            metallic=0.0, roughness=0.05, transmission=0.9, absorption=0.1,
+        ))
+        for word, y, z in (("near", -1.5, 0.6), ("far", -0.6, 2.0)):
+            label = Text(word, font_size=60, fill_color=RED).rotate(np.pi / 2, axis=RIGHT)
+            self.add(label.move_to([1.6, y, z]))
         self.frame.reorient(10, 65)
 
 

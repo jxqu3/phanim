@@ -6,9 +6,9 @@ use wgpu::{
     RenderPipeline,
 };
 
-use crate::frame::{Changes, DrawBatch, DrawCount, PassDraw};
-use crate::material::{DrawingKind, Material, ShaderCaches};
-use crate::pipeline::{DEPTH_STENCIL_FORMAT, PipelineState, SCENE_FORMAT};
+use crate::frame::{Changes, DrawBatch, DrawCount, PassDraw, SeeThrough};
+use crate::material::{DrawingKind, GLASS_MODULE, Material, ShaderCaches};
+use crate::pipeline::{DEPTH_STENCIL_FORMAT, PipelineState, SCENE_FORMAT, SceneExtra};
 use crate::renderer::{BufferKey, Renderer};
 
 const FRAMES_BEFORE_BUNDLING: u32 = 2;
@@ -66,7 +66,7 @@ impl Recorder for RenderBundleEncoder<'_> {
 
 impl Renderer {
     /// Drop the bundle if anything recorded in it changed, and record one once the draws have
-    /// settled. Returns the draws, unless the bundle has them all.
+    /// settled. Returns the draws of the scene pass, unless the bundle has them all.
     pub(super) fn choose_bundle(
         &mut self,
         changes: Changes,
@@ -89,7 +89,9 @@ impl Renderer {
         if self.bundling.bundle.is_some() {
             return Ok(None);
         }
-        let batches = self.build_draw_batches(gi_active)?;
+        let mut batches = self.build_draw_batches(gi_active)?;
+        let first_later = batches.partition_point(|batch| batch.stage == 0);
+        self.bundling.later = batches.split_off(first_later);
         self.bundling.count = DrawCount::of_batches(&batches);
         if self.bundling.allowed && self.bundling.settled >= FRAMES_BEFORE_BUNDLING {
             self.bundling.bundle = Some(self.record_bundle(&batches));
@@ -145,6 +147,9 @@ impl Renderer {
                     state.fixed_in_frame,
                     state.traces_voxels,
                     state.only_screen,
+                    state.reflects_later,
+                    state.blocks_reflections,
+                    (state.see_through, state.stage),
                 )
             };
             let (
@@ -163,6 +168,9 @@ impl Renderer {
                 fixed_in_frame,
                 traces_voxels,
                 only_screen,
+                reflects_later,
+                blocks_reflections,
+                (see_through, stage),
             ) = needs;
             let mut passes: Vec<PassDraw> = Vec::new();
             let material = self
@@ -181,7 +189,13 @@ impl Renderer {
                     state.without_depth_write()
                 }
             };
-            let has_noise = self.targets.noise.is_some();
+            // What comes after the scene pass has no other targets than the color
+            let extra = if stage == 0 {
+                self.targets.layout.extra
+            } else {
+                SceneExtra::Nothing
+            };
+            let is_glass = see_through == SeeThrough::Glass;
             match material.desc.kind {
                 DrawingKind::Generic => {
                     let vertices = material.desc.vertex_count(records as u32);
@@ -200,19 +214,29 @@ impl Renderer {
                         vertices,
                         samples,
                         SCENE_FORMAT,
-                        has_noise,
+                        extra,
                     )?;
                 }
                 DrawingKind::Surface => {
                     let main_state = if material.desc.gi_mask {
-                        PipelineState::PBR_MASK
-                            .resolved(depth_test)
+                        // The denoiser must leave alone what is drawn over the noise
+                        let mask = if see_through == SeeThrough::No {
+                            PipelineState::PBR_MASK
+                        } else {
+                            PipelineState::CLEAR_GI_MASK
+                        };
+                        mask.resolved(depth_test)
                             .tracing_voxels(traces_voxels)
                             .showing_lamps(has_lamps)
                             .reading_only_screen(only_screen)
+                            .reflecting_later(reflects_later)
+                            .showing_tints(self.has_tints && !is_glass)
+                            .blending(see_through == SeeThrough::Blends)
                     } else {
                         PipelineState::CLEAR_GI_MASK.resolved(depth_test)
-                    };
+                    }
+                    .blocking_reflections(blocks_reflections);
+                    let module = if is_glass { GLASS_MODULE } else { "main" };
                     if ordered_surface {
                         if let Some(buffer) = order_buffer {
                             add_pass(
@@ -220,12 +244,12 @@ impl Renderer {
                                 &self.device,
                                 material,
                                 &mut passes,
-                                "main",
+                                module,
                                 main_state,
                                 order_count,
                                 samples,
                                 SCENE_FORMAT,
-                                has_noise,
+                                extra,
                             )?;
                             if let Some(last) = passes.last_mut() {
                                 last.indexed = Some((buffer, order_count));
@@ -238,12 +262,12 @@ impl Renderer {
                             &self.device,
                             material,
                             &mut passes,
-                            "main",
+                            module,
                             main_state,
                             vertices,
                             samples,
                             SCENE_FORMAT,
-                            has_noise,
+                            extra,
                         )?;
                     }
                 }
@@ -267,7 +291,7 @@ impl Renderer {
                             stroke_vertices,
                             samples,
                             SCENE_FORMAT,
-                            has_noise,
+                            extra,
                         )?;
                     }
                     if has_fill {
@@ -281,7 +305,7 @@ impl Renderer {
                             fill_vertices,
                             samples,
                             SCENE_FORMAT,
-                            has_noise,
+                            extra,
                         )?;
                         add_pass(
                             &mut self.caches,
@@ -293,7 +317,7 @@ impl Renderer {
                             border_vertices,
                             samples,
                             SCENE_FORMAT,
-                            has_noise,
+                            extra,
                         )?;
                         add_pass(
                             &mut self.caches,
@@ -305,7 +329,7 @@ impl Renderer {
                             fill_vertices,
                             samples,
                             SCENE_FORMAT,
-                            has_noise,
+                            extra,
                         )?;
                         if gi_active {
                             // The cover pass only resets the winding bits, so
@@ -321,7 +345,7 @@ impl Renderer {
                                 fill_vertices,
                                 samples,
                                 SCENE_FORMAT,
-                                has_noise,
+                                extra,
                             )?;
                         }
                     }
@@ -336,7 +360,7 @@ impl Renderer {
                             stroke_vertices,
                             samples,
                             SCENE_FORMAT,
-                            has_noise,
+                            extra,
                         )?;
                     }
                 }
@@ -351,17 +375,24 @@ impl Renderer {
                 data_offset: data_offset as DynamicOffset,
                 passes,
                 ray_tracing: material.desc.ray_tracing,
+                stage,
+                is_glass,
             });
         }
         Ok(batches)
     }
 
     fn record_bundle(&self, batches: &[DrawBatch]) -> RenderBundle {
+        let extra = self.targets.layout.extra.formats();
+        let color_formats: Vec<_> = std::iter::once(&SCENE_FORMAT)
+            .chain(extra)
+            .map(|&format| Some(format))
+            .collect();
         let mut encoder =
             self.device
                 .create_render_bundle_encoder(&RenderBundleEncoderDescriptor {
                     label: Some("phanim bundle"),
-                    color_formats: &[Some(SCENE_FORMAT)],
+                    color_formats: &color_formats,
                     depth_stencil: Some(RenderBundleDepthStencil {
                         format: DEPTH_STENCIL_FORMAT,
                         depth_read_only: false,
@@ -389,12 +420,12 @@ fn add_pass(
     vertices: u32,
     samples: u32,
     format: wgpu::TextureFormat,
-    has_noise: bool,
+    extra: SceneExtra,
 ) -> Result<(), String> {
     if vertices == 0 {
         return Ok(());
     }
-    let pipeline = caches.pipeline(device, material, module, state, samples, format, has_noise)?;
+    let pipeline = caches.pipeline(device, material, module, state, samples, format, extra)?;
     passes.push(PassDraw {
         pipeline,
         vertices,

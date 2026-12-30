@@ -3,7 +3,7 @@
 use wgpu::{
     BindGroup, Color, CommandEncoder, CommandEncoderDescriptor, DynamicOffset, LoadOp, Operations,
     RenderPass, RenderPassColorAttachment, RenderPassDepthStencilAttachment, RenderPassDescriptor,
-    StoreOp,
+    StoreOp, TextureView,
 };
 
 use crate::frame::ahead::Ahead;
@@ -12,8 +12,10 @@ use crate::frame::{DrawBatch, DrawCount, DrawStats, SurfaceDraw};
 use crate::material::DrawingKind;
 use crate::pipeline::GI_MASK_BIT;
 use crate::postprocess::EffectDesc;
+use crate::reflections::ReflectionSources;
 use crate::renderer::{BufferKey, FrameInput, Renderer, array_view};
 use crate::screen_shadows::ShadowSources;
+use crate::targets::ExtraTarget;
 use crate::temporal::{TemporalDraw, TemporalHistory};
 
 impl Renderer {
@@ -51,6 +53,11 @@ impl Renderer {
             batches,
             !ahead.depths.is_empty(),
         );
+        if !self.groups.is_empty() {
+            self.glass.encode_unreflected(&mut encoder, &self.targets);
+        }
+        self.encode_reflections(&mut encoder);
+        self.encode_see_through(&mut encoder, ahead);
         self.encode_temporal(&mut encoder, frame, order)?;
         self.post.record(
             &self.device,
@@ -115,9 +122,9 @@ impl Renderer {
         // The pass runs even when nothing casts, since its clear is what
         // removes the shadows of casters that have left the scene.
         let mut count = DrawCount::default();
-        for &(layer, soft) in &ahead.shadows {
+        for &(index, soft) in &ahead.shadows {
             count.add_surfaces(&self.shadow_batches, 1);
-            let layer = &self.shadow_layers[layer];
+            let layer = &self.shadow_layers[index];
             let shadow_depth = RenderPassDepthStencilAttachment {
                 view: &layer.view,
                 depth_ops: Some(Operations {
@@ -137,6 +144,19 @@ impl Renderer {
             pass.set_bind_group(0, &layer.bind_group, &[]);
             record_surface_draws(&mut pass, &self.shadow_batches, 1);
             drop(pass);
+            if self.has_tints {
+                count.add_surfaces(&self.tint_batches, 1);
+                let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                    label: Some("phanim shadow tints"),
+                    color_attachments: &[Some(self.shadow_tints.cleared(index))],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_bind_group(0, &layer.bind_group, &[]);
+                record_surface_draws(&mut pass, &self.tint_batches, 1);
+            }
             if let (true, Some(mips), Some(passes)) = (soft, &self.shadow_mips, &layer.level_passes)
             {
                 mips.encode(encoder, passes);
@@ -226,17 +246,31 @@ impl Renderer {
         if draws.is_empty() {
             return;
         }
+        self.draw_depths(encoder, draws, LoadOp::Clear(1.0), LoadOp::Clear(0));
+        let mut count = DrawCount::default();
+        count.add_surfaces(draws, 1);
+        self.note_count("depth", count);
+        self.mark(encoder, "depth");
+    }
+
+    fn draw_depths(
+        &self,
+        encoder: &mut CommandEncoder,
+        draws: &[SurfaceDraw],
+        depths: LoadOp<f32>,
+        stencils: LoadOp<u32>,
+    ) {
         let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
             label: Some("phanim depths"),
             color_attachments: &[],
             depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
                 view: &self.targets.depth_view,
                 depth_ops: Some(Operations {
-                    load: LoadOp::Clear(1.0),
+                    load: depths,
                     store: StoreOp::Store,
                 }),
                 stencil_ops: Some(Operations {
-                    load: LoadOp::Clear(0),
+                    load: stencils,
                     store: StoreOp::Store,
                 }),
             }),
@@ -246,11 +280,6 @@ impl Renderer {
         });
         pass.set_bind_group(0, &self.frame_bind_group, &[]);
         record_surface_draws(&mut pass, draws, 1);
-        drop(pass);
-        let mut count = DrawCount::default();
-        count.add_surfaces(draws, 1);
-        self.note_count("depth", count);
-        self.mark(encoder, "depth");
     }
 
     fn encode_scene(
@@ -275,22 +304,12 @@ impl Renderer {
             },
         })];
         if let Some(targets) = &self.targets.noise {
-            for target in [&targets.noise, &targets.unshadowed] {
-                let multisampled = target.multisample_view.as_ref();
-                attachments.push(Some(RenderPassColorAttachment {
-                    view: multisampled.unwrap_or(&target.view),
-                    depth_slice: None,
-                    resolve_target: multisampled.map(|_| &target.view),
-                    ops: Operations {
-                        load: LoadOp::Clear(Color::TRANSPARENT),
-                        store: if multisampled.is_some() {
-                            StoreOp::Discard
-                        } else {
-                            StoreOp::Store
-                        },
-                    },
-                }));
-            }
+            attachments.push(resolved_attachment(&targets.noise));
+            attachments.push(resolved_attachment(&targets.unshadowed));
+        }
+        if let Some(targets) = &self.targets.reflections {
+            attachments.push(resolved_attachment(&targets.shares));
+            attachments.push(extra_attachment(&targets.surfaces, None));
         }
         let depth = RenderPassDepthStencilAttachment {
             view: &self.targets.depth_view,
@@ -325,6 +344,105 @@ impl Renderer {
         drop(pass);
         self.note_count("scene", self.bundling.count);
         self.mark(encoder, "scene");
+    }
+
+    fn encode_reflections(&mut self, encoder: &mut CommandEncoder) {
+        if self.targets.reflections.is_none() {
+            return;
+        }
+        let size = self.screen_gi.normals().texture().size();
+        let sources = ReflectionSources {
+            frame_group: &self.frame_bind_group,
+            sampler: &self.brdf_table.sampler,
+            cones: (self.voxels.is_active()).then_some((size.width, size.height)),
+        };
+        let timer = &mut self.timer;
+        self.reflections.encode(
+            &self.device,
+            encoder,
+            &self.targets,
+            &sources,
+            |encoder, section| {
+                if let Some(timer) = timer {
+                    timer.mark(encoder, section);
+                }
+            },
+        );
+    }
+
+    /// Draw glass and what comes after it onto the scene, see `see_through.rs`.
+    fn encode_see_through(&mut self, encoder: &mut CommandEncoder, ahead: &Ahead) {
+        if self.groups.is_empty() {
+            return;
+        }
+        if self.targets.reflections.is_some() {
+            self.glass.encode_reflections(encoder, &self.targets);
+        }
+        if self.glass_bind_group.is_none() {
+            let group = (self.glass.views()).map(|views| self.make_frame_bind_group(Some(&views)));
+            self.glass_bind_group = group;
+        }
+        if self.groups.iter().any(|group| !group.glass.is_empty()) {
+            self.glass.encode_depths(encoder);
+        }
+        self.mark(encoder, "glass/depths");
+        let mut count = DrawCount::of_batches(&self.bundling.later);
+        for (group, ahead) in self.groups.iter().zip(&ahead.glass) {
+            if group.copies {
+                self.glass.encode_picture(encoder, &self.targets);
+            }
+            if !ahead.far_sides.is_empty() {
+                count.add_surfaces(&ahead.far_sides, 1);
+                self.glass.encode_far_side(encoder, |pass| {
+                    pass.set_bind_group(0, &self.shadow_frame_bind_group, &[]);
+                    record_surface_draws(pass, &ahead.far_sides, 1);
+                });
+            }
+            if !ahead.depths.is_empty() {
+                count.add_surfaces(&ahead.depths, 1);
+                self.draw_depths(encoder, &ahead.depths, LoadOp::Load, LoadOp::Load);
+            }
+            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                label: Some("phanim glass"),
+                color_attachments: &[Some(RenderPassColorAttachment {
+                    view: self.targets.drawn_view(),
+                    depth_slice: None,
+                    resolve_target: self.targets.resolve_view.as_ref(),
+                    ops: Operations {
+                        load: LoadOp::Load,
+                        store: StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+                    view: &self.targets.depth_view,
+                    depth_ops: Some(Operations {
+                        load: LoadOp::Load,
+                        store: StoreOp::Store,
+                    }),
+                    stencil_ops: Some(Operations {
+                        load: LoadOp::Load,
+                        store: StoreOp::Store,
+                    }),
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_stencil_reference(GI_MASK_BIT);
+            let later = &self.bundling.later;
+            let first = later.partition_point(|batch| batch.stage < group.stages.start);
+            let end = later.partition_point(|batch| batch.stage < group.stages.end);
+            for part in later[first..end].chunk_by(|a, b| a.is_glass == b.is_glass) {
+                let frame = match &self.glass_bind_group {
+                    Some(own) if part[0].is_glass => own,
+                    _ => &self.frame_bind_group,
+                };
+                pass.set_bind_group(0, frame, &[]);
+                record_batches(&mut pass, part, self.ray_tracing_bind_group.as_ref());
+            }
+        }
+        self.note_count("glass", count);
+        self.mark(encoder, "glass/surfaces");
     }
 
     fn encode_temporal(
@@ -432,6 +550,33 @@ impl Renderer {
             });
         }
         draws
+    }
+}
+
+/// A cleared target of the scene pass. One which is resolved into another is not kept.
+fn extra_attachment<'a>(
+    view: &'a TextureView,
+    resolve_target: Option<&'a TextureView>,
+) -> Option<RenderPassColorAttachment<'a>> {
+    Some(RenderPassColorAttachment {
+        view,
+        depth_slice: None,
+        resolve_target,
+        ops: Operations {
+            load: LoadOp::Clear(Color::TRANSPARENT),
+            store: if resolve_target.is_some() {
+                StoreOp::Discard
+            } else {
+                StoreOp::Store
+            },
+        },
+    })
+}
+
+fn resolved_attachment(target: &ExtraTarget) -> Option<RenderPassColorAttachment<'_>> {
+    match &target.multisample_view {
+        Some(view) => extra_attachment(view, Some(&target.view)),
+        None => extra_attachment(&target.view, None),
     }
 }
 

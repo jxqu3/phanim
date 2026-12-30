@@ -23,7 +23,13 @@ from phanimlib._engine import storage as _storage
 from phanimlib._engine.layout import describe_layout
 from phanimlib.constants import FRAME_HEIGHT
 from phanimlib.mobject.mobject import PBRGroup, _is_3d_surface, _pbr_ray_tracing_group
-from phanimlib.renderer.display_list import DrawItem, RecordedItems, _caster_layout
+from phanimlib.renderer.display_list import (
+    DrawItem,
+    LiveItems,
+    RecordedItems,
+    _caster_layout,
+    _draw_look,
+)
 from phanimlib.renderer.drawing import SurfaceDrawing, VDrawing
 from phanimlib.renderer.lighting import _shadow_view
 from phanimlib.renderer.pbr_quality import (
@@ -85,11 +91,50 @@ class FrameSettings(NamedTuple):
     shadow_maps: int
     shadow_size: int
     has_ao: bool
+    has_reflections: bool
     # The size of each cube that light bounces in
     voxel_cubes: tuple[float, ...]
     has_sky: bool
     tone_mapping: str
     exposure: float
+
+
+class _KnownMaterial(NamedTuple):
+    """The material a mobject was last drawn with, and what it was chosen for."""
+
+    key: str
+    drawing_class: type
+    replacements: dict[str, str]
+    shader_file: str
+    ray_tracing: bool
+    gi_mask: bool
+
+    def fits(self, item: DrawItem, ray_tracing: bool, gi_mask: bool) -> bool:
+        mobject = item.source()
+        return (
+            self.drawing_class is item.drawing_class
+            and self.replacements is mobject.shader_code_replacements
+            and self.shader_file is mobject.shader_file
+            and self.ray_tracing == ray_tracing
+            and self.gi_mask == gi_mask
+        )
+
+
+class _PreparedDraws(NamedTuple):
+    """A list of items as the engine gets it, which holds until the list or a switch changes."""
+
+    items: list[DrawItem]
+    switches: tuple[object, bool, bool]
+    # In the order they are drawn
+    draws: list[_phanim.Draw]
+    textured: list[DrawItem]
+    casters: list[DrawItem]
+    skies: list[DrawItem]
+    drawings: dict[Mobject, _DrawingInfo]
+    uses_pbr: bool
+    reads_screen_gi: bool
+    ray_tracing_wanted: bool
+    ray_tracing_active: bool
 
 
 # How long the preview may show an image after its file was edited
@@ -133,15 +178,17 @@ class RustEngineRenderer:
         # Stands for the materials registered since the last `new_generation`
         self._generation = object()
         self._recorded = RecordedItems()
+        self._live = LiveItems()
+        self._prepared: _PreparedDraws | None = None
         self._material_keys: dict[Any, str] = {}
-        self._material_by_uid: dict[int, tuple[str, type, Any, Any, bool, bool]] = {}
-        self._sent_states: dict[int, tuple[str, int, int]] = {}
+        self._material_by_uid: dict[int, _KnownMaterial] = {}
         self._infos: dict[int, _DrawingInfo] = {}
         self._resolved_cache: list[tuple[Mobject, type, int, bool]] | None = None
         self._resolved_tops: tuple[Any, ...] = ()
         self._resolved_revision: int | None = None
         # uid -> nearest PBR group, for as long as neither the tree nor a binding changes
         self._pbr_groups: dict[int, PBRGroup | None] = {}
+        self._pbr_group_handles: set[int] = set()
         self._pbr_groups_revision: tuple[int, int] | None = None
         # uid -> (uniforms, their version, whether it takes part in PBR, whether it uses it)
         self._pbr_states: dict[int, tuple[Any, int, bool, bool]] = {}
@@ -262,18 +309,19 @@ class RustEngineRenderer:
         """Like ``ray_tracing_active``, but also true while the HUD toggle has it off."""
         return self._ray_tracing_wanted
 
-    def _forget_old_pbr_groups(self) -> None:
-        """Called once per frame, before the live mobjects are described."""
+    def _forget_old_pbr_groups(self) -> bool:
+        """Called once per frame, before the live mobjects are described. True if it did."""
         revision = (int(_storage.core().storage_tree_revision()), PBRGroup._binding_revision)
-        if revision != self._pbr_groups_revision:
-            self._pbr_groups_revision = revision
-            self._pbr_groups.clear()
-            self._pbr_states.clear()
+        if revision == self._pbr_groups_revision:
+            return False
+        self._pbr_groups_revision = revision
+        self._pbr_groups.clear()
+        self._pbr_group_handles.clear()
+        self._pbr_states.clear()
+        return True
 
     def _pbr_state(self, mob: Mobject, uid: int, version: int) -> tuple[bool, bool]:
-        """Whether a mobject takes part in PBR (see `_pbr_eligible`), and whether it uses it."""
-        if not _is_3d_surface(mob):
-            return False, False
+        """Whether a surface takes part in PBR (see `_pbr_eligible`), and whether it uses it."""
         uniforms = mob.uniforms
         known = self._pbr_states.get(uid)
         if known is None or known[0] is not uniforms or known[1] != version:
@@ -287,7 +335,9 @@ class RustEngineRenderer:
         if not PBRGroup._was_used:
             return False
         if uid not in self._pbr_groups:
-            self._pbr_groups[uid] = _pbr_ray_tracing_group(mob)
+            group = self._pbr_groups[uid] = _pbr_ray_tracing_group(mob)
+            if group is not None:
+                self._pbr_group_handles.add(self._id_of(group))
         group = self._pbr_groups[uid]
         if group is None:
             return False
@@ -344,7 +394,7 @@ class RustEngineRenderer:
         self._generation = object()
         self._material_keys.clear()
         self._material_by_uid.clear()
-        self._sent_states.clear()
+        self._prepared = None
         self._resolved_cache = None
         self._resolved_revision = None
 
@@ -404,27 +454,26 @@ class RustEngineRenderer:
     def _find_material(self, item: DrawItem, ray_tracing: bool, gi_mask: bool) -> str:
         mobject, drawing_class, uid = item.source(), item.drawing_class, item.uid
         cached = self._material_by_uid.get(uid)
-        if (
-            cached is not None
-            and cached[1] is drawing_class
-            and cached[2] is mobject.shader_code_replacements
-            and cached[3] is mobject.shader_file
-            and cached[4] == gi_mask
-            and cached[5] == ray_tracing
-        ):
-            return cached[0]
+        if cached is not None and cached.fits(item, ray_tracing, gi_mask):
+            return cached.key
         key = (drawing_class.key(mobject, ray_tracing), gi_mask)
-        existing = self._material_keys.get(key)
-        if existing is not None:
-            self._material_by_uid[uid] = (
-                existing,
-                drawing_class,
-                mobject.shader_code_replacements,
-                mobject.shader_file,
-                gi_mask,
-                ray_tracing,
-            )
-            return existing
+        material_key = self._material_keys.get(key)
+        if material_key is None:
+            material_key = self._register_material(mobject, drawing_class, ray_tracing, gi_mask)
+            self._material_keys[key] = material_key
+        self._material_by_uid[uid] = _KnownMaterial(
+            material_key,
+            drawing_class,
+            mobject.shader_code_replacements,
+            mobject.shader_file,
+            ray_tracing,
+            gi_mask,
+        )
+        return material_key
+
+    def _register_material(
+        self, mobject: Mobject, drawing_class: type, ray_tracing: bool, gi_mask: bool
+    ) -> str:
         material_key = f"m{self._next_material}"
         self._next_material += 1
 
@@ -461,15 +510,6 @@ class RustEngineRenderer:
             bool(getattr(drawing_class, "merges", False)),
             int(getattr(drawing_class, "records_between", 0)),
             modules,
-            gi_mask,
-            ray_tracing,
-        )
-        self._material_keys[key] = material_key
-        self._material_by_uid[uid] = (
-            material_key,
-            drawing_class,
-            mobject.shader_code_replacements,
-            mobject.shader_file,
             gi_mask,
             ray_tracing,
         )
@@ -540,7 +580,7 @@ class RustEngineRenderer:
         self,
         item: DrawItem,
         pending_textures: dict[str, tuple[int, int, int, int]],
-    ) -> list[tuple]:
+    ) -> list[_phanim.DrawTexture]:
         entries = []
         for name, source in item.textures.items():
             key, kind, version, width, height, layers, pixels = self._describe_texture(
@@ -552,12 +592,15 @@ class RustEngineRenderer:
             if pixels is not None and last != signature:
                 payload = np.ascontiguousarray(pixels).reshape(-1)
                 pending_textures[key] = signature
-            entries.append((key, kind, version, width, height, layers, payload))
+            entries.append(_phanim.DrawTexture(
+                key=key, kind=kind, version=version,
+                width=width, height=height, layers=layers, pixels=payload,
+            ))
         return entries
 
     # -- effects and frames ---------------------------------------------
 
-    def _effects(self, denoise_only: bool = False) -> list[tuple]:
+    def _effects(self, denoise_only: bool = False) -> list[_phanim.PostEffect]:
         from phanimlib.renderer.postprocess import (
             Bloom,
             RTDenoise,
@@ -568,34 +611,30 @@ class RustEngineRenderer:
         if denoise_only:
             # The denoiser is part of ray tracing, which has its own toggle.
             ordered = [effect for effect in ordered if isinstance(effect, RTDenoise)]
-        effects: list[tuple] = []
+        effects: list[_phanim.PostEffect] = []
         for effect in ordered:
             if isinstance(effect, RTDenoise):
-                effects.append((
-                    "rt_atrous",
-                    float(effect.strength) if effect.enabled else 0.0,
-                    int(effect.levels),
-                    float(effect.noise_sigma),
-                    bool(effect.firefly_clamp),
+                effects.append(_phanim.PostEffect.denoise(
+                    strength=float(effect.strength) if effect.enabled else 0.0,
+                    levels=int(effect.levels),
+                    noise_sigma=float(effect.noise_sigma),
+                    firefly_clamp=bool(effect.firefly_clamp),
                 ))
             elif isinstance(effect, Bloom):
-                effects.append((
-                    "bloom",
-                    float(effect.intensity),
-                    float(effect.threshold),
-                    float(effect.radius),
-                    int(effect.resolution_scale),
+                effects.append(_phanim.PostEffect.bloom(
+                    intensity=float(effect.intensity),
+                    threshold=float(effect.threshold),
+                    radius=float(effect.radius),
+                    resolution_scale=int(effect.resolution_scale),
                 ))
             elif isinstance(effect, ShaderPostProcessingEffect) or hasattr(
                 effect, "wgsl_code"
             ):
-                params = tuple(float(value) for value in np.asarray(effect.params).reshape(4))
-                effects.append((
-                    "shader",
-                    str(effect.wgsl_code),
-                    str(getattr(effect, "helper_functions", "")),
-                    params,
-                    getattr(effect, "space", "display") == "linear",
+                effects.append(_phanim.PostEffect.shader(
+                    wgsl_code=str(effect.wgsl_code),
+                    helper_functions=str(getattr(effect, "helper_functions", "")),
+                    params=[float(value) for value in np.asarray(effect.params).reshape(4)],
+                    linear=getattr(effect, "space", "display") == "linear",
                 ))
             else:
                 raise TypeError(
@@ -652,21 +691,25 @@ class RustEngineRenderer:
 
     # -- the sky as light --------------------------------------------------
 
-    def _find_sky(self, active: list[DrawItem]) -> DrawItem | None:
-        """The sky that lights this frame, if any surface can tell."""
+    @staticmethod
+    def _is_sky(item: DrawItem) -> bool:
         from phanimlib.mobject.types.image_mobject import Skybox
 
+        kind = (
+            type(item.mobject) if item.node is None
+            else item.node.attributes.record.type
+        )
+        return issubclass(kind, Skybox)
+
+    def _find_sky(self, prepared: _PreparedDraws) -> DrawItem | None:
+        """The sky that lights this frame, if any surface can tell."""
         sky = self.camera.environment
         item = None
         if sky is not None:
             item = self._live_item(sky, sky.drawing_class, self._id_of(sky))
         else:
-            for candidate in active:
-                kind = (
-                    type(candidate.mobject) if candidate.node is None
-                    else candidate.node.attributes.record.type
-                )
-                if issubclass(kind, Skybox) and candidate.source().get_opacity() > 0:
+            for candidate in prepared.skies:
+                if candidate.source().get_opacity() > 0:
                     item, sky = candidate, candidate.source()
                     break
         if sky is None or sky.get_opacity() * sky.get_light_strength() <= 0:
@@ -679,13 +722,13 @@ class RustEngineRenderer:
                     sky.shader_file,
                 )
             return None
-        return item if any(other.uses_pbr for other in active) else None
+        return item if prepared.uses_pbr else None
 
     def _environment_input(
         self,
         item: DrawItem | None,
         pending_textures: dict[str, tuple[int, int, int, int]],
-    ) -> tuple | None:
+    ) -> _phanim.Draw | None:
         """Set the lighting uniforms for a sky, and describe it for the engine."""
         state = self.camera.render_state
         sky = None if item is None else item.source()
@@ -698,28 +741,23 @@ class RustEngineRenderer:
         )
         if sky is None:
             return None
-        return (
-            self._material_for(item, False, False),
-            sky.uniforms.bytes,
-            item.texture_filter,
-            self._texture_inputs(item, pending_textures),
-            item.texture_wrap,
-        )
+        # Apart from the draw of the sky itself, which has a material of its own
+        draw = item.draw.with_material(self._material_for(item, False, False))
+        draw.textures = self._texture_inputs(item, pending_textures)
+        return draw
 
     # -- shadows -----------------------------------------------------------
 
-    def _caster_corners(self, active: list[DrawItem]) -> np.ndarray:
+    def _caster_corners(self, casters: list[DrawItem]) -> np.ndarray:
         """
         The corners of the boxes around everything that casts shadows, as one array of
         points. None at all if a style moves vertices, since only the GPU knows where to.
         """
         boxes = {}
         styled = False
-        for item in active:
-            if item.caster is None:
-                continue
+        for item in casters:
             moves_vertices, layout = item.caster
-            version = (item.data_version, item.uniform_version)
+            version = (item.draw.data_version, item.draw.uniform_version)
             known = self._caster_boxes.get(item.uid)
             if known is None or known[0] != version:
                 mob = item.mobject
@@ -755,7 +793,7 @@ class RustEngineRenderer:
         ]
 
     def _shadow_inputs(
-        self, active: list[DrawItem]
+        self, casters: list[DrawItem]
     ) -> list[tuple[int, bytes, int, bool]]:
         """
         Set the uniforms of the shadow maps. Returns, for each light that casts shadows, its
@@ -768,7 +806,7 @@ class RustEngineRenderer:
         taps = PBR_QUALITIES[quality].shadow_taps
         columns, settings, depth = np.zeros((3, 16)), np.zeros((3, 4)), np.zeros((3, 4))
         lights = camera.render_state.shadow_lights(quality)
-        corners = self._caster_corners(active) if lights else None
+        corners = self._caster_corners(casters) if lights else None
         inputs = []
         for layer, light, position in lights:
             view = _shadow_view(light, position, corners, automatic_radius, taps)
@@ -833,7 +871,8 @@ class RustEngineRenderer:
             return None
         view = camera.get_preview_frame()
         grid = place_voxels(
-            view.get_center(), view.get_height(), quality.voxel_cubes, state.gi_bounds
+            view.get_center(), view.get_height(), quality.voxel_cubes, quality.voxels,
+            state.gi_bounds,
         )
         widest = grid.cubes[-1]
         # The light in a cube must not change when the camera moves, so it is seen from far
@@ -884,34 +923,94 @@ class RustEngineRenderer:
         item.node = item.look = None
         item.drawing_class = drawing_class
         item.uid = uid
-        item.draws = True
-        item.depth_test = bool(mob.depth_test)
-        item.stroke_behind = bool(getattr(mob, "stroke_behind", False))
-        group = getattr(mob, "fill_group", None)
-        item.fill_group = None if group is None else self._id_of(group)
-        item.sort_to_camera = bool(getattr(mob, "sort_to_camera", False))
-        item.z_index = float(mob.z_index)
-        item.texture_filter = mob.texture_filter
-        item.texture_wrap = getattr(mob, "_texture_wrap", "clamp,clamp")
-        item.textures = mob.textures
-        item.caster = _caster_layout(mob, drawing_class)
-        item.uniform_version = mob.uniforms.version
-        item.is_3d, item.uses_pbr = self._pbr_state(mob, uid, item.uniform_version)
-        item.ray_traced = item.is_3d and self._in_ray_tracing_scope(mob, uid)
-        handle = getattr(mob, "_engine_handle", None)
-        item.data = mob.data.bytes if handle is None else handle
-        item.uniforms = mob.uniforms.bytes if handle is None else handle
-        item.data_version = mob.data.version
+        self._describe(item)
         return item
 
+    def _describe(self, item: DrawItem) -> None:
+        """Read everything about the mobject of a live item again."""
+        mob, uid = item.mobject, item.uid
+        group = getattr(mob, "fill_group", None)
+        look = _draw_look(mob, None if group is None else self._id_of(group))
+        if getattr(mob, "_engine_handle", None) is not None:
+            item.draw = _phanim.Draw.live(uid, look)
+        else:
+            item.draw = _phanim.Draw.copied(
+                uid, look,
+                data=mob.data.bytes, data_version=mob.data.version,
+                uniforms=mob.uniforms.bytes, uniform_version=mob.uniforms.version,
+            )
+        item.material_for = None
+        item.draws = not item.draw.is_empty
+        item.z_index = float(mob.z_index)
+        item.textures = mob.textures
+        item.caster = _caster_layout(mob, item.drawing_class)
+        item.surface = _is_3d_surface(mob)
+        item.is_3d = item.uses_pbr = item.ray_traced = False
+        self._settle_pbr(item)
+
+    def _settle_pbr(self, item: DrawItem) -> bool:
+        """Work out how a live surface takes part in PBR. Returns whether that changed."""
+        if not item.surface:
+            return False
+        before = (item.is_3d, item.uses_pbr, item.ray_traced)
+        mob, uid = item.mobject, item.uid
+        item.is_3d, item.uses_pbr = self._pbr_state(mob, uid, item.draw.uniform_version)
+        item.ray_traced = item.is_3d and self._in_ray_tracing_scope(mob, uid)
+        return before != (item.is_3d, item.uses_pbr, item.ray_traced)
+
     def _collect(self, mobjects: Iterable[Mobject]) -> list[DrawItem]:
-        """Describe live mobjects as they are now."""
-        self._forget_old_pbr_groups()
-        return [
-            self._live_item(mob, drawing_class, uid)
-            for mob, drawing_class, uid, draws in self._resolve(mobjects)
-            if draws and len(mob.data) > 0
-        ]
+        """
+        Describe live mobjects as they are now. Those which did not change since the last
+        frame cost nothing here, and the list is the same one if all are drawn as before.
+        """
+        live = self._live
+        rescoped = self._forget_old_pbr_groups()
+        resolved = self._resolve(mobjects)
+        changed = live.changed.intersection(live.by_uid)
+        rescoped |= not live.changed.isdisjoint(self._pbr_group_handles)
+        ray_tracing = bool(hardware_capability("ray_tracing"))
+        rescoped |= ray_tracing != live.ray_tracing
+        live.ray_tracing = ray_tracing
+
+        is_new = resolved is not live.resolved
+        if is_new:
+            before = live.by_uid
+            live.items = []
+            live.by_uid = {}
+            for mob, drawing_class, uid, draws in resolved:
+                if not draws:
+                    continue
+                # A mobject can be in there twice
+                item = live.by_uid.get(uid) or before.get(uid)
+                if item is None or item.drawing_class is not drawing_class:
+                    item = self._live_item(mob, drawing_class, uid)
+                live.items.append(item)
+                live.by_uid[uid] = item
+            live.unwatched = [
+                item for item in live.by_uid.values()
+                if getattr(item.mobject, "_engine_handle", None) is None
+            ]
+            live.resolved = resolved
+        for item in live.unwatched:
+            self._describe(item)
+        for uid in changed:
+            item = live.by_uid.get(uid)
+            if item is not None:
+                self._describe(item)
+        # Only now, so that none is forgotten if describing one fails
+        live.changed.clear()
+        is_new = is_new or bool(changed) or bool(live.unwatched)
+        if is_new:
+            live.draws = [item.draw for item in live.items]
+
+        written, appeared = _phanim.refresh_draws(live.draws)
+        is_new = is_new or appeared
+        for item in live.items if rescoped else map(live.items.__getitem__, written):
+            if self._settle_pbr(item):
+                is_new = True
+        if is_new:
+            live.active = [item for item in live.items if not item.draw.is_empty]
+        return live.active
 
     def _collect_copied(self, root: Mobject) -> list[DrawItem]:
         """Describe a mobject which a recorded state holds a copy of."""
@@ -943,6 +1042,55 @@ class RustEngineRenderer:
             items = self._recorded.collect(state, self._collect_copied)
         self._submit(items)
 
+    def _prepare(
+        self, active: list[DrawItem], switches: tuple[object, bool, bool]
+    ) -> _PreparedDraws:
+        """Give these items their materials, and find what the frame has to know of them."""
+        _, ray_tracing_supported, ray_tracing_allowed = switches
+        items = active
+        z_indices = [item.z_index for item in active]
+        if any(map(operator.lt, z_indices[1:], z_indices)):
+            active = sorted(active, key=operator.attrgetter("z_index"))
+
+        drawings: dict[Mobject, _DrawingInfo] = {}
+        infos = self._infos
+        ray_tracing_wanted = ray_tracing_active = reads_screen_gi = False
+        for item in active:
+            # Only eligible 3D PBR surfaces have a TLAS binding to reach. Vectors,
+            # images and fixed-in-frame mobjects stay on the raster material.
+            ray_tracing = item.ray_traced and item.is_3d and ray_tracing_supported
+            if ray_tracing:
+                ray_tracing_wanted = True
+                ray_tracing = ray_tracing_allowed
+            if ray_tracing:
+                ray_tracing_active = True
+            elif item.uses_pbr:
+                reads_screen_gi = True
+            material_for = (self._generation, ray_tracing, item.is_3d)
+            if item.material_for != material_for:
+                item.draw.set_material(
+                    self._material_for(item, ray_tracing, item.is_3d), ray_tracing
+                )
+                item.material_for = material_for
+            if item.node is None:
+                info = infos.get(item.uid)
+                if info is None:
+                    info = infos[item.uid] = _DrawingInfo(self.native, item.uid)
+                drawings[item.mobject] = info
+        return _PreparedDraws(
+            items=items,
+            switches=switches,
+            draws=[item.draw for item in active],
+            textured=[item for item in active if item.textures],
+            casters=[item for item in active if item.caster is not None],
+            skies=[item for item in active if self._is_sky(item)],
+            drawings=drawings,
+            uses_pbr=any(item.uses_pbr for item in active),
+            reads_screen_gi=reads_screen_gi,
+            ray_tracing_wanted=ray_tracing_wanted,
+            ray_tracing_active=ray_tracing_active,
+        )
+
     @profiler.timed("drawing")
     def _submit(self, active: list[DrawItem]) -> None:
         """
@@ -950,71 +1098,33 @@ class RustEngineRenderer:
         left out here, so that they work on recorded frames as well.
         """
         camera = self.camera
-        z_indices = [item.z_index for item in active]
-        if any(map(operator.lt, z_indices[1:], z_indices)):
-            active = sorted(active, key=operator.attrgetter("z_index"))
-
-        draws = []
-        pending_states: dict[int, tuple[str, int, int]] = {}
+        switches = (
+            self._generation,
+            bool(hardware_capability("ray_tracing")),
+            bool(camera._preview_allows("ray_tracing_enabled")),
+        )
+        prepared = self._prepared
+        if prepared is None or prepared.items is not active or prepared.switches != switches:
+            prepared = self._prepared = self._prepare(active, switches)
+        # An image can change without its mobject, see `_describe_texture`
         pending_textures: dict[str, tuple[int, int, int, int]] = {}
-        active_mobs: dict[Any, _DrawingInfo] = {}
-        sent_states = self._sent_states
-        infos = self._infos
-        pending_ray_tracing_active = False
-        pending_ray_tracing_wanted = False
-        reads_screen_gi = False
-        ray_tracing_allowed = camera._preview_allows("ray_tracing_enabled")
-        ray_tracing_supported = bool(hardware_capability("ray_tracing"))
-        for item in active:
-            uid = item.uid
-            # Only eligible 3D PBR surfaces have a TLAS binding to reach. Vectors,
-            # images and fixed-in-frame mobjects stay on the raster material.
-            ray_tracing = item.ray_traced and item.is_3d and ray_tracing_supported
-            if ray_tracing:
-                pending_ray_tracing_wanted = True
-                ray_tracing = ray_tracing_allowed
-            if ray_tracing:
-                pending_ray_tracing_active = True
-            elif item.uses_pbr:
-                reads_screen_gi = True
-            material_key = self._material_for(item, ray_tracing, item.is_3d)
-            data_version = item.data_version
-            uniform_version = item.uniform_version
-            last = sent_states.get(uid)
-            force = last is None or last[0] != material_key
-            draws.append((
-                uid,
-                material_key,
-                item.data if force or last[1] != data_version else None,
-                data_version,
-                item.uniforms if force or last[2] != uniform_version else None,
-                uniform_version,
-                item.depth_test,
-                item.stroke_behind,
-                item.fill_group,
-                item.sort_to_camera,
-                item.z_index,
-                item.texture_filter,
-                self._texture_inputs(item, pending_textures) if item.textures else (),
-                item.texture_wrap,
-                ray_tracing,
-            ))
-            pending_states[uid] = (material_key, data_version, uniform_version)
-            if item.node is None:
-                info = infos.get(uid)
-                if info is None:
-                    info = _DrawingInfo(self.native, uid)
-                    infos[uid] = info
-                active_mobs[item.mobject] = info
+        for item in prepared.textured:
+            item.draw.textures = self._texture_inputs(item, pending_textures)
 
-        environment = self._environment_input(self._find_sky(active), pending_textures)
+        environment = self._environment_input(self._find_sky(prepared), pending_textures)
 
         width, height = camera.pixel_shape
         self._set_light_colors()
-        shadow_lights = self._shadow_inputs(active)
+        shadow_lights = self._shadow_inputs(prepared.casters)
+        reads_screen_gi = prepared.reads_screen_gi
         voxels = self._voxel_input(reads_screen_gi)
         has_hard_shadows = not all(soft for *_, soft in shadow_lights)
         screen_gi = self._screen_gi_input(reads_screen_gi, has_hard_shadows)
+        # Ray-traced surfaces have reflections of their own, and leave no room for the targets
+        reflections = (
+            reads_screen_gi and not prepared.ray_tracing_active and camera.render_state.reflections
+            and PBR_QUALITIES[camera._shown_pbr_quality()].reflections
+        )
         frame_uniforms = camera.gpu.frame_uniforms.bytes
         evicted_textures = self._render_frame(
             int(width),
@@ -1028,17 +1138,19 @@ class RustEngineRenderer:
             self._effects(
                 denoise_only=not camera._preview_allows("effects_enabled"),
             ),
-            draws,
+            prepared.draws,
             bool(camera.bundle_draws),
             bool(camera.draw_together),
             shadow_lights,
             int(camera.render_state.shadow_size(camera._shown_pbr_quality())),
             screen_gi,
             voxels,
+            bool(reflections),
+            PBR_QUALITIES[camera._shown_pbr_quality()].glass_layers,
             tone_mapping_index(camera._shown_tone_mapping()),
             float(camera.exposure),
             camera.history_epoch
-            if pending_ray_tracing_active and camera._temporal_active()
+            if prepared.ray_tracing_active and camera._temporal_active()
             else None,
         )
 
@@ -1046,8 +1158,8 @@ class RustEngineRenderer:
             self._warn_of_voxels(message)
 
         # Commit only after the frame succeeded.
-        self._ray_tracing_active = pending_ray_tracing_active
-        self._ray_tracing_wanted = pending_ray_tracing_wanted
+        self._ray_tracing_active = prepared.ray_tracing_active
+        self._ray_tracing_wanted = prepared.ray_tracing_wanted
         self.last_frame = FrameSettings(
             size=(int(width), int(height)),
             samples=int(camera.gpu.samples),
@@ -1057,12 +1169,12 @@ class RustEngineRenderer:
             shadow_maps=len(shadow_lights),
             shadow_size=int(camera.render_state.shadow_size(camera._shown_pbr_quality())),
             has_ao=screen_gi is not None and camera.gpu.lighting_uniforms["ao_strength"] > 0,
+            has_reflections=bool(reflections),
             voxel_cubes=() if voxels is None else tuple(cube[1] for cube in voxels["cubes"]),
             has_sky=environment is not None,
             tone_mapping=camera._shown_tone_mapping(),
             exposure=float(camera.exposure),
         )
-        self._sent_states = pending_states
         self._textures_sent.update(pending_textures)
         for key in evicted_textures:
             self._textures_sent.pop(key, None)
@@ -1071,7 +1183,7 @@ class RustEngineRenderer:
                 key
                 for key in self._textures_sent
                 if not key.startswith("unique:") or key.split(":", 2)[1] in {
-                    str(uid) for uid in pending_states
+                    str(item.uid) for item in active
                 }
             }
             self._textures_sent = {
@@ -1079,13 +1191,14 @@ class RustEngineRenderer:
                 for key, value in self._textures_sent.items()
                 if key in active_keys
             }
-        self.drawings = active_mobs
+        self.drawings = prepared.drawings
         if len(self._infos) > 4096 or len(self._material_by_uid) > 4096:
+            drawn = {item.uid for item in active}
             self._infos = {
-                uid: info for uid, info in self._infos.items() if uid in pending_states
+                uid: info for uid, info in self._infos.items() if uid in drawn
             }
             self._material_by_uid = {
                 uid: material
                 for uid, material in self._material_by_uid.items()
-                if uid in pending_states
+                if uid in drawn
             }

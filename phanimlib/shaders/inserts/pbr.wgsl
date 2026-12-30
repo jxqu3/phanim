@@ -14,9 +14,11 @@ the lights in the frame block are written, and lighting.light_colors has them co
 #INSERT lighting_uniforms.wgsl
 #INSERT sky_filter.wgsl
 #INSERT screen_surface.wgsl
+const VOXEL_BLENDS_LEVELS: bool = false;
 #INSERT voxel_trace.wgsl
 #INSERT lamps.wgsl
 #INSERT raster_shadows.wgsl
+#INSERT pbr_environment.wgsl
 
 const PBR_PI: f32 = 3.14159265359;
 // World-space offset along the normal where a ray starts, which keeps a
@@ -25,12 +27,8 @@ const PBR_SHADOW_NORMAL_OFFSET: f32 = 0.02;
 // The most that normals varying within a pixel add to alpha squared.
 const PBR_MOST_WIDENING: f32 = 0.18;
 
-// See brdf_table.wgsl
-@group(0) @binding(3) var brdf_table: texture_2d<f32>;
-@group(0) @binding(4) var brdf_sampler: sampler;
 // The sky as light, see environment.wgsl. They hold nothing while lighting.sky_light is 0.
 @group(0) @binding(6) var<uniform> sky_diffuse: array<vec4f, 9>;
-@group(0) @binding(7) var sky_cube: texture_cube<f32>;
 // What ambient_occlusion.wgsl has found, how much light of the lamps gets there, and the normals and depths it belongs to, see
 // prepass.wgsl. They hold nothing while lighting.ao_strength is 0.
 @group(0) @binding(10) var screen_visibility: texture_2d<f32>;
@@ -42,12 +40,9 @@ const PBR_MOST_WIDENING: f32 = 0.18;
 @group(0) @binding(13) var voxel_levels: texture_3d<f32>;
 @group(0) @binding(14) var<uniform> voxel_grid: VoxelGrid;
 @group(0) @binding(15) var voxel_sampler: sampler;
-@group(0) @binding(16) var<uniform> lamps: Lamps;
 // What screen_shadows.wgsl has found of the three lights at the places of the prepass
 @group(0) @binding(17) var screen_shadows: texture_2d<f32>;
 
-// How much reflections vary within this pixel, in the units of alpha squared
-var<private> pbr_reflection_spread: f32 = 0.0;
 // Where texels next to each other differ by more than this in how much of a light gets there, an
 // edge of a shadow is too sharp for their size
 const PBR_SHADOW_STEP: f32 = 0.1;
@@ -65,6 +60,15 @@ var<private> pbr_lamps_reach: f32 = 0.0;
 // Only pipelines for frames with lamps turn this on
 override PBR_HAS_LAMPS: bool = false;
 
+// Whether reflections.wgsl adds what the surface reflects of its surroundings later, by how much
+// it reflects of them. It also needs to know of the surface: its normal, in the two numbers of
+// pbr_packed_normal, its roughness, and its clip w, which is 0 where there is none.
+override PBR_REFLECTS_LATER: bool = false;
+// About half a step of the target for it, see SHARE_FORMAT in pipeline.rs
+const PBR_LEAST_SHARE: f32 = 0.0005;
+var<private> pbr_reflected_share: vec3f = vec3f(0.0);
+var<private> pbr_reflecting: vec4f = vec4f(0.0);
+
 // The cones of a surface that is not in the prepass. No blur would hide a pattern there, so
 // they are the same everywhere, and wide enough to fill the hemisphere.
 // Only their pipelines turn that on, since the code slows down every surface that has it.
@@ -74,13 +78,9 @@ const PBR_WIDE_FOOTPRINT: f32 = 1.0;
 const PBR_LAMP_FOOTPRINT: f32 = 0.5;
 
 ///// INSERT PBR RAY TRACING /////
-
-/* The even light from everywhere, apart from the sky's. A sky takes the place of the built-in
-one, but not of one that the scene set. The legacy lighting mixes its written color instead. */
-fn pbr_ambient_light() -> vec3f {
-    return written_to_linear(frame.ambient_color) * clamp(frame.ambient_intensity, 0.0, 1.0)
-        * lighting.ambient_share;
-}
+///// INSERT PBR GLASS /////
+// Whether that is there
+const PBR_IS_GLASS: bool = false;
 
 /* The light of the sky that a white, diffuse surface reflects. */
 fn pbr_sky_diffuse(n: vec3f) -> vec3f {
@@ -124,19 +124,17 @@ fn pbr_fresnel_schlick(cos_theta: f32, f0: vec3f) -> vec3f {
     return f0 + (vec3f(1.0) - f0) * f;
 }
 
-fn pbr_table(n_dot_v: f32, roughness: f32) -> vec2f {
-    // The first and the last texel hold the values of 0 and 1 at their centers
-    let size = vec2f(textureDimensions(brdf_table));
-    let place = clamp(vec2f(n_dot_v, roughness), vec2f(0.0), vec2f(1.0));
-    return textureSampleLevel(
-        brdf_table, brdf_sampler, (place * (size - 1.0) + 0.5) / size, 0.0,
-    ).rg;
-}
-
-/* What light that bounces more than once between the microfacets adds to the
-specular term, as a factor (Turquin, 2019). Without it rough metals are dark. */
-fn pbr_compensation(f0: vec3f, table: vec2f) -> vec3f {
-    return 1.0 + f0 * (1.0 / max(table.x + table.y, 1e-3) - 1.0);
+/* The unpolarized reflectance of a dielectric interface, where eta is the index on the side the
+light comes from over the one on the other side. 1 where it is totally reflected. */
+fn pbr_fresnel_dielectric(cos_i: f32, eta: f32) -> f32 {
+    let sin2_t = eta * eta * max(1.0 - cos_i * cos_i, 0.0);
+    if (sin2_t >= 1.0) {
+        return 1.0;
+    }
+    let cos_t = sqrt(max(1.0 - sin2_t, 0.0));
+    let rs = (eta * cos_i - cos_t) / max(eta * cos_i + cos_t, 1e-5);
+    let rp = (cos_i - eta * cos_t) / max(cos_i + eta * cos_t, 1e-5);
+    return clamp(0.5 * (rs * rs + rp * rp), 0.0, 1.0);
 }
 
 /* The share of even light from everywhere that the specular term reflects toward
@@ -405,25 +403,6 @@ fn pbr_directional_light(
     return (terms.diffuse + terms.specular) * light_color * n_dot_l;
 }
 
-/* The sky as a surface of this roughness reflects it. As far as there is none, a studio
-gradient stands in, or a metal would reflect nothing but the three point lights and read as
-black. Roughness fades the gradient toward the scene ambient. */
-fn pbr_environment(reflection: vec3f, roughness: f32) -> vec3f {
-    let up = clamp(reflection.z * 0.5 + 0.5, 0.0, 1.0);
-    // Neutral, so a metal's own reflectance is what tints its reflection.
-    let studio = mix(vec3f(0.04), vec3f(0.20), up) * (1.0 - lighting.sky_cover);
-    let ambient = pbr_ambient_light() * pbr_ambient_reach;
-    let even = mix(studio, ambient, clamp(roughness, 0.0, 1.0));
-    if (lighting.sky_light <= 0.0) {
-        return even;
-    }
-    let alpha = roughness * roughness;
-    let blurred = sqrt(sqrt(min(alpha * alpha + pbr_reflection_spread, 1.0)));
-    let level = sky_level(blurred, textureNumLevels(sky_cube));
-    let sky = textureSampleLevel(sky_cube, brdf_sampler, reflection, level).rgb;
-    return even + sky * lighting.sky_light;
-}
-
 fn pbr_ambient(
     albedo: vec3f,
     metallic: f32,
@@ -438,34 +417,29 @@ fn pbr_ambient(
     let diffuse = albedo * ambient * (1.0 - clamp(metallic, 0.0, 1.0))
         * (vec3f(1.0) - reflectance);
     let reflection = reflect(-view_dir, normal);
-    return diffuse + reflectance * pbr_environment(reflection, roughness)
-        * pbr_horizon(reflection) * pbr_open;
+    let share = reflectance * pbr_horizon(reflection) * pbr_open;
+    if (PBR_REFLECTS_LATER) {
+        pbr_reflected_share = share;
+        return diffuse;
+    }
+    var surroundings = pbr_environment(reflection, roughness);
+    if (pbr_has_bounced) {
+        // What blocks the sky and the ambient light is seen instead of them
+        surroundings = mix(pbr_bounced_light, surroundings, pbr_ambient_reach);
+    }
+    return diffuse + share * surroundings;
 }
 
-/* What a surface reflects of the lamps, apart from the diffuse part, which comes from the screen.
-The place of a lamp that a mirror would show stands for all of it, in a highlight that is as much
-weaker as the lamp makes it wider (Karis, 2013). */
+/* What a surface reflects of the lamps, apart from the diffuse part, which comes from the
+screen. */
 fn pbr_lamp_highlights(roughness: f32, f0: vec3f, point: vec3f, normal: vec3f, view_dir: vec3f) -> vec3f {
-    let n_dot_v = max(dot(normal, view_dir), 1e-3);
     let ray = reflect(-view_dir, normal);
-    let alpha = roughness * roughness;
-    let alpha2 = alpha * alpha;
     var light = vec3f(0.0);
     for (var i = 0u; i < lamps.count; i++) {
-        let found = lamp_highlight(lamps.each[i], point, ray);
-        let light_dir = pbr_safe_normal(found.to, normal);
-        let n_dot_l = dot(normal, light_dir);
-        if (n_dot_l <= 0.0) {
-            continue;
-        }
-        let half_dir = pbr_safe_normal(light_dir + view_dir, normal);
-        let sine = cross(normal, half_dir);
-        let wide = vec2f(alpha2) + found.widening * found.widening;
-        let lobe = ggx_distribution(max(dot(normal, half_dir), 0.0), dot(sine, sine), alpha)
-            * ggx_visibility(n_dot_v, n_dot_l, alpha) * alpha2 * inverseSqrt(wide.x * wide.y);
-        light += lamps.each[i].light * (found.size * n_dot_l * lobe)
-            * pbr_fresnel_schlick(max(dot(view_dir, half_dir), 0.0), f0);
+        let found = pbr_lamp_lobe(lamps.each[i], roughness, point, normal, view_dir, ray);
+        light += found.lobe * lamps.each[i].light * pbr_fresnel_schlick(found.v_dot_h, f0);
     }
+    let n_dot_v = max(dot(normal, view_dir), 1e-3);
     return light * pbr_compensation(f0, pbr_table(n_dot_v, roughness));
 }
 
@@ -545,6 +519,7 @@ fn pbr_read_blended(uv: vec2f, size: vec2f, place: vec3f, normal: vec3f, view_no
 much nearby things block, and what bounces off them. Only texels of the prepass that show the
 same surface count, or there would be halos around whatever is in front. */
 fn pbr_read_screen(point: vec3f, normal_in: vec3f) {
+    ///// INSERT PBR GLASS SCREEN /////
     if ((lighting.ao_strength <= 0.0 && lighting.has_gi <= 0.0) || mob.is_fixed_in_frame > 0.0) {
         return;
     }
@@ -654,16 +629,38 @@ fn pbr_lighting_ex(
 
     pbr_read_screen(point, normal);
     let visibility = pbr_shadows(point, normal);
+    var key = vec3f(visibility.x);
+    var fill = vec3f(visibility.y);
+    var rim = vec3f(visibility.z);
+    if (PBR_HAS_TINTS) {
+        key *= pbr_shadow_tint(0u, point, normal);
+        fill *= pbr_shadow_tint(1u, point, normal);
+        rim *= pbr_shadow_tint(2u, point, normal);
+    }
     let highlight_roughness = pbr_highlight_roughness(normal, roughness);
-    var color = pbr_light_sum(
-        albedo, metallic, highlight_roughness, f0, point, normal, view_dir,
-        vec3f(visibility.x), vec3f(visibility.y), vec3f(visibility.z), vec3f(1.0), 0.0, false,
-    ) + pbr_ambient(albedo, metallic, roughness, f0, normal, view_dir)
-        * ambient_scale;
+    var color = vec3f(0.0);
+    if (!PBR_IS_GLASS || mob.pbr_transmission.x < 0.999) {
+        color = pbr_light_sum(
+            albedo, metallic, highlight_roughness, f0, point, normal, view_dir,
+            key, fill, rim, vec3f(1.0), 0.0, false,
+        ) + pbr_ambient(albedo, metallic, roughness, f0, normal, view_dir)
+            * ambient_scale;
+    }
+    if (PBR_REFLECTS_LATER) {
+        pbr_reflected_share *= ambient_scale;
+        let depth = (frame.view * vec4f(point, 1.0)).z * frame.frame_rescale_factors.z;
+        // At the edge of a surface that reflects nothing, the one behind it counts
+        let reflects = any(pbr_reflected_share > vec3f(PBR_LEAST_SHARE));
+        pbr_reflecting = vec4f(
+            pbr_packed_normal(normal), roughness, select(0.0, 1.0 - depth, reflects),
+        );
+        return color;
+    }
     if (PBR_HAS_LAMPS && pbr_lamps_reach > 0.0) {
         color += pbr_lamps_reach
             * pbr_lamp_highlights(highlight_roughness, f0, point, normal, view_dir);
     }
+    ///// INSERT PBR GLASS LIGHTING /////
     return color;
 }
 

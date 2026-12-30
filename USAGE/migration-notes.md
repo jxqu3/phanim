@@ -51,6 +51,14 @@ that ray-traced glass bends light in them.
   `Transform` the mobject stays a list of triangles with flat shading; `ReplacementTransform`
   ends with the target itself.
 
+# Migration notes: glass without ray tracing
+
+Surfaces with `transmission` are see-through in every scene, see [pbr-materials.md](pbr-materials.md#glass).
+Before, they were opaque outside of ray-traced groups.
+
+- For the old look, use `transmission=0`.
+- glTF surfaces with `alphaMode: BLEND` are see-through too, and no longer log a warning.
+
 # Migration notes: linear light and tone mapping
 
 Everything is drawn and blended in linear light, and one curve brings the finished scene to the
@@ -113,7 +121,8 @@ lit in linear light under every curve, so they need their exposure or lights adj
 # Migration notes: bounced light
 
 - `SSGI` and `SSAO` are removed and raise an error. Use `self.camera.set_pbr_quality("medium")`, or
-  `pbr_quality = "medium"` in the scene, instead of adding them.
+  `pbr_quality = "medium"` in the scene, instead of adding them. See
+  [realistic-rendering.md](realistic-rendering.md).
 - With any `pbr_quality` but `off`, light now bounces between surfaces, and ones with `emission`
   light what is around them. `set_pbr_quality(..., gi=False)` brings the old look back.
 - Walls and objects now block ambient light where light bounces, so things have soft shadows in it.
@@ -123,6 +132,9 @@ lit in linear light under every curve, so they need their exposure or lights adj
 - `medium` bounces light twice and `high` three times, which makes closed rooms brighter.
 - A surface shader of your own can have one texture less, 7 on GPUs with the lowest limits.
 - The default `ao_radius` is much shorter with bounced light, which darkens larger corners itself.
+- With `medium` and `high`, surfaces reflect the objects around them, and on every level but `off` they no
+  longer reflect a sky that something hides. Metals inside a room get darker for it. `reflections=False`
+  turns off the first.
 
 # Migration notes: fixes which change existing scenes
 

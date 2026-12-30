@@ -31,7 +31,7 @@ repeated `Typst` and `MathTypst` objects and shared glyphs are much faster.
 
 The default typography is **Fira Sans** for text and **Fira Math** for math.
 Both are shipped in `phanimlib/fonts/` under the SIL Open Font License, so
-nothing has to be installed by hand.
+nothing has to be installed by hand. `Text` uses an installed copy if there is one.
 
 - `Text` and other Pango text use `text.font` from `default_config.yml` /
   `custom_config.yml`.

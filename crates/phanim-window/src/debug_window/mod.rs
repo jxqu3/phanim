@@ -33,6 +33,7 @@ pub use pages::{
     PassCount, RendererPage, ScenePage,
 };
 use pages::{PageView, Pages};
+pub use painter::DebugDevice;
 use painter::{PaintThread, Picture};
 use profiler::{Numbers, ProfilerView};
 
@@ -143,6 +144,7 @@ impl DebugWindow {
         preview: &Window,
         instance: &wgpu::Instance,
         open_device: OpenDevice,
+        kept_device: DebugDevice,
         max_texture_side: usize,
         placement: Option<Placement>,
     ) -> Result<Self, String> {
@@ -182,6 +184,7 @@ impl DebugWindow {
             surface,
             (size.width, size.height),
             open_device,
+            kept_device,
         )?;
 
         let ctx = egui::Context::default();

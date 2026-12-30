@@ -12,12 +12,13 @@ page for the feature you need:
 | [installation.md](installation.md) | System requirements, `uv` setup, running scenes, Rust checks, engine and preview notes, `--render_scale` |
 | [migration-notes.md](migration-notes.md) | Phase 6 breaking changes from the Rust engine migration |
 | [text-and-fonts.md](text-and-fonts.md) | `Typst`, `MathTypst`, bundled fonts and Typst colors |
-| [pbr-materials.md](pbr-materials.md) | Physically based shading, `PBRGroup`, `PBRMaterial` |
+| [pbr-materials.md](pbr-materials.md) | Physically based shading, `PBRGroup`, `PBRMaterial`, glass |
 | [ray-tracing.md](ray-tracing.md) | RT settings and samples, shadows, AO, reflections, glass, dispersion, gratings, thin films, `RTDenoise` |
 | [wave-optics.md](wave-optics.md) | Illustrative interference and diffraction patterns: `SlitPattern`, `AiryPattern`, `WaveSources` |
 | [gltf-models.md](gltf-models.md) | Loading glTF/GLB models |
 | [transforms.md](transforms.md) | How 3D surfaces are moved: `get_points`, `get_transform`, custom shaders |
-| [shadows-and-hdr.md](shadows-and-hdr.md) | `pbr_quality`: soft shadows, bounced light and ambient occlusion; raster shadows, tone mapping and exposure |
+| [realistic-rendering.md](realistic-rendering.md) | `pbr_quality`: soft shadows, bounced light, reflections and ambient occlusion without ray tracing |
+| [shadows-and-hdr.md](shadows-and-hdr.md) | Raster shadows, tone mapping and exposure |
 | [skyboxes.md](skyboxes.md) | Image, `.hdr`, procedural, space and studio skyboxes, and the light they give |
 | [planets-and-stars.md](planets-and-stars.md) | Procedural `Planet` and `Star` |
 | [animation-and-slides.md](animation-and-slides.md) | Background animations and slides |
@@ -27,7 +28,8 @@ page for the feature you need:
 | [field-lines.md](field-lines.md) | `FieldLines`, point-charge/mass templates, live refresh |
 | [physics-mobjects.md](physics-mobjects.md) | `Particle`, `ThreeDParticle`, `BohrAtom`, `ThreeDAtom` |
 | [implicit-surfaces.md](implicit-surfaces.md) | `ImplicitSurface` and its mesh cache |
-| [preview-and-hot-reload.md](preview-and-hot-reload.md) | Preview timeline controls, hot reload, `--fast-reload` |
+| [preview-and-hot-reload.md](preview-and-hot-reload.md) | Preview timeline controls, hot reload, the debug window, `--fast-reload` |
+| [finding-slow-parts.md](finding-slow-parts.md) | The profiler and the other tabs of the debug window, `self.profile(...)`, and what makes a slow scene faster |
 | [rendering-and-performance.md](rendering-and-performance.md) | Writing videos and benchmark notes |
 
 Runnable examples live in `example_scenes/`, grouped by category. See

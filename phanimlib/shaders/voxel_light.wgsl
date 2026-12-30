@@ -12,6 +12,7 @@ It uses the bindings of pbr.wgsl for what both read.
 #INSERT color_space.wgsl
 #INSERT lighting_uniforms.wgsl
 #INSERT sky_filter.wgsl
+const VOXEL_BLENDS_LEVELS: bool = false;
 #INSERT voxel_trace.wgsl
 #INSERT voxel_list.wgsl
 #INSERT raster_shadows.wgsl

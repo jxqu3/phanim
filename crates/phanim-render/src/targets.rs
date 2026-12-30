@@ -8,7 +8,8 @@ use wgpu::{
 };
 
 use crate::pipeline::{
-    COLOR_FORMAT, DEPTH_STENCIL_FORMAT, DISPLAY_FORMAT, NOISE_FORMAT, SCENE_FORMAT,
+    COLOR_FORMAT, DEPTH_STENCIL_FORMAT, DISPLAY_FORMAT, NOISE_FORMAT, REFLECTING_FORMAT,
+    SCENE_FORMAT, SHARE_FORMAT, SceneExtra,
 };
 
 static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
@@ -29,6 +30,14 @@ pub struct NoiseTargets {
     pub unshadowed: ExtraTarget,
 }
 
+/// What `reflections.rs` knows of a scene besides its colors.
+pub struct ReflectionTargets {
+    /// How much of its surroundings each pixel reflects, in `SHARE_FORMAT`.
+    pub shares: ExtraTarget,
+    /// The surfaces that do, in `REFLECTING_FORMAT`, with as many samples as the scene.
+    pub surfaces: TextureView,
+}
+
 /// What decides which targets a frame needs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TargetLayout {
@@ -40,8 +49,8 @@ pub struct TargetLayout {
     pub curve: usize,
     /// Whether the background lets something through, see display.wgsl.
     pub transparent: bool,
-    /// Whether the scene also draws `NoiseTargets`.
-    pub noise: bool,
+    /// What else the scene draws.
+    pub extra: SceneExtra,
 }
 
 pub struct RenderTargets {
@@ -62,6 +71,8 @@ pub struct RenderTargets {
     pub post_views: Vec<TextureView>,
     /// Drawn with the scene if the frame's denoiser reads it.
     pub noise: Option<NoiseTargets>,
+    /// Drawn with the scene if the frame has reflections.
+    pub reflections: Option<ReflectionTargets>,
     pub depth_texture: Texture,
     pub depth_view: TextureView,
     /// Depth-only view for shader reads, without the stencil aspect.
@@ -125,7 +136,7 @@ impl RenderTargets {
                 effect_count: 1,
                 curve: 0,
                 transparent: false,
-                noise: false,
+                extra: SceneExtra::Nothing,
             },
         )
     }
@@ -168,19 +179,24 @@ impl RenderTargets {
                 format: Some(layout.curve_format()),
                 ..Default::default()
             });
-        let noise = layout.noise.then(|| {
-            let extra = |format| {
-                let make = |samples| make_target_texture(device, width, height, samples, format);
-                let texture = make(1);
-                ExtraTarget {
-                    view: view(device, &texture),
-                    multisample_view: (samples > 1).then(|| view(device, &make(samples))),
-                    texture,
-                }
-            };
-            NoiseTargets {
-                noise: extra(NOISE_FORMAT),
-                unshadowed: extra(format),
+        let extra = |format| {
+            let make = |samples| make_target_texture(device, width, height, samples, format);
+            let texture = make(1);
+            ExtraTarget {
+                view: view(device, &texture),
+                multisample_view: (samples > 1).then(|| view(device, &make(samples))),
+                texture,
+            }
+        };
+        let noise = (layout.extra == SceneExtra::Noise).then(|| NoiseTargets {
+            noise: extra(NOISE_FORMAT),
+            unshadowed: extra(format),
+        });
+        let reflections = (layout.extra == SceneExtra::Reflections).then(|| {
+            let surfaces = make_target_texture(device, width, height, samples, REFLECTING_FORMAT);
+            ReflectionTargets {
+                shares: extra(SHARE_FORMAT),
+                surfaces: view(device, &surfaces),
             }
         });
         let depth_texture = device.create_texture(&TextureDescriptor {
@@ -219,6 +235,7 @@ impl RenderTargets {
             post_textures,
             post_views,
             noise,
+            reflections,
             depth_texture,
             depth_view,
             depth_sample_view,

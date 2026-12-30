@@ -3,9 +3,10 @@
 The supported subset is deliberately small: arithmetic, NumPy/math scalar
 functions, comparisons, boolean logic, ``np.stack(..., axis=-1)``, column
 indexing of the coordinate argument, local assignments and simple returns.
-Closure numbers become constants. Dynamic values such as
-``tracker.get_value()``, ``obj.attr`` or ``state["key"]`` become bindings that
-Python evaluates once per top-level call and passes to Rust.
+Everything read from outside the function (a closure or global number,
+``tracker.get_value()``, ``obj.attr`` or ``state["key"]``) becomes a binding
+that Python reads once per top-level call and passes to Rust, so a changed or
+reassigned name is seen as it is by the Python function.
 
 Anything outside this subset raises ``UnsupportedExpression`` internally and
 ``try_lower_function`` returns ``None`` so callers use the Python callback
@@ -103,9 +104,10 @@ def _constant(value: float) -> dict:
 
 
 class _Lowerer:
-    def __init__(self, params: list[str], mapping: dict[str, Any]):
+    def __init__(self, params: list[str], names: dict[str, Callable[[], Any]]):
         self.defined = set(params)
-        self.mapping = mapping
+        # Reads of the closure and global names, looked up afresh on every call
+        self.names = names
         self.binding_thunks: list[tuple[str, Callable[[], Any]]] = []
         self.binding_indices: dict[tuple, int] = {}
 
@@ -117,17 +119,22 @@ class _Lowerer:
             self.binding_thunks.append((repr(key), thunk))
         return {"op": "binding", "index": index}
 
-    def resolve_object(self, node: ast.AST) -> Any:
+    def resolve_object(self, node: ast.AST) -> tuple[tuple, Callable[[], Any]]:
+        """The binding key of an outside object and a thunk which reads it."""
         if isinstance(node, ast.Name):
-            if node.id in self.mapping:
-                return self.mapping[node.id]
-            raise UnsupportedExpression(f"unknown closure name {node.id!r}")
+            thunk = self.names.get(node.id)
+            if thunk is None:
+                raise UnsupportedExpression(f"unknown closure name {node.id!r}")
+            return ("name", node.id), thunk
         if isinstance(node, ast.Attribute):
-            base = self.resolve_object(node.value)
+            base_key, base = self.resolve_object(node.value)
+            attr = node.attr
+            thunk = lambda: getattr(base(), attr)
             try:
-                return getattr(base, node.attr)
+                thunk()
             except Exception as error:
-                raise UnsupportedExpression(f"cannot read attribute {node.attr!r}") from error
+                raise UnsupportedExpression(f"cannot read attribute {attr!r}") from error
+            return ("attr", base_key, attr), thunk
         raise UnsupportedExpression("unsupported closure object expression")
 
     def lower(self, node: ast.AST) -> dict:
@@ -140,10 +147,9 @@ class _Lowerer:
         if isinstance(node, ast.Name):
             if node.id in self.defined:
                 return {"op": "var", "name": node.id}
-            if node.id in self.mapping:
-                value = self.mapping[node.id]
-                if _is_number(value):
-                    return _constant(value)
+            thunk = self.names.get(node.id)
+            if thunk is not None and _is_number(thunk()):
+                return self.add_binding(("name", node.id), thunk)
             raise UnsupportedExpression(f"unsupported name {node.id!r}")
         if isinstance(node, ast.BinOp):
             kind = _BIN_OPS.get(type(node.op))
@@ -217,10 +223,7 @@ class _Lowerer:
                 and node.attr in _CONSTANTS
             ):
                 return _constant(_CONSTANTS[node.attr])
-            obj = self.resolve_object(node.value)
-            key = node.attr
-            thunk = lambda obj=obj, key=key: getattr(obj, key)
-            return self.add_binding(("attr", id(obj), key), thunk)
+            return self.add_binding(*self.resolve_object(node))
         if isinstance(node, ast.Call):
             return self.lower_call(node)
         raise UnsupportedExpression(f"unsupported expression {type(node).__name__}")
@@ -250,19 +253,18 @@ class _Lowerer:
                     }
             raise UnsupportedExpression("unsupported subscript on a local value")
         # Dynamic closure lookup, for example state["offset"].
-        obj = self.resolve_object(node.value)
-        key_value = None
+        base_key, base = self.resolve_object(node.value)
         if isinstance(node.slice, ast.Constant) and isinstance(
             node.slice.value, (str, int, float)
         ):
-            key_value = node.slice.value
-        elif isinstance(node.slice, ast.Name) and node.slice.id in self.mapping:
-            resolved_key = self.mapping[node.slice.id]
-            if isinstance(resolved_key, (str, int, float)):
-                key_value = resolved_key
-        if key_value is not None:
-            thunk = lambda obj=obj, key_value=key_value: obj[key_value]
-            return self.add_binding(("item", id(obj), key_value), thunk)
+            value = node.slice.value
+            thunk = lambda: base()[value]
+            return self.add_binding(("item", base_key, value), thunk)
+        if isinstance(node.slice, ast.Name):
+            key = self.names.get(node.slice.id)
+            if key is not None and isinstance(key(), (str, int, float)):
+                thunk = lambda: base()[key()]
+                return self.add_binding(("item", base_key, ("name", node.slice.id)), thunk)
         raise UnsupportedExpression("unsupported subscript key")
 
     def lower_call(self, node: ast.Call) -> dict:
@@ -328,9 +330,9 @@ class _Lowerer:
             if node.func.attr == "get_value":
                 if node.args or node.keywords:
                     raise UnsupportedExpression("get_value takes no arguments")
-                obj = self.resolve_object(owner)
-                thunk = lambda obj=obj: obj.get_value()
-                return self.add_binding(("get_value", id(obj)), thunk)
+                base_key, base = self.resolve_object(owner)
+                thunk = lambda: base().get_value()
+                return self.add_binding(("get_value", base_key), thunk)
             raise UnsupportedExpression("unsupported method call")
         if isinstance(node.func, ast.Name):
             name = node.func.id
@@ -460,25 +462,33 @@ def _extract_parts(func: Callable) -> tuple[list[str], list[tuple[str, ast.AST]]
     return params, [], lambda_node.body
 
 
+def _outside_names(func: Callable) -> dict[str, Callable[[], Any]]:
+    """A thunk for each closure and global name ``func`` can read."""
+    closure = inspect.getclosurevars(func)
+    function = func.__func__ if inspect.ismethod(func) else func
+    names: dict[str, Callable[[], Any]] = {
+        name: lambda name=name: function.__globals__[name] for name in closure.globals
+    }
+    for name, cell in zip(function.__code__.co_freevars, function.__closure__ or ()):
+        names[name] = lambda cell=cell: cell.cell_contents
+    return names
+
+
 def lower_function(func: Callable, expected_arity: Optional[int] = None) -> LoweredProgram:
     """Lower ``func`` to the IR. Raises ``UnsupportedExpression`` on failure."""
     if not callable(func) or hasattr(func, "__wrapped__"):
         # The source of a decorated function leaves out what the decorator does
         raise UnsupportedExpression("not a plain function")
     try:
-        closure = inspect.getclosurevars(func)
+        names = _outside_names(func)
     except (TypeError, ValueError) as error:
         raise UnsupportedExpression("cannot inspect closure") from error
-    mapping: dict[str, Any] = {}
-    mapping.update(closure.globals)
-    mapping.update(closure.nonlocals)
-    # Local aliases used by the lowering for numpy/math modules stay modules.
     params, locals_ast, result_ast = _extract_parts(func)
     if expected_arity is not None and len(params) != expected_arity:
         raise UnsupportedExpression(
             f"expected {expected_arity} parameters, got {len(params)}"
         )
-    lowerer = _Lowerer(params, mapping)
+    lowerer = _Lowerer(params, names)
     locals_ir = []
     for name, expr_node in locals_ast:
         lowered = lowerer.lower(expr_node)

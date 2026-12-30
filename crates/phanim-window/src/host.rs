@@ -14,7 +14,7 @@ use winit::keyboard::ModifiersState;
 use winit::window::{Fullscreen, Window, WindowId};
 
 use crate::debug_window::{
-    DebugInfo, DebugPage, DebugWindow, Placement, ProfileFrame, SectionName,
+    DebugDevice, DebugInfo, DebugPage, DebugWindow, Placement, ProfileFrame, SectionName,
 };
 use crate::input::{
     HeldKeys, HostEvent, SceneButtons, is_debug_key, logical_size_from_physical, mouse_button_code,
@@ -131,6 +131,7 @@ struct App {
     debug: Option<DebugWindow>,
     /// Where the debug window was when it was last closed.
     debug_placement: Option<Placement>,
+    debug_device: DebugDevice,
     ready_tx: Option<Sender<ReadyResult>>,
 }
 
@@ -324,6 +325,7 @@ impl App {
             window,
             presenter.instance(),
             self.options.open_device,
+            self.debug_device.clone(),
             presenter.device().limits().max_texture_dimension_2d as usize,
             self.debug_placement,
         ) {
@@ -832,6 +834,7 @@ impl WindowHost {
                     held_keys: HeldKeys::default(),
                     debug: None,
                     debug_placement: None,
+                    debug_device: DebugDevice::default(),
                     ready_tx: Some(ready_tx),
                 };
                 let _ = app.proxy.send_event(UserEvent::Wake);

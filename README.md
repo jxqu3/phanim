@@ -20,7 +20,8 @@ Some features over Manim:
 
 ### Visual
 - PBR based rendering (with shadows!) and gltf importing, you can isolate the PBR rendering using a PBRGroup, keeping the usual ManimGL lighting for the rest of the scene.
-- Opt-in soft shadows, bounced light and ambient occlusion for PBR scenes without ray tracing: `self.camera.set_pbr_quality("medium")`
+- Opt-in soft shadows, bounced light, reflections and ambient occlusion for PBR scenes without ray tracing: `self.camera.set_pbr_quality("medium")`
+- Glass that bends and tints what is behind it, also without ray tracing: `lens.set_pbr(transmission=1.0)`
 ![PBR rendering](https://raw.githubusercontent.com/jxqu3/phanim/master/logo/pbr.png)
 - Skyboxes (for cool visuals like a space skybox) `self.add(Skybox("skybox.png"))`
 - Procedural Skybox object for custom shaders `self.add(SpaceSkybox() # example procedural space skybox`

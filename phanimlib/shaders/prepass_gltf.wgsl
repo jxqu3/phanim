@@ -8,6 +8,7 @@ single-sided surfaces, and what an alpha cutoff cuts away.
 #INSERT project_point.wgsl
 #INSERT surface_mesh.wgsl
 #INSERT clip_test.wgsl
+#INSERT packing.wgsl
 #INSERT prepass.wgsl
 
 // TEXTURES
@@ -48,7 +49,7 @@ fn fs_main(
     let alpha = textureSample(BaseColorTexture, image_sampler, in.uv).a * in.alpha;
     clip_test(in.clip_distances);
     let double_sided = mob.gltf_options.x > 0.5;
-    if (!double_sided && !front_facing) { discard; }
+    if (!double_sided && !front_facing && !PREPASS_FINDS_FAR) { discard; }
     if (mob.gltf_options.y > 0.0 && alpha < mob.gltf_options.y) { discard; }
     let normal = normalize(in.normal);
     return prepass_output(select(-normal, normal, front_facing), in.w);

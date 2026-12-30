@@ -367,15 +367,12 @@ def _build_primitive(
         # sort the surface as transparent and keep it out of the shadow pass.
         base_color = base_color.copy()
         base_color[3] = 1.0
-    alpha_cutoff = (
-        float(material.get("alpha_cutoff", 0.5)) if alpha_mode == "MASK" else 0.0
-    )
-    if alpha_mode == "BLEND":
-        log.warning(
-            "glTF material %r uses BLEND alpha, which is not sorted yet; "
-            "drawing it as opaque",
-            material.get("name"),
-        )
+    alpha_cutoff = 0.0
+    if alpha_mode == "MASK":
+        alpha_cutoff = float(material.get("alpha_cutoff", 0.5))
+    elif alpha_mode == "BLEND":
+        # Blends by its alpha instead, see Material::see_through in Rust
+        alpha_cutoff = -1.0
     emissive = np.asarray(
         material.get("emissive", [0.0, 0.0, 0.0]), dtype=np.float64
     ).reshape(3)

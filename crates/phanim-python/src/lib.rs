@@ -19,6 +19,8 @@ mod bridge;
 #[cfg(feature = "extension-module")]
 mod core;
 #[cfg(feature = "extension-module")]
+mod draw;
+#[cfg(feature = "extension-module")]
 mod expr;
 #[cfg(feature = "extension-module")]
 mod field_lines;

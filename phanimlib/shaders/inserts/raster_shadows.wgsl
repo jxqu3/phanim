@@ -22,6 +22,14 @@ const PBR_SOFT_SHADOWS: bool = true;
 // The nearest depth of 2 by 2 texels of the shadow map, then of 4 by 4 and so on
 @group(0) @binding(9) var shadow_nearest: texture_2d_array<f32>;
 
+// What glass lets through on the way from each light, and how far from the light the nearest of it is,
+// see shadow_tint.wgsl
+@group(0) @binding(18) var shadow_tints: texture_2d_array<f32>;
+// Only pipelines for frames with such shadows turn this on
+override PBR_HAS_TINTS: bool = false;
+const PBR_TINT_SEARCH_TAPS: i32 = 8;
+const PBR_TINT_TAPS: i32 = 16;
+
 // The normal before normal mapping, for shaders that have one. See pbr_horizon.
 var<private> pbr_surface_normal: vec3f = vec3f(0.0);
 // How much of each light gets here, as far as that is known already, or below 0
@@ -208,6 +216,77 @@ fn pbr_soft_shadow(
         );
     }
     return visibility / f32(taps);
+}
+
+/* What a texel of shadow_tints lets through to a place this far from the light. */
+fn pbr_tint_at(light: u32, texel: vec2f, distance: f32) -> vec3f {
+    let last = vec2f(textureDimensions(shadow_tints)) - 1.0;
+    let found = textureLoad(shadow_tints, vec2i(clamp(texel, vec2f(0.0), last)), light, 0);
+    return select(vec3f(1.0), found.rgb, found.a < distance);
+}
+
+/* The color of the light that glass in its way lets through. */
+fn pbr_shadow_tint(light: u32, point: vec3f, normal: vec3f) -> vec3f {
+    let settings = lighting.shadow_settings[light];
+    if (settings.x <= 0.0) {
+        return vec3f(1.0);
+    }
+    let first = 4u * light;
+    let view = mat4x4f(
+        lighting.shadow_columns[first], lighting.shadow_columns[first + 1u],
+        lighting.shadow_columns[first + 2u], lighting.shadow_columns[first + 3u],
+    );
+    let size = f32(textureDimensions(shadow_tints).x);
+    let texel_size = 2.0 * settings.x * max((view * vec4f(point, 1.0)).w, 0.0) / size;
+    let clip = view * vec4f(point + texel_size * normal, 1.0);
+    if (clip.w <= 1e-6) {
+        return vec3f(1.0);
+    }
+    let uv = vec2f(0.5 + 0.5 * clip.x / clip.w, 0.5 - 0.5 * clip.y / clip.w);
+    if (any(uv < vec2f(0.0)) || any(uv > vec2f(1.0))) {
+        return vec3f(1.0);
+    }
+    let place = uv * size;
+    // 16 bits hold the distance to a two thousandth
+    let distance = 0.998 * clip.w - texel_size;
+    let turn = mat2x2f(-0.73736888, 0.67549029, -0.67549029, -0.73736888);
+    var direction = vec2f(1.0, 0.0);
+    var width = 0.0;
+    if (settings.z > 0.0) {
+        // As pbr_soft_shadow does: how far away is what is in the way?
+        let light_size = settings.z / (2.0 * settings.x) * size;
+        let search = light_size * (1.0 / PBR_SHADOW_NEAREST - 1.0) / clip.w;
+        let last = vec2f(size - 1.0);
+        var nearest = distance;
+        for (var i = 0; i < PBR_TINT_SEARCH_TAPS; i++) {
+            let shift = direction * search * sqrt(f32(i) / f32(PBR_TINT_SEARCH_TAPS));
+            direction = turn * direction;
+            let texel = vec2i(clamp(place + shift, vec2f(0.0), last));
+            nearest = min(nearest, textureLoad(shadow_tints, texel, light, 0).a);
+        }
+        width = light_size * (1.0 / max(nearest, 1e-6) - 1.0 / distance);
+    }
+    if (width <= 1.0) {
+        // Blend the four nearest texels
+        let corner = floor(place - 0.5);
+        let along = place - 0.5 - corner;
+        let upper = mix(
+            pbr_tint_at(light, corner, distance),
+            pbr_tint_at(light, corner + vec2f(1.0, 0.0), distance), along.x,
+        );
+        let lower = mix(
+            pbr_tint_at(light, corner + vec2f(0.0, 1.0), distance),
+            pbr_tint_at(light, corner + vec2f(1.0, 1.0), distance), along.x,
+        );
+        return mix(upper, lower, along.y);
+    }
+    var sum = vec3f(0.0);
+    for (var i = 0; i < PBR_TINT_TAPS; i++) {
+        let shift = direction * width * sqrt((f32(i) + 0.5) / f32(PBR_TINT_TAPS));
+        direction = turn * direction;
+        sum += pbr_tint_at(light, place + shift, distance);
+    }
+    return sum / f32(PBR_TINT_TAPS);
 }
 
 fn pbr_light_position(light: u32) -> vec3f {

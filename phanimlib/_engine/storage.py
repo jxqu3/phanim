@@ -181,6 +181,23 @@ _registry: weakref.WeakValueDictionary[int, object] = weakref.WeakValueDictionar
 # Handles of the mobjects which had an attribute assigned since the timeline last
 # recorded or restored a frame, see Mobject.__setattr__. It empties this set.
 changed_members: set[int] = set()
+# Every set which is told of such an assignment. The others belong to renderers.
+attribute_watchers: tuple[set[int], ...] = (changed_members,)
+
+
+def _stop_watching(changed: set[int]) -> None:
+    global attribute_watchers
+    # By identity, since two empty sets are equal
+    attribute_watchers = tuple(other for other in attribute_watchers if other is not changed)
+
+
+def watch_attributes(owner) -> set[int]:
+    """A set like `changed_members` for `owner` to empty, filled for as long as that lives."""
+    global attribute_watchers
+    changed: set[int] = set()
+    attribute_watchers = (*attribute_watchers, changed)
+    weakref.finalize(owner, _stop_watching, changed)
+    return changed
 
 
 def _release_handle(handle: int) -> None:
@@ -189,7 +206,8 @@ def _release_handle(handle: int) -> None:
     except Exception:
         pass
     _registry.pop(handle, None)
-    changed_members.discard(handle)
+    for changed in attribute_watchers:
+        changed.discard(handle)
 
 
 def new_handle(obj) -> int:
@@ -565,5 +583,6 @@ __all__ = [
     "resize_array",
     "resolve",
     "set_field_version",
+    "watch_attributes",
     "_TreeProxy",
 ]

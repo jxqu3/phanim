@@ -14,9 +14,12 @@ together" tripwire is in the repository root `AGENTS.md`.
   checks that the declarations other code reads still exist.
 - Live mobjects and recorded states both reach the engine as `DrawItem`s
   (`renderer/display_list.py`). What drawing newly reads of a mobject goes into the item in
-  both `_live_item` and `_recorded_item`. What the preview can switch off is decided in
+  both `_describe` and `_recorded_item`; if it goes to Rust, into `_draw_look`. What the preview can switch off is decided in
   `RustEngineRenderer._submit`, never when recording. A buffer's version must never return
-  with other content: recorded ones count from `_RECORDED_VERSIONS`, live ones by writes.
+  with other content: recorded ones count from `RECORDED_VERSIONS` (`draw.rs`), live ones by writes.
+- A live item is only described again after an assignment to its mobject (`attribute_watchers`). If it is to depend on
+  anything else, `_collect` has to notice that itself, as it does for uniforms, the tree and PBR groups. It must then return
+  a new list, since `_submit` keeps what it prepared for as long as the list is the same.
 - What `can_follow` or `build_draw_batches` reads of a draw must be compared in
   `frame/sync.rs`, or a recorded bundle keeps the old picture. Add a row to
   `test_a_change_reaches_a_recorded_bundle` for it.
@@ -35,6 +38,10 @@ together" tripwire is in the repository root `AGENTS.md`.
   map or encode in a material, and clamp wherever code assumes values <= 1.
 - Mobject colors stay as written in data, uniforms and vertex shaders; they are converted once,
   per fragment. PBR takes linear colors, and glTF colors are linear already.
+- The order of a frame is that of the `encode_*` calls in `record_frame`, and a pass may only read what an earlier
+  one wrote: shadow maps, sky, voxels, prepass with everything found from it, solid surfaces, reflections, glass
+  from far to near, post-processing. Light is ready before the scene pass on purpose: each material multiplies it
+  by its own color, so styles of users need no G-buffer.
 - Raster shadows (`Camera.enable_shadows`) have one layer of the map per light. A layer
   is skipped while its signature (casters, resolution, the light's key) is
   unchanged, but must still be cleared when casters disappear. The depth
@@ -103,6 +110,10 @@ together" tripwire is in the repository root `AGENTS.md`.
   `vertex.index` and never the index the vertex shader got. Grids need neither: their normals
   are worked out from placed points.
 
+- Never close a device of an AMD GPU (`KEPT_DEVICES` in `device.rs`), and open devices only with `open_device`:
+  closing one breaks multisampled textures for all others of the process. After a change to ray queries, to
+  shaders that read multisampled textures or to `device.rs`, run `tests.test_renderer_rust` and
+  `tests.test_reflections` with `PHANIM_GPU_ADAPTER=amd`. Save your work first, as a hang freezes the screen.
 - A new GPU pass ends with a `mark`, and a new stage on the CPU with a `lap` (`timing.rs`), or its time counts
   for the next one. Benchmarks read whole sections, so split one with `section/part`. Compare GPU times only
   under the same load: a GPU with pauses clocks down, and the same frame then took twice as long.
@@ -125,7 +136,7 @@ together" tripwire is in the repository root `AGENTS.md`.
   field by field. Never share stacks between mobjects.
 - `set_pbr` RT, optics and sample arguments do not enable PBR on their own.
 - glTF: Rust stays Y-up, the Python wrapper rotates to Z-up. Only base color
-  and emissive are sRGB. BLEND is drawn opaque (no sorting yet). One UV set and
+  and emissive are sRGB. BLEND is an alpha cutoff of -1. One UV set and
   one wrap mode per material; glTF filters and tangents are ignored.
   `_keeps_pbr_material` makes `PBRGroup` keep the model's materials.
 - Ray query is enabled only if the adapter reports it (the one `unsafe` call);
@@ -149,10 +160,10 @@ together" tripwire is in the repository root `AGENTS.md`.
   nested media with interface and bounce caps. Dispersion, gratings and thin
   films apply to the primary hit only; hits see ordinary materials. Live
   preview (`frame.light_radii.w`) lowers sample, band, order and bounce caps.
-- Shadow/AO rays use one query for both cases: see-through instances carry
-  `FORCE_NO_OPAQUE` (`blocks_light` in `acceleration.rs`), and other rays pass
-  `RAY_FLAG_FORCE_OPAQUE`. Tracing opaque and see-through instances as two
-  masked queries was measured slower, since most rays hit nothing.
+- Shadow/AO rays use one query in one loop, for opaque and see-through instances alike: see-through ones carry
+  `FORCE_NO_OPAQUE` (`blocks_light` in `acceleration.rs`) and come up as candidates, in any order. Other rays
+  pass `RAY_FLAG_FORCE_OPAQUE`. Do not split it into a test for occluders and a second query: the integrated
+  AMD GPU then hangs until its device is lost. Two masked queries were also slower, since most rays hit nothing.
 - Emitters (`emitters.rs`) are lit by `pbr_rt_emissive_light`. Their triangles are weighed
   again only when the mesh changes or is stretched unevenly. A pixel that traces
   reflection rays gets only its diffuse part, since those rays meet the emitter;
@@ -197,6 +208,28 @@ together" tripwire is in the repository root `AGENTS.md`.
   that moves them outside `read_surface_vertex` gets a wrong velocity.
 - `make_goldens` hides its argv while importing `phanimlib`, which parses
   `sys.argv`. `RayTracingGolden` needs ray-query hardware.
+- Reflections (`reflections.wgsl`) are added after the scene pass, onto its resolved picture. In frames
+  that have them, an opaque PBR surface leaves out what it reflects of the sky and lamps
+  (`PBR_REFLECTS_LATER`), and everything else covers its share by its own alpha. So a term added to
+  `pbr_ambient` or the lamp highlights has to go into `fs_surroundings` too, or it is missing there.
+- Reflected rays end only at opaque surfaces (`blocks_reflections`), whose depth is in the target of the
+  reflecting surfaces, negated if they reflect nothing. Judge a change to `trace_screen` on
+  `CyberpunkStreet` and `ManyLampsGolden` too: the scores hardly show streaks, holes and drips.
+- `fs_screen` follows one ray of the lobe per pixel, and each block of 8 by 8 pixels has all of them. So whatever
+  makes a ray count less must vary smoothly between pixels: taken from the ray itself, it shows as a weave. Look at
+  the road of `CyberpunkStreet` (wide lobes) and at the highlights in `ReflectionGolden` (narrow ones) enlarged, as
+  each change to `fs_resolve` or `fs_smooth` tends to help one and spoil the other.
+- Judge reflections on `mirrors`, `metals` and `helmet` of `bench_raster_pbr.py`, and look at outlines of
+  smooth balls: cones that hardly leave a surface meet its own voxels, which leaves dark dots there.
+- Everything see-through by material (`SeeThrough`) is drawn after the scene pass, in the stages that
+  `frame/see_through.rs` gives every draw. A stage above 0 has only the color target, and its pipelines
+  must be made for that. Ray-traced materials always stay in stage 0, or the denoiser misses their noise.
+- A pass ahead of the scene must skip what is not `is_solid()`, unless it means to have glass.
+- `inserts/glass.wgsl` reads three bindings of the frame as something else than their name says (see its
+  top), to stay within 16 textures. Code shared with solid surfaces must not read those in glass.
+- Reflections are added to the resolved picture, but glass is drawn on the samples. So in frames with both,
+  the difference that reflections made is added to the samples first (`encode_reflections` in `glass.rs`).
+- Judge glass on `glass` of `bench_raster_pbr.py` and on `GlassGolden`.
 - The memory tab of the debug window sorts GPU memory by label. Give each new buffer and texture a
   label, and its prefix a group in `LABELS` (`memory.rs`), or it counts as "other". A new pass that
   draws mobjects adds its draws to `DrawStats` (`frame/counts.rs`).

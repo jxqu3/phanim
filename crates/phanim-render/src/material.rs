@@ -11,13 +11,16 @@ use wgpu::{
 };
 
 use crate::acceleration::{RtInstanceMaterial, SurfaceRtOffsets, surface_rt_material};
+use crate::frame::SeeThrough;
 use crate::pipeline::{
-    DEPTH_STENCIL_FORMAT, NoiseTarget, PipelineState, build_depth_pipeline, build_pipeline,
+    DEPTH_STENCIL_FORMAT, ExtraTargets, PipelineState, SceneExtra, build_depth_pipeline,
+    build_pipeline,
 };
 use crate::resources::TextureKind;
 use crate::shader::{
     ShaderLayout, build_shader_source, build_shader_source_with_directives, frame_uniforms_read,
-    noise_variant, validate_wgsl, voxel_variant,
+    glass_variant, noise_variant, read_shader_file, reflection_variant, validate_wgsl,
+    voxel_variant,
 };
 use crate::voxel_keep::FrameReads;
 
@@ -113,6 +116,12 @@ pub struct Material {
     pub temporal_pipeline: Option<RenderPipeline>,
     /// Built by `ensure_prepass_pipeline` when a frame first needs it.
     pub prepass_pipeline: Option<RenderPipeline>,
+    /// The far side of glass, built by `ensure_glass`.
+    pub far_side_pipeline: Option<RenderPipeline>,
+    /// The shadow of what light passes through, built by `ensure_tint_pipeline`.
+    pub tint_pipeline: Option<RenderPipeline>,
+    /// Whether this is a sky, which everything else is in front of.
+    pub is_sky: bool,
     /// Built by `ensure_depth_pipeline` for this many samples.
     pub depth_pipeline: Option<(u32, RenderPipeline)>,
     /// Built by `ensure_voxel_pipeline` when a frame first needs it, if it can be.
@@ -122,34 +131,45 @@ pub struct Material {
     pub voxel_reads: FrameReads,
 }
 
-/// The textures of the frame bind group, the shadow map with its nearest depths, the BRDF table,
-/// the sky, and the visibility of the screen with its normals and its bounced light, which count
-/// against the same limit as a material's own. Ray tracing adds its atlas.
-const FRAME_TEXTURES: u32 = 9;
+/// The textures of the frame bind group, the shadow map with its nearest depths and tints, the BRDF
+/// table, the sky, and the visibility of the screen with its normals and its bounced light, which
+/// count against the same limit as a material's own. Ray tracing adds its atlas.
+const FRAME_TEXTURES: u32 = 10;
 
 /// The main module of a PBR surface, writing to the noise target too. Only made
 /// for frames that have one, see `ensure_noise_module`.
 const NOISE_MODULE: &str = "main_noise";
+
+/// What the modules of the scene pass are called in frames with reflections, after their own name.
+/// Only made for those, see `ensure_reflection_modules`.
+const REFLECTION_SUFFIX: &str = "_reflections";
+
+/// The main module of a surface with transmission, see `ensure_glass`.
+pub const GLASS_MODULE: &str = "main_glass";
 
 /// The module of the motion-data pass.
 const TEMPORAL_MODULE: &str = "temporal";
 /// The modules of the shadow pass, see `Material::ensure_shadow_pipelines`.
 const SHADOW_MODULE: &str = "shadow";
 const SHADOW_CUTOUT_MODULE: &str = "shadow_cutout";
+const SHADOW_TINT_MODULE: &str = "shadow_tint";
 /// The module of the prepass, see `screen_gi.rs`.
 const PREPASS_MODULE: &str = "prepass";
 /// What bounces light in place of a shader that cannot, see `Material::ensure_voxel_pipeline`.
 const VOXEL_FALLBACK: &str = "voxel_surface.wgsl";
 /// See `Material::is_plain`.
 const PLAIN_SHADER: &str = "surface.wgsl";
+/// See `shader::glass_variant`.
+const GLASS_SHADER: &str = "inserts/glass.wgsl";
 /// Makes `build_depth_pipeline` agree with the scene pass. It is slow to compile with a vertex
 /// style, so it is only left where both are drawn.
 const INVARIANT: &str = "@invariant ";
 /// Most frames never draw these, so they are not compiled with the others.
-const LATE_MODULES: [&str; 4] = [
+const LATE_MODULES: [&str; 5] = [
     TEMPORAL_MODULE,
     SHADOW_MODULE,
     SHADOW_CUTOUT_MODULE,
+    SHADOW_TINT_MODULE,
     PREPASS_MODULE,
 ];
 
@@ -300,6 +320,8 @@ impl Material {
             .field("closed_axes")
             .map(|field| field.offset);
         let texture_names = desc.texture_names.clone();
+        let is_sky = (module_sources.get("main"))
+            .is_some_and(|source| source.contains("fn fs_environment("));
 
         Ok(Self {
             desc,
@@ -324,6 +346,9 @@ impl Material {
             styled_vertices,
             temporal_pipeline: None,
             prepass_pipeline: None,
+            far_side_pipeline: None,
+            tint_pipeline: None,
+            is_sky,
             depth_pipeline: None,
             voxel_pipeline: None,
             tried_voxels: false,
@@ -342,6 +367,26 @@ impl Material {
             let program = caches.program_id(&self.texture_kinds, &source);
             self.program_ids.insert(NOISE_MODULE.to_string(), program);
             self.module_sources.insert(NOISE_MODULE.to_string(), source);
+        }
+    }
+
+    /// Make the modules that write to the targets of reflections too, of all that have a variant.
+    pub fn ensure_reflection_modules(&mut self, caches: &mut ShaderCaches) {
+        let is_made = |name: &String| name.ends_with(REFLECTION_SUFFIX);
+        if self.module_sources.keys().any(is_made) {
+            return;
+        }
+        let variants: Vec<_> = (self.module_sources.iter())
+            .filter(|(name, _)| *name != NOISE_MODULE)
+            .filter_map(|(name, source)| {
+                let variant = reflection_variant(source)?;
+                Some((format!("{name}{REFLECTION_SUFFIX}"), variant))
+            })
+            .collect();
+        for (name, source) in variants {
+            let program = caches.program_id(&self.texture_kinds, &source);
+            self.program_ids.insert(name.clone(), program);
+            self.module_sources.insert(name, source);
         }
     }
 
@@ -505,6 +550,68 @@ impl Material {
         Ok(())
     }
 
+    /// Get ready to draw this material as glass, and its far side.
+    pub fn ensure_glass(
+        &mut self,
+        device: &Device,
+        shader_dir: &Path,
+        caches: &mut ShaderCaches,
+        frame_layout: &BindGroupLayout,
+        mobject_layout: &BindGroupLayout,
+    ) -> Result<(), String> {
+        if self.module_sources.contains_key(GLASS_MODULE) {
+            return Ok(());
+        }
+        let glass = read_shader_file(GLASS_SHADER, shader_dir)?;
+        let source = glass_variant(self.module_source("main")?, &glass).ok_or_else(|| {
+            format!(
+                "{GLASS_SHADER} no longer fits the shader of '{}'",
+                self.desc.key
+            )
+        })?;
+        if let Some(module) = self.late_module(device, shader_dir, caches, PREPASS_MODULE, &[])? {
+            let layout = crate::pipeline::pipeline_layout(
+                device,
+                frame_layout,
+                mobject_layout,
+                &self.resource_layout,
+                None,
+            );
+            let pipeline = crate::pipeline::build_far_side_pipeline(device, &layout, &module);
+            self.far_side_pipeline = Some(pipeline);
+        }
+        let program = caches.program_id(&self.texture_kinds, &source);
+        self.program_ids.insert(GLASS_MODULE.to_string(), program);
+        self.module_sources.insert(GLASS_MODULE.to_string(), source);
+        Ok(())
+    }
+
+    /// Build what the shadow of a surface is drawn with that light passes through.
+    pub fn ensure_tint_pipeline(
+        &mut self,
+        device: &Device,
+        shader_dir: &Path,
+        caches: &mut ShaderCaches,
+        frame_layout: &BindGroupLayout,
+        mobject_layout: &BindGroupLayout,
+    ) -> Result<(), String> {
+        if self.tint_pipeline.is_some() {
+            return Ok(());
+        }
+        let module = self.late_module(device, shader_dir, caches, SHADOW_TINT_MODULE, &[])?;
+        self.tint_pipeline = module.map(|module| {
+            let layout = crate::pipeline::pipeline_layout(
+                device,
+                frame_layout,
+                mobject_layout,
+                &self.resource_layout,
+                None,
+            );
+            crate::pipeline::build_tint_pipeline(device, &layout, &module)
+        });
+        Ok(())
+    }
+
     /// Whether the prepass can draw it.
     pub fn has_prepass(&self) -> bool {
         self.desc.modules.iter().any(|m| m.name == PREPASS_MODULE)
@@ -596,6 +703,41 @@ impl Material {
         (self.uniform_layout.field("pbr_params"))
             .and_then(|field| uniforms.get(field.offset + 12..field.offset + 16))
             .is_some_and(|bytes| f32::from_le_bytes(bytes.try_into().unwrap()) > 0.5)
+    }
+
+    /// One of the numbers of a uniform with these uniforms, if this material has it.
+    fn uniform_number(&self, uniforms: &[u8], name: &str, index: usize) -> Option<f32> {
+        let at = self.uniform_layout.field(name)?.offset + 4 * index;
+        let bytes = uniforms.get(at..at + 4)?;
+        Some(f32::from_le_bytes(bytes.try_into().unwrap()))
+    }
+
+    /// Whether things show through a mobject with these uniforms, besides by its opacity. Rays
+    /// have ways of their own for that, and what is fixed in frame has none.
+    pub(crate) fn see_through(&self, uniforms: &[u8]) -> SeeThrough {
+        if !self.desc.gi_mask || self.desc.ray_tracing || !self.is_pbr(uniforms) {
+            return SeeThrough::No;
+        }
+        let is_above = |name, index, least| {
+            (self.uniform_number(uniforms, name, index)).is_some_and(|value| value > least)
+        };
+        // As pbr_rt.wgsl has it
+        if is_above("pbr_transmission", 0, 0.001) {
+            SeeThrough::Glass
+        } else if (self.uniform_number(uniforms, "gltf_options", 1)).is_some_and(|cut| cut < 0.0) {
+            SeeThrough::Blends
+        } else {
+            SeeThrough::No
+        }
+    }
+
+    /// Whether a mobject with these uniforms gives off light.
+    pub fn glows(&self, uniforms: &[u8]) -> bool {
+        let part = |index| {
+            self.uniform_number(uniforms, "pbr_emission", index)
+                .unwrap_or(0.0)
+        };
+        part(3) > 0.0 && (0..3).any(|index| part(index) > 0.0)
     }
 
     /// Whether a mobject with these uniforms is a PBR surface with nothing of its own in the
@@ -882,7 +1024,7 @@ pub struct PipelineKey {
     pub state: PipelineState,
     pub samples: u32,
     pub format: wgpu::TextureFormat,
-    pub noise: NoiseTarget,
+    pub extra: ExtraTargets,
 }
 
 pub struct ShaderCaches {
@@ -969,29 +1111,40 @@ impl ShaderCaches {
         state: PipelineState,
         samples: u32,
         format: wgpu::TextureFormat,
-        has_noise: bool,
+        extra: SceneExtra,
     ) -> Result<RenderPipeline, String> {
-        let (module_name, noise) = if !has_noise {
-            (module_name, NoiseTarget::Absent)
-        } else if module_name == "main" && material.module_sources.contains_key(NOISE_MODULE) {
-            (NOISE_MODULE, NoiseTarget::Written)
-        } else {
-            (module_name, NoiseTarget::Kept)
+        let variant = match extra {
+            SceneExtra::Nothing => None,
+            SceneExtra::Noise => (module_name == "main").then(|| NOISE_MODULE.to_string()),
+            SceneExtra::Reflections => Some(format!("{module_name}{REFLECTION_SUFFIX}")),
         };
+        let variant = variant.filter(|name| material.module_sources.contains_key(name));
+        let extra = ExtraTargets {
+            kind: extra,
+            written: variant.is_some(),
+        };
+        let module_name = variant.as_deref().unwrap_or(module_name);
         let source = material.module_source(module_name)?;
         // A shader of the user's need not have what only PBR surfaces do
         let traces = state.traces_voxels && source.contains("override PBR_TRACES_VOXELS");
         let shows = state.shows_lamps && source.contains("override PBR_HAS_LAMPS");
         let reads = state.only_screen && source.contains("override PBR_ONLY_SCREEN");
+        let tints = state.shows_tints && source.contains("override PBR_HAS_TINTS");
+        let blends = state.blends && source.contains("override PBR_BLENDS");
+        let reflects = state.reflects_later && extra.written;
+        let reflects = reflects && source.contains("override PBR_REFLECTS_LATER");
         let state = (state.tracing_voxels(traces))
             .showing_lamps(shows)
-            .reading_only_screen(reads);
+            .reading_only_screen(reads)
+            .reflecting_later(reflects)
+            .showing_tints(tints)
+            .blending(blends);
         let key = PipelineKey {
             program: material.program_ids[module_name],
             state,
             samples,
             format,
-            noise,
+            extra,
         };
         if let Some(pipeline) = self.pipelines.get(&key) {
             return Ok(pipeline.clone());
@@ -1007,7 +1160,7 @@ impl ShaderCaches {
                 state,
                 samples,
                 format,
-                noise,
+                extra,
             )
         };
         self.pipelines.insert(key, pipeline.clone());
@@ -1027,7 +1180,10 @@ impl ShaderCaches {
             samples,
             // No other pipeline of the scene has this one
             format: DEPTH_STENCIL_FORMAT,
-            noise: NoiseTarget::Absent,
+            extra: ExtraTargets {
+                kind: SceneExtra::Nothing,
+                written: false,
+            },
         };
         if let Some(pipeline) = self.pipelines.get(&key) {
             return Ok(pipeline.clone());

@@ -11,8 +11,7 @@ sphere.set_pbr(metallic=1.0, roughness=0.25)
 `set_pbr` takes `metallic`, `roughness`, `specular`, `enabled`, `emission`,
 `emission_strength`, `transmission` and `ior`, plus the ray tracing and optics
 settings below. Values are clamped to their physical ranges; `ior` must be at
-least 1.0. `transmission` and `ior` only show in a ray-traced group; without one,
-glass stays opaque. Giving a material value turns PBR
+least 1.0. Giving a material value turns PBR
 on; `set_pbr(enabled=False)` returns to the legacy path. `specular=0.5` is the
 usual dielectric reflectance, and metals take their reflectance from the
 surface color. The rougher a surface, the wider and dimmer its highlights, but it reflects as much
@@ -25,6 +24,7 @@ lamp.set_pbr(emission=ORANGE, emission_strength=1.0)
 
 In a ray-traced group the surface also lights the others, see
 [light from emissive surfaces](ray-tracing.md#light-from-emissive-surfaces).
+So it does with any [`pbr_quality`](realistic-rendering.md#bounced-light) but `off`.
 Elsewhere it only looks bright. The default material of a `PBRGroup` replaces an emission
 set this way before the surface joined. `set_pbr_material(PBRMaterial(emission=...))` keeps it.
 
@@ -46,8 +46,8 @@ picture to the display, so the class of the scene matters:
 - `Scene` uses `standard`, which cuts everything above white off. Use `ThreeDScene` for PBR, or
   set `tone_mapping` on your scene class.
 
-`pbr_quality = "medium"` on the scene class adds soft shadows and darkens corners, see
-[PBR quality](shadows-and-hdr.md#pbr-quality).
+`pbr_quality = "medium"` on the scene class adds soft shadows, light that bounces and reflections, see
+[realistic-rendering.md](realistic-rendering.md).
 
 If a whole scene is too dark or too bright, change the exposure with
 `self.camera.set_exposure(...)` before the lights.
@@ -62,7 +62,8 @@ gradient, which looks dull on metal. On a plain background, use an environment t
 self.camera.set_environment(StudioSkybox())
 ```
 
-Other objects show in reflections only in [ray-traced groups](ray-tracing.md).
+Other objects show in reflections with `pbr_quality = "medium"` or `"high"`, see
+[Reflections](realistic-rendering.md#reflections). [Ray-traced groups](ray-tracing.md) have exact ones.
 
 ## PBR groups
 
@@ -111,6 +112,33 @@ and videos keep the legacy lighting, so their appearance does not change.
 path uses the scene's key/fill/rim lights from `camera.set_lighting(...)` plus
 ambient light and the light of a skybox, and shades surfaces per fragment.
 
+## Glass
+
+`transmission=1.0` makes a surface of glass, water or anything else that light passes through. It
+needs no other setting and no ray tracing:
+
+```python
+lens = Sphere(radius=1.0, resolution=(64, 32), color=WHITE)
+lens.set_pbr(transmission=1.0, ior=1.5, roughness=0.0)
+
+bottle.set_pbr(transmission=1.0, roughness=0.3, absorption=0.5)   # frosted, darker where it is thick
+```
+
+- The color of the surface tints what is seen through it, so use a light one. `roughness` blurs it.
+  Between 0 and 1, `transmission` mixes glass with the solid material. Opacity fades both.
+- A closed shape such as a `Sphere`, a `Cube` or a `TriangularPrism` bends light by its real
+  thickness. An open one, such as a `Square3D`, is a thin pane: light goes straight through.
+- Shadows of glass have its color. `set_pbr(cast_shadows=False)` leaves them out.
+- Glass shows other glass behind it as far as the quality allows: one layer with `pbr_quality` `off`
+  or `low`, two on `medium` and four on `high`. Glass next to each other needs no layer of its own.
+- Whole objects are sorted by the distance of their middle, so glass within glass, or two that cross each
+  other, may show in the wrong order. Flat shapes and text are sorted with them while they are depth
+  tested, as they are in a `ThreeDScene`. Otherwise they stay in the order of the scene.
+- What is outside the picture, or hidden, cannot be seen through glass. The bounced light of
+  any `pbr_quality` but `off` fills in a blurred version, and the sky does otherwise.
+- Hollow and bent shapes count as solid from their front to their farthest side. Mirrors do not show glass.
+- `abbe`, gratings and thin films need [ray tracing](ray-tracing.md), which has none of these limits.
+
 ## Textures
 
 Textures of 3D surfaces, such as those of glTF models and `TexturedSurface`, get
@@ -120,7 +148,7 @@ for pixel art, use `surface.set_texture_filter("nearest")`.
 
 ## Showcases
 
-`example_scenes/pbr.py PBRGallery` is the PBR showcase, and
+`example_scenes/pbr.py PBRGallery` shows materials, glass and `pbr_quality` without ray tracing, and
 `example_scenes/pbr.py RayTracingShowcase` shows a mirror and a glass sphere
 with ray-traced reflections and refraction:
 

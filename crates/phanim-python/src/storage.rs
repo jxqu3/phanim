@@ -251,8 +251,3 @@ pub fn storage_z_index(handle: u64) -> PyResult<Option<f64>> {
 pub fn storage_set_z_index(handle: u64, z_index: f64) -> PyResult<bool> {
     Ok(store()?.set_z_index(handle, z_index))
 }
-
-pub(crate) fn field_bytes_for_render(handle: u64, field: u8) -> PyResult<Option<Vec<u8>>> {
-    let field = field_from_u8(field)?;
-    Ok(store()?.field_bytes(handle, field).map(<[u8]>::to_vec))
-}

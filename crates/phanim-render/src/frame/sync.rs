@@ -1,6 +1,6 @@
 //! Copies what changed of the drawings, sorts them, and claims their uniforms.
 
-use crate::frame::{Changes, DrawState};
+use crate::frame::{Changes, DrawState, SeeThrough};
 use crate::material::DrawingKind;
 use crate::renderer::{BufferKey, DrawInput, FrameInput, Renderer};
 use crate::surface::order_surface;
@@ -14,7 +14,8 @@ impl Renderer {
         frame: &FrameInput,
     ) -> Result<(Vec<usize>, Changes), String> {
         let mut changes = self.copy_inputs(frame);
-        let order = draw_order(&frame.draws);
+        let mut order = draw_order(&frame.draws);
+        changes |= self.place_see_through(frame, &mut order);
         let ordered_ids: Vec<u64> = order.iter().map(|&i| frame.draws[i].id).collect();
         changes |= Changes::both(ordered_ids != self.ordered_ids);
         self.ordered_ids = ordered_ids;
@@ -23,7 +24,7 @@ impl Renderer {
         }
         let only_screen = (frame.screen_gi.as_ref()).is_some_and(|input| input.only_screen);
         for &index in &order {
-            changes |= self.settle_draw(&frame.draws[index], only_screen)?;
+            changes |= self.settle_draw(&frame.draws[index], only_screen, frame.reflections)?;
         }
         Ok((order, changes))
     }
@@ -95,7 +96,12 @@ impl Renderer {
     }
 
     /// Claim the uniforms of a drawing, and note what else of it decides how it is drawn.
-    fn settle_draw(&mut self, input: &DrawInput, only_screen: bool) -> Result<Changes, String> {
+    fn settle_draw(
+        &mut self,
+        input: &DrawInput,
+        only_screen: bool,
+        reflections: bool,
+    ) -> Result<Changes, String> {
         let material_key = input.material_key;
         let Some(material) = self.materials.get(material_key) else {
             return Err(format!("material '{material_key}' is not registered"));
@@ -139,17 +145,21 @@ impl Renderer {
                     &state.data,
                     state.data_version,
                     &state.uniforms,
-                    state.sort_to_camera,
+                    state.sort_to_camera || state.see_through == SeeThrough::Blends,
                     camera_position(&self.frame_uniforms),
                     &mut state.surface_order,
                 );
                 changes |= replace(&mut state.ordered, ordered);
                 changes |= replace(&mut state.order_count, count);
-                let in_prepass = input.depth_test && state.surface_order.opaque();
+                let in_prepass = input.depth_test && state.is_solid();
                 let traces = self.voxels.is_active() && material.desc.gi_mask && !in_prepass;
                 changes |= replace(&mut state.traces_voxels, traces);
                 let reads = only_screen && in_prepass && !fixed_in_frame && material.has_prepass();
                 changes |= replace(&mut state.only_screen, reads);
+                let blocks = reflections && in_prepass && !fixed_in_frame;
+                changes |= replace(&mut state.blocks_reflections, blocks);
+                let reflects = blocks && material.desc.gi_mask;
+                changes |= replace(&mut state.reflects_later, reflects);
             }
             DrawingKind::Vector => {
                 changes |= replace(&mut state.stroke_behind, input.stroke_behind);
@@ -164,7 +174,7 @@ impl Renderer {
 }
 
 /// Set what decides both how a draw merges and how it is drawn.
-fn replace<T: PartialEq>(known: &mut T, new: T) -> Changes {
+pub(super) fn replace<T: PartialEq>(known: &mut T, new: T) -> Changes {
     let changes = Changes::both(*known != new);
     *known = new;
     changes

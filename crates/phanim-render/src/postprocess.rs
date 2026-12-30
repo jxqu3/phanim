@@ -26,7 +26,7 @@ use crate::targets::RenderTargets;
 use crate::temporal::TemporalHistory;
 use crate::timing::GpuTimer;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum EffectDesc {
     Bloom {
         intensity: f32,

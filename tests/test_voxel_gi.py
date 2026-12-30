@@ -19,7 +19,9 @@ from phanimlib import (
 )
 from phanimlib.mobject.types.surface import TexturedSurface
 from phanimlib.mobject.types.three_d_model import TriangleMeshSurface, neutral_texture_path
-from phanimlib.renderer.pbr_quality import CUBE_STEPS, PBR_QUALITIES, place_voxels
+from phanimlib.renderer.pbr_quality import (
+    BOUNDS_MARGIN, CUBE_STEPS, PBR_QUALITIES, place_voxels,
+)
 from phanimlib.renderer.shader_source import read_shader_file
 from phanimlib.renderer.texture import ImageFile
 
@@ -44,14 +46,14 @@ class VoxelPlacementTests(unittest.TestCase):
         trace = read_shader_file("inserts/voxel_trace.wgsl")
         self.assertIn(f"const VOXEL_WIDEST_PARTS: u32 = {CUBE_STEPS}u;", trace)
         for x in np.linspace(-3, 3, 50):
-            for cube in place_voxels((x, 2 * x, -x), 8.0, 3).cubes:
+            for cube in place_voxels((x, 2 * x, -x), 8.0, 3, 128).cubes:
                 steps = np.array(cube.low) / (cube.size / CUBE_STEPS)
                 np.testing.assert_array_equal(steps, np.round(steps))
 
     def test_cones_stay_within_cubes_which_hold_the_frame(self):
         for height in np.geomspace(1e-3, 1e5, 200):
             center = height * np.array([0.3, -7.1, 2.2])
-            grid = place_voxels(center, height, 2)
+            grid = place_voxels(center, height, 2, 128)
             for cube in grid.cubes:
                 offset = np.abs(np.array(cube.low) + cube.size / 2 - center)
                 self.assertLessEqual(offset.max() + cube.reach, cube.size / 2 * (1 + 1e-9))
@@ -61,7 +63,7 @@ class VoxelPlacementTests(unittest.TestCase):
     def test_zooming_fades_from_one_size_to_the_next(self):
         """Every size keeps nearly its share of the cones from one height to the next."""
         def shares(height):
-            grid = place_voxels((0, 0, 0), height, 3)
+            grid = place_voxels((0, 0, 0), height, 3, 128)
             return {cube.size: cube.share for cube in grid.cubes}
 
         heights = np.geomspace(1, 64, 3000)
@@ -323,6 +325,23 @@ class VoxelLightTests(unittest.TestCase):
                         self.assertLess(self.bounced(camera, floor, *box)[..., :3].mean(), 0.03)
             sky.image.close()
 
+    def test_walls_on_the_sides_of_the_bounds_block_light(self):
+        """Bounds that are exactly those of a room are what anyone would try first."""
+        axes = 2.0 * np.eye(3)
+        for middle in np.array([[0, 0, 0], [0.3, -1.7, 0.9]]):
+            walls = [
+                quad(middle + side * axes[i], axes[i - 2], axes[i - 1], BLACK)
+                for i in range(3) for side in (-1, 1)
+            ]
+            for level in ("low", "medium", "high"):
+                with self.subTest(level=level, middle=middle):
+                    # Close to the floor, which is on a side itself
+                    camera = self.camera(
+                        level=level, center=middle - axes[2], height=0.8, bounds=(middle, 4.0)
+                    )
+                    camera.set_lighting(ambient_intensity=1.0, ambient_color=WHITE)
+                    self.assertLess(self.bounced(camera, *walls)[..., :3].mean(), 0.03)
+
     def test_light_that_bounced_twice_gets_behind_a_screen(self):
         def light(**changes):
             quality = PBR_QUALITIES["medium"]._replace(**changes)
@@ -338,10 +357,13 @@ class VoxelLightTests(unittest.TestCase):
         self.assertGreater(light(), 1.15 * light(bounces=1))
 
     def test_see_through_surfaces_find_bounced_light_themselves(self):
+        # The cube is 8.5 wide with its margin. How close the two get depends on the voxels.
+        bounds = ((0, 0, 0), 8.5 * (1 - 2 * BOUNDS_MARGIN / PBR_QUALITIES["medium"].voxels))
+
         def shown(opacity, **settings):
             wall = quad([-1, 0, 1], [0, 2, 0], [0, 0, 1], "#ff0000")
             ball = pbr(Sphere(radius=0.4, resolution=(48, 24), color=WHITE)).move_to([0, 0, 0.8])
-            camera = self.camera(self.LAMP, **settings)
+            camera = self.camera(self.LAMP, bounds=bounds, **settings)
             camera.capture(wall, ball.set_opacity(opacity))
             pixels = np.asarray(camera.get_image(), dtype=float)
             # The side of the ball that faces the wall

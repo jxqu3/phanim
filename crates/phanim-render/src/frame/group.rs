@@ -118,6 +118,7 @@ impl Renderer {
             || prev_input.material_key != curr_input.material_key
             || !curr.repeats_uniforms
             || curr.depth_test != prev.depth_test
+            || curr.stage != prev.stage
         {
             return Ok(false);
         }

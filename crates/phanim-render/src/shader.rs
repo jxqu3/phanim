@@ -364,6 +364,93 @@ pub fn noise_variant(source: &str) -> Option<String> {
     Some(variant)
 }
 
+/// A PBR surface shader for the pass of glass, which shows what is behind the surface. `glass` is
+/// `inserts/glass.wgsl`. `None` if the shader has no PBR surfaces.
+pub fn glass_variant(source: &str, glass: &str) -> Option<String> {
+    // Light on the diffuse part comes from the voxels, since the screen has it for solid surfaces
+    const SCREEN: &str = "pbr_lamps_reach = 1.0;
+    if (PBR_TRACES_VOXELS && lighting.has_gi > 0.0 && mob.pbr_transmission.x < 0.999) {
+        pbr_has_bounced = true;
+        pbr_bounced_light = pbr_trace_bounced(point, normal_in);
+    }
+    return;";
+    const LIGHTING: &str = "color = pbr_glass(
+        color, albedo, roughness, highlight_roughness, point, normal, view_dir, key, fill, rim,
+    );";
+    let mut variant = source.to_string();
+    for (old, new) in [
+        ("///// INSERT PBR GLASS /////", glass),
+        ("///// INSERT PBR GLASS SCREEN /////", SCREEN),
+        ("///// INSERT PBR GLASS LIGHTING /////", LIGHTING),
+        (
+            "const VOXEL_BLENDS_LEVELS: bool = false;",
+            "const VOXEL_BLENDS_LEVELS: bool = true;",
+        ),
+        (
+            "const PBR_IS_GLASS: bool = false;",
+            "const PBR_IS_GLASS: bool = true;",
+        ),
+    ] {
+        if !variant.contains(old) {
+            return None;
+        }
+        variant = variant.replace(old, new);
+    }
+    Some(variant)
+}
+
+/// A shader that also tells how much of its surroundings each pixel reflects, and the surface that
+/// does, for `reflections.wgsl`. One without PBR surfaces reflects nothing, and covers what is
+/// behind it by its alpha. What reflects nothing writes only its clip w, negated, since reflected
+/// rays end there too. `None` if `fs_main` does not return one color.
+pub fn reflection_variant(source: &str) -> Option<String> {
+    let entry = FragmentEntry::find(source)?;
+    let arguments: Option<Vec<&str>> = entry.parameters.iter().map(|p| parameter_name(p)).collect();
+    let (share, surface) = if source.contains("override PBR_REFLECTS_LATER") {
+        ("pbr_reflected_share * color.a", "pbr_reflecting")
+    } else {
+        ("vec3f(0.0)", "vec4f(0.0)")
+    };
+    // Only one input may have the position, so take it from where the shader has it
+    let mut parameters = entry.parameters.clone();
+    let position = (entry.parameters.iter()).find_map(|parameter| {
+        let name = parameter_name(parameter)?;
+        if parameter.contains("@builtin(position)") {
+            return Some(name.to_string());
+        }
+        let kind = parameter.rsplit_once(':')?.1.trim();
+        let member = struct_member(source, kind, |member| member.contains("@builtin(position)"))?;
+        Some(format!("{name}.{member}"))
+    });
+    let position = position.unwrap_or_else(|| {
+        parameters.push("@builtin(position) reflection_place: vec4f");
+        "reflection_place".to_string()
+    });
+    Some(format!(
+        "{}\n\n\
+         struct ReflectingColor {{\n    \
+             @location(0) color: vec4f,\n    \
+             @location(1) share: vec4f,\n    \
+             @location(2) surface: vec4f,\n\
+         }}\n\n\
+         @fragment\n\
+         fn fs_main({}) -> ReflectingColor {{\n    \
+             let color = fs_main_color({});\n    \
+             // The inverse of project_point.wgsl's mapping, and 0 for the sky\n    \
+             let depth = {position}.z;\n    \
+             let away = select(0.1 / max(1.1 - 2.0 * depth, 1e-6), 0.0, depth >= 0.9);\n    \
+             let surface = {surface};\n    \
+             return ReflectingColor(\n        \
+                 color, vec4f({share}, color.a),\n        \
+                 select(vec4f(0.0, 0.0, 0.0, -away), surface, surface.w > 0.0),\n    \
+             );\n\
+         }}\n",
+        entry.as_function()?,
+        parameters.join(", "),
+        arguments?.join(", "),
+    ))
+}
+
 /// The shader of a surface that stores what it is made of in a voxel volume in place of returning
 /// its color, on both of its sides. `store` is `inserts/voxel_store.wgsl`. `None` if the vertex shader does
 /// not hand on a `point` and a normal, or `fs_main` does not return one color.
@@ -761,6 +848,23 @@ mod tests {
                 &[],
             ),
             (
+                "shadow_tint.wgsl",
+                &surface_layout,
+                &surface_u,
+                &[],
+                &[],
+                &[],
+            ),
+            (
+                "shadow_tint_gltf.wgsl",
+                &gltf_surface_layout,
+                &gltf_u,
+                &["BaseColorTexture"],
+                &["2d"],
+                &[],
+            ),
+            ("glass_data.wgsl", &empty_data, &point_u, &[], &[], &[]),
+            (
                 "temporal_surface.wgsl",
                 &surface_layout,
                 &surface_u,
@@ -902,6 +1006,30 @@ mod tests {
                 &[],
             ),
             (
+                "reflections.wgsl",
+                &empty_data,
+                &plain_uniforms,
+                &[],
+                &[],
+                &[],
+            ),
+            (
+                "reflection_data.wgsl",
+                &empty_data,
+                &plain_uniforms,
+                &[],
+                &[],
+                &[],
+            ),
+            (
+                "reflection_levels.wgsl",
+                &empty_data,
+                &plain_uniforms,
+                &[],
+                &[],
+                &[],
+            ),
+            (
                 "ambient_occlusion.wgsl",
                 &empty_data,
                 &plain_uniforms,
@@ -911,6 +1039,7 @@ mod tests {
             ),
         ];
         let store = read_shader_file("inserts/voxel_store.wgsl", &dir).unwrap();
+        let glass = read_shader_file("inserts/glass.wgsl", &dir).unwrap();
         for (file, data, uniforms, textures, kinds, replacements) in shaders {
             let names: Vec<String> = textures.iter().map(|s| s.to_string()).collect();
             let kinds: Vec<String> = kinds.iter().map(|s| s.to_string()).collect();
@@ -928,6 +1057,10 @@ mod tests {
                 "voxels.wgsl",
                 "voxel_light.wgsl",
                 "voxel_cones.wgsl",
+                "reflections.wgsl",
+                "reflection_data.wgsl",
+                "reflection_levels.wgsl",
+                "glass_data.wgsl",
             ]
             .contains(file)
             {
@@ -941,6 +1074,16 @@ mod tests {
             let code = build_shader_source(file, &dir, data, uniforms, &names, &kinds, &reps)
                 .unwrap_or_else(|e| panic!("{file}: {e}"));
             validate_wgsl(&code).unwrap_or_else(|e| panic!("{file}: {e}"));
+            let is_drawn_in_scene = !["shadow_", "prepass_", "temporal_"]
+                .iter()
+                .any(|pass| file.starts_with(pass));
+            if is_drawn_in_scene {
+                let variant = reflection_variant(&code).unwrap_or_else(|| panic!("{file}"));
+                validate_wgsl(&variant).unwrap_or_else(|e| panic!("reflections of {file}: {e}"));
+                if let Some(variant) = glass_variant(&code, &glass) {
+                    validate_wgsl(&variant).unwrap_or_else(|e| panic!("glass of {file}: {e}"));
+                }
+            }
             // Every shader of a surface bounces light
             if [
                 "surface.wgsl",
@@ -950,6 +1093,7 @@ mod tests {
             ]
             .contains(file)
             {
+                assert!(glass_variant(&code, &glass).is_some(), "{file}");
                 let variant = voxel_variant(&code, &store).unwrap();
                 assert!(variant.contains("return pbr_voxel_lighting("));
                 assert!(variant.contains("    voxel_split("));
@@ -1032,7 +1176,7 @@ mod tests {
         assert!(code.contains("const PBR_RT_PREVIEW_MAX_AO_SAMPLES: i32 = 8;"));
         assert!(code.contains("const PBR_RT_PREVIEW_MAX_REFLECTION_SAMPLES: i32 = 8;"));
         assert!(code.contains("fn pbr_rt_trace_path("));
-        assert!(code.contains("fn pbr_rt_fresnel_dielectric("));
+        assert!(code.contains("fn pbr_fresnel_dielectric("));
         assert!(code.contains("return pbr_rt_lighting_ex("));
         validate_wgsl(&code).unwrap();
         let noisy = noise_variant(&code).unwrap();

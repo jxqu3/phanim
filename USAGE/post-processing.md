@@ -76,7 +76,7 @@ for several settings at once. `ShaderPostProcessingEffect` and `Posterize` use
 
 ## Bounced light and ambient occlusion
 
-These are no effects, but part of the [PBR quality](shadows-and-hdr.md#pbr-quality):
+These are no effects, but part of the [PBR quality](realistic-rendering.md):
 `self.camera.set_pbr_quality("medium")`. `SSGI` and `SSAO` are removed, and raise an error which
 says so.
 

@@ -5,7 +5,7 @@ Also fixing some of the bugs in BUGS.md
 
 A second, separate plan is at the end of this file: test suite cleanup (done).
 
-**Status:** Phases 0 to IV-C are done. The user passed gate IV-B: go for voxels. Phase IV-C waits at gate IV-C for the user to look at the pictures, see "Results of phase IV-C". Its open points (budget, lamps, ambient light) are taken over by `FAST_GI.md`, which comes before phase V.
+**Status:** Phases 0 to IV-C are done. The open points of gate IV-C (budget, lamps, ambient light) were settled by `FAST_GI.md`, which is finished. Phase V is done. Phase VI is done. Phase VII is done, and with it the whole plan: the user passed the last gate on 2026-12-30.
 
 | Phase                                                 | Size | Status            |
 | ----------------------------------------------------- | ---- | ----------------- |
@@ -15,10 +15,10 @@ A second, separate plan is at the end of this file: test suite cleanup (done).
 | III. Shadows for all three lights                     | M    | done              |
 | IV-A. Quality presets, prepass and GTAO               | M    | done              |
 | IV-B. Voxel prototype: go or no-go on leaks and speed | M    | done              |
-| IV-C. Full voxel GI; SSGI and SSAO removed            | L    | done, at the gate |
-| V. Reflections (screen, voxels, sky)                  | L    | not started       |
-| VI. Glass with refraction                             | L    | not started       |
-| VII. Showcase, documentation and final checks         | S    | not started       |
+| IV-C. Full voxel GI; SSGI and SSAO removed            | L    | done              |
+| V. Reflections (screen, voxels, sky)                  | L    | done              |
+| VI. Glass with refraction                             | L    | done              |
+| VII. Showcase, documentation and final checks         | S    | done              |
 
 Phases land one at a time, and each is an improvement by itself. After II the largest visual gap is closed; IV-A to IV-C are the largest piece of work. Work stops at every gate for the user to look at the pictures.
 
@@ -786,58 +786,101 @@ Pictures: `phase4c.png` and `phase4c_ambient.png` in `benchmarks/reference/raste
 
 **Why:** the sky alone cannot show what stands nearby.
 
-**How:** extra scene-pass targets (A), screen-space reflections (B) and voxel reflections (C).
+**How:** extra scene-pass targets (A), one pass for what voxels and the sky reflect (B), and screen-space reflections (C).
 
 **Why this way:** each source covers what the one before it misses.
+
+### What changed since it was planned
+
+| Planned                                                       | Now                                                                      | Reason                                                                                                                                              |
+| ------------------------------------------------------------- | ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The voxel cone is traced in `pbr_ambient`                     | In a pass after the scene, at half size                                  | `FAST_GI.md` found that cone code slows down every surface shader that has it                                                                        |
+| The scene color contains the fallback, and hits replace it    | The scene leaves reflections out, and passes after it add them           | The fallback is then known exactly where a hit replaces it, and reflected metals show their own reflections                                          |
+| Reflections are drawn into the multisampled color             | Into the resolved one                                                    | Adding light to all samples or to their average is the same. Phase VI, which draws glass after this, has to keep the samples and add it to them      |
+| Only the stencil keeps reflections off text                   | Text also covers the weight, by its alpha                                | The soft edge of a letter lets a part of the reflection through                                                                                      |
+| Lamps shine on surfaces in the scene pass                     | In the pass of B, while reflections are on                               | A hit that shows the lamp has to replace its highlight, or it counts twice                                                                           |
+| Frames with ray-traced surfaces have the targets too          | They have no reflections of this kind                                    | Ray-traced surfaces have their own. Together with the noise targets it would be 5 targets, and a third variant of every shader                       |
+| `low` is not mentioned                                        | Its sky reflection fades to the bounced light where the sky is blocked   | It has no time for more targets, but closed rooms must not reflect the sky                                                                           |
 
 ### A. What the scene pass writes
 
 **What:** the data about each pixel that reflections need.
 
-**Why:** the reflection pass has to know the weight, normal and roughness of what it reflects on.
+**Why:** the passes after it have to know the weight, normal and roughness of what they reflect on.
 
 **How**
 
-1. PBR pipelines write two more targets: the reflection's color weight with coverage in alpha (`Rgba8Unorm`), and normal with roughness (`Rgba16Float`). Other pipelines leave them alone, like `NoiseTarget::Kept`.
-2. The scene color still contains the fallback reflection, from voxels or sky.
-3. Resolve normals and depth by taking the nearest sample, not the average.
+1. On frames with reflections, all pipelines write the weight of the reflection (`Rgb10a2Unorm`), blended by their alpha: opaque PBR surfaces their own, all others 0.
+2. Opaque PBR surfaces also write their normal, roughness and depth (`Rgba16Float`), without blending. All others leave them.
+3. A full-screen pass picks the nearest sample that has such data. The weight is averaged with the color.
 
-**Why this way:** together with the color this is 24 of the 32 bytes allowed per sample. In frames which also hold ray-traced surfaces the noise targets come on top and exceed 32, but those devices have higher limits. If the adapter's limit is still too low, such mixed frames skip V.B.
+**Why this way:** the color counts 8 bytes and each of the others too, so 24 of the 32 allowed per sample are used. 8 bits would show steps, since most surfaces reflect only 4%.
 
-### B. Screen-space reflections
+### B. Reflections of voxels, lamps and the sky
+
+**What:** what a surface reflects where the screen does not show it.
+
+**How:** trace one cone with the lobe's width for each texel of the prepass. In a second pass at full size, blend it with the sky by how open it is, add the highlights of the lamps, and draw it times the weight onto the scene. Below roughness 0.2 a voxel would show as a block, so cones are never narrower than that.
+
+**Why:** in a closed room a missed ray must not show the sky.
+
+**Why this way:** the volume is there already, and rough surfaces, where screen rays are weakest, are where cones are best. The sky is read at full size, so mirrors stay sharp.
+
+### C. Screen-space reflections
 
 **What:** reflections of what is on screen.
 
 **How**
 
-1. Build a depth pyramid and march the mirror direction through it, with a thickness that grows with distance.
-2. Build a blurred pyramid of the scene color, and read it at the level given by roughness and hit distance.
+1. Build a pyramid of the nearest depths and march the mirror direction through it, with a thickness that grows with distance.
+2. Build a blurred pyramid of the scene color, which has the reflections of B by then, and read it at the level given by roughness and hit distance.
 3. Fade out at the screen's edge, for rays towards the camera, and between roughness 0.5 and 0.7.
-4. Draw `weight * confidence * (hit - fallback)` onto the multisampled color with additive blending, where the PBR stencil bit is set. Divide the weight by its coverage first.
+4. Add `weight * confidence * (hit - what B found)` to the color.
 
 **Why:** the sky alone cannot show a sphere standing on a polished floor.
 
 **Why this way**
 
 - One ray and a blurred read give glossy reflections without noise. Random rays per pixel would need the history that is not allowed.
-- Adding only the difference keeps the picture right wherever a ray misses, and custom styles keep working.
-- Drawing into the multisampled target lets glass and text come after it with correct edges.
-
-### C. Voxel reflections
-
-**What:** a voxel cone as the fallback reflection.
-
-**How:** trace one cone with the lobe's width in `pbr_ambient`, ending in the sky, and use it as the fallback. Below roughness 0.2 a voxel would show as a block, so widen the cone to that and blend with the sky by how open it is.
-
-**Why:** in a closed room a missed ray must not show the sky.
-
-**Why this way:** the volume is there already, and rough surfaces, where screen rays are weakest, are where cones are best.
+- Adding only the difference keeps the picture right wherever a ray misses.
 
 **Gate V**
 
 - Lower error than phase II against ray-traced mirrors, on a polished floor and on spheres.
 - No sky visible in reflections inside a closed room.
 - No flicker with a slowly turning camera. Text and strokes in front of a mirror stay clean.
+
+### Results of phase V
+
+Picture: `phase5.png` in `benchmarks/reference/raster/`: the reference, before and after, for `mirrors`, `helmet` and `metals` on medium. Errors are RMS of 255, before and after this phase. Times are at 1080p on the RTX 4060 with one object moving.
+
+| Scene     | Low          | Medium       | High         | Reflections, medium | Whole frame, medium |
+| --------- | ------------ | ------------ | ------------ | ------------------- | ------------------- |
+| `mirrors` | 27.7 to 30.1 | 26.3 to 17.7 | 26.3 to 17.3 | 1.4 ms              | 3.2 to 4.4 ms       |
+| `helmet`  | 16.4 to 10.3 | 15.8 to 9.3  | 15.9 to 9.0  | 1.3 ms              | 3.5 to 4.6 ms       |
+| `metals`  | 9.5 to 11.0  | 9.3 to 14.5  | 9.2 to 13.2  | 0.8 to 1.5 ms       | varied              |
+| `cornell` | 12.4 to 12.3 | 7.9 to 7.7   | 6.4 to 6.2   | 0.6 ms              | 2.4 to 3.0 ms       |
+| `lamps`   | 52.5 to 52.1 | 25.9 to 25.4 | 20.7 to 20.1 | 0.8 ms              | 3.5 to 4.2 ms       |
+| `shadows` | 3.8 to 3.8   | 4.3 to 4.4   | 4.5 to 4.5   | 0.6 ms              | 2.9 to 3.6 ms       |
+
+- **Mirrors: passed** for `mirrors`, the polished floor and spheres of this gate. The times of `metals` varied between runs (2.6 to 4.7 ms after, 3.4 before), so only its errors compare.
+- **`metals` got worse.** Balls next to each other now show each other, but too dark. In the voxels a metal is a matte surface, and between two of them little light arrives in two bounces. See B-155 in `BUGS.md`.
+- **Low got worse for metals too** (`mirrors`, `metals`). It no longer reflects a sky that something hides, but has nothing to show in its place but the bounced light.
+- **Closed rooms, flicker, text, one frame alone:** held by `tests/test_reflections.py`, with 1 and 4 samples. The flicker test turns the camera by an eighth of a degree per frame. A preview was not watched.
+- **Budget: missed,** 0.6 to 1.5 ms where 0.7 was the target. The most is a picture full of mirrors. About half of it is the march across the screen. 40 steps instead of 80 save about 0.15 ms, but raise the error of `mirrors` to 19.3. `CyberpunkStreet` takes 2.4 to 3.4 ms for it, but its scene pass got 1.3 to 1.8 ms faster on medium, probably since lamps shine on each pixel only once. As a whole it went from 11.4 and 9.7 to 13.2 and 9.8 ms on medium, and from 14.9 and 15.6 to 16.1 and 16.6 on high.
+- **Memory:** 186 MiB more at 1080p with 4 samples, 104 of it for the two targets of the scene pass.
+- **Changed from the plan:**
+    - Surfaces rougher than about 0.6 reflect the light of the diffuse cones. Their lobe is as wide as the hemisphere, where one cone found too little.
+    - On surfaces rougher than 0.1 to 0.25, the highlight of a listed lamp stays, and its picture on the screen does not replace it. That picture had hard edges.
+    - A normal which points away from the camera is turned to it. Balls had a dotted outline without that.
+    - `set_pbr_quality(reflections=False)` is new.
+- **The reference of `helmet`** had no reflections, so a right one counted as an error. It was made again with them, and the errors above are against that one.
+- **Tried, not kept:** surfaces add an estimate of the light that bounces more often than the voxels follow it. One line in `bounced_light` brings `cornell` on medium from 7.7 to 5.2, `lamps` from 25.4 to 14.2 and `mirrors` from 17.8 to 14.8. It changes bounced light in all scenes and guesses how much surfaces reflect, so it needs a decision and its own checks for leaks.
+- **Fixed after the user saw streaks in `CyberpunkStreet`:** rays ended at the depths of everything drawn, so each drop of see-through rain hid what was behind it. Now all opaque surfaces write their depth to the target of the reflecting surfaces, and rays read only that. Where nothing opaque is, the depth buffer still counts, so text in front of the sky shows in mirrors.
+- **Dark holes next to things in front:** a ray that passes behind something now takes the surface beside it, which it was in front of before, as going on there. If it comes out behind a deeper surface, that one counts, the less the farther behind it is. Showing more of the thing in front was tried, and left drips below small lamps. Some dark patches are left where neither applies. The table has the errors after this; the street takes up to 0.6 ms more for reflections than the times above on medium, and about the same on high.
+- **Rays of the whole lobe, after the user saw blocks and blur in `CyberpunkStreet`:** one mirror ray per pixel left hard outlines on rough surfaces, and its blur was round where a lobe seen at a low angle is long. Now each pixel follows another ray of the lobe, in a pattern of 8 by 8 pixels, and two passes blend them. No history or noise is needed. It takes 0.4 to 0.5 ms and 63 MiB more at 1080p. The errors on medium hardly show it (`metals` 14.5 to 14.1, `helmet` 9.3 to 9.1, `mirrors` the same), but on the road of the street 4% of the pixels jump between frames, where 10% did.
+- **Integrated GPU:** frames without antialiasing and animations of 90 frames with it run. A process that first draws with many settings can lose the device, see B-156 in `archive/OLD_BUGS.md` (fixed since).
+- **Goldens:** `ReflectionGolden` is new. `ManyLampsGolden` was recorded again: its floor now also shows the two lamps that do not fit in the list.
 
 ## Phase VI. Glass with refraction
 
@@ -904,6 +947,35 @@ Pictures: `phase4c.png` and `phase4c_ambient.png` in `benchmarks/reference/raste
 - Labels in front of and behind glass are both right.
 - Scenes with opaque PBR only are byte for byte the same as before this phase.
 
+### Results of phase VI
+
+Picture: `phase6.png` in `benchmarks/reference/raster/`: the ray-traced reference, before and after, for `glass` on medium. Errors are RMS of 255 for that scene, before and after this phase. Times are at 1080p with 4 samples on the RTX 4060. "Two panes" are two layers which each cover about a quarter of the picture.
+
+| Quality | Error        | Glass, `glass` scene | Glass, two panes |
+| ------- | ------------ | -------------------- | ---------------- |
+| Off     | 42.8 to 7.2  | 0.8 ms               | not measured     |
+| Low     | 40.7 to 9.5  | 1.2 ms               | 0.7 ms           |
+| Medium  | 40.6 to 8.7  | 1.4 to 1.6 ms        | 1.0 ms           |
+| High    | 40.6 to 8.8  | 1.5 ms               | 0.9 ms           |
+
+- **Shape of the background: passed.** The sphere shows the scene upside down, the front of the prism and the panes match. What differs: the lower corners and the left side of the prism, where light turns more than once within it, and the highlights of lights, which the ray tracer does not show. Off has the least error since most of what is left comes from the light on the walls, not from the glass.
+- **Glass behind glass, labels, tinted shadows, sorting, one frame alone:** held by `tests/test_glass.py`, with 1 and 4 samples.
+- **Opaque scenes:** byte for byte the same in all 9 other benchmark scenes, each with all four qualities, and in all 28 older goldens but `GlassPathGolden`, which shows the bug below and was recorded again.
+- **Budget: missed by a little,** 1.0 ms for two layers where 0.8 was the target. The pictures and depths take about 0.4 ms of it, however small the glass is. The rest is shading, mostly the cones for what glass reflects and for what the picture does not have.
+- **Integrated GPU:** two panes take 3.7 ms on low. On that GPU each glass test passes by itself, but together they can lose the device, see B-156 in `archive/OLD_BUGS.md` (fixed since).
+- **Textures:** 15 for glTF, solid or glass, as planned. A cargo test holds it.
+- **Changed from the plan:**
+    - Flat shapes and text are only sorted against glass while they are depth tested, as they are in a `ThreeDScene`. Others keep their place in the order of the scene, as they do towards everything else.
+    - Low has one layer and medium two, high has four. Glass next to each other shares a layer, so only overlapping glass needs more.
+    - Three steps find the far side, not two.
+    - Rough glass blurs less than reflections of the same roughness, as rays that pass through turn less. `ior` counts for it.
+    - Glass reflects the voxels, not only the sky and lamps.
+    - glTF BLEND surfaces also cast colored shadows, in their opacity only.
+- **A bug in the reference:** ray-traced panes bent light if another pane was in front of them. This is fixed, see B-157 in `archive/OLD_BUGS.md`, and the reference was made again. Its floor is made of tiles now, since rays do not see the style that drew the pattern before.
+- **Found in `PBRGallery`:** the prism had dots where it stands on the floor, which was closer to its lower side than depths can tell apart. A test holds the fix.
+- **Not good yet:** where a thin floor touches glass, the faint reflection of the voxels can have soft blotches. Its cones start past the floor there.
+- **Goldens:** `GlassGolden` is new.
+
 ## Phase VII. Showcase, documentation and final checks
 
 **What:** showcase, documentation and final checks.
@@ -921,6 +993,32 @@ Pictures: `phase4c.png` and `phase4c_ambient.png` in `benchmarks/reference/raste
 **Why this way:** documentation and timings describe the finished features, so they come last.
 
 **Gate VII:** all checks in `AGENTS.md` pass, on all device tiers.
+
+### Results of phase VII
+
+GPU milliseconds at 1080p on the RTX 4060: the median of five rounds, each still and with one object moving. Errors are RMS of 255 on medium.
+
+| Scene     | Low, still / moving | Medium, still / moving | High, still / moving | Error, medium |
+| --------- | ------------------- | ---------------------- | -------------------- | ------------- |
+| `cornell` | 0.8 / 1.2           | 2.2 / 3.0              | 2.5 / 4.1            | 7.7           |
+| `lamps`   | 1.0 / 1.2           | 3.5 / 4.2              | 3.8 / 5.3            | 25.4          |
+| `metals`  | 0.7 / 1.0           | 2.1 / 2.6              | 2.6 / 3.9            | 14.5          |
+| `shadows` | 1.0 / 1.6           | 2.5 / 3.4              | 3.2 / 5.0            | 4.4           |
+| `mirrors` | 1.0 / 1.4           | 3.5 / 4.5              | 4.1 / 5.8            | 17.7          |
+| `glass`   | 2.2 / 2.5           | 4.0 / 4.8              | 4.5 / 5.8            | 8.7           |
+| `helmet`  | 1.1 / 1.5           | 3.3 / 4.3              | 4.3 / 6.0            | 9.3           |
+
+`CyberpunkStreet` takes 3.3 and 6.9 ms on low at its two moments, 13.5 and 10.0 on medium, 16.3 and 16.8 on high. Its first moment on medium varied from 10.7 to 16.0 between rounds. On the integrated GPU, low takes 5.4 to 8.5 ms with something moving, 12.9 for `glass` and 22 for the street.
+
+- **Budget of 5.5 ms on medium: met by the small scenes,** with 2.6 to 4.8 ms. By part, voxels and the scene pass stay below their targets. Over them are reflections (up to 1.5 ms of 0.7), glass (1.4 of 0.8 in `glass`) and what is found from the prepass (0.6 to 2.2 of 1.1).
+- **60 fps on a GTX 1060: likely for scenes like these, not for the street.** With the factor of 2 to 2.5 assumed above, they would take 5 to 12 ms and the street 20 to 34. Nobody has measured it on such a GPU.
+- **Checks:** formatting, both clippy runs, all cargo tests, and all 584 Python tests pass on the tiers `full`, `raster` and `minimum`. The last two skip 77 tests, all of which need ray tracing.
+- **Integrated GPU, without ray tracing:** `test_renderer_rust`, `test_shadows`, `test_pbr_quality` and `test_voxel_gi` pass, and each test for glass and reflections by itself. `test_golden_renders` does not: five goldens differ in less than 0.08% of the pixels, as they are recorded on the RTX 4060, and the device was lost once, which is B-156.
+- **`PBRGallery`** has a polished floor, balls of clear and tinted glass and a frosted pane, a stronger lamp, and bounds for the bounced light.
+- **Found while doing that:** a wall right on the side of `gi_bounds` lets light through in patches. It was B-158, and is fixed since the gate: the cube now goes on two voxels past the bounds. With bounds, the errors of the benchmark scenes changed by -1.6 to +0.5, and the leaks of `wall` and `turned_wall` by at most 0.4 points.
+- **Documentation:** `USAGE/realistic-rendering.md` is new. It took over the section on quality from `shadows-and-hdr.md`.
+- **Timing by `bench_raster_pbr.py --write`:** the saved time of `metals` on medium is too high while still (10.9 ms). All sections are slower by the same factor there, so the GPU had clocked down after a pause. The table above comes from rounds without such pauses.
+- **Not checked:** a preview in a real window, see the end of this file.
 
 ## Tests
 
@@ -945,7 +1043,11 @@ Pictures: `phase4c.png` and `phase4c_ambient.png` in `benchmarks/reference/raste
 EEVEE shares the first three.
 
 - Screen reflections and refraction only show what is on screen, apart from the blurry voxel and sky fallback.
-- Reflections do not show glass.
+- Reflections do not show glass, and glass reflects only the voxels, the sky and lamps.
+- Whole objects are sorted, so glass that crosses other glass or holds some may show in the wrong order.
+- Glass without ray tracing next to ray-traced surfaces is drawn, but rays and the denoiser do not know it.
+- Metals next to each other reflect each other too dark, see B-155 in `BUGS.md`.
+- Frames with ray-traced surfaces have no screen or voxel reflections.
 - Light passes through glass in straight lines, so there are no caustics.
 - Concave glass is treated as one solid from its nearest to its farthest point.
 - Details smaller than a voxel do not bounce light.

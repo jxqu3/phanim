@@ -2,7 +2,7 @@
 
 `F12` opens a second window with tabs for an overview, a profiler, the renderer, the scene and memory. The profiler shows where each frame of the preview spends its CPU and GPU time.
 
-**Status:** phases I to IV are done. Phase IV waits at its gate for the user.
+**Status:** all phases are done. Phase V waits at its gate for the user to accept the window.
 
 | Phase                          | Size | Status |
 | ------------------------------ | ---- | ------ |
@@ -10,7 +10,7 @@
 | II. Measuring                  | L    | done   |
 | III. The profiler tab          | M    | done   |
 | IV. Renderer, scene and memory | M    | done   |
-| V. Documentation and checks    | S    | open   |
+| V. Documentation and checks    | S    | done   |
 
 Work stops at every gate for the user to try the result.
 
@@ -303,7 +303,7 @@ Proposed, and confirmed together with this plan:
 
 **Gate IV:** the numbers agree with a scene of known size. Scrubbing and building ahead with the scene tab open leave the recorded frames unchanged, which a test checks.
 
-**Result:** built, and tried on `CyberpunkStreet`, `RayTracingShowcase` and `TextExample`. It waits for the user to try it. Tests compare the counts with scenes of known size, and the recorded frames with and without the scene tab. The goldens pass unchanged.
+**Result:** passed, and accepted by the user. Tried on `CyberpunkStreet`, `RayTracingShowcase` and `TextExample`. Tests compare the counts with scenes of known size, and the recorded frames with and without the scene tab. The goldens pass unchanged.
 
 | Cost of collecting a tab (`CyberpunkStreet`) | Time |
 | --- | --- |
@@ -331,3 +331,10 @@ Proposed, and confirmed together with this plan:
 **Why this way:** the texts describe what was built, after the gates have settled it.
 
 **Gate V:** all checks pass, and the user accepts the window.
+
+**Result:** all checks pass. It waits for the user to accept the window.
+
+- The whole Python suite ran on the GPU: 565 tests with nothing skipped, and the goldens unchanged. The Rust checks and all cargo tests pass.
+- With profiling off, there is no difference beyond the noise. The renderer, timeline and moving benchmarks, which draw without a window, ran five times each, in turns with the commit before the debug window. The ranges of all times overlap. Most medians are within 3%, and the largest increase is 0.01 ms in 0.1 (`seek_restore`).
+- `benchmarks/final_rust.json` was not recorded again. In the full run, small CPU times were up to twice as long as in it. In the runs in turns, the old version was slower than the recorded times as well, so that comes from the machine and not from this plan.
+- The profiler moved from `USAGE/preview-and-hot-reload.md` to a page of its own, `USAGE/finding-slow-parts.md`, with a list of common causes.

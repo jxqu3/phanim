@@ -120,6 +120,8 @@ class RenderState:
     gi_intensity: float = 1.0
     # The center and size of the cube it bounces in. None follows the camera.
     gi_bounds: list[float] | None = None
+    # Whether surfaces reflect what is on the screen, with a quality that has it
+    reflections: bool = True
     # The curve from light to display colors, one of renderer.shader_source.TONE_MAPPINGS
     tone_mapping: str = "standard"
     # What light is multiplied by before that curve

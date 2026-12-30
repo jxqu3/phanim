@@ -537,6 +537,7 @@ class Camera(object):
         gi_bounds: tuple[Vect3, float] | None = None,
         ao: bool | float = True,
         ao_radius: float | None = None,
+        reflections: bool = True,
     ) -> Camera:
         """Choose how much to spend on realistic light on PBR surfaces.
 
@@ -553,6 +554,9 @@ class Camera(object):
         ``ao_radius`` is how far away things darken a place, in scene units. By default it is
         15% of the frame's height, or far less with ``gi``, which darkens larger corners.
         With ``gi``, no ambient light gets into closed rooms.
+
+        ``reflections`` turns off that opaque surfaces reflect their surroundings on
+        ``"medium"`` and ``"high"``. They always reflect the sky.
         Every call sets all of these.
 
         ``enable_shadows`` takes precedence over the shadows chosen here, and so does a
@@ -578,6 +582,7 @@ class Camera(object):
         state = self.render_state
         state.pbr_quality, state.ao, state.ao_radius = level, strength, ao_radius
         state.gi, state.gi_intensity, state.gi_bounds = bool(gi), gi_intensity, bounds
+        state.reflections = bool(reflections)
         return self
 
     def enable_shadows(

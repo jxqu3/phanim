@@ -10,6 +10,8 @@ uv run phanim -w path/to/scenes.py MyScene
 
 Rendered files are written under the configured output directory (by default, `videos/`).
 
+To find out what makes a scene slow, see [Finding slow parts](finding-slow-parts.md).
+
 ## Performance notes (phase 6 cleanup)
 
 `benchmarks/final_rust.json` records the Rust engine on the reference machine;

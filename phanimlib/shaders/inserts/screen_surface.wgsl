@@ -2,6 +2,7 @@
 Places on what the prepass has drawn, see prepass_surface.wgsl, measured from the camera in the
 units of frame.view. The mapping is the inverse of project_point.wgsl's.
 */
+#INSERT packing.wgsl
 
 /* The place seen at a uv of the screen, at a clip w. */
 fn screen_place(uv: vec2f, w: f32) -> vec3f {

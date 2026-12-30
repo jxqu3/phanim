@@ -46,7 +46,6 @@ import path_tracer as pt
 from bench_rt_heavy import (  # also puts the tests folder on the path
     aces_pixels,
     linear_pixels,
-    make_grain_floor,
     quality,
 )
 import parity
@@ -55,7 +54,7 @@ from phanimlib.mobject.mobject import Group, PBRGroup, PBRMaterial
 from phanimlib.mobject.three_dimensions import Sphere, Square3D, TriangularPrism
 from phanimlib.mobject.types.image_mobject import Skybox
 from phanimlib.mobject.types.three_d_model import GLTFModel
-from phanimlib.renderer.pbr_quality import PBR_QUALITIES
+from phanimlib.renderer.pbr_quality import PBR_QUALITIES, place_voxels
 from phanimlib.renderer.lighting import Light
 from phanimlib.renderer.postprocess import RTDenoise
 from phanimlib.utils.color import _written_to_linear, color_to_rgb
@@ -284,8 +283,14 @@ def glass(size) -> SceneParts:
         size, 5.0, [0, 0, 1.2], 72, ambient_intensity=0.35,
         key=Light([-3, -4, 6], intensity=1.6, shadow_angle=50),
     )
-    floor = make_grain_floor(12.0, 8.0, PBRMaterial(metallic=0.0, roughness=0.8))
     make = Builder()
+    # Not a floor with a style, which rays that go through glass do not show
+    for index in range(96):
+        row, column = divmod(index, 12)
+        make.quad(
+            [column - 5.5, row - 3.5, 0], [0.5, 0, 0], [0, 0.5, 0],
+            "#585858" if (row + column) % 2 else "#303030", 0.8,
+        )
     colors = ("#c04840", "#e0c050", "#4080c0", "#50a060")
     for index in range(24):
         row, column = divmod(index, 8)
@@ -311,7 +316,7 @@ def glass(size) -> SceneParts:
         pane.move_to([2.1 + 0.4 * index, 0.3 + 0.6 * index, 1.0])
         panes.append(pane.set_pbr_material(clear(1.5)))
     return SceneParts(
-        camera, [floor, *make.mobs, ball, prism, *panes], ball,
+        camera, [*make.mobs, ball, prism, *panes], ball,
         ray_traced=dict(rt_shadows=True, rt_reflections=True),
     )
 
@@ -329,7 +334,8 @@ def helmet(size) -> SceneParts | None:
     make.quad([0, 0, -0.1], [7, 0, 0], [0, 7, 0], "#a0a0a0")
     model = GLTFModel(str(path)).rotate(0.6).move_to([0, 0, 0.9])
     return SceneParts(
-        camera, [*make.mobs, model], model, ray_traced=dict(rt_shadows=True, rt_ao=True)
+        camera, [*make.mobs, model], model,
+        ray_traced=dict(rt_shadows=True, rt_ao=True, rt_reflections=True),
     )
 
 
@@ -560,7 +566,9 @@ def street(setting) -> dict:
 def lamp(setting) -> dict:
     """The light of a glowing sphere on a floor as a share of the exact one, and how much this
     share varies from place to place, for each radius in voxels."""
-    voxel = LAMP_VOLUME / PBR_QUALITIES["medium"].voxels
+    count = PBR_QUALITIES["medium"].voxels
+    bounds = (0.0, 0.0, 0.0, LAMP_VOLUME)
+    voxel = place_voxels((0, 0, 0), 1.0, 1, count, bounds).cubes[0].size / count
     size, width = 480, 3.0
     results = {}
     for radius_in_voxels in LAMP_RADII:

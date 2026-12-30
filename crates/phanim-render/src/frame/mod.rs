@@ -9,6 +9,7 @@ mod effects;
 mod group;
 mod ray_tracing;
 mod record;
+mod see_through;
 mod sync;
 mod textures;
 mod upload;
@@ -19,7 +20,7 @@ use std::ops::BitOrAssign;
 use wgpu::{BindGroup, Buffer, DynamicOffset, RenderBundle, RenderPipeline};
 
 use crate::material::Material;
-use crate::pipeline::FRAME_UNIFORM_SIZE;
+use crate::pipeline::{FRAME_UNIFORM_SIZE, SceneExtra};
 use crate::renderer::{DrawInput, FrameInput, Renderer, SHADOW_LAYERS};
 use crate::surface::SurfaceOrder;
 use crate::targets::{RenderTargets, TargetLayout};
@@ -28,6 +29,9 @@ use phanim_core::transform::{IDENTITY, Model};
 
 pub use counts::{DrawCount, DrawStats};
 use effects::{EffectPlan, plan_effects};
+use see_through::KnownBounds;
+pub(crate) use see_through::{Group, SeeThrough};
+use sync::replace;
 
 /// What a stage changed for the stages after it. Neither implies the other: a color
 /// which changes in every frame must not throw the bundle away.
@@ -95,10 +99,21 @@ pub(crate) struct DrawState {
     sort_to_camera: bool,
     repeats_uniforms: bool,
     pub surface_order: SurfaceOrder,
+    pub see_through: SeeThrough,
+    /// When it is drawn, see `see_through.rs`.
+    stage: u32,
+    /// Its box in the world.
+    bounds: Option<KnownBounds>,
+    /// Whether its mesh has an edge, and the version of the data that this is of.
+    open: Option<(u64, bool)>,
     /// See `PipelineState::traces_voxels`.
     pub traces_voxels: bool,
     /// See `PipelineState::only_screen`.
     pub only_screen: bool,
+    /// See `PipelineState::reflects_later`.
+    pub reflects_later: bool,
+    /// See `PipelineState::blocks_reflections`.
+    pub blocks_reflections: bool,
     pub ordered: bool,
     pub order_count: u32,
     pub texture_keys: Vec<String>,
@@ -132,8 +147,14 @@ impl DrawState {
             sort_to_camera: false,
             repeats_uniforms: false,
             surface_order: SurfaceOrder::new(),
+            see_through: SeeThrough::No,
+            stage: 0,
+            bounds: None,
+            open: None,
             traces_voxels: false,
             only_screen: false,
+            reflects_later: false,
+            blocks_reflections: false,
             ordered: false,
             order_count: 0,
             texture_keys: Vec::new(),
@@ -141,6 +162,11 @@ impl DrawState {
             texture_signature: String::new(),
             own_bind_group: None,
         }
+    }
+
+    /// See `Renderer::held_versions`.
+    pub fn held_versions(&self) -> (&str, u64, u64) {
+        (&self.material_key, self.data_version, self.uniform_version)
     }
 
     /// As the uniforms have it. After `sync_draws`, read `fixed_in_frame` instead.
@@ -156,6 +182,8 @@ impl DrawState {
 pub(crate) struct BundlingState {
     allowed: bool,
     bundle: Option<RenderBundle>,
+    /// The draws that come after the scene pass, which no bundle has.
+    later: Vec<DrawBatch>,
     /// What the draws of the scene add up to, also while the bundle has them.
     count: DrawCount,
     settled: u32,
@@ -169,6 +197,7 @@ impl BundlingState {
         Self {
             allowed,
             bundle: None,
+            later: Vec::new(),
             count: DrawCount::default(),
             settled: 0,
             stale: true,
@@ -188,6 +217,10 @@ struct DrawBatch {
     data_offset: DynamicOffset,
     passes: Vec<PassDraw>,
     ray_tracing: bool,
+    /// See `see_through.rs`.
+    stage: u32,
+    /// Whether it reads what is behind it, see `glass.rs`.
+    is_glass: bool,
 }
 
 struct PassDraw {
@@ -213,6 +246,7 @@ impl Renderer {
     /// Draw a frame. Returns the keys of the textures which it no longer needed.
     pub fn render_frame(&mut self, frame: &FrameInput) -> Result<Vec<String>, String> {
         check_frame(frame)?;
+        self.loss.check()?;
         let result = self.run_stages(frame);
         if result.is_err() {
             // What the stages before the error have changed counts as seen by now, so the
@@ -242,9 +276,11 @@ impl Renderer {
         self.lap("uploading textures");
         changes |= self.group_runs(frame, &order, changes)?;
         changes |= self.upload_records(frame, &order)?;
+        self.mark_panes(frame);
         self.lap("uploading mobjects");
         changes |= self.bind_textures(frame, &order)?;
         changes |= self.find_lamps(frame, &order);
+        changes |= self.prepare_glass(frame, &order)?;
         self.lap("binding");
         let batches = self.choose_bundle(changes, plan.reads_depth())?;
         self.lap("draw commands");
@@ -293,6 +329,13 @@ impl Renderer {
                 }
             }
         }
+        if frame.reflections {
+            for input in &frame.draws {
+                if let Some(material) = self.materials.get_mut(input.material_key) {
+                    material.ensure_reflection_modules(&mut self.caches);
+                }
+            }
+        }
         let layout = TargetLayout {
             width,
             height,
@@ -300,12 +343,19 @@ impl Renderer {
             effect_count: plan.effects.len(),
             curve: plan.curve,
             transparent: plan.transparent,
-            noise: plan.noise,
+            extra: if plan.noise {
+                SceneExtra::Noise
+            } else if frame.reflections {
+                SceneExtra::Reflections
+            } else {
+                SceneExtra::Nothing
+            },
         };
         if self.targets.layout != layout {
             self.targets = RenderTargets::new(&self.device, layout);
         }
-        let mut changes = Changes::commands(self.samples != samples);
+        let mut changes = Changes::commands(self.samples != samples || self.extra != layout.extra);
+        self.extra = layout.extra;
         self.samples = samples;
         // Ray-traced materials bind the TLAS at group 3 and those bind groups
         // change with the acceleration structures, so a cached render bundle
@@ -344,6 +394,15 @@ impl Renderer {
             self.rebind_frame();
         }
 
+        self.reflections.prepare(
+            &self.device,
+            &self.shader_dir,
+            &mut self.caches,
+            &self.frame_layout,
+            frame.lighting_members,
+            &self.targets,
+        )?;
+
         if let Some(epoch) = frame.history_epoch {
             if self.temporal.is_none() {
                 self.temporal = Some(TemporalHistory::new(
@@ -377,6 +436,9 @@ fn check_frame(frame: &FrameInput) -> Result<(), String> {
     }
     if let Some(input) = &frame.voxels {
         input.check()?;
+    }
+    if frame.reflections && frame.draws.iter().any(|input| input.ray_tracing) {
+        return Err("a frame with ray tracing has no reflections of the screen".to_string());
     }
     Ok(())
 }

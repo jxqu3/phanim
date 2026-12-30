@@ -379,6 +379,7 @@ def _light_facts(renderer: Any, frame: Any) -> list[Fact]:
         ),
         ("shadow maps", shadows, "One for each light that casts shadows."),
         ("ambient occlusion", "on" if frame.has_ao else "off", ""),
+        ("reflections", "on" if frame.has_reflections else "only of the sky", ""),
         ("bounced light", bounces, "Light that surfaces pass on to each other, and that glows."),
         (
             "listed lamps", lamps,

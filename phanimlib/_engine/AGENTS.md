@@ -9,7 +9,7 @@ Engine wrappers and snapshot storage. Read before changing
   Buffers and ndarray attributes are always compared by content. Other attributes
   are only looked at after `Mobject.__setattr__`, so code which writes into
   `__dict__` or changes a list or dict in place has to call
-  `_note_changed_attributes()`.
+  `_note_changed_attributes()`. The renderer relies on this for live mobjects too.
 - An attribute animations write at every frame belongs in `_UNTRACKED_ATTRS`, if
   it neither changes the picture nor has to be restored.
 - State beyond buffers and plain attributes goes through the `_timeline_extra`

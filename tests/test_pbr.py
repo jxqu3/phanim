@@ -431,6 +431,7 @@ class PBRGroupTests(unittest.TestCase):
         from types import SimpleNamespace
 
         from phanimlib._engine import hardware_capability, set_hardware_capability
+        from phanimlib.renderer.display_list import LiveItems
         from phanimlib.renderer.rust_backend import RustEngineRenderer
 
         sphere = small_sphere()
@@ -461,6 +462,7 @@ class PBRGroupTests(unittest.TestCase):
             renderer._rt_warned = set()
             renderer._resolved_cache = renderer._pbr_groups_revision = None
             renderer._pbr_groups, renderer._pbr_states = {}, {}
+            renderer._pbr_group_handles, renderer._live = set(), LiveItems()
 
             def traced(*mobjects):
                 return [item.ray_traced for item in renderer._collect(mobjects)]

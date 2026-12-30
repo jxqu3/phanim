@@ -16,6 +16,7 @@ both axes, and fs_widen fills in the others.
 #INSERT frame_uniforms.wgsl
 #INSERT screen_surface.wgsl
 #INSERT sky_filter.wgsl
+const VOXEL_BLENDS_LEVELS: bool = false;
 #INSERT voxel_trace.wgsl
 #INSERT lamps.wgsl
 

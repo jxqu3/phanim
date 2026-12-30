@@ -15,17 +15,21 @@ use wgpu::{
 
 use crate::acceleration::{AccelerationBudget, AccelerationStats, AccelerationStructures};
 use crate::brdf_table::BrdfTable;
+use crate::device::LossWatch;
 use crate::environment::{Environment, EnvironmentInput};
-use crate::frame::{BundlingState, DrawState, DrawStats, SurfaceDraw};
+use crate::frame::{BundlingState, DrawState, DrawStats, Group, SurfaceDraw};
+use crate::glass::{Glass, GlassViews};
 use crate::material::{Material, MaterialDesc, ShaderCaches, make_ray_tracing_layout};
 use crate::memory::MemoryReport;
-use crate::pipeline::{FRAME_UNIFORM_SIZE, SHADOW_DEPTH_FORMAT};
+use crate::pipeline::{FRAME_UNIFORM_SIZE, SHADOW_DEPTH_FORMAT, SceneExtra};
 use crate::postprocess::{EffectDesc, PostProcessCache};
 use crate::readback::{ReadbackRing, ReadbackScratch, padded_row, read_output_rgba};
+use crate::reflections::Reflections;
 use crate::resources::{ResourceStore, RtAtlas, TextureKind, TextureUpload};
 use crate::screen_gi::{ScreenGi, ScreenGiInput};
 use crate::screen_shadows::ScreenShadows;
 use crate::shadow_mips::{ShadowMips, create_nearest_depths, level_view};
+use crate::shadow_tints::ShadowTints;
 use crate::shared_buffer::SharedBuffer;
 use crate::targets::RenderTargets;
 use crate::temporal::TemporalHistory;
@@ -124,6 +128,12 @@ pub struct FrameInput<'a> {
     pub screen_gi: Option<ScreenGiInput>,
     /// The volume in which light bounces, if any. It needs `screen_gi` too.
     pub voxels: Option<VoxelInput<'a>>,
+    /// Whether opaque PBR surfaces reflect what is on the screen and in the voxels. Not in frames
+    /// with ray tracing.
+    pub reflections: bool,
+    /// How often glass may take a new look at what was drawn before it, so that it shows the glass
+    /// behind it. Each look costs a blurred copy of the picture.
+    pub glass_layers: u32,
     /// The tone curve, a `TONE_MAPPING_*` constant of tonemap.wgsl.
     pub tone_mapping: u32,
     /// What light is multiplied by before the tone curve.
@@ -222,7 +232,18 @@ pub(crate) fn create_frame_bind_group(
     environment: &Environment,
     screen_gi: &ScreenGi,
     voxels: &Voxels,
+    shadow_tints: &ShadowTints,
+    glass: Option<&GlassViews>,
 ) -> BindGroup {
+    // See inserts/glass.wgsl
+    let screen = match glass {
+        Some(glass) => [glass.picture, glass.nearest, glass.far_side],
+        None => [
+            screen_gi.visibility(),
+            screen_gi.normals(),
+            voxels.bounced(),
+        ],
+    };
     device.create_bind_group(&BindGroupDescriptor {
         label: Some("phanim frame bind group"),
         layout,
@@ -273,15 +294,15 @@ pub(crate) fn create_frame_bind_group(
             },
             BindGroupEntry {
                 binding: 10,
-                resource: BindingResource::TextureView(screen_gi.visibility()),
+                resource: BindingResource::TextureView(screen[0]),
             },
             BindGroupEntry {
                 binding: 11,
-                resource: BindingResource::TextureView(screen_gi.normals()),
+                resource: BindingResource::TextureView(screen[1]),
             },
             BindGroupEntry {
                 binding: 12,
-                resource: BindingResource::TextureView(voxels.bounced()),
+                resource: BindingResource::TextureView(screen[2]),
             },
             BindGroupEntry {
                 binding: 13,
@@ -302,6 +323,10 @@ pub(crate) fn create_frame_bind_group(
             BindGroupEntry {
                 binding: 17,
                 resource: BindingResource::TextureView(screen_gi.shadows()),
+            },
+            BindGroupEntry {
+                binding: 18,
+                resource: BindingResource::TextureView(&shadow_tints.view),
             },
         ],
     })
@@ -339,6 +364,16 @@ pub struct Renderer {
     /// Built when a frame first needs it.
     pub(crate) screen_shadows: Option<ScreenShadows>,
     pub(crate) voxels: Voxels,
+    pub(crate) reflections: Reflections,
+    pub(crate) glass: Glass,
+    /// The frame bind group for glass, made when it is needed.
+    pub(crate) glass_bind_group: Option<BindGroup>,
+    /// What is drawn after the scene pass of this frame, see `frame/see_through.rs`.
+    pub(crate) groups: Vec<Group>,
+    pub(crate) shadow_tints: ShadowTints,
+    pub(crate) tint_batches: Vec<SurfaceDraw>,
+    /// Whether anything casts such a shadow.
+    pub(crate) has_tints: bool,
     /// What Python has yet to tell the user, see `take_warnings`.
     pub(crate) warnings: Vec<String>,
     pub(crate) mobject_layout: BindGroupLayout,
@@ -361,6 +396,8 @@ pub struct Renderer {
     pub(crate) run_lengths: Vec<usize>,
     pub(crate) bundling: BundlingState,
     pub(crate) samples: u32,
+    /// What the last scene pass drew besides colors.
+    pub(crate) extra: SceneExtra,
     pub(crate) ray_tracing_supported: bool,
     pub(crate) acceleration: Option<AccelerationStructures>,
     /// Present only while frames ask for a history.
@@ -374,12 +411,12 @@ pub struct Renderer {
     pub(crate) readback_rings: HashMap<u64, ReadbackRing>,
     pub(crate) next_ring: u64,
     pub(crate) readback_scratch: ReadbackScratch,
+    pub(crate) loss: LossWatch,
 }
 
 impl Renderer {
     pub fn new(shader_dir: PathBuf, bundle: bool) -> Result<Self, String> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let (_, device, queue) = crate::device::open_device(&instance, None)?;
+        let (device, queue) = crate::device::renderer_device()?;
         Self::with_device(shader_dir, bundle, device, queue)
     }
 
@@ -392,6 +429,7 @@ impl Renderer {
         device: wgpu::Device,
         queue: wgpu::Queue,
     ) -> Result<Self, String> {
+        let loss = LossWatch::of(&device);
         let ray_tracing_supported = device
             .features()
             .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
@@ -537,6 +575,16 @@ impl Renderer {
                     },
                     count: None,
                 },
+                BindGroupLayoutEntry {
+                    binding: 18,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let frame_buffer = create_frame_buffer(&device);
@@ -591,6 +639,7 @@ impl Renderer {
         let environment = Environment::new(&device, &shader_dir)?;
         let screen_gi = ScreenGi::new(&device);
         let voxels = Voxels::new(&device, &queue);
+        let shadow_tints = ShadowTints::new(&device, 1);
         // Takes its real size with the first frame
         let lighting_buffer = create_lighting_buffer(&device, 16);
         let frame_bind_group = create_frame_bind_group(
@@ -605,6 +654,8 @@ impl Renderer {
             &environment,
             &screen_gi,
             &voxels,
+            &shadow_tints,
+            None,
         );
         let mobject_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("phanim mobject layout"),
@@ -714,6 +765,13 @@ impl Renderer {
             screen_gi,
             screen_shadows: None,
             voxels,
+            reflections: Reflections::default(),
+            glass: Glass::default(),
+            glass_bind_group: None,
+            groups: Vec::new(),
+            shadow_tints,
+            tint_batches: Vec::new(),
+            has_tints: false,
             warnings: Vec::new(),
             mobject_layout,
             ray_tracing_layout,
@@ -735,6 +793,7 @@ impl Renderer {
             run_lengths: Vec::new(),
             bundling: BundlingState::new(bundle),
             samples: 1,
+            extra: SceneExtra::Nothing,
             ray_tracing_supported,
             acceleration: ray_tracing_supported
                 .then(|| AccelerationStructures::new(AccelerationBudget::default())),
@@ -746,6 +805,7 @@ impl Renderer {
             readback_rings: HashMap::new(),
             next_ring: 1,
             readback_scratch: ReadbackScratch::new(),
+            loss,
         })
     }
 
@@ -771,6 +831,9 @@ impl Renderer {
             self.screen_shadows = None;
         }
         self.voxels.reload(&self.shader_dir)?;
+        self.reflections.reload(&self.shader_dir)?;
+        self.glass.reload(&self.shader_dir)?;
+        self.glass_bind_group = None;
         self.post.reload(&self.device, &self.shader_dir)?;
         self.brdf_table
             .reload(&self.device, &self.queue, &self.shader_dir)
@@ -859,8 +922,8 @@ impl Renderer {
     /// `accel`, `shadow`, `sky` (on frames that draw it again), `voxels` (on frames that
     /// fill them again), `prepass` and `ao` (on frames with ambient occlusion), `soft`
     /// (on those that also have shadow maps), `lamps` (on frames that light with some
-    /// directly), `cones` (on frames with voxels), `depth` (on frames with ambient occlusion), `scene`, `temporal`
-    /// (on frames with a history) and `post` (which holds the RT denoise).
+    /// directly), `cones` (on frames with voxels), `depth` (on frames with ambient occlusion), `scene`,
+    /// `reflections` (on frames that have some), `glass` (likewise), `temporal` (on frames with a history) and `post` (which holds the RT denoise).
     /// Empty while timing is off.
     pub fn gpu_timings(&mut self) -> Result<Vec<Section>, String> {
         match &mut self.timer {
@@ -934,7 +997,7 @@ impl Renderer {
     }
 
     /// Draw every shadow map again in the next frame that reads it.
-    fn forget_shadows(&mut self) {
+    pub(crate) fn forget_shadows(&mut self) {
         for layer in &mut self.shadow_layers {
             layer.signature = u64::MAX;
         }
@@ -974,7 +1037,14 @@ impl Renderer {
 
     /// Bind what every shader reads again, after one of its textures or buffers was replaced.
     pub(crate) fn rebind_frame(&mut self) {
-        self.frame_bind_group = create_frame_bind_group(
+        self.frame_bind_group = self.make_frame_bind_group(None);
+        self.glass_bind_group = None;
+        self.voxels.forget_bind_groups();
+        self.bundling.invalidate();
+    }
+
+    pub(crate) fn make_frame_bind_group(&self, glass: Option<&GlassViews>) -> BindGroup {
+        create_frame_bind_group(
             &self.device,
             &self.frame_layout,
             &self.frame_buffer,
@@ -986,9 +1056,9 @@ impl Renderer {
             &self.environment,
             &self.screen_gi,
             &self.voxels,
-        );
-        self.voxels.forget_bind_groups();
-        self.bundling.invalidate();
+            &self.shadow_tints,
+            glass,
+        )
     }
 
     pub(crate) fn write_lighting_uniforms(&mut self, uniforms: &[u8]) {
@@ -1041,12 +1111,13 @@ impl Renderer {
             &self.targets.output_texture,
             &mut self.readback_scratch,
         )
+        .map_err(|error| self.loss.explain(error))
     }
 
     /// Read back a texture of the last frame's motion data or history, as its
     /// width, height and bytes. `None` if the frame had none.
     /// `"noise"` and `"unshadowed"` (see `NoiseTargets`), `"visibility"` (see
-    /// `screen_gi.rs`) and `"bounced"` (see `voxels.rs`) need no history. The rows of those with one channel are padded to
+    /// `screen_gi.rs`), `"bounced"` (see `voxels.rs`) and `"surroundings"` (see `reflections.rs`) need no history. The rows of those with one channel are padded to
     /// four bytes.
     pub fn temporal_buffer(&self, name: &str) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
         let texture = match (name, &self.temporal) {
@@ -1064,6 +1135,7 @@ impl Renderer {
                 .voxels
                 .is_active()
                 .then(|| self.voxels.bounced().texture()),
+            ("surroundings", _) => self.reflections.surroundings(),
             (_, Some(temporal)) => temporal.texture(name)?,
             _ => None,
         };
@@ -1178,6 +1250,7 @@ impl Renderer {
         }
         let texture = &self.targets.output_texture;
         ring.send(&self.device, &self.queue, texture)
+            .map_err(|error| self.loss.explain(error))
     }
 
     pub fn readback_drain(&mut self, id: u64) -> Result<Vec<Vec<u8>>, String> {
@@ -1186,10 +1259,17 @@ impl Renderer {
             .get_mut(&id)
             .ok_or_else(|| format!("readback ring {id} not found"))?;
         ring.drain(&self.device)
+            .map_err(|error| self.loss.explain(error))
     }
 
     pub fn drop_readback_ring(&mut self, id: u64) {
         self.readback_rings.remove(&id);
+    }
+
+    /// The material of a drawing, and the versions of its records and uniforms, if the
+    /// last frame had it. A frame may leave out the bytes of these versions.
+    pub fn held_versions(&self, id: u64) -> Option<(&str, u64, u64)> {
+        self.draws.get(&id).map(DrawState::held_versions)
     }
 
     pub fn drawing_info(&self, id: u64) -> Option<(bool, u32)> {

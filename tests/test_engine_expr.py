@@ -52,6 +52,29 @@ def make_tracker_dipole_generator():
     return make_dipole
 
 
+GLOBAL_SCALE = 2.0
+
+
+def make_outside_names_field():
+    """A field of outside names, and a function which changes all of them."""
+    shift = 1.0
+    state = {"a": 0.5, "b": -0.5}
+    key = "a"
+
+    def field(coords):
+        return coords * GLOBAL_SCALE + shift + state[key]
+
+    def change():
+        global GLOBAL_SCALE
+        nonlocal shift, state, key
+        GLOBAL_SCALE = 3.0
+        shift = -2.0
+        state = {"a": 4.0, "b": 5.0}
+        key = "b"
+
+    return field, change
+
+
 def gyroid_field(x, y, z):
     return (
         np.sin(x) * np.cos(y)
@@ -202,6 +225,18 @@ class ExpressionLoweringTests(unittest.TestCase):
             func(coords),
             atol=1e-12,
         )
+
+    def test_outside_names_are_read_at_every_call(self):
+        self.addCleanup(globals().__setitem__, "GLOBAL_SCALE", GLOBAL_SCALE)
+        func, change = make_outside_names_field()
+        program = lower_function(func)
+        coords = self.make_coords()
+        for step in ("lowered", "changed"):
+            with self.subTest(step=step):
+                np.testing.assert_allclose(
+                    self.compiled_values(program, coords), func(coords), atol=1e-12
+                )
+            change()
 
     def test_try_lower_probes_the_shapes_callers_use(self):
         self.assertIsNotNone(try_lower_function(scaled_coords, expected_arity=1))

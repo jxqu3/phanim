@@ -1,6 +1,7 @@
 use pyo3::prelude::*;
 
 use crate::core::*;
+use crate::draw::{Draw, DrawLook, DrawTexture, PostEffect, refresh_draws};
 use crate::expr::ExprProgram;
 use crate::field_lines::{
     FieldLinesState, field_lines_update, field_lines_update_batched,
@@ -87,6 +88,11 @@ fn _phanim(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(field_lines_update_batched, m)?)?;
     m.add_function(wrap_pyfunction!(field_lines_write_batched_arrows, m)?)?;
     m.add_class::<RustRenderer>()?;
+    m.add_class::<Draw>()?;
+    m.add_class::<DrawLook>()?;
+    m.add_class::<DrawTexture>()?;
+    m.add_class::<PostEffect>()?;
+    m.add_function(wrap_pyfunction!(refresh_draws, m)?)?;
     m.add_function(wrap_pyfunction!(texture_kinds, m)?)?;
     m.add_function(wrap_pyfunction!(decode_radiance, m)?)?;
     m.add_function(wrap_pyfunction!(frame_uniform_size, m)?)?;

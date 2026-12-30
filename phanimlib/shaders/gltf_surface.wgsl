@@ -18,6 +18,10 @@ same with or without a texture.
 
 // TEXTURES
 
+// Whether the material has the alpha mode BLEND and is drawn after what is behind it. Rays and voxels
+// take it as opaque.
+override PBR_BLENDS: bool = false;
+
 struct VertexOutput {
     @builtin(position) position: vec4f,
     @location(0) clip_distances: vec4f,
@@ -122,10 +126,9 @@ fn fs_main(
     let source_alpha = base.a * in.opacity;
     let cutoff = mob.gltf_options.y;
     if (cutoff > 0.0 && source_alpha < cutoff) { discard; }
-    // Base color alpha only decides a MASK discard: OPAQUE ignores it, MASK is
-    // binary once it passes, and BLEND is drawn opaque until sorted
-    // transparency exists. The mobject's own opacity still applies.
-    let alpha = in.opacity;
+    // Otherwise only BLEND uses the alpha of the base color: OPAQUE ignores it, and MASK is
+    // binary once it passes. The mobject's own opacity always applies.
+    let alpha = select(in.opacity, source_alpha, PBR_BLENDS);
 
     // glTF metallic-roughness: roughness in G, metallic in B, multiplied by
     // the material factors in pbr_params.

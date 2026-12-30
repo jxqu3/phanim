@@ -7228,6 +7228,8 @@
       "_apply_gallery_material",
       "_make_back_wall",
       "_make_floor",
+      "_make_frosted_pane",
+      "_make_glass_spheres",
       "_make_material_spheres",
       "_make_prism",
       "_make_side_wall",

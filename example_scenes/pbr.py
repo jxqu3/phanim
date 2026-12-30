@@ -41,6 +41,11 @@ GALLERY_MATERIALS = (
     },
 )
 
+GALLERY_GLASS = (
+    {"name": "Clear glass", "color": "#ffffff", "x": -7.5},
+    {"name": "Tinted glass", "color": "#ffb347", "x": -3.0},
+)
+
 
 def _pbr_sphere(radius, resolution, position, color, **material):
     sphere = Sphere(radius=radius, resolution=resolution, color=color).move_to(position)
@@ -50,10 +55,12 @@ def _pbr_sphere(radius, resolution, position, color, **material):
 
 class PBRGallery(ThreeDScene):
     """Showcase of physically based rendering (PBR) materials in a small
-    gallery without ray tracing. This is meant to showcase set_pbr_quality mainly."""
+    gallery without ray tracing. This is meant to showcase set_pbr_quality mainly:
+    soft shadows, bounced light, a lamp, reflections in the polished floor, and glass."""
 
     def construct(self):
-        self.camera.set_pbr_quality("medium")
+        # The size of the room, so the grid of the bounced light fits it.
+        self.camera.set_pbr_quality("medium", gi_bounds=([-5, 0, 4], 20))
         self.add(SpaceSkybox(star_density=1.2, nebula_strength=1.5, twinkle=0.3))
         self.add_bloom(threshold=0.39, intensity=0.9, radius=5)
         self.camera.set_lighting(
@@ -83,6 +90,8 @@ class PBRGallery(ThreeDScene):
             self._make_side_wall(),
             self._make_side_wall(color=RED,offset=0),
             *self._make_material_spheres(),
+            *self._make_glass_spheres(),
+            self._make_frosted_pane(),
             self._make_prism(),
             helmet,
             animated_sphere,
@@ -112,6 +121,9 @@ class PBRGallery(ThreeDScene):
     def _make_floor(self) -> Square3D:
         floor = Square3D(side_length=24, resolution=(8, 8), color=WHITE)
         floor.set_shading(0.15, 0.05, 0.20)
+        floor.set_pbr_material(
+            PBRMaterial(metallic=0.0, roughness=0.08, specular=0.5)
+        )
         return floor.move_to([0, 0, -2.001])
 
     def _make_back_wall(self) -> Square3D:
@@ -134,7 +146,7 @@ class PBRGallery(ThreeDScene):
         return wall.move_to([offset, 0, 4])
 
     def _make_prism(self) -> TriangularPrism:
-        """A dispersive glass prism, standing on the floor behind the spheres."""
+        """A glass prism, standing on the floor behind the spheres."""
         prism = TriangularPrism(
             width=1.6,
             height=2.2,
@@ -166,6 +178,30 @@ class PBRGallery(ThreeDScene):
             spheres.append(sphere)
         return spheres
 
+    def _make_glass_spheres(self) -> list[Sphere]:
+        """Glass balls in front of the others, which show through them."""
+        return [
+            _pbr_sphere(
+                0.6,
+                (48, 24),
+                [glass["x"], 3.8, -1.4],
+                glass["color"],
+                roughness=0.0,
+                transmission=1.0,
+                ior=1.5,
+            )
+            for glass in GALLERY_GLASS
+        ]
+
+    def _make_frosted_pane(self) -> Square3D:
+        """A thin pane, which blurs the metal balls behind it."""
+        pane = Square3D(side_length=2.0, resolution=(8, 8), color="#cfe6ff")
+        pane.rotate(PI / 2, axis=RIGHT)
+        pane.set_pbr_material(
+            PBRMaterial(roughness=0.5, specular=0.5, transmission=1.0, ior=1.5)
+        )
+        return pane.move_to([-5.5, 4.9, -0.98])
+
     @staticmethod
     def _apply_gallery_material(mob: Mobject, material: dict) -> None:
         """Apply one gallery material as a per-object PBR override.
@@ -182,7 +218,7 @@ class PBRGallery(ThreeDScene):
                     roughness=1.0,
                     specular=0.0,
                     emission=material["color"],
-                    emission_strength=0.6,
+                    emission_strength=2.0,
                     base_color="#2a0f06",
                 )
             )

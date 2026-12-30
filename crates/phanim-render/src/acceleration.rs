@@ -874,6 +874,31 @@ fn grid_is_closed(vertices: &[[f32; 3]], nu: usize, nv: usize, closed_axes: (boo
     false
 }
 
+/// Whether the records of a surface bound a volume, as `TriangleMesh::closed` has it.
+pub(crate) fn surface_is_closed(
+    data: &[u8],
+    record_size: usize,
+    point_offset: usize,
+    (nu, nv): (usize, usize),
+    closed_axes: (bool, bool),
+) -> bool {
+    if record_size == 0 || point_offset.saturating_add(12) > record_size {
+        return false;
+    }
+    let count = data.len() / record_size;
+    let points: Option<Vec<_>> = (0..count)
+        .map(|index| read_point(data, record_size, point_offset, index))
+        .collect();
+    let Some(points) = points else {
+        return false;
+    };
+    if nu > 0 {
+        nu > 1 && nv > 1 && count == nu * nv && grid_is_closed(&points, nu, nv, closed_axes)
+    } else {
+        mesh_is_closed(&points[..count - count % 3], &[])
+    }
+}
+
 /// Expand the surface records into triangles with shading normals.
 ///
 /// A grid surface (resolution x and y above one) uses the same square table as
@@ -1071,7 +1096,9 @@ fn triangle_size(
         vertex_count,
         index_format: indexed.then_some(IndexFormat::Uint32),
         index_count: indexed.then_some(index_count),
-        flags: AccelerationStructureGeometryFlags::OPAQUE,
+        // Shadow rays take light away at every candidate, so a triangle must not come up twice
+        flags: AccelerationStructureGeometryFlags::OPAQUE
+            | AccelerationStructureGeometryFlags::NO_DUPLICATE_ANY_HIT_INVOCATION,
     }
 }
 

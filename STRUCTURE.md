@@ -28,7 +28,7 @@ preview startup.
 
 ### Top level
 
-- `README.md` / `USAGE/` — project overview and usage manual; `USAGE/README.md`
+- `README.md` / `USAGE/` — project overview and usage manual (`realistic-rendering.md` has `pbr_quality`); `USAGE/README.md`
   indexes the topic pages.
 - `AGENTS.md`, `BUGS.md`, `ROADMAP.md`, `PLANS/` (phased plans; style in
   `PLANS/README.md`) —
@@ -57,13 +57,14 @@ preview startup.
   - `phanim-render` — wgpu engine: `device` (GPU choice, also for the window), `renderer`, `frame/` (the stages of a frame, listed in
     order by `render_frame` in `mod.rs`), `material`, `pipeline`,
     `shader`, `resources`, `texture_mips` (smaller levels of surface textures), `shared_buffer`, `surface`, `targets`,
-    `postprocess`, `readback`, `environment` (the sky as light), `brdf_table`, `shadow_mips`, `screen_gi` (prepass and ambient occlusion), `voxels` (light that bounces), `voxel_light` (lights the voxels), `voxel_keep` (which surfaces need not be drawn into them again), `lamps` (lists the strongest lamps and their shapes), `acceleration`, `emitters`, `temporal`, `rt_atrous`,
+    `postprocess`, `readback`, `environment` (the sky as light), `brdf_table`, `shadow_mips`, `screen_gi` (prepass and ambient occlusion), `voxels` (light that bounces), `voxel_light` (lights the voxels), `voxel_keep` (which surfaces need not be drawn into them again), `lamps` (lists the strongest lamps and their shapes), `reflections` (adds what surfaces reflect after the scene pass), `glass` (the picture behind glass and its far side), `shadow_tints` (colored shadows of glass), `acceleration`, `emitters`, `temporal`, `rt_atrous`,
     `timing`, `memory` (what the GPU memory is used for). `tests/tonemap.rs` checks the tone curves.
   - `phanim-window` — winit host/input/model/math, presenter + FSR `scaler`,
     the egui `overlay/` HUD, and the `debug_window/` of `F12` (painted on its own thread and device;
-    `profiler.rs` and `pages.rs` hold its tabs, `table.rs` their tables).
+    `profiler.rs` and `pages.rs` hold its tabs, `table.rs` their tables, `history.rs` the last 600 frames,
+    `stats.rs` what is worked out from them, and `sections.rs` the names and tooltips of the sections).
   - `phanim-python` — PyO3 bindings for `phanimlib._phanim`; `bridge.rs` holds
-    shared NumPy/error/panic helpers.
+    shared NumPy/error/panic helpers, and `draw.rs` what Python gives the renderer (`Draw`, `PostEffect`).
 - `benchmarks/` — benchmark scripts and results (`baseline_python.json`,
   `final_rust.json`, `rt_baseline.json`, `raster_pbr_baseline.json`, `timeline_baseline.json`,
   `moving_baseline.json`, `long_baseline.json`, `reference/` PNGs); see
@@ -139,7 +140,7 @@ theme, glTF), `custom_config.yml`, `skybox.png`, `test.wav`, `downloads/`,
 - **`renderer/`** — Python bridge/descriptors; GPU work is in `phanim-render`:
   - `rust_backend.py` (`RustEngineRenderer`: display lists, materials,
     textures, effects, readback), `display_list.py` (`DrawItem`: what is drawn of a live or
-    recorded mobject, `RecordedItems`), `drawing.py` (`Drawing`, `SurfaceDrawing`,
+    recorded mobject, `LiveItems`, `RecordedItems`), `drawing.py` (`Drawing`, `SurfaceDrawing`,
     `VDrawing`), `texture.py` (`ImageFile`, `LayeredPixels`, filters).
   - `lighting.py` (`Light`, `shadow_view_projection`), `pbr_quality.py` (what each level of
     `Camera.set_pbr_quality` turns on), `postprocess.py`
@@ -151,14 +152,14 @@ theme, glTF), `custom_config.yml`, `skybox.png`, `test.wav`, `downloads/`,
 - **`shaders/`** — WGSL loaded at runtime:
   - Mobject shaders: `fill`, `stroke`, `true_dot`, `image`, `video`, `skybox`,
     `procedural_skybox`, `planet`, `star`, `surface`, `textured_surface`,
-    `brdf_table` (what a GGX surface reflects, drawn once by `brdf_table.rs`), `environment` (filters the sky for `environment.rs`), `gltf_surface`, `shadow_surface` (with `shadow_styled_surface` for vertex styles and `shadow_cutout` for glTF `MASK`), `shadow_mips` (nearest depths for soft shadows, drawn by `shadow_mips.rs`), `prepass_surface` and `prepass_gltf` (normals and depths, drawn before the scene), `ambient_occlusion` (GTAO, reads them), `screen_shadows` (soft shadows, reads them too), `voxels` (averages, lists and shrinks what is in the voxel cubes), `voxel_light` (lights it, once for each bounce), `voxel_cones` (traces it from the prepass, and the shadows of lamps), `voxel_surface` (fills it for shaders that cannot), `temporal_surface`, `newton_fractal`,
+    `brdf_table` (what a GGX surface reflects, drawn once by `brdf_table.rs`), `environment` (filters the sky for `environment.rs`), `gltf_surface`, `shadow_surface` (with `shadow_styled_surface` for vertex styles and `shadow_cutout` for glTF `MASK`), `shadow_tint` and `shadow_tint_gltf` (the color of shadows of glass), `shadow_mips` (nearest depths for soft shadows, drawn by `shadow_mips.rs`), `prepass_surface` and `prepass_gltf` (normals and depths, drawn before the scene), `ambient_occlusion` (GTAO, reads them), `screen_shadows` (soft shadows, reads them too), `voxels` (averages, lists and shrinks what is in the voxel cubes), `voxel_light` (lights it, once for each bounce), `voxel_cones` (traces it from the prepass, and the shadows of lamps), `voxel_surface` (fills it for shaders that cannot), `reflections` (what surfaces reflect of the voxels, the sky, lamps and the screen), `reflection_data` and `reflection_levels` (the pixels and blurred pictures it reads), `glass_data` (depths behind glass), `temporal_surface`, `newton_fractal`,
     `mandelbrot_fractal`, `wave_optics`.
   - Window/post: `present`, `upscale` (FSR, used by `phanim-window`), and
     `postprocess/*.wgsl` (bloom, copy, depth copy/resolve,
     `display` (exposure and tone curve), `shader_postprocess`, `gi_common`, RT atrous/accumulate).
   - `inserts/` — `#INSERT` snippets: `NOTE.md`, `complex_functions`,
     `cie` (wavelength colors, shared by RT and wave optics),
-    `finalize_color`, `fill_color`, `ggx`, `pbr`, `pbr_rt`, `shadow_pass`, `prepass` (what the prepass writes), `screen_surface` (places on what it has drawn, and reading only what is on the same surface), `raster_shadows` (reads the shadow maps, for `pbr`, `screen_shadows` and `voxel_light`), `voxel_volume` (layout of the voxels), `voxel_list` (lists of those that hold something), `voxel_trace` (follows cones through them), `voxel_store` (ends the voxel shader of a material), `lamps` (light and highlights of the listed lamps), `lighting_uniforms`, `sky_cube` and `sky_filter` (the cube map of the sky), `color_space` (sRGB and
+    `finalize_color`, `fill_color`, `ggx`, `pbr`, `pbr_environment` (what surfaces reflect of the sky and lamps), `glass` (what is seen through a surface), `screen_trace` (follows rays across the picture, for reflections and glass), `packing` (normals and depths in few bits), `shadow_tint`, `pbr_rt`, `shadow_pass`, `prepass` (what the prepass writes), `screen_surface` (places on what it has drawn, and reading only what is on the same surface), `raster_shadows` (reads the shadow maps, for `pbr`, `screen_shadows` and `voxel_light`), `voxel_volume` (layout of the voxels), `voxel_list` (lists of those that hold something), `voxel_trace` (follows cones through them), `voxel_store` (ends the voxel shader of a material), `lamps` (light and highlights of the listed lamps), `lighting_uniforms`, `sky_cube` and `sky_filter` (the cube map of the sky), `color_space` (sRGB and
     linear light, limits), `tonemap` (operator choice; `tonemap_khronos` and `tonemap_agx` have their own licenses), `clip_test`, `frame_units`,
     `frame_uniforms`, `image_quad`, `mobject_uniforms`, `project_point`,
     `quad_corners`, `read_data`, `space_skybox`, `studio_skybox`, `surface_mesh`.
@@ -189,15 +190,17 @@ theme, glTF), `custom_config.yml`, `skybox.png`, `test.wav`, `downloads/`,
 | Change audio | `phanimlib/utils/sounds.py` | `scene/scene_file_writer.py`, `scene/timeline.py` |
 | Change LaTeX/Typst | `utils/tex_file_writing.py`, `utils/typst_file_writing.py` | `crates/phanim-import/src/`, `mobject/svg/` |
 | Change PBR shading or materials | `shaders/inserts/pbr.wgsl`, `mobject/mobject.py` (`set_pbr`, `PBRMaterial`, `PBRGroup`) | `crates/phanim-render/AGENTS.md`; `renderer/uniform_block.py`; `tests/test_pbr.py` |
-| Change light from the sky | `shaders/environment.wgsl`, `crates/phanim-render/src/environment.rs` | `fs_environment` in `skybox.wgsl` and `procedural_skybox.wgsl`; `pbr_environment` in `shaders/inserts/pbr.wgsl`; `_find_sky` in `renderer/rust_backend.py`; `SkyLightTests` in `tests/test_renderer_rust.py` |
+| Change light from the sky | `shaders/environment.wgsl`, `crates/phanim-render/src/environment.rs` | `fs_environment` in `skybox.wgsl` and `procedural_skybox.wgsl`; `shaders/inserts/pbr_environment.wgsl`; `_find_sky` in `renderer/rust_backend.py`; `SkyLightTests` in `tests/test_renderer_rust.py` |
 | Change raster shadows | `shaders/inserts/shadow_pass.wgsl`, `renderer/lighting.py` | `crates/phanim-core/src/shadow.rs` (fitted cones, boxes of casters); `shaders/inserts/raster_shadows.wgsl`; `shaders/screen_shadows.wgsl` with `crates/phanim-render/src/screen_shadows.rs`, and `pbr_read_screen` in `shaders/inserts/pbr.wgsl`; `shaders/shadow_*.wgsl`; `crates/phanim-render/src/frame/ahead.rs` and `shadow_mips.rs`; `_shadow_inputs` in `renderer/rust_backend.py`; `tests/test_shadows.py` |
 | Change ambient occlusion or the PBR quality levels | `shaders/ambient_occlusion.wgsl`, `renderer/pbr_quality.py` | `pbr_read_screen` in `shaders/inserts/pbr.wgsl`; `shaders/prepass_*.wgsl`; `crates/phanim-render/src/screen_gi.rs`; `_screen_gi_input` in `renderer/rust_backend.py`; `camera/render_state.py`; `tests/test_pbr_quality.py` |
 | Change light that bounces (`gi` in `Camera.set_pbr_quality`) | `crates/phanim-render/src/voxels.rs`, `voxel_light.rs` and `voxel_keep.rs`, `shaders/voxel_cones.wgsl`, `shaders/voxel_light.wgsl` | `voxel_variant` in `crates/phanim-render/src/shader.rs`; `shaders/voxels.wgsl`; `shaders/inserts/voxel_*.wgsl`; `place_voxels` in `renderer/pbr_quality.py`; `_voxel_input` in `renderer/rust_backend.py`; `tests/test_voxel_gi.py`; `benchmarks/bench_raster_pbr.py` |
+| Change reflections without ray tracing | `shaders/reflections.wgsl`, `crates/phanim-render/src/reflections.rs` | `PBR_REFLECTS_LATER` in `shaders/inserts/pbr.wgsl`; `shaders/inserts/pbr_environment.wgsl`; `reflection_variant` in `crates/phanim-render/src/shader.rs`; `SceneExtra` in `pipeline.rs`; `reflections` in `renderer/pbr_quality.py`; `tests/test_reflections.py` |
+| Change glass without ray tracing | `shaders/inserts/glass.wgsl`, `crates/phanim-render/src/glass.rs` | `frame/see_through.rs` (what is drawn when); `glass_variant` in `crates/phanim-render/src/shader.rs`; `shaders/inserts/screen_trace.wgsl`; `shaders/shadow_tint*.wgsl` and `shadow_tints.rs`; `glass_layers` in `renderer/pbr_quality.py`; `tests/test_glass.py` |
 | Change glTF import | `mobject/types/three_d_model.py`, `crates/phanim-import/src/gltf.rs` | `shaders/gltf_surface.wgsl`, `tests/test_gltf.py` |
 | Change the lamps that light surfaces without ray tracing | `crates/phanim-render/src/lamps.rs`, `shaders/inserts/lamps.wgsl` | `fs_lamps` in `shaders/voxel_cones.wgsl`; `pbr_lamp_highlights` in `shaders/inserts/pbr.wgsl`; `voxel_listed_share` in `shaders/inserts/voxel_store.wgsl`; `find_lamps` in `frame/ahead.rs`; `lamps` and `lamp_cones` in `renderer/pbr_quality.py` |
 | Change which surfaces emit light | `crates/phanim-render/src/emitters.rs` | `RtEmitter` in `shaders/inserts/pbr_rt.wgsl`; `crates/phanim-render/src/acceleration.rs` |
 | Change RT shadows/AO/refraction | `shaders/inserts/pbr_rt.wgsl`, `crates/phanim-render/src/acceleration.rs` | TLAS eligibility in `crates/phanim-render/src/frame/ray_tracing.rs`; `tests/test_renderer_rust.py` (`RayTracingShadingTests`) |
-| Change what the profiler measures | `phanimlib/scene/profiler.py` | `Window._end_profiled_frame`, `crates/phanim-render/src/timing.rs` (GPU marks and CPU laps), `crates/phanim-window/src/debug_window/` |
+| Change what the profiler measures | `phanimlib/scene/profiler.py` | `Window._end_profiled_frame`, `crates/phanim-render/src/timing.rs` (GPU marks and CPU laps), `crates/phanim-window/src/debug_window/sections.rs` (names and tooltips); `tests/test_profiler.py` |
 | Change the renderer, scene or memory tab | `phanimlib/scene/inspector.py`, `crates/phanim-window/src/debug_window/pages.rs` | `crates/phanim-python/src/window.rs`; draw counts in `crates/phanim-render/src/frame/counts.rs`, groups of memory in `crates/phanim-render/src/memory.rs`; `tests/test_inspector.py` |
 | Change reload behavior | `phanimlib/scene/reload.py`, `phanimlib/__main__.py`, `scene/scene.py` | `module_loader.py`, `window.py`, timeline state restore |
 | Change which plays a reload skips | `phanimlib/scene/fast_forward.py`, `scene/code_changes.py` | `_engine/carry.py`, `TimelineCarrier` in `crates/phanim-python/src/timeline.rs`; `tests/tools/check_fast_forward.py` |
@@ -233,7 +236,7 @@ runs the whole suite on a machine with a GPU and lists what was skipped.
   `test_camera_frame.py`, `test_camera_keyframes.py`, `test_camera_follow.py`,
   `test_window_rust.py`, `test_sounds.py`, `test_output_files.py` (output names
   and which scene the command line picks).
-- **GPU/rendering:** `test_renderer_rust.py`, `test_shadows.py`, `test_pbr_quality.py`, `test_voxel_gi.py`,
+- **GPU/rendering:** `test_renderer_rust.py`, `test_shadows.py`, `test_pbr_quality.py`, `test_voxel_gi.py`, `test_reflections.py`, `test_glass.py`,
   `test_temporal_history.py`, `test_golden_renders.py`
   (compares `tests/golden_scenes.py` renders with `tests/goldens/`; record with
   `tests/tools/make_goldens.py`).

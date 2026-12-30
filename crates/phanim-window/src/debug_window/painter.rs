@@ -5,6 +5,7 @@
 //! the preview could not present meanwhile.
 
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 
 use wgpu::{
@@ -15,6 +16,10 @@ use wgpu::{
 use crate::math::select_surface_format;
 use crate::overlay::OverlayRenderer;
 use crate::presenter::OpenDevice;
+
+/// The device of the debug window. It is kept while the window is closed, since some devices
+/// are never closed (`device.rs` of `phanim-render`), and each opening would add one.
+pub type DebugDevice = Arc<OnceLock<(wgpu::Adapter, wgpu::Device, wgpu::Queue)>>;
 
 /// One run of the interface, ready to be drawn.
 pub(super) struct Picture {
@@ -38,13 +43,14 @@ impl PaintThread {
         surface: Surface<'static>,
         size: (u32, u32),
         open_device: OpenDevice,
+        kept: DebugDevice,
     ) -> Result<Self, String> {
         let (pictures, wanted) = mpsc::channel::<Picture>();
         let (answer, done) = mpsc::channel();
         let thread = std::thread::Builder::new()
             .name("phanim-debug-window".to_string())
             .spawn(move || {
-                let mut painter = match Painter::new(&instance, surface, size, open_device) {
+                let mut painter = match Painter::new(&instance, surface, size, open_device, kept) {
                     Ok(painter) => painter,
                     Err(error) => {
                         let _ = answer.send(Err(error));
@@ -117,8 +123,15 @@ impl Painter {
         surface: Surface<'static>,
         size: (u32, u32),
         open_device: OpenDevice,
+        kept: DebugDevice,
     ) -> Result<Self, String> {
-        let (adapter, device, queue) = open_device(instance, Some(&surface))?;
+        let (adapter, device, queue) = match kept.get() {
+            Some(opened) => opened.clone(),
+            None => {
+                let opened = open_device(instance, Some(&surface))?;
+                kept.get_or_init(|| opened).clone()
+            }
+        };
         let caps = surface.get_capabilities(&adapter);
         let format = select_surface_format(&caps.formats)
             .ok_or_else(|| "the debug window's surface has no supported format".to_string())?;

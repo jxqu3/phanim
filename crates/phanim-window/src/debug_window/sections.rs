@@ -243,6 +243,24 @@ const GPU: &[Section] = &[
          rt_shadow_samples and rt_reflection_samples.",
     ),
     section(
+        "reflections",
+        "reflections",
+        "Finds what surfaces reflect of the scene around them. It grows with the area of smooth \
+         surfaces and the render scale. set_pbr_quality(..., reflections=False) turns it off.",
+    ),
+    section(
+        "glass/depths",
+        "glass, depths behind",
+        "Finds how far away everything behind glass is. It grows with the render scale alone.",
+    ),
+    section(
+        "glass/surfaces",
+        "glass",
+        "Surfaces with transmission, those of glTF files that blend, and all that is drawn in \
+         front of them. Glass that overlaps other glass costs more, up to the layers of the PBR \
+         quality.",
+    ),
+    section(
         "temporal",
         "averaging frames",
         "Averages ray-traced frames with the ones before, only in the preview. \

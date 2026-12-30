@@ -1,206 +1,24 @@
 //! PyO3 bindings for the Rust wgpu renderer.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1};
-use phanim_core::storage::Field;
 use phanim_render::environment::EnvironmentInput;
 use phanim_render::material::{DrawingKind, MaterialDesc, ModuleSpec};
-use phanim_render::postprocess::EffectDesc;
-use phanim_render::renderer::{
-    DrawInput, FrameInput, Renderer as InnerRenderer, ShadowLight, TextureInput,
-};
-use phanim_render::resources::TextureKind;
+use phanim_render::renderer::{FrameInput, Renderer as InnerRenderer, ShadowLight};
 use phanim_render::screen_gi::ScreenGiInput;
 use phanim_render::timing::{Section, WhenBusy};
 use phanim_render::voxels::{VoxelCube, VoxelInput};
 use phanim_window::scaler::{FrameScaler, ScalerShaders, Upscaler};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyAnyMethods, PyBytes};
+use pyo3::types::{PyBytes, PyList};
 
 use crate::bridge::catch_string;
-use crate::timeline::TimelineNode;
+use crate::draw::{Draw, PostEffect, ReadDraw};
 
 /// `(group, label, count, bytes)` of what has the same label.
 type LabelUse = (&'static str, String, u32, u64);
-
-struct ParsedTexture {
-    key: String,
-    kind: TextureKind,
-    version: u64,
-    width: u32,
-    height: u32,
-    layers: u32,
-    pixels: Option<Vec<u8>>,
-}
-
-/// The bytes of a buffer: a copy of a live one, or a recorded one, which cannot change.
-enum Buffer {
-    Copied(Vec<u8>),
-    Recorded(Arc<[u8]>),
-}
-
-impl Buffer {
-    fn bytes(&self) -> &[u8] {
-        match self {
-            Self::Copied(bytes) => bytes,
-            Self::Recorded(bytes) => bytes,
-        }
-    }
-}
-
-struct ParsedDraw {
-    id: u64,
-    material_key: String,
-    data: Option<Buffer>,
-    data_version: u64,
-    uniforms: Option<Buffer>,
-    uniform_version: u64,
-    depth_test: bool,
-    stroke_behind: bool,
-    fill_group: Option<u64>,
-    sort_to_camera: bool,
-    z_index: f64,
-    texture_filter: String,
-    texture_wrap: String,
-    textures: Vec<ParsedTexture>,
-    ray_tracing: bool,
-}
-
-/// The sky that lights a frame: its material key, uniforms, texture filter, textures and wrap.
-struct ParsedEnvironment {
-    material_key: String,
-    uniforms: Vec<u8>,
-    texture_filter: String,
-    textures: Vec<ParsedTexture>,
-    texture_wrap: String,
-}
-
-fn parse_environment(item: &Bound<'_, PyAny>) -> PyResult<Option<ParsedEnvironment>> {
-    if item.is_none() {
-        return Ok(None);
-    }
-    Ok(Some(ParsedEnvironment {
-        material_key: item.get_item(0)?.extract()?,
-        uniforms: optional_bytes(&item.get_item(1)?)?.unwrap_or_default(),
-        texture_filter: item.get_item(2)?.extract()?,
-        textures: parse_textures(&item.get_item(3)?)?,
-        texture_wrap: item.get_item(4)?.extract()?,
-    }))
-}
-
-fn texture_inputs(textures: &[ParsedTexture]) -> Vec<TextureInput<'_>> {
-    textures
-        .iter()
-        .map(|texture| TextureInput {
-            key: &texture.key,
-            kind: texture.kind,
-            version: texture.version,
-            width: texture.width,
-            height: texture.height,
-            layers: texture.layers,
-            pixels: texture.pixels.as_deref(),
-        })
-        .collect()
-}
-
-fn optional_bytes(obj: &Bound<'_, PyAny>) -> PyResult<Option<Vec<u8>>> {
-    if obj.is_none() {
-        return Ok(None);
-    }
-    if let Ok(handle) = obj.extract::<u64>() {
-        return crate::storage::field_bytes_for_render(handle, 0);
-    }
-    let array: PyReadonlyArray1<'_, u8> = obj.extract()?;
-    let slice = array
-        .as_slice()
-        .map_err(|e| PyValueError::new_err(format!("byte payload must be contiguous: {e}")))?;
-    Ok(Some(slice.to_vec()))
-}
-
-/// What to upload for a drawing: None, the handle of a live mobject, the node of a
-/// recorded one, or an array of bytes.
-fn optional_buffer(obj: &Bound<'_, PyAny>, field: Field) -> PyResult<Option<Buffer>> {
-    if obj.is_none() {
-        return Ok(None);
-    }
-    if let Ok(node) = obj.cast::<TimelineNode>() {
-        return Ok(Some(Buffer::Recorded(node.get().shared_bytes(field)?)));
-    }
-    let copied = if let Ok(handle) = obj.extract::<u64>() {
-        crate::storage::field_bytes_for_render(handle, field as u8)?
-    } else {
-        optional_bytes(obj)?
-    };
-    Ok(copied.map(Buffer::Copied))
-}
-
-fn parse_textures(list: &Bound<'_, PyAny>) -> PyResult<Vec<ParsedTexture>> {
-    let mut textures = Vec::new();
-    for item in list.try_iter()? {
-        let item = item?;
-        let key: String = item.get_item(0)?.extract()?;
-        let kind_name: String = item.get_item(1)?.extract()?;
-        let kind = TextureKind::parse(&kind_name).map_err(PyValueError::new_err)?;
-        let version: u64 = item.get_item(2)?.extract()?;
-        let width: u32 = item.get_item(3)?.extract()?;
-        let height: u32 = item.get_item(4)?.extract()?;
-        let layers: u32 = item.get_item(5)?.extract()?;
-        let pixels = optional_bytes(&item.get_item(6)?)?;
-        textures.push(ParsedTexture {
-            key,
-            kind,
-            version,
-            width,
-            height,
-            layers,
-            pixels,
-        });
-    }
-    Ok(textures)
-}
-
-fn parse_draws(list: &Bound<'_, PyAny>) -> PyResult<Vec<ParsedDraw>> {
-    let mut draws = Vec::new();
-    for item in list.try_iter()? {
-        let item = item?;
-        let id: u64 = item.get_item(0)?.extract()?;
-        let material_key: String = item.get_item(1)?.extract()?;
-        let data = optional_buffer(&item.get_item(2)?, Field::Data)?;
-        let data_version: u64 = item.get_item(3)?.extract()?;
-        let uniforms = optional_buffer(&item.get_item(4)?, Field::Uniforms)?;
-        let uniform_version: u64 = item.get_item(5)?.extract()?;
-        let depth_test: bool = item.get_item(6)?.extract()?;
-        let stroke_behind: bool = item.get_item(7)?.extract()?;
-        let fill_group: Option<u64> = item.get_item(8)?.extract()?;
-        let sort_to_camera: bool = item.get_item(9)?.extract()?;
-        let z_index: f64 = item.get_item(10)?.extract()?;
-        let texture_filter: String = item.get_item(11)?.extract()?;
-        let textures = parse_textures(&item.get_item(12)?)?;
-        let texture_wrap: String = item.get_item(13)?.extract()?;
-        let ray_tracing: bool = item.get_item(14)?.extract()?;
-        draws.push(ParsedDraw {
-            id,
-            material_key,
-            data,
-            data_version,
-            uniforms,
-            uniform_version,
-            depth_test,
-            stroke_behind,
-            fill_group,
-            sort_to_camera,
-            z_index,
-            texture_filter,
-            texture_wrap,
-            textures,
-            ray_tracing,
-        });
-    }
-    Ok(draws)
-}
 
 /// The members of `VoxelCube`, in this order.
 type ParsedCube = ([f32; 3], f32, f32, f32, Vec<u8>);
@@ -252,54 +70,6 @@ impl ParsedVoxels {
             sky_light: self.sky_light,
         }
     }
-}
-
-fn parse_effects(list: &Bound<'_, PyAny>) -> PyResult<Vec<EffectDesc>> {
-    let mut effects = Vec::new();
-    for item in list.try_iter()? {
-        let item = item?;
-        let kind: String = item.get_item(0)?.extract()?;
-        match kind.as_str() {
-            "bloom" => {
-                let intensity: f32 = item.get_item(1)?.extract()?;
-                let threshold: f32 = item.get_item(2)?.extract()?;
-                let radius: f32 = item.get_item(3)?.extract()?;
-                let resolution_scale: u32 = item.get_item(4)?.extract()?;
-                effects.push(EffectDesc::Bloom {
-                    intensity,
-                    threshold,
-                    radius,
-                    resolution_scale,
-                });
-            }
-            "rt_atrous" => {
-                effects.push(EffectDesc::RtAtrous {
-                    strength: item.get_item(1)?.extract()?,
-                    levels: item.get_item(2)?.extract()?,
-                    noise_sigma: item.get_item(3)?.extract()?,
-                    firefly_clamp: item.get_item(4)?.extract()?,
-                });
-            }
-            "shader" => {
-                let wgsl_code: String = item.get_item(1)?.extract()?;
-                let helper_functions: String = item.get_item(2)?.extract()?;
-                let params: (f32, f32, f32, f32) = item.get_item(3)?.extract()?;
-                let linear: bool = item.get_item(4)?.extract()?;
-                effects.push(EffectDesc::Shader {
-                    wgsl_code,
-                    helper_functions,
-                    params: [params.0, params.1, params.2, params.3],
-                    linear,
-                });
-            }
-            other => {
-                return Err(PyValueError::new_err(format!(
-                    "unknown post-processing effect kind '{other}'"
-                )));
-            }
-        }
-    }
-    Ok(effects)
 }
 
 /// Size in bytes of the frame uniform block, which mirrors the Python dtype.
@@ -592,7 +362,7 @@ impl RustRenderer {
         width, height, samples, background, frame_uniforms, lighting_uniforms,
         lighting_members, environment, effects, draws,
         bundle=true, together=true, shadow_lights=Vec::new(), shadow_resolution=2048,
-        screen_gi=None, voxels=None,
+        screen_gi=None, voxels=None, reflections=false, glass_layers=1,
         tone_mapping=0, exposure=1.0, history_epoch=None
     ))]
     #[allow(clippy::type_complexity)]
@@ -605,15 +375,17 @@ impl RustRenderer {
         frame_uniforms: PyReadonlyArray1<'_, u8>,
         lighting_uniforms: PyReadonlyArray1<'_, u8>,
         lighting_members: &str,
-        environment: &Bound<'_, PyAny>,
-        effects: &Bound<'_, PyAny>,
-        draws: &Bound<'_, PyAny>,
+        environment: Option<PyRef<'_, Draw>>,
+        effects: &Bound<'_, PyList>,
+        draws: &Bound<'_, PyList>,
         bundle: bool,
         together: bool,
         shadow_lights: Vec<(usize, Vec<u8>, u64, bool)>,
         shadow_resolution: u32,
         screen_gi: Option<(f32, u32, u32, bool)>,
         voxels: Option<ParsedVoxels>,
+        reflections: bool,
+        glass_layers: u32,
         tone_mapping: u32,
         exposure: f32,
         history_epoch: Option<u64>,
@@ -625,29 +397,9 @@ impl RustRenderer {
         let lighting_slice = lighting_uniforms.as_slice().map_err(|e| {
             PyValueError::new_err(format!("lighting uniforms must be contiguous: {e}"))
         })?;
-        let sky = parse_environment(environment)?;
-        let parsed_effects = parse_effects(effects)?;
-        let parsed_draws = parse_draws(draws)?;
-        let mut inputs = Vec::with_capacity(parsed_draws.len());
-        for draw in &parsed_draws {
-            inputs.push(DrawInput {
-                id: draw.id,
-                material_key: &draw.material_key,
-                data: draw.data.as_ref().map(Buffer::bytes),
-                data_version: draw.data_version,
-                uniforms: draw.uniforms.as_ref().map(Buffer::bytes),
-                uniform_version: draw.uniform_version,
-                depth_test: draw.depth_test,
-                stroke_behind: draw.stroke_behind,
-                fill_group: draw.fill_group,
-                sort_to_camera: draw.sort_to_camera,
-                z_index: draw.z_index,
-                texture_filter: &draw.texture_filter,
-                texture_wrap: &draw.texture_wrap,
-                textures: texture_inputs(&draw.textures),
-                ray_tracing: draw.ray_tracing,
-            });
-        }
+        let sky = environment.map(ReadDraw::sky).transpose()?;
+        let effects = PostEffect::list(effects)?;
+        let read_draws = ReadDraw::list(draws, &self.inner)?;
         let frame = FrameInput {
             width,
             height,
@@ -657,14 +409,14 @@ impl RustRenderer {
             lighting_uniforms: lighting_slice,
             lighting_members,
             environment: sky.as_ref().map(|sky| EnvironmentInput {
-                material_key: &sky.material_key,
-                uniforms: &sky.uniforms,
-                texture_filter: &sky.texture_filter,
-                texture_wrap: &sky.texture_wrap,
-                textures: texture_inputs(&sky.textures),
+                material_key: sky.material_key(),
+                uniforms: sky.uniforms().unwrap_or_default(),
+                texture_filter: sky.texture_filter(),
+                texture_wrap: sky.texture_wrap(),
+                textures: sky.textures(),
             }),
-            effects: parsed_effects,
-            draws: inputs,
+            effects,
+            draws: read_draws.iter().map(ReadDraw::input).collect(),
             bundle,
             together,
             shadow_lights: shadow_lights
@@ -684,6 +436,8 @@ impl RustRenderer {
                 steps,
             }),
             voxels: voxels.as_ref().map(ParsedVoxels::input),
+            reflections,
+            glass_layers,
             tone_mapping,
             exposure,
             history_epoch,

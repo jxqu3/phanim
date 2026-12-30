@@ -5,12 +5,13 @@ use std::collections::HashMap;
 use wgpu::{DynamicOffset, RenderPipeline};
 
 use crate::acceleration::RtInstanceMaterial;
-use crate::frame::{Changes, SurfaceDraw};
+use crate::frame::{Changes, DrawState, SeeThrough, SurfaceDraw, replace};
 use crate::lamps::LampSource;
 use crate::material::{DrawingKind, Material};
 use crate::renderer::{BufferKey, FrameInput, Renderer, array_view, create_frame_bind_group};
 use crate::screen_shadows::ScreenShadows;
 use crate::shadow_mips::ShadowMips;
+use crate::shadow_tints::ShadowTints;
 use crate::voxel_keep::Keep;
 use crate::voxels::{TIME, VoxelInput};
 
@@ -25,6 +26,15 @@ pub(super) struct Ahead {
     /// Whether shadows are looked up on the screen first.
     pub screen_shadows: bool,
     pub voxels: Vec<VoxelDraws>,
+    /// For each group, see `see_through.rs`.
+    pub glass: Vec<GlassDraws>,
+}
+
+/// What is drawn ahead of the glass of a group.
+pub(super) struct GlassDraws {
+    pub far_sides: Vec<SurfaceDraw>,
+    /// So that only the nearest side is shaded, also while the glass fades in.
+    pub depths: Vec<SurfaceDraw>,
 }
 
 /// A voxel cube to fill again, and what is drawn into it.
@@ -46,8 +56,11 @@ impl Renderer {
         let mut prepass = Vec::new();
         if self.screen_gi.is_active() {
             self.ensure_prepass_pipelines(frame)?;
-            prepass = self.build_surface_draws(frame, order, |material, _| {
-                material.prepass_pipeline.as_ref()
+            prepass = self.build_surface_draws(frame, order, |material, state| {
+                material
+                    .prepass_pipeline
+                    .as_ref()
+                    .filter(|_| state.is_solid())
             });
         }
         let screen_shadows = self.screen_gi.is_active() && !frame.shadow_lights.is_empty();
@@ -60,12 +73,26 @@ impl Renderer {
             )?);
         }
         let voxels = self.prepare_voxels(frame, order)?;
+        let glass = (self.groups.iter())
+            .map(|group| GlassDraws {
+                far_sides: self.build_surface_draws(frame, &group.glass, |material, _| {
+                    material.far_side_pipeline.as_ref()
+                }),
+                depths: self.build_surface_draws(frame, &group.glass, |material, state| {
+                    let pipeline = material.depth_pipeline.as_ref();
+                    pipeline
+                        .filter(|_| material.is_plain(&state.uniforms))
+                        .map(|(_, pipeline)| pipeline)
+                }),
+            })
+            .collect();
         Ok(Ahead {
             shadows,
             prepass,
             depths: self.prepare_depths(frame, order)?,
             screen_shadows,
             voxels,
+            glass,
         })
     }
 
@@ -89,14 +116,12 @@ impl Renderer {
                 material.ensure_depth_pipeline(&self.device, &mut self.caches, self.samples)?;
             }
         }
-        Ok(
-            self.build_surface_draws(frame, order, |material, uniforms| {
-                let pipeline = material.depth_pipeline.as_ref();
-                pipeline
-                    .filter(|_| material.is_plain(uniforms))
-                    .map(|(_, pipeline)| pipeline)
-            }),
-        )
+        Ok(self.build_surface_draws(frame, order, |material, state| {
+            let pipeline = material.depth_pipeline.as_ref();
+            pipeline
+                .filter(|_| state.is_solid() && material.is_plain(&state.uniforms))
+                .map(|(_, pipeline)| pipeline)
+        }))
     }
 
     /// A shadow map only depends on its light and the shadow-casting
@@ -127,9 +152,89 @@ impl Renderer {
         }
         self.ensure_shadow_levels(&redrawn)?;
         if !redrawn.is_empty() {
-            self.shadow_batches = self.build_surface_draws(frame, order, shadow_pipeline);
+            self.shadow_batches = self.build_surface_draws(frame, order, |material, state| {
+                shadow_pipeline(material, &state.uniforms).filter(|_| state.is_solid())
+            });
+            self.tint_batches = self.build_surface_draws(frame, order, |material, state| {
+                let casts = casts_tint(material, state);
+                material.tint_pipeline.as_ref().filter(|_| casts)
+            });
         }
         Ok(redrawn)
+    }
+
+    /// Get ready for what is drawn after the scene pass, and for the shadows of it.
+    pub(super) fn prepare_glass(
+        &mut self,
+        frame: &FrameInput,
+        order: &[usize],
+    ) -> Result<Changes, String> {
+        for &index in self.groups.iter().flat_map(|group| &group.glass) {
+            if let Some(material) = self.materials.get_mut(frame.draws[index].material_key) {
+                material.ensure_glass(
+                    &self.device,
+                    &self.shader_dir,
+                    &mut self.caches,
+                    &self.shadow_frame_layout,
+                    &self.mobject_layout,
+                )?;
+                material.ensure_depth_pipeline(
+                    &self.device,
+                    &mut self.caches,
+                    self.targets.samples,
+                )?;
+            }
+        }
+        if self.groups.is_empty() {
+            self.glass.forget();
+            self.glass_bind_group = None;
+        } else {
+            let new_views = self.glass.prepare(
+                &self.device,
+                &self.shader_dir,
+                &mut self.caches,
+                &self.targets,
+                &self.brdf_table.sampler,
+            )?;
+            if new_views {
+                self.glass_bind_group = None;
+            }
+        }
+
+        let mut has_tints = false;
+        if !frame.shadow_lights.is_empty() {
+            for &index in order {
+                let input = &frame.draws[index];
+                let (Some(material), Some(state)) = (
+                    self.materials.get_mut(input.material_key),
+                    self.draws.get(&input.id),
+                ) else {
+                    continue;
+                };
+                if casts_tint(material, state) {
+                    material.ensure_tint_pipeline(
+                        &self.device,
+                        &self.shader_dir,
+                        &mut self.caches,
+                        &self.shadow_frame_layout,
+                        &self.mobject_layout,
+                    )?;
+                    has_tints |= material.tint_pipeline.is_some();
+                }
+            }
+        }
+        // It does not need the detail of the shadow map, whose size this would double
+        let size = if has_tints {
+            (self.shadow_size / 2).max(1)
+        } else {
+            1
+        };
+        if self.shadow_tints.size != size {
+            self.shadow_tints = ShadowTints::new(&self.device, size);
+            self.forget_shadows();
+            self.rebind_frame();
+        }
+        Ok(replace(&mut self.has_tints, has_tints))
     }
 
     /// List the lamps that light surfaces directly. Only opaque surfaces of the plain shader
@@ -220,6 +325,8 @@ impl Renderer {
                         &self.environment,
                         &self.screen_gi,
                         &self.voxels,
+                        &self.shadow_tints,
+                        None,
                     )
                 })
                 .collect();
@@ -229,8 +336,11 @@ impl Renderer {
                 let (kept, others): (Vec<usize>, Vec<usize>) = (order.iter())
                     .partition(|&&index| self.voxels.is_kept(cube, keep, frame.draws[index].id));
                 let build = |part: &[usize]| {
-                    self.build_surface_draws(frame, part, |material, _| {
-                        material.voxel_pipeline.as_ref()
+                    self.build_surface_draws(frame, part, |material, state| {
+                        // Glass lets light pass, unless it is a lamp itself
+                        let is_there = state.surface_order.opaque()
+                            && (state.is_solid() || material.glows(&state.uniforms));
+                        material.voxel_pipeline.as_ref().filter(|_| is_there)
                     })
                 };
                 let listed = if keep == Keep::List {
@@ -394,14 +504,14 @@ impl Renderer {
         draws
     }
 
-    /// List what a pass ahead of the scene draws: every opaque, depth-tested,
+    /// List what a pass besides that of the scene draws: every depth-tested,
     /// non-fixed-in-frame surface which `pipeline` has one for, with no sorting (depth
     /// order does not matter).
     fn build_surface_draws(
         &self,
         frame: &FrameInput,
         order: &[usize],
-        pipeline: impl for<'a> Fn(&'a Material, &[u8]) -> Option<&'a RenderPipeline>,
+        pipeline: impl for<'a> Fn(&'a Material, &DrawState) -> Option<&'a RenderPipeline>,
     ) -> Vec<SurfaceDraw> {
         let mut draws = Vec::new();
         for &index in order {
@@ -418,7 +528,7 @@ impl Renderer {
             let Some(state) = self.draws.get(&input.id) else {
                 continue;
             };
-            let Some(pipeline) = pipeline(material, &state.uniforms).cloned() else {
+            let Some(pipeline) = pipeline(material, state).cloned() else {
                 continue;
             };
             let record_size = material.desc.record_size as usize;
@@ -426,7 +536,7 @@ impl Renderer {
                 continue;
             }
             let records = state.data.len() / record_size;
-            if records == 0 || !state.surface_order.opaque() {
+            if records == 0 {
                 continue;
             }
             if state.fixed_in_frame {
@@ -466,15 +576,25 @@ impl Renderer {
     }
 }
 
-/// What a surface casts its shadow with, unless it was told not to.
-fn shadow_pipeline<'a>(material: &'a Material, uniforms: &[u8]) -> Option<&'a RenderPipeline> {
-    let casts = material
+/// Whether a surface was not told to cast no shadow.
+fn casts_shadow(material: &Material, uniforms: &[u8]) -> bool {
+    material
         .uniform_layout
         .field("pbr_light_options")
         // The second component is cast_shadows
         .and_then(|field| uniforms.get(field.offset + 4..field.offset + 8))
-        .is_none_or(|bytes| f32::from_le_bytes(bytes.try_into().unwrap()) > 0.5);
-    material.shadow_pipeline_for(uniforms).filter(|_| casts)
+        .is_none_or(|bytes| f32::from_le_bytes(bytes.try_into().unwrap()) > 0.5)
+}
+
+/// What a solid surface casts its shadow with, if it does.
+fn shadow_pipeline<'a>(material: &'a Material, uniforms: &[u8]) -> Option<&'a RenderPipeline> {
+    let pipeline = material.shadow_pipeline_for(uniforms);
+    pipeline.filter(|_| casts_shadow(material, uniforms))
+}
+
+/// Whether a surface colors the light that passes through it.
+fn casts_tint(material: &Material, state: &DrawState) -> bool {
+    state.see_through != SeeThrough::No && casts_shadow(material, &state.uniforms)
 }
 
 /// Hash of everything the shadow passes read besides the light's matrix: the set of
