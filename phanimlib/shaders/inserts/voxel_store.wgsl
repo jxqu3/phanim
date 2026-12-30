@@ -70,10 +70,13 @@ fn voxel_is_best_view(depth: f32, triangle: vec3f) -> bool {
 // and what is not lit at all counts as glowing.
 var<private> voxel_glows: vec3f = vec3f(1.0);
 var<private> voxel_reflects: vec3f = vec3f(0.0);
+var<private> voxel_metallic: f32 = 0.0;
 
 /* What stands in for the lighting of a PBR surface: how much it reflects, since voxels are lit
-later. A metal counts as a matte surface of its color. */
-fn pbr_voxel_lighting(albedo: vec3f) -> vec3f {
+later. A metal is lit as a matte surface of its color, but keeps how metallic it is for cones that
+follow what it mirrors, see voxel_met_metal. */
+fn pbr_voxel_lighting(albedo: vec3f, metallic: f32) -> vec3f {
+    voxel_metallic = clamp(metallic, 0.0, 1.0);
     voxel_reflects = clamp(albedo, vec3f(0.0), vec3f(1.0));
     return voxel_reflects;
 }
@@ -164,4 +167,8 @@ fn voxel_store(color: vec4f, point: vec3f, normal: vec3f, triangle: vec3f, sampl
         atomicAdd(&voxel_sums[first + 6u + i], bitcast<u32>(turned[i]));
     }
     atomicAdd(&voxel_sums[first + 9u], bitcast<u32>(away));
+    atomicAdd(&voxel_sums[first + 10u], u32(round(voxel_metallic * f32(VOXEL_STEPS))));
+    // The second side has no samples, and has the opposite of the normal it was built with
+    let is_kept = (side == 0u) == (samples > 0u);
+    atomicAdd(&voxel_sums[first + 11u], bitcast<u32>(select(-1, 1, is_kept)));
 }

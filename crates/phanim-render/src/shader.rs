@@ -547,7 +547,7 @@ pub fn voxel_variant(source: &str, store: &str) -> Option<String> {
         Some((before, after)) => {
             let end = after.find("\n}")?;
             format!(
-                "{before}return pbr_voxel_lighting(albedo);{}",
+                "{before}return pbr_voxel_lighting(albedo, metallic);{}",
                 &after[end..]
             )
         }

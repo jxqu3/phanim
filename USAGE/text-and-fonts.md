@@ -27,6 +27,23 @@ default. Pass `color=...` (or `fill_color=...`) to replace every fill with one
 color. Compiled SVGs and glyph outlines are cached by text and preamble, so
 repeated `Typst` and `MathTypst` objects and shared glyphs are much faster.
 
+### Typst packages
+
+Packages of [Typst Universe](https://typst.app/universe) can be imported, best in the preamble:
+
+```python
+Typst(
+    "#cetz.canvas({ import cetz.draw: *; circle((0, 0)); line((0, 0), (1, 1)) })",
+    typst_preamble='#import "@preview/cetz:0.4.2"',
+)
+```
+
+The first use downloads the package into the cache folder that the Typst command line uses too. After
+that it needs no connection. Your own packages, such as `@local/name:1.0.0`, are read from Typst's data
+folder (`%APPDATA%/typst/packages` on Windows, `~/.local/share/typst/packages` on Linux and
+`~/Library/Application Support/typst/packages` on macOS). Restart the preview after changing one.
+Other files cannot be imported.
+
 ## Fonts
 
 The default typography is **Fira Sans** for text and **Fira Math** for math.

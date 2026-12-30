@@ -619,7 +619,7 @@ impl<'py> Capture<'_, 'py> {
             let Some(child_handles) = store.children(handle) else {
                 return Ok(None);
             };
-            
+
             let trusted = !changed && store.is_static(handle);
             let field = |field: Field, blend: Option<Blend>| -> PyResult<Arc<Blob>> {
                 let (dtype, bytes) = store.field_content(handle, field).unwrap_or(("", &[]));

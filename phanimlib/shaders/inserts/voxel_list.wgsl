@@ -24,6 +24,9 @@ struct VoxelListSize {
 }
 
 const VOXEL_LIST_WORDS: u32 = 3u;
+// Each block of 2 by 2 by 2 voxels with a surface has its index, and where its first voxel is in the
+// list of voxels
+const VOXEL_BLOCK_WORDS: u32 = 2u;
 // The place takes 24 bits, enough for 256 voxels along each side, and the rest is for how far the
 // surface lies from the center of its voxel, which is less than one voxel
 const VOXEL_PLACE_BITS: u32 = 24u;

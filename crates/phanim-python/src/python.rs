@@ -31,8 +31,8 @@ use crate::storage::{
     storage_field_version, storage_handle_exists, storage_insert_child, storage_parents,
     storage_release_buffer, storage_release_handle, storage_remove_child_at, storage_remove_parent,
     storage_replace_bytes, storage_replace_child, storage_resize_field, storage_set_children,
-    storage_set_field_version, storage_set_parents, storage_set_z_index, storage_touch_tree,
-    storage_tree_revision, storage_z_index, storage_set_static,
+    storage_set_field_version, storage_set_parents, storage_set_static, storage_set_z_index,
+    storage_touch_tree, storage_tree_revision, storage_z_index,
 };
 use crate::timeline::{
     BlendEnds, TimelineAttributes, TimelineCarrier, TimelineChunk, TimelineNode,

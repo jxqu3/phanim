@@ -15,6 +15,9 @@ log = "0.4"
 phanim-core = { path = "../phanim-core" }
 roxmltree = "0.20"
 typst = "0.15.1"
-typst-kit = { version = "0.15.1", features = ["embedded-fonts", "scan-fonts"] }
+typst-kit = { version = "0.15.1", features = ["embedded-fonts", "scan-fonts", "system-packages"] }
 typst-layout = "0.15.1"
 typst-svg = "0.15.1"
+# With its own TLS, since typst-kit's downloader needs OpenSSL on Linux. It trusts the certificates of
+# the system.
+ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }

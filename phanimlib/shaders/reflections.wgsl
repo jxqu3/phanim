@@ -20,6 +20,7 @@ The first bind group is that of the scene pass.
 #INSERT screen_surface.wgsl
 #INSERT screen_trace.wgsl
 const VOXEL_BLENDS_LEVELS: bool = true;
+const VOXEL_FINDS_METALS: bool = true;
 #INSERT voxel_trace.wgsl
 #INSERT lamps.wgsl
 #INSERT pbr_environment.wgsl
@@ -56,6 +57,12 @@ const LEAST_CONE: f32 = 0.12;
 // How much farther off the surface cones start that hardly rise from it, in voxels. They would meet
 // the voxels of a curved one.
 const GRAZING_ABOVE: f32 = 1.0;
+// How often a cone is turned by metals that mirror each other, and the least share of it that is
+// worth another one
+const MOST_TURNS: u32 = 2u;
+const LEAST_METAL: f32 = 0.02;
+// How much wider it gets on one that bends, which turns a direction twice as far as its normal
+const BEND_WIDENING: f32 = 2.0;
 // The least cosine between a normal and the direction to the camera
 const LEAST_FACING: f32 = 0.05;
 // The lobe of a rough surface is as wide as the hemisphere, where one cone stands for too little.
@@ -132,6 +139,44 @@ fn facing_normal(normal: vec3f, view_dir: vec3f) -> vec3f {
     return normalize(normal + max(LEAST_FACING - away, 0.0) * view_dir);
 }
 
+/* What metals in the way of a cone mirror, beyond the light they have as matte surfaces, which the
+cone has found already. Voxels do not know how rough they are, so they count as rough as the
+surface that shows them, and only their bends make the cone wider. To be called after voxel_trace,
+for a cone along this direction. */
+fn mirrored_light(first_direction: vec3f, footprint: f32, roughness: f32) -> vec3f {
+    var direction = first_direction;
+    var metals: array<VoxelMetal, MOST_TURNS>;
+    var lights: array<vec3f, MOST_TURNS>;
+    var width = footprint;
+    var turns = 0u;
+    while (turns < MOST_TURNS && voxel_met_metal.share > LEAST_METAL) {
+        let metal = voxel_met_metal;
+        // Seen from behind, a sheet mirrors too
+        let seen = select(metal.normal, -metal.normal, dot(metal.normal, direction) > 0.0);
+        let normal = facing_normal(normalize(seen - 1e-4 * metal.share * direction), -direction);
+        // A mean normal is shorter the more the metal bends, which spreads what it mirrors
+        let bend = 1.0 - min(length(metal.normal) / metal.share, 1.0);
+        width = min(width + BEND_WIDENING * bend, WIDEST_CONE);
+        direction = reflect(direction, normal);
+        let met = voxel_trace(metal.point / metal.share, normal, direction, width, 0.5, 0.5);
+        metals[turns] = metal;
+        lights[turns] = met.rgb * voxel_grid.intensity
+            + (1.0 - min(met.a, 1.0)) * pbr_environment(direction, roughness);
+        turns++;
+    }
+    var more = vec3f(0.0);
+    while (turns > 0u) {
+        turns--;
+        // The matte light has that of the three lights, whose highlights the mirrored one lacks
+        more = max(
+            metals[turns].color * (lights[turns] + more)
+                - metals[turns].matte_light * voxel_grid.intensity,
+            vec3f(0.0),
+        );
+    }
+    return more;
+}
+
 /* How much of a cone with the lobe of a surface is open, and the light it meets, for each texel
 of the prepass. */
 @fragment
@@ -161,7 +206,12 @@ fn fs_cones(@builtin(position) position: vec4f) -> @location(0) vec4f {
     let cube = min(voxel_cube_at(point, 0u, 0.5), voxel_grid.cube_count - 1u);
     let above = GRAZING_ABOVE * voxel_grid.cubes[cube].w * (1.0 - max(dot(direction, normal), 0.0));
     let met = voxel_trace(point + above * normal, normal, direction, footprint, 0.5, 0.5);
-    return vec4f(met.rgb * voxel_grid.intensity, 1.0 - min(met.a, 1.0));
+    var light = met.rgb * voxel_grid.intensity;
+    // Rougher surfaces show none of this, see fs_surroundings
+    if (surface.z < EVEN_TO) {
+        light += mirrored_light(direction, footprint, roughness);
+    }
+    return vec4f(light, 1.0 - min(met.a, 1.0));
 }
 
 /* A pixel with a surface that reflects. */

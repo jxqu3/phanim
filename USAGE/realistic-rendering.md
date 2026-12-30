@@ -63,10 +63,10 @@ self.camera.set_pbr_quality("medium", gi_bounds=(ORIGIN, 10.0))  # the center an
 - All other lamps, and all of them on `low`, light through the grid. That is less even, and gives no
   highlights. The shadows of lamps are soft, and things much smaller than a cell of the grid or right
   next to the lamp may cast none. [Ray tracing](ray-tracing.md) has exact ones.
-- Mirrors and metals pass light on as if they were matte, and vectors, text and images take no part.
+- Mirrors and metals light other surfaces as if they were matte, and vectors, text and images take no part.
 - Every opaque 3D surface gives light, but only those with `set_pbr` receive it. See-through ones
   receive it and do not block it.
-- `medium` needs about 325 MiB of video memory for it, `high` 435 and `low` 35. A GPU that cannot
+- `medium` needs about 360 MiB of video memory for it, `high` 480 and `low` 40. A GPU that cannot
   write to memory while it draws has no bounced light, and warns.
 
 ## Reflections
@@ -85,8 +85,8 @@ self.camera.set_pbr_quality("medium", reflections=False)          # only the sky
   that matters.
 - In a closed room, nothing reflects the sky or ambient light, also on `low`. This needs the bounced light too.
 - Surfaces with an opacity below 1 reflect only the sky and lamps. [Glass](pbr-materials.md#glass) also
-  reflects what the grid has, and is itself missing in mirrors. A mirror in a mirror shows what the grid has of it,
-  which is darker than it should be where metals are close to each other.
+  reflects what the grid has, and is itself missing in mirrors. Metals that mirror each other
+  are followed through the grid twice, so there the picture is blurred, and a little dark in narrow gaps.
 - See-through things, such as rain or glass, do not block reflections. What something hides in the picture is
   filled in from what is next to it, which can be wrong.
 - Text and flat shapes in front of a mirror stay clean. Those on the screen can show in it, but the grid

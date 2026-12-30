@@ -42,15 +42,6 @@ Sorted by severity, then by ID.
 **Severity:** 4/10
 **Notes:** reproduced.
 
-### B-129: Typst packages cannot be imported
-**File(s):** `crates/phanim-import/` (Typst world)
-**Problem:** `#import "@preview/..."` fails with `file not found (searched at /typst.toml)`.
-**Cause:** the world resolves only local files.
-**Fix:** read packages from the Typst cache folder and download missing ones, or say in the error and in `USAGE/` that packages are not supported.
-**Size:** M
-**Severity:** 4/10
-**Notes:** reproduced.
-
 ### B-82: Storage buffer sizes are not checked against device limits
 **File(s):** `crates/phanim-render/src/shared_buffer.rs`, `crates/phanim-render/src/acceleration.rs`, `crates/phanim-render/src/frame/upload.rs`
 **Problem:** too large a mesh ends in a wgpu validation panic, not a clear message.
@@ -204,14 +195,14 @@ Sorted by severity, then by ID.
 **Severity:** 2/10
 **Notes:** found during phase V of `PLANS/FAST_GI.md`. It mostly shows with `ao=False` and `gi=False` or without a `pbr_quality`, as other frames take most shadows from the screen (all of them on `low` and `medium`).
 
-### B-155: Metals next to each other reflect each other too dark
-**File(s):** `phanimlib/shaders/inserts/voxel_store.wgsl` (`pbr_voxel_lighting`), `phanimlib/shaders/voxel_light.wgsl` (`store_light`)
-**Problem:** on `medium` and `high`, polished balls that nearly touch show dark patches where they reflect each other. In `metals` of `bench_raster_pbr.py` the error is 14.5 with these reflections, and 9.2 with only the sky.
-**Cause:** voxels store a metal as a matte surface of its color, which does not reflect the sky like a mirror does. In narrow gaps, most of what it gets has bounced more often than the voxels follow: a white ball in a gap of 0.1 has 0.04 of the light on `medium`, and 0.15 with the third bounce of `high`.
-**Fix:** store how metallic a voxel is, and add the sky that its normal reflects towards the cone. A guess at the missing bounces alone lowers it by only 0.2.
+### B-160: Metals in narrow gaps are still a little dark and uneven
+**File(s):** `phanimlib/shaders/reflections.wgsl` (`mirrored_light`), `phanimlib/shaders/inserts/voxel_trace.wgsl`
+**Problem:** where polished metals nearly touch, a few pixels next to the gap are too dark, and rough gold shows faint blotches. A matte ball next to a metal is also reflected too dark. In `metals` of `bench_raster_pbr.py` the error on `medium` is 11.2, and 9.2 with only the sky.
+**Cause:** a gap is only a few voxels wide, so the normals that turn a cone are coarse, and a cone is turned twice at most. Matte surfaces in a gap get light that has bounced more often than the voxels follow.
+**Fix:** store finer normals, or blend several turned cones for rough surfaces. A third turn lowers the error by only 0.1.
 **Size:** M
-**Severity:** 4/10
-**Notes:** found during phase V of `PLANS/RASTER_UPGRADE.md`. What the screen shows of a ball is right, but its own reflections come from the voxels. `reflections=False` avoids it.
+**Severity:** 2/10
+**Notes:** what is left of B-155, see `archive/OLD_BUGS.md`. `reflections=False` avoids it.
 
 ### B-159: A frame can differ in the last bit once renderers have shared a device
 **File(s):** unknown; seen through `crates/phanim-render/src/screen_gi.rs` (`bounced`)

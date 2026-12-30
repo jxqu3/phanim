@@ -1,8 +1,10 @@
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 import numpy as np
+from PIL import Image
 
 TESTS = Path(__file__).parent
 if str(TESTS) not in sys.path:
@@ -10,7 +12,7 @@ if str(TESTS) not in sys.path:
 
 import parity
 
-from phanimlib import BLACK, GREEN, RED, WHITE, Camera, Light, Sphere, Square, Square3D
+from phanimlib import BLACK, GREEN, RED, WHITE, Camera, Light, Skybox, Sphere, Square, Square3D
 
 DARK = Light([0, 0, 5], intensity=0.0)
 
@@ -123,6 +125,24 @@ class ReflectionTests(unittest.TestCase):
                 with self.subTest(level=level, roughness=roughness):
                     self.assertGreater(shown(level, roughness), 0.05)
                     self.assertLess(shown(level, roughness, *room), 0.03)
+
+    def test_white_metals_next_to_each_other_vanish_under_an_even_sky(self):
+        """Whatever they mirror of each other is as bright as the sky."""
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "even_sky.png"
+            Image.new("RGB", (64, 32), (150, 150, 150)).save(path)
+            for level in ("medium", "high"):
+                with self.subTest(level=level):
+                    balls = [
+                        pbr(Sphere(radius=0.9, color=WHITE), metallic=1.0, roughness=0.2)
+                        .move_to([x, 0, 0]) for x in (-1, 1)
+                    ]
+                    camera = self.camera(level)
+                    shown = self.light(self.picture(camera, Skybox(str(path)), *balls))
+                    shown = shown[..., 1] / shown[0, 0, 1]
+                    # Of about 5600 pixels on the balls. Only those next to the gap may be darker.
+                    self.assertLess((shown < 0.8).sum(), 110)
+                    self.assertLess(shown.max(), 1.02)
 
     def test_flat_shapes_in_front_of_a_mirror_stay_as_they_are(self):
         for samples in (1, 4):

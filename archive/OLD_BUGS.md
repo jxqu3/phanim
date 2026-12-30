@@ -835,3 +835,23 @@ The status should say whether the bug was explicitly fixed or instead went stale
 **Severity:** 5/10
 **Notes:** measured: 1,000 static squares take 4.3 ms, 1.8 ms of it to describe them. The first step is done: the PBR group and PBR state of a surface are remembered, which took 1,000 spheres in nested groups from 9.6 to 4.9 ms. What is left needs S-28.
 **Status:** fixed in a similar way to what was proposed. Python keeps the `Draw` of every mobject between frames. `_collect` only describes those again which had an attribute assigned, and Rust compares the versions of all others in one call (`refresh_draws`). The list is still passed whole, but is the same object while nothing changes. Per frame, 1,000 still squares went from 4.4 to 1.3 ms (describing them from 1.9 to 0.1 ms), and 1,000 still spheres in nested groups from 6.1 to 1.4 ms (3.0 to 0.05 ms). `test_a_change_reaches_a_recorded_bundle` and `test_pbr.py` hold that changes still arrive.
+
+### B-129: Typst packages cannot be imported
+**File(s):** `crates/phanim-import/` (Typst world)
+**Problem:** `#import "@preview/..."` fails with `file not found (searched at /typst.toml)`.
+**Cause:** the world resolves only local files.
+**Fix:** read packages from the Typst cache folder and download missing ones, or say in the error and in `USAGE/` that packages are not supported.
+**Size:** M
+**Severity:** 4/10
+**Notes:** reproduced.
+**Status:** fixed as proposed. Packages come from the folders of the Typst command line, and missing ones of `@preview` are downloaded into its cache. The downloader is our own (`PackageDownloader` in `crates/phanim-import/src/typst.rs`), since that of `typst-kit` needs OpenSSL on Linux. Other local files still cannot be imported.
+
+### B-155: Metals next to each other reflect each other too dark
+**File(s):** `phanimlib/shaders/inserts/voxel_store.wgsl` (`pbr_voxel_lighting`), `phanimlib/shaders/voxel_light.wgsl` (`store_light`)
+**Problem:** on `medium` and `high`, polished balls that nearly touch show dark patches where they reflect each other. In `metals` of `bench_raster_pbr.py` the error is 14.5 with these reflections, and 9.2 with only the sky.
+**Cause:** voxels store a metal as a matte surface of its color, which does not reflect the sky like a mirror does. In narrow gaps, most of what it gets has bounced more often than the voxels follow: a white ball in a gap of 0.1 has 0.04 of the light on `medium`, and 0.15 with the third bounce of `high`.
+**Fix:** store how metallic a voxel is, and add the sky that its normal reflects towards the cone. A guess at the missing bounces alone lowers it by only 0.2.
+**Size:** M
+**Severity:** 4/10
+**Notes:** found during phase V of `PLANS/RASTER_UPGRADE.md`. What the screen shows of a ball is right, but its own reflections come from the voxels. `reflections=False` avoids it.
+**Status:** fixed in a similar way to what was proposed. Voxels keep how metallic they are, and the coarser levels have the color and the normal of metals. A cone of a reflection that meets a metal is turned by it and traced again, up to twice, so it finds the sky or whatever else is there. On the RTX 4060, the error of `metals` went from 14.1 to 11.2 on `medium` and from 12.7 to 10.5 on `high`, for 0.2 to 0.4 ms more at 1080p and about 35 MiB on `medium`. A first try had stored what a metal mirrors along six directions, which only gave 13.3. Diffuse light and glass still see metals as matte. What is left is B-160.

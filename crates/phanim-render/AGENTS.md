@@ -221,6 +221,9 @@ together" tripwire is in the repository root `AGENTS.md`.
   each change to `fs_resolve` or `fs_smooth` tends to help one and spoil the other.
 - Judge reflections on `mirrors`, `metals` and `helmet` of `bench_raster_pbr.py`, and look at outlines of
   smooth balls: cones that hardly leave a surface meet its own voxels, which leaves dark dots there.
+- Metals are lit as matte in the voxels, and only the cones of `reflections.wgsl` follow what they mirror
+  (`mirrored_light`), as a second trace for all others costs too much. What such a cone sees of the sky must come
+  from `pbr_environment` and not from `voxel_sky`, whose ambient light is that of matte surfaces.
 - Everything see-through by material (`SeeThrough`) is drawn after the scene pass, in the stages that
   `frame/see_through.rs` gives every draw. A stage above 0 has only the color target, and its pipelines
   must be made for that. Ray-traced materials always stay in stage 0, or the denoiser misses their noise.

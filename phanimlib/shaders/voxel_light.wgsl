@@ -13,6 +13,7 @@ It uses the bindings of pbr.wgsl for what both read.
 #INSERT lighting_uniforms.wgsl
 #INSERT sky_filter.wgsl
 const VOXEL_BLENDS_LEVELS: bool = false;
+const VOXEL_FINDS_METALS: bool = false;
 #INSERT voxel_trace.wgsl
 #INSERT voxel_list.wgsl
 #INSERT raster_shadows.wgsl
@@ -150,7 +151,7 @@ fn trace_bounce(@builtin(global_invocation_id) thread: vec3u) {
         return;
     }
     let count = volume.count;
-    let block = voxel_place(filled_blocks[listed], count / 2u);
+    let block = voxel_place(filled_blocks[VOXEL_BLOCK_WORDS * listed], count / 2u);
     var first = vec3f(0.0);
     var normal = vec3f(0.0);
     var place = vec3f(0.0);

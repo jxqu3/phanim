@@ -274,6 +274,8 @@ struct Passes {
     /// Bytes of an entry in the list of filled voxels, and in that of kept sums.
     filled_bytes: u64,
     kept_bytes: u64,
+    /// The same for the list of filled blocks.
+    listed_block_bytes: u64,
     /// How many tiles the blurred levels have next to each other.
     tiles: u32,
     /// The widest sample of a cone is this share of a cube.
@@ -1069,25 +1071,30 @@ impl Levels {
             })
             .collect();
         let view = BindingResource::TextureView;
+        let bind_fill =
+            |pipeline: &ComputePipeline, fill: &Fill, sources: &[(u32, BindingResource)]| {
+                let shared = [
+                    (0, fill.volume_buffer.as_entire_binding()),
+                    (6, view(&level_views[0])),
+                    (15, fill.filled_blocks.as_entire_binding()),
+                    (17, fill.blocks_size.as_entire_binding()),
+                ];
+                let layout = pipeline.get_bind_group_layout(0);
+                bind_all(device, &layout, &[&shared[..], sources].concat())
+            };
         // One for each cube
         let bind_first = |pipeline: &ComputePipeline, sources: &[(u32, BindingResource)]| {
-            let layout = pipeline.get_bind_group_layout(0);
             (fills.iter())
-                .map(|fill| {
-                    let shared = [
-                        (0, fill.volume_buffer.as_entire_binding()),
-                        (6, view(&level_views[0])),
-                        (15, fill.filled_blocks.as_entire_binding()),
-                        (17, fill.blocks_size.as_entire_binding()),
-                    ];
-                    bind_all(device, &layout, &[&shared[..], sources].concat())
-                })
+                .map(|fill| bind_fill(pipeline, fill, sources))
                 .collect::<Vec<_>>()
         };
-        let first = bind_first(
-            &passes.shrink_voxels,
-            &[(4, view(colors)), (5, view(normals))],
-        );
+        let first = (fills.iter())
+            .map(|fill| {
+                let filled = fill.filled.as_entire_binding();
+                let sources = [(4, view(colors)), (5, view(normals)), (8, filled)];
+                bind_fill(&passes.shrink_voxels, fill, &sources)
+            })
+            .collect();
         let clear = bind_first(&passes.clear_level, &[]);
         let glow = bind_first(average_glow, &[(1, sums.as_entire_binding())]);
         let layout = passes.shrink_level.get_bind_group_layout(0);
@@ -1182,7 +1189,7 @@ impl Volume {
                 let filled_size = list_size_buffer(device, "phanim filled size");
                 let filled_blocks = device.create_buffer(&BufferDescriptor {
                     label: Some("phanim filled blocks"),
-                    size: 4 * u64::from(count / 2).pow(3),
+                    size: passes.listed_block_bytes * u64::from(count / 2).pow(3),
                     usage: BufferUsages::STORAGE,
                     mapped_at_creation: false,
                 });
@@ -1619,6 +1626,7 @@ impl Passes {
             block_bytes: 4 * u64::from(block_words),
             filled_bytes: 4 * u64::from(filled_words),
             kept_bytes: 4 * u64::from(kept_words),
+            listed_block_bytes: 4 * u64::from(constant("VOXEL_BLOCK_WORDS")?),
             tiles,
             widest_parts,
             filter_source,

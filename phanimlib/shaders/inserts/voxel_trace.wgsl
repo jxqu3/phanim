@@ -2,6 +2,7 @@
 Traces cones through the voxel cubes. Whoever inserts this declares voxel_grid, voxel_levels,
 voxel_sampler and sky_cube, voxel_finest for the voxels themselves, and VOXEL_BLENDS_LEVELS, for
 cones that no blur follows: they change their level gradually, and start with the blurred ones.
+VOXEL_FINDS_METALS is for those that follow what metals mirror, see voxel_met_metal.
 */
 #INSERT voxel_volume.wgsl
 
@@ -209,6 +210,44 @@ fn voxel_cube_at(point: vec3f, first: u32, spread: f32) -> u32 {
     return cube;
 }
 
+/* The metal that a cone has met, for the caller to follow what it mirrors. All are sums over the
+samples, weighed by how much each blocks. */
+struct VoxelMetal {
+    share: f32,
+    // The share times the color
+    color: vec3f,
+    // The light it has as a matte surface, which is part of what voxel_trace returns
+    matte_light: vec3f,
+    normal: vec3f,
+    // Where it is
+    point: vec3f,
+}
+
+var<private> voxel_met_metal: VoxelMetal;
+
+/* Add the metal of a sample. blocks is how much of the cone it blocks, and light what it adds. */
+fn voxel_meet_metal(cube: u32, place: vec3f, level: f32, at: vec3f, blocks: f32, light: vec3f) {
+    let half_texel = 0.5 * exp2(level) / f32(voxel_grid.count / 2u);
+    let inside = clamp(place, vec3f(half_texel), vec3f(1.0 - half_texel));
+    let corner = vec3f(
+        (f32(VOXEL_METAL_TILE) + inside.x) / f32(VOXEL_TILES), inside.y,
+        (f32(cube) + inside.z) / f32(voxel_grid.cube_count),
+    );
+    let color = textureSampleLevel(voxel_levels, voxel_sampler, corner, level);
+    if (color.a <= 0.0) {
+        return;
+    }
+    let next = corner + vec3f(1.0 / f32(VOXEL_TILES), 0.0, 0.0);
+    let normal = textureSampleLevel(voxel_levels, voxel_sampler, next, level);
+    let part = blocks / max(normal.a, 1e-6);
+    let share = part * color.a;
+    voxel_met_metal.share += share;
+    voxel_met_metal.color += part * color.rgb;
+    voxel_met_metal.matte_light += light * color.a / max(normal.a, 1e-6);
+    voxel_met_metal.normal += part * normal.xyz;
+    voxel_met_metal.point += share * at;
+}
+
 /* The light that a cone meets on its way from a point of a surface, and in alpha how much of it
 is blocked.
 
@@ -220,6 +259,7 @@ fn voxel_trace(
     point: vec3f, normal: vec3f, direction: vec3f, footprint: f32, shift: f32, spread: f32,
 ) -> vec4f {
     var met = vec4f(0.0);
+    voxel_met_metal = VoxelMetal();
     var cube = voxel_cube_at(point, 0u, spread);
     if (cube >= voxel_grid.cube_count) {
         return met;
@@ -266,7 +306,12 @@ fn voxel_trace(
         }
         // What is found is met along the width of a texel
         let blocks = VOXEL_STRIDE * (1.0 + VOXEL_WALL_BLOCKS * found.a);
+        let before = met;
         met = voxel_add(met, found * blocks);
+        if (VOXEL_FINDS_METALS && met.a > before.a) {
+            let added = met - before;
+            voxel_meet_metal(cube, place, max(level - 1.0, 0.0), at, added.a, added.rgb);
+        }
         // Where no surface is, none glows. The finest voxels are smaller than glowing ones, and
         // close to its start a sample leaves out the surface there.
         var glow: VoxelGlow;

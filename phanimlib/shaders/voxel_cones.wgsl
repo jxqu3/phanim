@@ -17,6 +17,7 @@ both axes, and fs_widen fills in the others.
 #INSERT screen_surface.wgsl
 #INSERT sky_filter.wgsl
 const VOXEL_BLENDS_LEVELS: bool = false;
+const VOXEL_FINDS_METALS: bool = false;
 #INSERT voxel_trace.wgsl
 #INSERT lamps.wgsl
 

@@ -56,10 +56,11 @@ struct VoxelGrid {
 // While surfaces are drawn, each voxel has sums of fixed-point numbers, which do not depend on
 // the order the GPU draws in. First come the fragments of both sides for all voxels, with 16 bits
 // for each side. Then for each voxel what one side reflects, the same for the other, the normal,
-// and how far the surface lies from the center along it, in voxels.
+// how far the surface lies from the center along it, in voxels, how metallic it is, and whether it
+// was built with that normal or the opposite one.
 const VOXEL_SIDES: u32 = 2u;
 const VOXEL_COUNTS: u32 = 1u;
-const VOXEL_SUMS: u32 = 10u;
+const VOXEL_SUMS: u32 = 12u;
 // No sum can overflow with these, see voxels.rs. Fragments past the most would be left out, and
 // which ones depends on the GPU. So this is far more than any scene has.
 const VOXEL_MOST_FRAGMENTS: u32 = 16384u;
@@ -85,9 +86,12 @@ const VOXEL_SAMPLES: u32 = 4u;
 
 // What lies next to each other along x in the blurred levels: six directions of what surfaces
 // reflect, see voxels.wgsl, and three tiles of what glows. Those have the light and its area,
-// the area with its sign, and the area without its sign and that of all surfaces.
-const VOXEL_TILES: u32 = 9u;
+// the area with its sign, and the area without its sign and that of all surfaces. The last two are
+// for metals: their color with how much metal there is, and their normal with how much there is of
+// all surfaces.
+const VOXEL_TILES: u32 = 11u;
 const VOXEL_GLOW_TILE: u32 = 6u;
+const VOXEL_METAL_TILE: u32 = 9u;
 
 fn voxel_glow_at(block: vec3u, count: u32) -> u32 {
     return count * count * count * (VOXEL_COUNTS + VOXEL_SUMS)

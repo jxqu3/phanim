@@ -15,6 +15,7 @@ the lights in the frame block are written, and lighting.light_colors has them co
 #INSERT sky_filter.wgsl
 #INSERT screen_surface.wgsl
 const VOXEL_BLENDS_LEVELS: bool = false;
+const VOXEL_FINDS_METALS: bool = false;
 #INSERT voxel_trace.wgsl
 #INSERT lamps.wgsl
 #INSERT raster_shadows.wgsl
