@@ -619,7 +619,17 @@ impl<'py> Capture<'_, 'py> {
             let Some(child_handles) = store.children(handle) else {
                 return Ok(None);
             };
+            
+            let trusted = !changed && store.is_static(handle);
             let field = |field: Field, blend: Option<Blend>| -> PyResult<Arc<Blob>> {
+                let (dtype, bytes) = store.field_content(handle, field).unwrap_or(("", &[]));
+                let before = last.as_ref().map(|last| &last.get().fields[field as usize]);
+                if trusted
+                    && field == Field::Data
+                    && let Some(blob) = before
+                {
+                    return Ok(Arc::clone(blob));
+                }
                 let (dtype, bytes) = store.field_content(handle, field).unwrap_or(("", &[]));
                 let before = last.as_ref().map(|last| &last.get().fields[field as usize]);
                 if let Some(blend) = blend

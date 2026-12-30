@@ -88,7 +88,7 @@ _SNAPSHOT_SKIP_ATTRS = frozenset({
     "_pbr_override_original", "_pbr_syncing", "_rt_stack", "_rt_original",
 })
 # Attributes the engine holds as well, see Mobject.__setattr__
-_ENGINE_ATTRS = frozenset({"data", "uniforms", "z_index", "submobjects", "parents"})
+_ENGINE_ATTRS = frozenset({"data", "uniforms", "z_index", "submobjects", "parents", "is_static"})
 # Assigning one of these does not make the timeline look at a mobject's attributes
 # again. Animations write most of them at every frame.
 _UNTRACKED_ATTRS = frozenset({
@@ -814,7 +814,7 @@ class Mobject(object):
             self.set_texture_filter(texture_filter, recurse=False)
         self.depth_test = depth_test
         self.z_index = z_index
-
+        self.is_static = False
         # Internal state
         self.submobjects: list[Mobject] = []
         self.parents: list[Mobject] = []
@@ -882,6 +882,12 @@ class Mobject(object):
                 _engine_storage.core().storage_set_z_index(handle, float(value))
             object.__setattr__(self, name, value)
             return
+        if name == "is_static":
+            handle = self.__dict__.get("_engine_handle")
+            if handle is not None:
+                _engine_storage.core().storage_set_static(handle, bool(value))
+            object.__setattr__(self, name, bool(value))
+            return
         if name in ("submobjects", "parents"):
             handle = self.__dict__.get("_engine_handle")
             if handle is not None:
@@ -908,6 +914,7 @@ class Mobject(object):
         result.__dict__.update(new_dict)
         if "z_index" in new_dict:
             _engine_storage.core().storage_set_z_index(handle, float(new_dict["z_index"]))
+        _engine_storage.core().storage_set_static(handle, new_dict.get("is_static", False))
         object.__setattr__(result, "submobjects", _engine_storage._TreeProxy(handle, True))
         object.__setattr__(result, "parents", _engine_storage._TreeProxy(handle, False))
         return result
@@ -920,6 +927,7 @@ class Mobject(object):
         result.__dict__["_engine_handle"] = handle
         if "z_index" in self.__dict__:
             _engine_storage.core().storage_set_z_index(handle, float(self.__dict__["z_index"]))
+        _engine_storage.core().storage_set_static(handle, self.__dict__.get("is_static", False))
         for attr, value in self.__dict__.items():
             if attr in ("_engine_handle", "submobjects", "parents", "family"):
                 continue
@@ -3651,6 +3659,10 @@ class Mobject(object):
     def apply_depth_test(self, recurse: bool = True) -> Self:
         for mob in self.get_family(recurse):
             mob.depth_test = True
+        return self
+    def set_static(self, is_static: bool = True, recurse: bool = True) -> Self:
+        for mob in self.get_family(recurse):
+            mob.is_static = is_static
         return self
 
     def deactivate_depth_test(self, recurse: bool = True) -> Self:

@@ -18,6 +18,19 @@ impl Renderer {
     ) -> Result<(Vec<String>, Changes), String> {
         // Realize textures.
         let mut active_texture_keys = HashSet::new();
+        // Pixels come with the first of the inputs to name a texture, which may be drawn
+        // after others that share it, so all of them go up before any is read
+        for input in &frame.draws {
+            let mips = self.reads_mips(input);
+            for texture in input.textures.iter().filter(|t| t.pixels.is_some()) {
+                self.resources.upload_texture(
+                    &self.device,
+                    &self.queue,
+                    &texture.upload(mips),
+                    texture.pixels,
+                )?;
+            }
+        }
         for &index in order {
             let input = &frame.draws[index];
             let mut keys = Vec::new();

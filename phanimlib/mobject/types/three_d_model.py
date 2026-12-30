@@ -188,6 +188,7 @@ class TriangleMeshSurface(Surface):
             textures=textures,
             **kwargs,
         )
+        del self._mesh_points, self._mesh_normals, self._mesh_uvs, self._mesh_colors
 
     def init_points(self):
         self.set_points(self._mesh_points)

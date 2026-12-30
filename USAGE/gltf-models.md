@@ -18,7 +18,9 @@ to `pbr_params`/`pbr_emission` and the per-vertex `rgba` base color factor;
 base color, metallic-roughness, normal, emissive and occlusion textures are
 supported. `COLOR_0` vertex colors multiply the base color, and a primitive's
 UVs come from the `texCoord` set its material uses (a material mixing distinct
-sets logs a warning and uses the first set). Missing textures use cached
+sets logs a warning and uses the first set). `KHR_texture_transform` (tiling,
+offset and rotation of a texture) is applied to those UVs, so a material whose
+slots ask for different transforms likewise uses the first. Missing textures use cached
 neutral one-pixel images. Embedded
 images are written to `<cache>/gltf_images/` and validated with PIL; external
 URIs resolve relative to the model file. `material_override=PBRMaterial(...)`

@@ -251,3 +251,8 @@ pub fn storage_z_index(handle: u64) -> PyResult<Option<f64>> {
 pub fn storage_set_z_index(handle: u64, z_index: f64) -> PyResult<bool> {
     Ok(store()?.set_z_index(handle, z_index))
 }
+
+#[pyfunction]
+pub fn storage_set_static(handle: u64, is_static: bool) -> PyResult<bool> {
+    Ok(store()?.set_static(handle, is_static))
+}

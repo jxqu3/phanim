@@ -47,6 +47,9 @@ uv run phanim example_scenes.py OpeningManimExample
 - `CyberpunkStreet`
 - `RT_CyberpunkStreet`
 
+Their model, `CyberpunkStreetV2.glb` (227 MB), is not in the repository. The first run downloads
+it from the `showcase-assets` release, unless a copy is beside `pbr_showcases.py`.
+
 ## `physics.py` - field lines and physics objects
 
 - `FieldLinesExample`

@@ -1,8 +1,10 @@
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 import numpy as np
+from PIL import Image
 
 TESTS = Path(__file__).parent
 if str(TESTS) not in sys.path:
@@ -184,6 +186,17 @@ class GlassTests(unittest.TestCase):
         self.assertTrue(np.all(np.diff(shades) < -10), shades)
         without = self.middle(self.picture(camera, board(WHITE)))[1]
         self.assertAlmostEqual(shades[0], without, delta=4)
+
+    def test_surfaces_that_blend_share_an_image_with_solid_ones(self):
+        # The first to name an image brings its pixels, and is here drawn after the other
+        with tempfile.TemporaryDirectory() as temporary:
+            path = str(Path(temporary) / "shared.png")
+            Image.new("RGBA", (2, 2), "white").save(path)
+            blends, solid = leaf([1, 0, 0], 1), leaf([0, 1, 0], 0, alpha=1.0)
+            solid.uniforms["gltf_options"][1] = 0.0
+            for surface in (blends, solid):
+                surface.textures["BaseColorTexture"] = ImageFile(path)
+            Camera(resolution=(64, 36)).capture(blends, solid)
 
     def test_surfaces_that_blend_are_drawn_from_far_to_near(self):
         for order in (1, -1):

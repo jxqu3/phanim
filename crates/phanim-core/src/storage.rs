@@ -122,6 +122,7 @@ pub struct Entry {
     parents: Vec<u64>,
     family: Option<Vec<u64>>,
     z_index: f64,
+    is_static: bool,
 }
 
 pub struct MobjectStore {
@@ -423,6 +424,21 @@ impl MobjectStore {
         };
         entry.z_index = z_index;
         true
+    }
+
+    pub fn set_static(&mut self, handle: u64, is_static: bool) -> bool {
+        let Some(entry) = self.entries.get_mut(&handle) else {
+            return false;
+        };
+        entry.is_static = is_static;
+        true
+    }
+
+    /// Whether the user promised that the points will not change.
+    pub fn is_static(&self, handle: u64) -> bool {
+        self.entries
+            .get(&handle)
+            .is_some_and(|entry| entry.is_static)
     }
 
     pub fn z_index(&self, handle: u64) -> Option<f64> {

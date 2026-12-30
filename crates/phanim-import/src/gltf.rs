@@ -279,6 +279,61 @@ fn external_files(document: &gltf::Document, base: &Path) -> Vec<(PathBuf, FileS
         .collect()
 }
 
+/// What a texture slot asks of the UVs: a set, moved by `KHR_texture_transform`.
+#[derive(Clone, Copy, PartialEq)]
+struct UvSlot {
+    set: u32,
+    offset: [f32; 2],
+    rotation: f32,
+    scale: [f32; 2],
+}
+
+impl UvSlot {
+    fn info(info: &gltf::texture::Info<'_>) -> Self {
+        let transform = info.texture_transform();
+        match transform {
+            Some(transform) => Self {
+                set: transform.tex_coord().unwrap_or_else(|| info.tex_coord()),
+                offset: transform.offset(),
+                rotation: transform.rotation(),
+                scale: transform.scale(),
+            },
+            None => Self::json(info.tex_coord(), None),
+        }
+    }
+
+    /// For the normal and occlusion slots, whose transform `gltf` leaves as JSON.
+    fn json(set: u32, transform: Option<&gltf::json::Value>) -> Self {
+        let get = |key: &str| transform.and_then(|value| value.get(key));
+        let number = |value: Option<&gltf::json::Value>, default: f32| {
+            value
+                .and_then(|value| value.as_f64())
+                .map_or(default, |value| value as f32)
+        };
+        let pair = |key: &str, default: f32| {
+            [0, 1].map(|index| number(get(key).and_then(|pair| pair.get(index)), default))
+        };
+        Self {
+            set: get("texCoord")
+                .and_then(|value| value.as_u64())
+                .map_or(set, |value| value as u32),
+            offset: pair("offset", 0.0),
+            rotation: number(get("rotation"), 0.0),
+            scale: pair("scale", 1.0),
+        }
+    }
+
+    /// Scale, then rotate counter-clockwise as seen on the image, then move.
+    fn apply(&self, [u, v]: [f32; 2]) -> [f32; 2] {
+        let (sin, cos) = self.rotation.sin_cos();
+        let (u, v) = (u * self.scale[0], v * self.scale[1]);
+        [
+            cos * u + sin * v + self.offset[0],
+            cos * v - sin * u + self.offset[1],
+        ]
+    }
+}
+
 fn read_primitive(
     primitive: &gltf::Primitive<'_>,
     buffers: &[gltf::buffer::Data],
@@ -304,43 +359,51 @@ fn read_primitive(
     let normals = reader
         .read_normals()
         .map(|iter| iter.flat_map(|n| n.into_iter()).collect());
-    // A primitive carries one UV set: use the texCoord set its material's
-    // texture slots ask for. Distinct sets across slots cannot all be bound
+    // A primitive carries one set of UVs: use what its material's texture slots
+    // ask for. Distinct sets or transforms across slots cannot all be bound
     // to one surface, so use the first and warn.
     let material = primitive.material();
     let pbr = material.pbr_metallic_roughness();
-    let mut uv_sets: Vec<u32> = Vec::new();
-    for set in [
-        pbr.base_color_texture().map(|info| info.tex_coord()),
+    let mut slots: Vec<UvSlot> = Vec::new();
+    for slot in [
+        pbr.base_color_texture().map(|info| UvSlot::info(&info)),
         pbr.metallic_roughness_texture()
-            .map(|info| info.tex_coord()),
-        material.normal_texture().map(|info| info.tex_coord()),
-        material.emissive_texture().map(|info| info.tex_coord()),
-        material.occlusion_texture().map(|info| info.tex_coord()),
+            .map(|info| UvSlot::info(&info)),
+        material.normal_texture().map(|info| {
+            UvSlot::json(
+                info.tex_coord(),
+                info.extension_value("KHR_texture_transform"),
+            )
+        }),
+        material.emissive_texture().map(|info| UvSlot::info(&info)),
+        material.occlusion_texture().map(|info| {
+            UvSlot::json(
+                info.tex_coord(),
+                info.extension_value("KHR_texture_transform"),
+            )
+        }),
     ]
     .into_iter()
     .flatten()
     {
-        if !uv_sets.contains(&set) {
-            uv_sets.push(set);
+        if !slots.contains(&slot) {
+            slots.push(slot);
         }
     }
-    let uv_set = if uv_sets.is_empty() {
-        0
-    } else {
-        if uv_sets.len() > 1 {
-            log::warn!(
-                "glTF material {:?} uses multiple texCoord sets {uv_sets:?}; \
-                 only one UV set is supported, using set {}",
-                material.name(),
-                uv_sets[0],
-            );
-        }
-        uv_sets[0]
-    };
+    if slots.len() > 1 {
+        log::warn!(
+            "glTF material {:?} uses several texCoord sets or texture transforms; \
+             only one is supported, using the first",
+            material.name(),
+        );
+    }
+    let slot = slots
+        .first()
+        .copied()
+        .unwrap_or_else(|| UvSlot::json(0, None));
     let uvs = reader
-        .read_tex_coords(uv_set)
-        .map(|iter| iter.into_f32().flat_map(|uv| uv.into_iter()).collect());
+        .read_tex_coords(slot.set)
+        .map(|iter| iter.into_f32().flat_map(|uv| slot.apply(uv)).collect());
     let colors = reader
         .read_colors(0)
         .map(|iter| iter.into_rgba_f32().flat_map(|c| c.into_iter()).collect());
@@ -573,6 +636,8 @@ mod tests {
         let json = format!(
             r#"{{
               "asset": {{"version": "2.0"}},
+              "extensionsUsed": ["KHR_texture_transform"],
+              "extensionsRequired": ["KHR_texture_transform"],
               "scene": 0,
               "scenes": [{{"nodes": [0]}}],
               "nodes": [{{"name": "tri", "mesh": 0, "translation": [0, 1, 0]}}],
@@ -587,7 +652,9 @@ mod tests {
                   "baseColorFactor": [1.0, 0.5, 0.0, 1.0],
                   "metallicFactor": 0.8,
                   "roughnessFactor": 0.25,
-                  "baseColorTexture": {{"index": 0}}
+                  "baseColorTexture": {{"index": 0, "extensions": {{"KHR_texture_transform": {{
+                    "offset": [0.5, 0.25], "rotation": 1.5707964, "scale": [2, 3]
+                  }}}}}}
                 }},
                 "emissiveFactor": [0.1, 0.2, 0.3],
                 "alphaMode": "MASK", "alphaCutoff": 0.4
@@ -648,6 +715,11 @@ mod tests {
         assert_eq!(primitive.indices, vec![0, 1, 2]);
         assert_eq!(primitive.material, Some(0));
         assert!(primitive.normals.is_some());
+        // Scaled, turned a quarter and moved
+        let uvs = primitive.uvs.as_ref().unwrap();
+        for (uv, expected) in uvs.iter().zip([0.5, 0.25, 0.5, -1.75, 3.5, 0.25]) {
+            assert!((uv - expected).abs() < 1e-5, "{uvs:?}");
+        }
         assert_eq!(scene.materials.len(), 1);
         let material = &scene.materials[0];
         assert_eq!(material.name.as_deref(), Some("gold"));

@@ -32,7 +32,7 @@ use crate::storage::{
     storage_release_buffer, storage_release_handle, storage_remove_child_at, storage_remove_parent,
     storage_replace_bytes, storage_replace_child, storage_resize_field, storage_set_children,
     storage_set_field_version, storage_set_parents, storage_set_z_index, storage_touch_tree,
-    storage_tree_revision, storage_z_index,
+    storage_tree_revision, storage_z_index, storage_set_static,
 };
 use crate::timeline::{
     BlendEnds, TimelineAttributes, TimelineCarrier, TimelineChunk, TimelineNode,
@@ -229,5 +229,6 @@ fn _phanim(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(gil_check_spin, m)?)?;
     m.add_function(wrap_pyfunction!(test_panic, m)?)?;
     m.add_function(wrap_pyfunction!(_test_panic, m)?)?;
+    m.add_function(wrap_pyfunction!(storage_set_static, m)?)?;
     Ok(())
 }

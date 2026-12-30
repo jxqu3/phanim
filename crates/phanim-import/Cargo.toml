@@ -10,7 +10,7 @@ description = "Typst, LaTeX and SVG import for phanim"
 workspace = true
 
 [dependencies]
-gltf = { version = "1.4", default-features = false, features = ["import", "names", "utils", "KHR_materials_emissive_strength"] }
+gltf = { version = "1.4", default-features = false, features = ["import", "names", "utils", "KHR_materials_emissive_strength", "KHR_texture_transform", "extensions"] }
 log = "0.4"
 phanim-core = { path = "../phanim-core" }
 roxmltree = "0.20"
